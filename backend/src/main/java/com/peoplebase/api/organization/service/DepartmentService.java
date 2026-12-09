@@ -1,6 +1,7 @@
 package com.peoplebase.api.organization.service;
 
 import com.peoplebase.api.common.exception.DuplicateResourceException;
+import com.peoplebase.api.auth.service.AuthorizationService;
 import com.peoplebase.api.common.exception.ResourceNotFoundException;
 import com.peoplebase.api.common.util.TextNormalizer;
 import com.peoplebase.api.organization.dto.DepartmentCreateRequest;
@@ -21,37 +22,69 @@ import java.util.List;
 public class DepartmentService {
 
     private final DepartmentRepository departmentRepository;
+    private final AuthorizationService authorization;
 
     @Transactional(readOnly = true)
-    public List<DepartmentResponse> getAll(Boolean active) {
+    public List<DepartmentResponse> getAll(Boolean active, String username) {
+        var access = authorization.access(username);
+        if (!globalCatalog(access)) {
+            Long allowed = access.departmentId() == null ? access.teamDepartmentId() : access.departmentId();
+            if (allowed == null || !canSee(access, allowed)) throw AuthorizationService.denied();
+            Department department = getEntity(allowed);
+            return active == null || department.isActive() == active ? List.of(toResponse(department, access)) : List.of();
+        }
         List<Department> departments = active == null
                 ? departmentRepository.findAll(Sort.by(Sort.Direction.ASC, "name"))
                 : departmentRepository.findAllByActiveOrderByNameAsc(active);
-        return departments.stream().map(this::toResponse).toList();
+        return departments.stream().map(department -> toResponse(department, access)).toList();
     }
 
     @Transactional(readOnly = true)
-    public DepartmentResponse getById(Long id) {
-        return toResponse(getEntity(id));
+    public DepartmentResponse getById(Long id, String username) {
+        var access = authorization.access(username);
+        if (!globalCatalog(access) && !canSee(access, id)) throw AuthorizationService.denied();
+        return toResponse(getEntity(id), access);
     }
 
-    public DepartmentResponse create(DepartmentCreateRequest request) {
+    public DepartmentResponse create(DepartmentCreateRequest request, String username) {
+        var access = authorization.access(username);
+        authorization.requireOrganization(access, "department.create");
         Department department = new Department();
         apply(department, request.code(), request.name(), request.description(), null);
         department.setActive(true);
-        return toResponse(departmentRepository.save(department));
+        return toResponse(departmentRepository.save(department), access);
     }
 
-    public DepartmentResponse update(Long id, DepartmentUpdateRequest request) {
+    public DepartmentResponse update(Long id, DepartmentUpdateRequest request, String username) {
+        var access = authorization.access(username);
+        if (!canUpdate(access, id)) throw AuthorizationService.denied();
         Department department = getEntity(id);
         apply(department, request.code(), request.name(), request.description(), id);
-        return toResponse(department);
+        return toResponse(department, access);
     }
 
-    public DepartmentResponse updateStatus(Long id, boolean active) {
+    public DepartmentResponse updateStatus(Long id, boolean active, String username) {
+        var access = authorization.access(username);
+        if (!canUpdate(access, id)) throw AuthorizationService.denied();
         Department department = getEntity(id);
         department.setActive(active);
-        return toResponse(department);
+        return toResponse(department, access);
+    }
+
+    private boolean globalCatalog(AuthorizationService.Access access) {
+        return access.hasOrganization("organization.view") || access.hasOrganization("employee.create")
+                || access.hasOrganization("employee.view");
+    }
+
+    private boolean canSee(AuthorizationService.Access access, Long departmentId) {
+        var location = new AuthorizationService.Location(
+                departmentId.equals(access.teamDepartmentId()) ? access.teamId() : null, departmentId);
+        return access.covers("organization.view", null, location) || access.covers("employee.create", null, location)
+                || access.covers("employee.view", null, location);
+    }
+
+    private boolean canUpdate(AuthorizationService.Access access, Long id) {
+        return access.covers("department.update", null, new AuthorizationService.Location(null, id));
     }
 
     private void apply(Department department, String rawCode, String rawName, String description, Long id) {
@@ -83,15 +116,17 @@ public class DepartmentService {
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy phòng ban id=" + id));
     }
 
-    private DepartmentResponse toResponse(Department department) {
+    private DepartmentResponse toResponse(Department department, AuthorizationService.Access access) {
         return new DepartmentResponse(
                 department.getId(),
                 department.getCode(),
                 department.getName(),
                 department.getDescription(),
                 department.isActive(),
+                department.isHrDepartment(),
                 department.getCreatedAt(),
-                department.getUpdatedAt()
+                department.getUpdatedAt(),
+                canUpdate(access, department.getId())
         );
     }
 }

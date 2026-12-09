@@ -4,9 +4,11 @@ import com.peoplebase.api.employee.entity.Employee;
 
 public interface EmployeeAccountProvisioning {
 
-    EmployeeAccountCredentials createForEmployee(Employee employee);
+    Long provision(Employee employee, String actorUsername);
+
+    EmployeeAccountSummary findForEmployee(Long employeeId);
 
     void disableForEmployee(Long employeeId);
 
-    Long requireEmployeeId(String username);
+    void revokeEmailTokens(Long employeeId);
 }

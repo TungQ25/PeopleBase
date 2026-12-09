@@ -1,0 +1,371 @@
+package com.peoplebase.api.auth.service;
+
+import com.peoplebase.api.auth.entity.*;
+import com.peoplebase.api.auth.enums.AccountStatus;
+import com.peoplebase.api.auth.enums.AccountType;
+import com.peoplebase.api.auth.enums.DataScopeType;
+import com.peoplebase.api.auth.repository.UserAccountRepository;
+import com.peoplebase.api.auth.service.AuthorizationService.Access;
+import com.peoplebase.api.common.exception.BusinessRuleException;
+import com.peoplebase.api.common.exception.ConflictException;
+import com.peoplebase.api.common.exception.ResourceNotFoundException;
+import com.peoplebase.api.common.util.TextNormalizer;
+import com.peoplebase.api.employee.service.EmployeeIdentityService;
+import com.peoplebase.api.organization.entity.ManagerAssignment;
+import com.peoplebase.api.organization.enums.ManagementLevel;
+import jakarta.persistence.EntityManager;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.*;
+
+@Service
+@RequiredArgsConstructor
+@Transactional
+public class RoleAdministrationService {
+    private final AuthorizationService authorization;
+    private final AccountService accountService;
+    private final UserAccountRepository accounts;
+    private final EmployeeIdentityService calendar;
+    private final EntityManager em;
+    private final AuthAudit audit;
+
+    @Transactional(readOnly = true)
+    public Catalog catalog(String username) {
+        Access access = authorization.access(username);
+        authorization.requireOrganization(access, "role.view");
+        var permissions = em.createQuery("from Permission p where p.active = true order by p.code", Permission.class)
+                .getResultList().stream().map(p -> new PermissionEntry(p.getCode(), p.getName(), p.getModule())).toList();
+        var roles = em.createQuery("from Role r order by r.code", Role.class).getResultList().stream()
+                .map(this::view).toList();
+        var policies = em.createQuery("""
+                select m from ManagementLevelPermission m join fetch m.permission
+                order by m.managementLevel, m.permission.code
+                """, ManagementLevelPermission.class).getResultList().stream()
+                .map(m -> new LevelEntry(m.getManagementLevel(), m.getPermission().getCode(), m.getScope(), m.isMandatory())).toList();
+        return new Catalog(permissions, roles, policies);
+    }
+
+    public RoleEntry saveRole(Long id, String code, String name, String description, DataScopeType scope,
+                              boolean active, Set<String> permissionCodes, Long version, String reason, String username) {
+        Access access = lockPolicy(username);
+        authorization.requireOrganization(access, "role.configure");
+        var permissions = permissions(permissionCodes);
+        Role role = id == null ? new Role() : role(id);
+        if (id == null) {
+            role.setCode(TextNormalizer.code(code));
+        } else if (!Objects.equals(role.getVersion(), version) || !role.getCode().equals(TextNormalizer.code(code))) {
+            throw new ConflictException("Nhóm quyền đã thay đổi.");
+        }
+        if (reservedCode(role.getCode())) throw new BusinessRuleException("Mã nhóm quyền trùng cấp quản lý hoặc loại tài khoản.");
+        checkDelegation(access, role, permissions);
+
+        Map<String, String> before = id == null ? Map.of() : roleSnapshot(view(role));
+        role.setName(name.strip());
+        role.setDescription(TextNormalizer.nullable(description));
+        role.setDefaultScope(scope);
+        role.setActive(active);
+        if (id == null) em.persist(role);
+        List<RolePermission> links = rolePermissions(role);
+        Set<String> existing = new HashSet<>();
+        for (RolePermission link : links) {
+            String previousCode = link.getPermission().getCode();
+            if (permissionCodes.contains(previousCode)) existing.add(previousCode);
+            else em.remove(link);
+        }
+        for (Permission permission : permissions) {
+            if (existing.contains(permission.getCode())) continue;
+            RolePermission link = new RolePermission();
+            link.setRole(role);
+            link.setPermission(permission);
+            em.persist(link);
+        }
+        // Mapping-only changes must also invalidate the configuration revision used by clients.
+        if (id != null) {
+            em.flush();
+            em.lock(role, jakarta.persistence.LockModeType.PESSIMISTIC_FORCE_INCREMENT);
+        }
+        RoleEntry updated = view(role);
+        audit.record(actor(access), id == null ? "ROLE_CREATED" : "ROLE_CONFIGURED", "Role", role.getId(),
+                before, roleSnapshot(updated), reason);
+        return updated;
+    }
+
+    public void setLevelPermission(ManagementLevel level, String code, DataScopeType scope, String reason, String username) {
+        Access access = lockPolicy(username);
+        authorization.requireOrganization(access, "management_level.configure");
+        Permission permission = permissions(Set.of(code)).getFirst();
+        if (!access.owner() && (level == access.level() || !access.hasOrganization(code))) throw AuthorizationService.denied();
+        var existing = em.createQuery("""
+                from ManagementLevelPermission m where m.managementLevel = :level and m.permission = :permission
+                """, ManagementLevelPermission.class).setParameter("level", level).setParameter("permission", permission)
+                .getResultList().stream().findFirst().orElse(null);
+        if (existing != null && existing.isMandatory() && scope != DataScopeType.SELF) {
+            throw new BusinessRuleException("Quyền SELF bắt buộc phải được giữ nguyên.");
+        }
+        if (scope != null && scope != DataScopeType.SELF && !switch (level) {
+            case EMPLOYEE -> false;
+            case TEAM_MANAGER -> scope == DataScopeType.TEAM;
+            case DEPARTMENT_MANAGER -> scope == DataScopeType.DEPARTMENT;
+            case CEO -> scope == DataScopeType.ORGANIZATION;
+        }) throw new BusinessRuleException("Phạm vi không phù hợp với cấp quản lý.");
+        Map<String, String> before = existing == null ? Map.of() : Map.of("scope", existing.getScope().name());
+        if (scope == null) {
+            if (existing != null) em.remove(existing);
+        } else {
+            ManagementLevelPermission policy = existing == null ? new ManagementLevelPermission() : existing;
+            policy.setManagementLevel(level);
+            policy.setPermission(permission);
+            policy.setScope(scope);
+            if (existing == null) em.persist(policy);
+        }
+        audit.record(actor(access), "LEVEL_PERMISSION_CONFIGURED", "ManagementLevel", null, before,
+                Map.of("level", level.name(), "permission", code, "scope", scope == null ? "REMOVED" : scope.name()), reason);
+    }
+
+    @Transactional(readOnly = true)
+    public List<GrantEntry> grants(Long accountId, String username) {
+        Access access = authorization.access(username);
+        UserAccount target = accounts.findById(accountId).orElseThrow(RoleAdministrationService::missing);
+        accountService.authorizeMemberAction(access, "account.view", target);
+        return accountGrants(target).stream()
+                .map(g -> new GrantEntry(g.getId(), g.getRole().getCode(), g.getValidFrom(), g.getValidTo(), g.getReason())).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public GrantOptions grantOptions(Long accountId, Instant from, Instant to, String username) {
+        Access access = authorization.access(username);
+        UserAccount target = accounts.findById(accountId).orElseThrow(RoleAdministrationService::missing);
+        accountService.authorizeMemberAction(access, "account.view", target);
+        if (!canManageGrants(access, target)) return new GrantOptions(false, List.of(), List.of());
+
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        List<AccountRole> existing = accountGrants(target);
+        List<AccountRole> open = existing.stream().filter(grant -> revocable(grant, now)).toList();
+        boolean canAssign = eligibleForGrant(target);
+        Instant start = from == null ? now : from.truncatedTo(ChronoUnit.MICROS);
+        Instant end = to == null ? null : to.truncatedTo(ChronoUnit.MICROS);
+        List<Role> candidates = List.of();
+        Access effective = access;
+        if (canAssign && validPeriod(start, end, now)) {
+            if (start.isAfter(now)) effective = authorization.accessAt(username, start);
+            if (canManageGrants(effective, target)) {
+                var hrAppointment = authorization.hrHeadAppointment(target.getEmployee().getId(), effective.date()).orElse(null);
+                Instant cutoff = hrAppointmentEnd(hrAppointment, start);
+                boolean hrRoleAvailable = hrAppointment != null && withinAppointment(end, cutoff);
+                Set<Long> overlapping = new HashSet<>();
+                for (AccountRole grant : existing) {
+                    Instant candidateEnd = end == null && AuthorizationService.HR_MANAGER.equals(grant.getRole().getCode()) ? cutoff : end;
+                    if (overlaps(grant, start, candidateEnd)) overlapping.add(grant.getRole().getId());
+                }
+                candidates = em.createQuery("from Role r where r.active = true order by r.name, r.code", Role.class)
+                        .getResultList().stream()
+                        .filter(role -> !overlapping.contains(role.getId()))
+                        .filter(role -> hrRoleAvailable || !AuthorizationService.HR_MANAGER.equals(role.getCode())).toList();
+            }
+        }
+
+        Set<Role> rolesToCheck = new HashSet<>(candidates);
+        open.stream().map(AccountRole::getRole).forEach(rolesToCheck::add);
+        Set<Long> delegatable = delegatableRoleIds(access, rolesToCheck);
+        Set<Long> effectiveDelegatable = effective == access ? delegatable : delegatableRoleIds(effective, candidates);
+        return new GrantOptions(canAssign, candidates.stream()
+                .filter(role -> delegatable.contains(role.getId()) && effectiveDelegatable.contains(role.getId()))
+                .map(role -> new AssignableRole(role.getId(), role.getName())).toList(),
+                open.stream().filter(grant -> delegatable.contains(grant.getRole().getId())).map(AccountRole::getId).toList());
+    }
+
+    public GrantEntry grant(Long accountId, Long roleId, Instant from, Instant to, String reason, String username) {
+        Access access = lockPolicy(username);
+        UserAccount target = accountService.lockAccount(accountId);
+        if (!canManageGrants(access, target) || !eligibleForGrant(target)) throw AuthorizationService.denied();
+        Role role = role(roleId);
+        if (!role.isActive()) throw new BusinessRuleException("Nhóm quyền không hoạt động.");
+        checkDelegation(access, role, List.of());
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        Instant start = from == null ? now : from.truncatedTo(ChronoUnit.MICROS);
+        Instant end = to == null ? null : to.truncatedTo(ChronoUnit.MICROS);
+        if (!validPeriod(start, end, now)) throw new BusinessRuleException("Khoảng cấp quyền không hợp lệ.");
+        if (start.isAfter(now)) {
+            Access scheduledAccess = authorization.accessAt(username, start);
+            accountService.authorizeMemberAction(scheduledAccess, "role.assign", target);
+            checkDelegation(scheduledAccess, role, List.of());
+        }
+        ManagerAssignment hrAppointment = AuthorizationService.HR_MANAGER.equals(role.getCode())
+                ? authorization.hrHeadAppointment(target.getEmployee().getId(), calendar.authorizationDate(start))
+                        .orElseThrow(() -> new BusinessRuleException("Chỉ Trưởng phòng Nhân sự có hiệu lực được cấp HR_MANAGER."))
+                : null;
+        Instant cutoff = hrAppointmentEnd(hrAppointment, start);
+        if (!withinAppointment(end, cutoff)) throw new BusinessRuleException("HR_MANAGER không thể có hiệu lực sau khi nhiệm kỳ kết thúc.");
+        Instant effectiveEnd = end == null ? cutoff : end;
+        boolean conflict = em.createQuery("""
+                from AccountRole g where g.account = :account and g.role = :role
+                """, AccountRole.class).setParameter("account", target).setParameter("role", role)
+                .getResultList().stream().anyMatch(g -> overlaps(g, start, effectiveEnd));
+        if (conflict) throw new ConflictException("Nhóm quyền đã được cấp trong khoảng thời gian này.");
+        AccountRole grant = new AccountRole();
+        grant.setAccount(target);
+        grant.setRole(role);
+        grant.setHrAppointment(hrAppointment);
+        grant.setValidFrom(start);
+        grant.setValidTo(effectiveEnd);
+        grant.setGrantedBy(actor(access));
+        grant.setReason(reason);
+        em.persist(grant);
+        target.revokeSessions();
+        var snapshot = new LinkedHashMap<>(Map.of("role", role.getCode(), "grantId", grant.getId().toString(),
+                "effectiveFrom", start.toString(), "effectiveTo", effectiveEnd == null ? "OPEN" : effectiveEnd.toString()));
+        if (hrAppointment != null) snapshot.put("hrAppointmentId", hrAppointment.getId().toString());
+        audit.record(actor(access), "ROLE_GRANTED", "UserAccount", accountId, Map.of(), snapshot, reason);
+        return new GrantEntry(grant.getId(), role.getCode(), start, effectiveEnd, reason);
+    }
+
+    public void revoke(Long accountId, Long grantId, String reason, String username) {
+        Access access = lockPolicy(username);
+        UserAccount target = accountService.lockAccount(accountId);
+        if (!canManageGrants(access, target)) throw AuthorizationService.denied();
+        AccountRole grant = em.find(AccountRole.class, grantId);
+        if (grant == null || !grant.getAccount().getId().equals(accountId)) throw missing();
+        checkDelegation(access, grant.getRole(), List.of());
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        if (!revocable(grant, now)) return;
+        grant.setRevokedBy(actor(access));
+        grant.setValidTo(now.isBefore(grant.getValidFrom()) ? grant.getValidFrom() : now);
+        target.revokeSessions();
+        audit.record(actor(access), "ROLE_REVOKED", "UserAccount", accountId,
+                Map.of("role", grant.getRole().getCode(), "grantId", grantId.toString()),
+                Map.of("effectiveTo", grant.getValidTo().toString()), reason);
+    }
+
+    private Access lockPolicy(String username) {
+        // All policy writers serialize on the singleton owner row before evaluating the actor's current authority.
+        accounts.lockByType(AccountType.SYSTEM_OWNER).orElseThrow(AuthorizationService::denied);
+        return authorization.access(username);
+    }
+
+    private void checkDelegation(Access actor, Role role, List<Permission> desired) {
+        if (actor.owner()) return;
+        if (role.getId() != null && !delegatableRoleIds(actor, List.of(role)).contains(role.getId())) throw AuthorizationService.denied();
+        if (desired.stream().anyMatch(p -> !actor.hasOrganization(p.getCode()))) throw AuthorizationService.denied();
+    }
+
+    private Set<Long> delegatableRoleIds(Access actor, Collection<Role> roles) {
+        Set<Long> allowed = new HashSet<>();
+        roles.stream().map(Role::getId).forEach(allowed::add);
+        if (actor.owner() || roles.isEmpty()) return allowed;
+        allowed.removeAll(em.createQuery("""
+                select g.role.id from AccountRole g where g.account.id = :id and g.role in :roles
+                and (g.validTo is null or g.validTo > :time)
+                """, Long.class).setParameter("id", actor.accountId()).setParameter("roles", roles)
+                .setParameter("time", Instant.now()).getResultList());
+        em.createQuery("""
+                select rp.role.id, p.code from RolePermission rp join rp.permission p where rp.role in :roles
+                """, Object[].class).setParameter("roles", roles).getResultList().stream()
+                .filter(link -> !actor.hasOrganization((String) link[1])).forEach(link -> allowed.remove((Long) link[0]));
+        return allowed;
+    }
+
+    private List<AccountRole> accountGrants(UserAccount target) {
+        return em.createQuery("""
+                select g from AccountRole g join fetch g.role where g.account = :account order by g.validFrom desc, g.id desc
+                """, AccountRole.class).setParameter("account", target).getResultList();
+    }
+
+    private boolean canManageGrants(Access access, UserAccount target) {
+        return !access.accountId().equals(target.getId()) && accountService.canMemberAction(access, "role.assign", target);
+    }
+
+    private boolean eligibleForGrant(UserAccount target) {
+        return target.getStatus() != AccountStatus.DISABLED && accountService.eligible(target);
+    }
+
+    private boolean validPeriod(Instant start, Instant end, Instant now) {
+        return !start.isBefore(now) && (end == null || end.isAfter(start));
+    }
+
+    private Instant hrAppointmentEnd(ManagerAssignment appointment, Instant start) {
+        return appointment == null || appointment.getEffectiveTo() == null ? null
+                : calendar.authorizationDayStart(appointment.getEffectiveTo(), start);
+    }
+
+    private boolean withinAppointment(Instant end, Instant cutoff) {
+        return end == null || cutoff == null || !end.isAfter(cutoff);
+    }
+
+    private boolean revocable(AccountRole grant, Instant now) {
+        return grant.getRevokedBy() == null && (grant.getValidTo() == null || grant.getValidTo().isAfter(now));
+    }
+
+    private boolean overlaps(AccountRole grant, Instant start, Instant end) {
+        Instant until = grant.getValidTo();
+        return (until == null || until.isAfter(start) && until.isAfter(grant.getValidFrom()))
+                && (end == null || grant.getValidFrom().isBefore(end));
+    }
+
+    private List<Permission> permissions(Set<String> codes) {
+        if (codes.isEmpty()) return List.of();
+        var result = em.createQuery("from Permission p where p.active = true and p.code in :codes", Permission.class)
+                .setParameter("codes", codes).getResultList();
+        if (result.size() != codes.size()) throw new BusinessRuleException("Danh sách quyền chứa mã không hợp lệ.");
+        return result;
+    }
+
+    private List<RolePermission> rolePermissions(Role role) {
+        return em.createQuery("""
+                select rp from RolePermission rp join fetch rp.permission where rp.role = :role
+                """, RolePermission.class).setParameter("role", role).getResultList();
+    }
+
+    private RoleEntry view(Role role) {
+        return new RoleEntry(role.getId(), role.getCode(), role.getName(), role.getDescription(), role.getDefaultScope(),
+                role.isActive(), role.getVersion(), rolePermissions(role).stream().map(r -> r.getPermission().getCode()).sorted().toList());
+    }
+
+    private Map<String, String> roleSnapshot(RoleEntry role) {
+        return Map.of("name", role.name(), "scope", role.scope().name(), "active", Boolean.toString(role.active()),
+                "permissions", String.join(",", role.permissions()));
+    }
+
+    private UserAccount actor(Access access) {
+        return em.getReference(UserAccount.class, access.accountId());
+    }
+
+    private Role role(Long id) {
+        Role role = em.find(Role.class, id);
+        if (role == null) throw missing();
+        return role;
+    }
+
+    private boolean reservedCode(String code) {
+        return "SYSTEM_OWNER".equals(code) || Arrays.stream(ManagementLevel.values()).anyMatch(level -> level.name().equals(code));
+    }
+
+    private static ResourceNotFoundException missing() {
+        return new ResourceNotFoundException("Không tìm thấy bản ghi cấp quyền.");
+    }
+
+    public record PermissionEntry(String code, String name, String module) {
+    }
+
+    public record RoleEntry(Long id, String code, String name, String description, DataScopeType scope,
+                            boolean active, Long version, List<String> permissions) {
+    }
+
+    public record LevelEntry(ManagementLevel level, String permission, DataScopeType scope, boolean mandatory) {
+    }
+
+    public record Catalog(List<PermissionEntry> permissions, List<RoleEntry> roles, List<LevelEntry> levels) {
+    }
+
+    public record GrantEntry(Long id, String role, Instant effectiveFrom, Instant effectiveTo, String reason) {
+    }
+
+    public record AssignableRole(Long id, String name) {
+    }
+
+    public record GrantOptions(boolean canAssign, List<AssignableRole> roles, List<Long> revocableGrantIds) {
+    }
+}

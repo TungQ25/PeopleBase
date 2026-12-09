@@ -2,8 +2,7 @@ package com.peoplebase.api.organization.entity;
 
 import com.peoplebase.api.common.entity.VersionedEntity;
 import com.peoplebase.api.employee.entity.Employee;
-import com.peoplebase.api.organization.enums.ManagerType;
-import com.peoplebase.api.workflow.entity.WorkflowRequest;
+import com.peoplebase.api.organization.enums.ManagementLevel;
 import jakarta.persistence.*;
 import java.time.LocalDate;
 import lombok.Getter;
@@ -31,8 +30,11 @@ public class ManagerAssignment extends VersionedEntity {
     private Team team;
 
     @Enumerated(EnumType.STRING)
-    @Column(name = "manager_type", nullable = false, length = 40)
-    private ManagerType managerType;
+    @Column(name = "management_level", nullable = false, length = 30)
+    private ManagementLevel managementLevel;
+
+    @Column(name = "personnel_action_id")
+    private Long personnelActionId;
 
     @Column(name = "effective_from", nullable = false)
     private LocalDate effectiveFrom;
@@ -40,7 +42,6 @@ public class ManagerAssignment extends VersionedEntity {
     @Column(name = "effective_to", nullable = true)
     private LocalDate effectiveTo;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = true)
-    @JoinColumn(name = "source_request_id", nullable = true)
-    private WorkflowRequest sourceRequest;
+    @Column(name = "source_request_id")
+    private Long sourceRequestId;
 }

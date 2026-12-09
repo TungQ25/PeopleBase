@@ -1,60 +1,44 @@
 package com.peoplebase.api.auth.controller;
 
-import com.peoplebase.api.auth.dto.AccountEmployeeAssignmentRequest;
 import com.peoplebase.api.auth.dto.AccountResponse;
-import com.peoplebase.api.auth.dto.AccountStatusUpdateRequest;
-import com.peoplebase.api.auth.dto.ChangeRoleRequest;
+import com.peoplebase.api.auth.service.AccountProvisioningService;
 import com.peoplebase.api.auth.service.AccountService;
+import com.peoplebase.api.auth.service.AccountService.LifecycleAction;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
-import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PatchMapping;
-import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 
 @RestController
 @RequestMapping("/api/accounts")
-@PreAuthorize("hasRole('ADMIN')")
 @RequiredArgsConstructor
 public class AccountController {
-
-    private final AccountService accountService;
+    private final AccountService accounts;
+    private final AccountProvisioningService provisioning;
 
     @GetMapping
-    public List<AccountResponse> getAll() {
-        return accountService.getAll();
+    public List<AccountResponse> list(Authentication actor) {
+        return accounts.getAll(actor.getName());
     }
 
-    @GetMapping("/{id}")
-    public AccountResponse getById(@PathVariable Long id) {
-        return accountService.getById(id);
+    @PostMapping("/{id}/lifecycle/{action}")
+    public AccountResponse lifecycle(@PathVariable Long id, @PathVariable LifecycleAction action,
+                                     @Valid @RequestBody Reason request, Authentication actor) {
+        return accounts.lifecycle(id, action, request.reason().strip(), actor.getName());
     }
 
-    @PatchMapping("/{id}/role")
-    public AccountResponse changeRole(@PathVariable Long id, @Valid @RequestBody ChangeRoleRequest request) {
-        return accountService.changeRole(id, request);
+    @PostMapping("/{id}/resend-activation")
+    public ActivationDelivery resend(@PathVariable Long id, Authentication actor) {
+        return new ActivationDelivery(provisioning.resendActivation(id, actor.getName()));
     }
 
-    @PatchMapping("/{id}/status")
-    public AccountResponse updateStatus(
-            @PathVariable Long id,
-            @Valid @RequestBody AccountStatusUpdateRequest request,
-            Authentication authentication
-    ) {
-        return accountService.updateStatus(id, request, authentication.getName());
+    public record Reason(@NotBlank @Size(max = 2000) String reason) {
     }
 
-    @PatchMapping("/{id}/employee")
-    public AccountResponse assignEmployee(
-            @PathVariable Long id,
-            @RequestBody AccountEmployeeAssignmentRequest request
-    ) {
-        return accountService.assignEmployee(id, request);
+    public record ActivationDelivery(AccountProvisioningService.Delivery delivery) {
     }
 }

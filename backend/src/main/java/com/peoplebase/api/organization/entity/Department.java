@@ -40,4 +40,7 @@ public class Department extends BaseEntity {
 
     @Column(name = "active", nullable = false)
     private boolean active = true;
+
+    @Column(name = "is_hr_department", nullable = false)
+    private boolean hrDepartment;
 }

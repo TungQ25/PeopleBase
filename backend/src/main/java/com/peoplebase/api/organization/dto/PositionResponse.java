@@ -7,7 +7,7 @@ public record PositionResponse(
         String code,
         String name,
         String description,
-        Integer level,
+        String responsibilities,
         boolean active,
         LocalDateTime createdAt,
         LocalDateTime updatedAt

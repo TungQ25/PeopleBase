@@ -1,10 +1,15 @@
 package com.peoplebase.api.employee.dto;
 
+import com.peoplebase.api.auth.enums.AccountStatus;
 import com.peoplebase.api.employee.enums.EmployeeStatus;
 import com.peoplebase.api.employee.enums.Gender;
+import com.peoplebase.api.organization.enums.ManagementLevel;
+import com.peoplebase.api.organization.enums.ReportingProfile;
 
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.List;
 
 public record EmployeeResponse(
         Long id,
@@ -19,18 +24,37 @@ public record EmployeeResponse(
         String companyEmail,
         String address,
         LocalDate hireDate,
+        LocalDate actualJoinDate,
         LocalDate terminationDate,
+        Instant onboardingClosedAt,
         EmployeeStatus status,
+        String employeeTypeCode,
+        Long avatarAssetId,
         Long departmentId,
         String departmentCode,
         String departmentName,
+        Long teamId,
+        String teamName,
         Long positionId,
         String positionCode,
         String positionName,
+        ManagementLevel managementLevel,
+        ReportingProfile reportingProfile,
         Long managerId,
         String managerEmployeeCode,
         String managerFullName,
+        ReportingManager m2,
+        ReportingManager m3,
         LocalDateTime createdAt,
-        LocalDateTime updatedAt
+        LocalDateTime updatedAt,
+        Long version,
+        Long accountId,
+        AccountStatus accountStatus,
+        String accountUsername,
+        List<Action> actions
 ) {
+    public enum Action { EDIT_PROFILE, CONFIRM_JOIN, CANCEL_ONBOARDING, PROVISION_ACCOUNT, RESEND_ACTIVATION }
+
+    public record ReportingManager(Long id, String employeeCode, String fullName) {
+    }
 }
