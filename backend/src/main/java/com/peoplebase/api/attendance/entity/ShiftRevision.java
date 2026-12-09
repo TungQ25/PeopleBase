@@ -10,6 +10,8 @@ import lombok.NoArgsConstructor;
 import lombok.Setter;
 import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.SourceType;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 /** V7 persistence facts; SQL owns generated ranges and composite/temporal integrity. */
 @Getter
@@ -36,21 +38,27 @@ public class ShiftRevision {
     @Column(name = "effective_to")
     private LocalDate effectiveTo;
 
+    @JdbcTypeCode(SqlTypes.LOCAL_TIME)
     @Column(name = "start_time", nullable = false)
     private LocalTime startTime;
 
+    @JdbcTypeCode(SqlTypes.LOCAL_TIME)
     @Column(name = "end_time", nullable = false)
     private LocalTime endTime;
 
+    @JdbcTypeCode(SqlTypes.LOCAL_TIME)
     @Column(name = "checkin_from", nullable = false)
     private LocalTime checkinFrom;
 
+    @JdbcTypeCode(SqlTypes.LOCAL_TIME)
     @Column(name = "checkin_to", nullable = false)
     private LocalTime checkinTo;
 
+    @JdbcTypeCode(SqlTypes.LOCAL_TIME)
     @Column(name = "checkout_from", nullable = false)
     private LocalTime checkoutFrom;
 
+    @JdbcTypeCode(SqlTypes.LOCAL_TIME)
     @Column(name = "checkout_to", nullable = false)
     private LocalTime checkoutTo;
 
