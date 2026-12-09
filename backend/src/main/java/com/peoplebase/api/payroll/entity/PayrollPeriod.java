@@ -1,28 +1,38 @@
 package com.peoplebase.api.payroll.entity;
 
-import com.peoplebase.api.auth.entity.UserAccount;
-import com.peoplebase.api.common.entity.VersionedEntity;
-import com.peoplebase.api.payroll.enums.PayrollPeriodStatus;
 import jakarta.persistence.*;
-import java.time.LocalDate;
-import java.time.LocalDateTime;
-import java.math.BigDecimal;
+import lombok.AccessLevel;
 import lombok.Getter;
-import lombok.NoArgsConstructor;
 import lombok.Setter;
+import lombok.NoArgsConstructor;
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import org.hibernate.annotations.CreationTimestamp;
+import org.hibernate.annotations.SourceType;
+import org.hibernate.annotations.Formula;
+import org.hibernate.annotations.Immutable;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
+import com.peoplebase.api.payroll.enums.*;
 
-/** Kỳ lương, quyền duyệt/công bố/khóa tách riêng. */
+/** V11 core persistence. SQL owns generated values, domain checks and composite source integrity. */
 @Getter
 @Setter
 @NoArgsConstructor
 @Entity
-@Table(name = "payroll_periods",
-        uniqueConstraints = {@UniqueConstraint(name = "uk_payroll_periods_1", columnNames = {"code"})},
-        indexes = {@Index(name = "idx_payroll_periods_policy_id", columnList = "policy_id"), @Index(name = "idx_payroll_periods_published_by_id", columnList = "published_by_id"), @Index(name = "idx_payroll_periods_closed_by_id", columnList = "closed_by_id")})
-public class PayrollPeriod extends VersionedEntity {
+@Table(name = "payroll_periods")
+public class PayrollPeriod {
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    @Setter(AccessLevel.NONE)
+    private Long id;
 
     @Column(name = "code", nullable = false, length = 50)
     private String code;
+
+    @Column(name = "plan_code", nullable = false, length = 50)
+    private String planCode;
 
     @Column(name = "start_date", nullable = false)
     private LocalDate startDate;
@@ -30,64 +40,39 @@ public class PayrollPeriod extends VersionedEntity {
     @Column(name = "end_date", nullable = false)
     private LocalDate endDate;
 
-    @Column(name = "pay_date", nullable = true)
-    private LocalDate payDate;
+    @Column(name = "payout_target_date", nullable = false)
+    private LocalDate payoutTargetDate;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = true)
-    @JoinColumn(name = "policy_id", nullable = true)
-    private PayrollPolicy policy;
+    @Column(name = "policy_id", nullable = false)
+    private Long policyId;
 
     @Enumerated(EnumType.STRING)
-    @Column(name = "status", nullable = false, length = 40)
-    private PayrollPeriodStatus status = PayrollPeriodStatus.OPEN;
+    @Column(name = "status", nullable = false, length = 15)
+    private PayrollPeriodStatus status;
 
-    @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "calculated_by_id")
-    private UserAccount calculatedBy;
+    @Column(name = "input_snapshot_id")
+    private Long inputSnapshotId;
 
-    @Column(name = "calculated_at")
-    private LocalDateTime calculatedAt;
+    @Column(name = "selected_run_id")
+    private Long selectedRunId;
 
-    @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "reviewed_by_id")
-    private UserAccount reviewedBy;
+    @Column(name = "required_sealed", insertable = false, updatable = false)
+    @Setter(AccessLevel.NONE)
+    private Boolean requiredSealed;
 
-    @Column(name = "reviewed_at")
-    private LocalDateTime reviewedAt;
+    @Enumerated(EnumType.STRING)
+    @Column(name = "required_run_status", length = 12, insertable = false, updatable = false)
+    @Setter(AccessLevel.NONE)
+    private PayrollRunStatus requiredRunStatus;
 
-    @Column(name = "review_note", length = 2000)
-    private String reviewNote;
+    @Column(name = "closed_by_id")
+    private Long closedById;
 
-    @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "approved_by_id")
-    private UserAccount approvedBy;
+    @Column(name = "closed_at")
+    private Instant closedAt;
 
-    @Column(name = "approved_at")
-    private LocalDateTime approvedAt;
-
-    @Column(name = "total_gross", nullable = false, precision = 18, scale = 2)
-    private BigDecimal totalGross = BigDecimal.ZERO;
-
-    @Column(name = "total_deductions", nullable = false, precision = 18, scale = 2)
-    private BigDecimal totalDeductions = BigDecimal.ZERO;
-
-    @Column(name = "total_net", nullable = false, precision = 18, scale = 2)
-    private BigDecimal totalNet = BigDecimal.ZERO;
-
-    @Column(name = "input_locked_at", nullable = true)
-    private LocalDateTime inputLockedAt;
-
-    @ManyToOne(fetch = FetchType.LAZY, optional = true)
-    @JoinColumn(name = "published_by_id", nullable = true)
-    private UserAccount publishedBy;
-
-    @Column(name = "published_at", nullable = true)
-    private LocalDateTime publishedAt;
-
-    @ManyToOne(fetch = FetchType.LAZY, optional = true)
-    @JoinColumn(name = "closed_by_id", nullable = true)
-    private UserAccount closedBy;
-
-    @Column(name = "closed_at", nullable = true)
-    private LocalDateTime closedAt;
+    /** Exact SQL range text; no range normalization or policy writer is supplied by this mapping. */
+    @Formula("cast(period_span as text)")
+    @Setter(AccessLevel.NONE)
+    private String periodSpan;
 }
