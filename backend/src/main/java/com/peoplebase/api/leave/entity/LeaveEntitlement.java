@@ -1,66 +1,44 @@
 package com.peoplebase.api.leave.entity;
 
-import com.peoplebase.api.common.entity.VersionedEntity;
-import com.peoplebase.api.employee.entity.Employee;
-import com.peoplebase.api.leave.enums.LeaveUnit;
 import jakarta.persistence.*;
-import java.math.BigDecimal;
+import lombok.AccessLevel;
 import lombok.Getter;
-import lombok.NoArgsConstructor;
 import lombok.Setter;
+import lombok.NoArgsConstructor;
+import java.time.Instant;
+import java.time.LocalDate;
+import org.hibernate.annotations.CreationTimestamp;
+import org.hibernate.annotations.SourceType;
 
-/** Tài khoản quỹ phép nhân viên–loại nghỉ–năm. */
+/** V8 persistence facts; SQL owns generated values, temporal lineage and operational HOLDs. */
 @Getter
 @Setter
 @NoArgsConstructor
 @Entity
-@Table(name = "leave_entitlements",
-        uniqueConstraints = {@UniqueConstraint(name = "uk_leave_entitlements_1", columnNames = {"employee_id", "leave_type_id", "entitlement_year"})},
-        indexes = {@Index(name = "idx_leave_entitlements_employee_id", columnList = "employee_id"), @Index(name = "idx_leave_entitlements_leave_type_id", columnList = "leave_type_id"), @Index(name = "idx_leave_entitlements_policy_id", columnList = "policy_id")})
-public class LeaveEntitlement extends VersionedEntity {
+@Table(name = "leave_entitlements")
+public class LeaveEntitlement {
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    @Setter(AccessLevel.NONE)
+    private Long id;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "employee_id", nullable = false)
-    private Employee employee;
+    @Column(name = "employee_id", nullable = false)
+    private Long employeeId;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "leave_type_id", nullable = false)
-    private LeaveType leaveType;
+    @Column(name = "leave_type_code", nullable = false, length = 30)
+    private String leaveTypeCode;
 
-    @Column(name = "entitlement_year", nullable = false)
-    private Integer entitlementYear;
+    @Column(name = "year_start", nullable = false)
+    private LocalDate yearStart;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "unit", nullable = false, length = 40)
-    private LeaveUnit unit;
+    @Column(name = "next_year_start", nullable = false)
+    private LocalDate nextYearStart;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = true)
-    @JoinColumn(name = "policy_id", nullable = true)
-    private LeavePolicy policy;
+    @Column(name = "created_by_id", nullable = false)
+    private Long createdById;
 
-    @Setter(lombok.AccessLevel.NONE)
-    @Column(name = "entitled_units", nullable = false, precision = 12, scale = 4, insertable = false, updatable = false)
-    private BigDecimal entitledUnits;
-
-    @Setter(lombok.AccessLevel.NONE)
-    @Column(name = "carried_units", nullable = false, precision = 12, scale = 4, insertable = false, updatable = false)
-    private BigDecimal carriedUnits;
-
-    @Setter(lombok.AccessLevel.NONE)
-    @Column(name = "adjusted_units", nullable = false, precision = 12, scale = 4, insertable = false, updatable = false)
-    private BigDecimal adjustedUnits;
-
-    @Setter(lombok.AccessLevel.NONE)
-    @Column(name = "used_units", nullable = false, precision = 12, scale = 4, insertable = false, updatable = false)
-    private BigDecimal usedUnits;
-
-    @Setter(lombok.AccessLevel.NONE)
-    @Column(name = "reserved_units", nullable = false, precision = 12, scale = 4, insertable = false, updatable = false)
-    private BigDecimal reservedUnits;
-
-    /** Refresh after appending ledger entries; database triggers maintain the read-only totals. */
-    @Transient
-    public BigDecimal getAvailableUnits() {
-        return entitledUnits.add(carriedUnits).add(adjustedUnits).subtract(usedUnits).subtract(reservedUnits);
-    }
+    @CreationTimestamp(source = SourceType.DB)
+    @Column(name = "created_at", nullable = false, updatable = false)
+    @Setter(AccessLevel.NONE)
+    private Instant createdAt;
 }

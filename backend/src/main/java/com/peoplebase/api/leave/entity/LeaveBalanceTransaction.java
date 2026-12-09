@@ -1,63 +1,96 @@
 package com.peoplebase.api.leave.entity;
 
-import com.peoplebase.api.auth.entity.UserAccount;
-import com.peoplebase.api.common.entity.AppendOnlyEntity;
-import com.peoplebase.api.leave.enums.LeaveBalanceTransactionType;
 import jakarta.persistence.*;
-import java.math.BigDecimal;
-import java.time.LocalDate;
+import lombok.AccessLevel;
 import lombok.Getter;
-import lombok.NoArgsConstructor;
 import lombok.Setter;
-import org.hibernate.annotations.Immutable;
+import lombok.NoArgsConstructor;
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import com.peoplebase.api.leave.enums.LeaveBalanceTransactionType;
+import org.hibernate.annotations.CreationTimestamp;
+import org.hibernate.annotations.SourceType;
 
-/** Ledger cấp/giữ/dùng/hoàn/điều chỉnh/cắt phép hết hạn. */
+/** V8 persistence facts; SQL owns generated values, temporal lineage and operational HOLDs. */
 @Getter
 @Setter
 @NoArgsConstructor
 @Entity
-@Immutable
-@Table(name = "leave_balance_transactions",
-        uniqueConstraints = {@UniqueConstraint(name = "uk_leave_balance_transactions_1", columnNames = {"idempotency_key"})},
-        indexes = {@Index(name = "idx_leave_balance_transactions_entitlement_id", columnList = "entitlement_id"), @Index(name = "idx_leave_balance_transactions_request_id", columnList = "request_id"), @Index(name = "idx_leave_balance_transactions_actor_id", columnList = "actor_id")})
-public class LeaveBalanceTransaction extends AppendOnlyEntity {
+@Table(name = "leave_balance_transactions")
+public class LeaveBalanceTransaction {
+    @EmbeddedId
+    private LeaveBalanceTransactionId id;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "entitlement_id", nullable = false)
-    private LeaveEntitlement entitlement;
+    @Column(name = "previous_entry_no", insertable = false, updatable = false)
+    @Setter(AccessLevel.NONE)
+    private Long previousEntryNo;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = true)
-    @JoinColumn(name = "request_id", nullable = true)
-    private LeaveRequest request;
+    @Column(name = "employee_id", nullable = false)
+    private Long employeeId;
+
+    @Column(name = "leave_type_code", nullable = false, length = 30)
+    private String leaveTypeCode;
 
     @Enumerated(EnumType.STRING)
-    @Column(name = "transaction_type", nullable = false, length = 40)
-    private LeaveBalanceTransactionType transactionType;
+    @Column(name = "transaction_kind", nullable = false, length = 30)
+    private LeaveBalanceTransactionType transactionKind;
 
-    @Column(name = "entitled_delta", nullable = false, precision = 12, scale = 4)
-    private BigDecimal entitledDelta;
+    @Column(name = "days", nullable = false, columnDefinition = "numeric")
+    private BigDecimal days;
 
-    @Column(name = "carried_delta", nullable = false, precision = 12, scale = 4)
-    private BigDecimal carriedDelta;
+    @Column(name = "available_before", nullable = false, columnDefinition = "numeric")
+    private BigDecimal availableBefore;
 
-    @Column(name = "adjusted_delta", nullable = false, precision = 12, scale = 4)
-    private BigDecimal adjustedDelta;
+    @Column(name = "available_after", columnDefinition = "numeric", insertable = false, updatable = false)
+    @Setter(AccessLevel.NONE)
+    private BigDecimal availableAfter;
 
-    @Column(name = "used_delta", nullable = false, precision = 12, scale = 4)
-    private BigDecimal usedDelta;
+    @Column(name = "business_date", nullable = false)
+    private LocalDate businessDate;
 
-    @Column(name = "reserved_delta", nullable = false, precision = 12, scale = 4)
-    private BigDecimal reservedDelta;
+    @Column(name = "policy_assignment_id")
+    private Long policyAssignmentId;
 
-    @Column(name = "effective_date", nullable = false)
-    private LocalDate effectiveDate;
+    @Column(name = "policy_id")
+    private Long policyId;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = true)
-    @JoinColumn(name = "actor_id", nullable = true)
-    private UserAccount actor;
+    @Column(name = "accrual_month")
+    private LocalDate accrualMonth;
+
+    @Column(name = "scheduled_days", columnDefinition = "numeric")
+    private BigDecimal scheduledDays;
+
+    @Column(name = "qualifying_days", columnDefinition = "numeric")
+    private BigDecimal qualifyingDays;
+
+    @Column(name = "related_leave_request_id")
+    private Long relatedLeaveRequestId;
+
+    @Column(name = "reverses_entry_no")
+    private Long reversesEntryNo;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "reverses_kind", length = 30)
+    private LeaveBalanceTransactionType reversesKind;
+
+    @Column(name = "reverses_days", columnDefinition = "numeric", insertable = false, updatable = false)
+    @Setter(AccessLevel.NONE)
+    private BigDecimal reversesDays;
+
+    @Column(name = "actor_id", nullable = false)
+    private Long actorId;
 
     @Column(name = "reason", nullable = false, length = 2000)
     private String reason;
+
+    @Column(name = "evidence_asset_id")
+    private Long evidenceAssetId;
+
+    @CreationTimestamp(source = SourceType.DB)
+    @Column(name = "posted_at", nullable = false, updatable = false)
+    @Setter(AccessLevel.NONE)
+    private Instant postedAt;
 
     @Column(name = "idempotency_key", nullable = false, length = 255)
     private String idempotencyKey;

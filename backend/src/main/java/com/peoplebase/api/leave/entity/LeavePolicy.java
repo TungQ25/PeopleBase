@@ -1,57 +1,60 @@
 package com.peoplebase.api.leave.entity;
 
-import com.peoplebase.api.common.entity.VersionedEntity;
-import com.peoplebase.api.common.snapshot.Snapshots.FixedRule;
 import jakarta.persistence.*;
-import java.math.BigDecimal;
-import java.time.LocalDate;
+import lombok.AccessLevel;
 import lombok.Getter;
-import lombok.NoArgsConstructor;
 import lombok.Setter;
-import org.hibernate.annotations.JdbcTypeCode;
-import org.hibernate.type.SqlTypes;
+import lombok.NoArgsConstructor;
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
 
-/** Chính sách cấp phép có phiên bản và hiệu lực. */
+/** V8 persistence facts; SQL owns generated values, temporal lineage and operational HOLDs. */
 @Getter
 @Setter
 @NoArgsConstructor
 @Entity
-@Table(name = "leave_policies",
-        uniqueConstraints = {@UniqueConstraint(name = "uk_leave_policies_1", columnNames = {"leave_type_id", "revision"})},
-        indexes = {@Index(name = "idx_leave_policies_leave_type_id", columnList = "leave_type_id")})
-public class LeavePolicy extends VersionedEntity {
+@Table(name = "leave_policies")
+public class LeavePolicy {
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    @Setter(AccessLevel.NONE)
+    private Long id;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "leave_type_id", nullable = false)
-    private LeaveType leaveType;
+    @Column(name = "code", nullable = false, length = 50)
+    private String code;
 
-    @Column(name = "revision", nullable = false)
-    private Integer revision;
+    @Column(name = "revision_no", nullable = false)
+    private Integer revisionNo;
+
+    @Column(name = "leave_type_code", nullable = false, length = 30)
+    private String leaveTypeCode;
+
+    @Column(name = "name", nullable = false, length = 150)
+    private String name;
 
     @Column(name = "effective_from", nullable = false)
     private LocalDate effectiveFrom;
 
-    @Column(name = "effective_to", nullable = true)
+    @Column(name = "effective_to")
     private LocalDate effectiveTo;
 
-    @Column(name = "annual_units", nullable = true, precision = 12, scale = 4)
-    private BigDecimal annualUnits;
+    @Column(name = "monthly_accrual_days", nullable = false, columnDefinition = "numeric")
+    private BigDecimal monthlyAccrualDays;
 
-    @JdbcTypeCode(SqlTypes.JSON)
-    @Column(name = "accrual_rule", nullable = false, columnDefinition = "jsonb")
-    private FixedRule accrualRule;
+    @Column(name = "annual_entitlement_days", precision = 4, scale = 1, insertable = false, updatable = false)
+    @Setter(AccessLevel.NONE)
+    private BigDecimal annualEntitlementDays;
 
-    @Column(name = "carry_forward_limit", nullable = true, precision = 12, scale = 4)
-    private BigDecimal carryForwardLimit;
+    @Column(name = "max_carry_forward_days", nullable = false, columnDefinition = "numeric")
+    private BigDecimal maxCarryForwardDays;
 
-    @JdbcTypeCode(SqlTypes.JSON)
-    @Column(name = "carry_forward_expiry_rule", nullable = true, columnDefinition = "jsonb")
-    private FixedRule carryForwardExpiryRule;
+    @Column(name = "approved_by_id", nullable = false)
+    private Long approvedById;
 
-    @JdbcTypeCode(SqlTypes.JSON)
-    @Column(name = "eligibility_rule", nullable = false, columnDefinition = "jsonb")
-    private FixedRule eligibilityRule;
+    @Column(name = "approved_at", nullable = false)
+    private Instant approvedAt;
 
-    @Column(name = "active", nullable = false)
-    private boolean active = false;
+    @Column(name = "reason", nullable = false, length = 2000)
+    private String reason;
 }
