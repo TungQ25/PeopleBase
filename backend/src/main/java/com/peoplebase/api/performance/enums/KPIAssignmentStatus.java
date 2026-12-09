@@ -1,5 +1,5 @@
 package com.peoplebase.api.performance.enums;
 
 public enum KPIAssignmentStatus {
-    DRAFT, ASSIGNED, CANCELLED
+    DRAFT, ACTIVE, EXEMPT, CANCELLED
 }
