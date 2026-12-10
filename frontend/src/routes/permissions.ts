@@ -35,3 +35,19 @@ export function canOpenRoute(grants: readonly EffectiveGrant[] | undefined, rout
   const requirements: readonly RequiredGrant[] = routePermissions[route];
   return requirements.some(({ permission, scopes }) => hasGrant(grants, permission, scopes));
 }
+
+/** Only return implemented internal destinations the refreshed account may open. */
+export function postLoginPath(from: unknown, grants: readonly EffectiveGrant[] | undefined) {
+  if (typeof from !== "string" || !from.startsWith("/") || from.includes("\\") ||
+      [...from].some(character => character.charCodeAt(0) <= 32)) return "/dashboard";
+  const path = from.split(/[?#]/)[0];
+  if (["/dashboard", "/profile", "/change-password"].includes(path)) return from;
+  const route: RouteWithPermission | undefined = {
+    "/departments": "departments", "/positions": "positions", "/employees": "employees",
+    "/employees/new": "addEmployee", "/accounts": "accounts", "/access": "access",
+  }[path] as RouteWithPermission | undefined;
+  if (route && canOpenRoute(grants, route)) return from;
+  if (/^\/employees\/\d+(\/edit)?$/.test(path) && canOpenRoute(grants, "employees") &&
+      (!path.endsWith("/edit") || canOpenRoute(grants, "editEmployee"))) return from;
+  return "/dashboard";
+}

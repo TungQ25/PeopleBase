@@ -4,10 +4,10 @@ import { useAuth } from "../context/AuthContext";
 import { canOpenRoute } from "./permissions";
 import type { RouteWithPermission } from "./permissions";
 
-import { LoadingState } from "../components/Common";
+import { Alert, LoadingState } from "../components/Common";
 
 export function ProtectedRoute({ children }: PropsWithChildren) {
-  const { isAuthenticated, isLoading } = useAuth();
+  const { isAuthenticated, isLoading, sessionError, retrySession } = useAuth();
   const location = useLocation();
   if (isLoading)
     return (
@@ -16,6 +16,9 @@ export function ProtectedRoute({ children }: PropsWithChildren) {
         <LoadingState label="Restoring your session…" />
       </div>
     );
+  if (sessionError)
+    return <div className="app-loading"><Alert>{sessionError}</Alert>
+      <button className="button button-primary" onClick={() => void retrySession()}>Retry session</button></div>;
   if (!isAuthenticated)
     return <Navigate to="/login" state={{ from: location.pathname }} replace />;
   return children;

@@ -11,6 +11,7 @@ import javax.crypto.SecretKey;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Date;
+import java.util.UUID;
 
 @Service
 public class JwtTokenService {
@@ -29,6 +30,7 @@ public class JwtTokenService {
         String token = Jwts.builder()
                 .issuer("peoplebase")
                 .subject(account.getId().toString())
+                .id(UUID.randomUUID().toString())
                 .claim("tokenVersion", account.getTokenVersion())
                 .issuedAt(Date.from(issuedAt))
                 .expiration(Date.from(expiresAt))
@@ -44,10 +46,12 @@ public class JwtTokenService {
                 .build()
                 .parseSignedClaims(token)
                 .getPayload();
-        Number version = claims.get("tokenVersion", Number.class);
+        Long version = claims.get("tokenVersion", Long.class);
         Date expiration = claims.getExpiration();
-        if (version == null || expiration == null) throw new IllegalArgumentException("Token version and expiration are required");
-        return new TokenIdentity(Long.parseLong(claims.getSubject()), version.longValue(), expiration.toInstant());
+        if (version == null || version < 0 || expiration == null) throw new IllegalArgumentException("Token version and expiration are required");
+        long accountId = Long.parseLong(claims.getSubject());
+        if (accountId <= 0) throw new IllegalArgumentException("Account identity must be positive");
+        return new TokenIdentity(accountId, version, expiration.toInstant());
     }
 
     public record TokenIdentity(Long accountId, long tokenVersion, Instant expiresAt) {}

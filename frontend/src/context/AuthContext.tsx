@@ -12,7 +12,9 @@ interface AuthContextValue {
   isAuthenticated: boolean;
   isLoading: boolean;
   passwordChanged: boolean;
-  login: (username: string, password: string) => Promise<void>;
+  sessionError: string;
+  retrySession: () => Promise<void>;
+  login: (username: string, password: string) => Promise<Account>;
   logout: () => Promise<void>;
   changePassword: (currentPassword: string, password: string) => Promise<void>;
   can: (permission: string, scopes?: readonly DataScope[]) => boolean;
@@ -26,9 +28,15 @@ export function AuthProvider({ children }: PropsWithChildren) {
   const [isLoading, setIsLoading] = useState(() => Boolean(readSession()));
   const [passwordChanged, setPasswordChanged] = useState(false);
   const refreshSequence = useRef(0);
+  const authSequence = useRef(0);
+  const [sessionError, setSessionError] = useState("");
 
   const clearSession = useCallback((accessToken: string) => {
-    removeSession(accessToken);
+    if (removeSession(accessToken)) {
+      ++authSequence.current;
+      ++refreshSequence.current;
+      setSessionError("");
+    }
     const activeSession = readSession();
     setSession((current) => current?.accessToken === accessToken ? activeSession : current);
   }, []);
@@ -36,6 +44,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
   const logout = useCallback(async () => {
     const saved = readSession();
     if (!saved) return;
+    ++authSequence.current;
     try {
       await authApi.logout(saved.accessToken);
     } catch (error) {
@@ -62,8 +71,22 @@ export function AuthProvider({ children }: PropsWithChildren) {
     const next = { ...saved, account };
     saveSession(next);
     setSession(next);
+    setSessionError("");
     return account;
   }, []);
+
+  const retrySession = useCallback(async () => {
+    const saved = readSession();
+    setIsLoading(true);
+    try {
+      await refreshAccount();
+    } catch {
+      if (saved && readSession()?.accessToken === saved.accessToken)
+        setSessionError("Cannot verify your session. Check your connection and retry.");
+    } finally {
+      setIsLoading(false);
+    }
+  }, [refreshAccount]);
 
   useEffect(() => {
     setUnauthorizedHandler(clearSession);
@@ -72,10 +95,12 @@ export function AuthProvider({ children }: PropsWithChildren) {
 
   useEffect(() => {
     const saved = readSession();
+    const sequence = authSequence.current;
     let active = true;
     refreshAccount()
       .catch(() => {
-        if (active && saved) clearSession(saved.accessToken);
+        if (active && saved && sequence === authSequence.current && readSession()?.accessToken === saved.accessToken)
+          setSessionError("Cannot verify your session. Check your connection and retry.");
       })
       .finally(() => {
         if (active) setIsLoading(false);
@@ -86,10 +111,20 @@ export function AuthProvider({ children }: PropsWithChildren) {
   }, [clearSession, refreshAccount]);
 
   const login = useCallback(async (username: string, password: string) => {
+    const sequence = ++authSequence.current;
+    const previousToken = readSession()?.accessToken;
     const response = await authApi.login(username, password);
+    if (sequence !== authSequence.current || readSession()?.accessToken !== previousToken)
+      throw new ApiRequestError(409, { message: "Your session changed. Please sign in again." });
+    const expiry = Date.parse(response.expiresAt);
+    if (!response.accessToken || response.tokenType !== "Bearer" || !response.account ||
+        !Number.isFinite(expiry) || expiry <= Date.now()) throw new ApiRequestError(401);
+    ++refreshSequence.current;
     saveSession(response);
     setSession(response);
     setPasswordChanged(false);
+    setSessionError("");
+    return response.account;
   }, []);
 
   const can = useCallback((permission: string, scopes?: readonly DataScope[]) =>
@@ -98,6 +133,9 @@ export function AuthProvider({ children }: PropsWithChildren) {
   useEffect(() => {
     const syncSession = (event: StorageEvent) => {
       if (event.storageArea === localStorage && (event.key === SESSION_KEY || event.key === null)) {
+        ++authSequence.current;
+        ++refreshSequence.current;
+        setSessionError("");
         setSession(readSession());
       }
     };
@@ -132,16 +170,18 @@ export function AuthProvider({ children }: PropsWithChildren) {
   const value = useMemo<AuthContextValue>(
     () => ({
       account: session?.account ?? null,
-      isAuthenticated: Boolean(session?.accessToken),
+      isAuthenticated: Boolean(session?.accessToken) && !sessionError,
       isLoading,
       passwordChanged,
+      sessionError,
+      retrySession,
       login,
       logout,
       changePassword,
       can,
       refreshAccount,
     }),
-    [isLoading, passwordChanged, login, logout, changePassword, can, refreshAccount, session],
+    [isLoading, passwordChanged, sessionError, retrySession, login, logout, changePassword, can, refreshAccount, session],
   );
 
   return <AuthContext.Provider key={session?.account.accountId} value={value}>{children}</AuthContext.Provider>;
