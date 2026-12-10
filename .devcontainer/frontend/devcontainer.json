@@ -1,0 +1,13 @@
+{
+  "name": "PeopleBase Frontend",
+  "dockerComposeFile": "../../compose.yaml",
+  "service": "frontend",
+  "workspaceFolder": "/workspace/frontend",
+  "overrideCommand": false,
+  "shutdownAction": "none",
+  "customizations": {
+    "vscode": {
+      "extensions": ["dbaeumer.vscode-eslint"]
+    }
+  }
+}

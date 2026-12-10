@@ -1,0 +1,20 @@
+**
+!pom.xml
+!mvnw
+!docker/
+!docker/dev.sh
+!.mvn/
+!.mvn/wrapper/
+!.mvn/wrapper/maven-wrapper.properties
+!src/
+!src/main/
+!src/main/**
+# Local configuration must never enter the image.
+**/application-local.*
+**/.env*
+**/*.pem
+**/*.key
+**/*.p12
+**/*.jks
+**/*.dump
+**/*.backup
