@@ -1,0 +1,168 @@
+import { request } from "./client.ts";
+import type {
+  Account,
+  AccountLifecycleAction,
+  ActivationDelivery,
+  AccessCatalog,
+  DataScope,
+  ManagementLevel,
+  PageResult,
+  RoleDefinition,
+  RoleGrant,
+  RoleGrantOptions,
+  Department,
+  Employee,
+  EmployeeCreationResponse,
+  EmployeeCreatePayload,
+  EmployeeSelfUpdatePayload,
+  EmployeeUpdatePayload,
+  EmployeeTypeOption,
+  TeamOption,
+  EmployeeStatus,
+  LoginResponse,
+  Position,
+} from "../types";
+
+export const authApi = {
+  login: (username: string, password: string) =>
+    request<LoginResponse>("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ username, password }),
+      accessToken: null,
+    }),
+  me: (accessToken: string) => request<Account>("/api/auth/me", { accessToken }),
+  logout: (accessToken: string) => request<void>("/api/auth/logout", { method: "POST", accessToken }),
+  activate: (token: string, password: string) => authPassword("/api/auth/activate", { token, password }, null),
+  requestReset: (username: string) => authPassword("/api/auth/password/reset/request", { username }, null),
+  resetPassword: (token: string, password: string) => authPassword("/api/auth/password/reset", { token, password }, null),
+  changePassword: (accessToken: string, currentPassword: string, password: string) =>
+    authPassword("/api/auth/change-password", { currentPassword, password }, accessToken),
+};
+
+function authPassword(path: string, payload: object, accessToken: string | null) {
+  return request<void>(path, { method: "POST", body: JSON.stringify(payload), accessToken });
+}
+
+export const departmentApi = {
+  list: (active?: boolean) =>
+    request<Department[]>(
+      `/api/departments${active === undefined ? "" : `?active=${active}`}`,
+    ),
+  get: (id: number) => request<Department>(`/api/departments/${id}`),
+  create: (payload: Pick<Department, "code" | "name" | "description">) =>
+    request<Department>("/api/departments", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  update: (
+    id: number,
+    payload: Pick<Department, "code" | "name" | "description">,
+  ) =>
+    request<Department>(`/api/departments/${id}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  updateStatus: (id: number, active: boolean) =>
+    request<Department>(`/api/departments/${id}/status`, {
+      method: "PATCH",
+      body: JSON.stringify({ active }),
+    }),
+};
+
+export const positionApi = {
+  list: (active?: boolean) =>
+    request<Position[]>(
+      `/api/positions${active === undefined ? "" : `?active=${active}`}`,
+    ),
+  get: (id: number) => request<Position>(`/api/positions/${id}`),
+  create: (
+    payload: Pick<Position, "code" | "name" | "description" | "responsibilities">,
+  ) =>
+    request<Position>("/api/positions", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  update: (
+    id: number,
+    payload: Pick<Position, "code" | "name" | "description" | "responsibilities">,
+  ) =>
+    request<Position>(`/api/positions/${id}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  updateStatus: (id: number, active: boolean) =>
+    request<Position>(`/api/positions/${id}/status`, {
+      method: "PATCH",
+      body: JSON.stringify({ active }),
+    }),
+};
+
+export const employeeApi = {
+  list: (filters?: { departmentId?: number; status?: EmployeeStatus; search?: string; page?: number }) => {
+    const params = new URLSearchParams();
+    if (filters?.departmentId)
+      params.set("departmentId", String(filters.departmentId));
+    if (filters?.status) params.set("status", filters.status);
+    if (filters?.search) params.set("search", filters.search);
+    if (filters?.page) params.set("page", String(filters.page));
+    const query = params.toString();
+    return request<PageResult<Employee>>(`/api/employees${query ? `?${query}` : ""}`);
+  },
+  get: (id: number) => request<Employee>(`/api/employees/${id}`),
+  me: () => request<Employee>("/api/employees/me"),
+  updateMe: (payload: EmployeeSelfUpdatePayload) =>
+    request<Employee>("/api/employees/me", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  create: (payload: EmployeeCreatePayload) =>
+    request<EmployeeCreationResponse>("/api/employees", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  update: (id: number, payload: EmployeeUpdatePayload) =>
+    request<Employee>(`/api/employees/${id}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  types: () => request<EmployeeTypeOption[]>("/api/employees/types"),
+  teams: (departmentId: number) =>
+    request<TeamOption[]>("/api/employees/teams?departmentId=" + departmentId),
+  provision: (id: number) =>
+    request<EmployeeCreationResponse>("/api/employees/" + id + "/account", { method: "POST" }),
+  confirmJoin: (id: number, payload: { actualJoinDate: string; reason?: string; evidenceAssetId?: number }) =>
+    request<Employee>("/api/employees/" + id + "/confirm-join", { method: "POST", body: JSON.stringify(payload) }),
+  cancelOnboarding: (id: number, payload: { reason: string; evidenceAssetId: number }) =>
+    request<Employee>("/api/employees/" + id + "/cancel-onboarding", { method: "POST", body: JSON.stringify(payload) }),
+};
+
+export const accountApi = {
+  list: () => request<Account[]>("/api/accounts"),
+  lifecycle: (id: number, action: AccountLifecycleAction, reason: string) =>
+    request<Account>(`/api/accounts/${id}/lifecycle/${action}`, { method: "POST", body: JSON.stringify({ reason }) }),
+  resend: (id: number) =>
+    request<{ delivery: ActivationDelivery }>(`/api/accounts/${id}/resend-activation`, { method: "POST" }),
+};
+
+export const accessApi = {
+  catalog: () => request<AccessCatalog>("/api/access/catalog"),
+  saveRole: (id: number | null, payload: Omit<RoleDefinition, "id" | "version"> & { version?: number; reason: string }) =>
+    request<RoleDefinition>(id ? `/api/access/roles/${id}` : "/api/access/roles", {
+      method: id ? "PUT" : "POST", body: JSON.stringify(payload),
+    }),
+  levelPermission: (level: ManagementLevel, permission: string, scope: DataScope | null, reason: string) =>
+    request<void>(`/api/access/levels/${level}/permissions/${permission}`, {
+      method: "PUT", body: JSON.stringify({ scope, reason }),
+    }),
+  grants: (id: number) => request<RoleGrant[]>(`/api/access/accounts/${id}/grants`),
+  grantOptions: (id: number, effectiveFrom: string, effectiveTo: string) => {
+    const params = new URLSearchParams();
+    if (effectiveFrom) params.set("effectiveFrom", effectiveFrom);
+    if (effectiveTo) params.set("effectiveTo", effectiveTo);
+    return request<RoleGrantOptions>(`/api/access/accounts/${id}/grant-options${params.size ? `?${params}` : ""}`);
+  },
+  grant: (id: number, payload: { roleId: number; reason: string; effectiveFrom?: string; effectiveTo?: string }) =>
+    request<RoleGrant>(`/api/access/accounts/${id}/grants`, { method: "POST", body: JSON.stringify(payload) }),
+  revoke: (id: number, grantId: number, reason: string) =>
+    request<void>(`/api/access/accounts/${id}/grants/${grantId}/revoke`, { method: "POST", body: JSON.stringify({ reason }) }),
+};

@@ -1,0 +1,207 @@
+/* UI-01 keeps its Auth layout; the project Design System supplies the theme and controls. */
+/* Let narrow auth pages use the available width even when a scrollbar is present. */
+html:has(.auth01-login),
+body:has(.auth01-login) {
+  min-width: 0;
+}
+.auth01-login {
+  grid-template-columns: minmax(420px, 1fr) minmax(0, 1fr);
+  min-height: 100dvh;
+}
+.auth01-login .login-panel {
+  width: 100%;
+  max-width: 600px;
+  min-width: 0;
+  min-height: 100dvh;
+  margin: 0 auto;
+  padding: 48px clamp(32px, 5vw, 72px);
+  justify-content: flex-start;
+}
+.auth01-login .login-brand {
+  margin: 0 0 56px;
+}
+.auth01-login .login-content {
+  width: 100%;
+  max-width: 390px;
+  /* Keep introductions aligned even when the forms have different lengths. */
+  margin: clamp(0px, calc(50dvh - 300px), 240px) 0 0;
+}
+.auth01-login .login-intro {
+  margin-top: 0;
+  margin-bottom: 27px;
+}
+.auth01-login .login-intro h1 {
+  font-size: clamp(1.8rem, 3vw, 2.35rem);
+}
+.auth01-login .login-form {
+  margin-top: 24px;
+}
+.auth01-login .login-form label {
+  margin-bottom: 7px;
+}
+.auth01-login input {
+  min-width: 0;
+}
+.auth01-login #login-password,
+.auth01-login .auth-password-control input {
+  padding-right: 64px;
+}
+.auth01-login .input-with-icon > img {
+  position: absolute;
+  top: 50%;
+  left: 16px;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+.auth01-login .password-toggle {
+  top: 0;
+  right: 0;
+  min-height: 42px;
+  min-width: 52px;
+  padding: 0 12px;
+  font-size: var(--font-caption);
+}
+.auth01-login .password-toggle:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+.auth01-login .field-error {
+  margin: 5px 0 0;
+  color: var(--danger);
+  font-size: var(--font-caption);
+}
+.auth01-login .alert {
+  margin-top: 16px;
+}
+.login-recovery {
+  display: flex;
+  justify-content: flex-end;
+}
+.login-recovery a {
+  color: var(--blue);
+  font-size: var(--font-small);
+  font-weight: 600;
+  line-height: 1.5;
+}
+.login-recovery a:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 3px;
+}
+.login-arrow {
+  display: inline-block;
+  position: relative;
+  width: 20px;
+  height: 20px;
+}
+.login-arrow img {
+  position: absolute;
+}
+.login-arrow .arrow-line {
+  left: 3px;
+  top: 9px;
+}
+.login-arrow .arrow-head {
+  right: 3px;
+  top: 3.5px;
+}
+.auth01-login .visual-copy {
+  max-width: none;
+  padding-bottom: 350px;
+}
+.auth01-login .visual-copy h2 {
+  max-width: 360px;
+}
+.auth01-login .visual-copy p {
+  max-width: 390px;
+}
+.auth01-login .people-stack {
+  width: min(499px, 82%);
+}
+.auth01-login .person-card {
+  z-index: 1;
+}
+.auth01-login .person-avatar {
+  position: relative;
+  flex-shrink: 0;
+}
+.auth01-login .tile-background {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+}
+.auth01-login .feature-icon {
+  position: relative;
+}
+.auth01-login .online-dot {
+  width: auto;
+  height: auto;
+  flex-shrink: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.auth01-login .orbit {
+  width: auto;
+  height: auto;
+  border: 0;
+}
+.auth01-login .orbit-one {
+  left: -40px;
+  top: -70px;
+}
+.auth01-login .orbit-two {
+  left: 23px;
+  top: -7px;
+}
+@media (max-width: 1100px) and (min-width: 821px) {
+  .auth01-login .login-panel {
+    padding: 40px 32px;
+  }
+  .auth01-login .visual-copy h2 {
+    font-size: 2.4rem;
+  }
+  .auth01-login .person-card {
+    width: 260px;
+    padding: 12px;
+  }
+}
+@media (max-width: 820px) {
+  .auth01-login {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .auth01-login .login-panel {
+    max-width: 520px;
+    min-width: 0;
+    padding: 32px 24px 48px;
+  }
+  .auth01-login .login-brand {
+    margin-bottom: 48px;
+  }
+  .auth01-login .login-content {
+    margin-top: clamp(0px, calc(50dvh - 296px), 240px);
+    max-width: none;
+  }
+  .auth01-login input {
+    min-height: 44px;
+    font-size: 16px;
+  }
+  .auth01-login .password-toggle {
+    min-height: 44px;
+    min-width: 52px;
+  }
+  .auth01-login .login-form .button {
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 820px) and (max-height: 650px) {
+  .auth01-login .login-panel {
+    padding-block: 24px;
+  }
+  .auth01-login .login-brand {
+    margin-bottom: 24px;
+  }
+  .auth01-login .login-content {
+    margin-top: 0;
+  }
+}

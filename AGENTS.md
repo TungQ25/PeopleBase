@@ -1,25 +1,17 @@
 # Hướng dẫn Agent cho PeopleBase
 
-## Dự án và nguồn căn cứ
+## Phạm vi và context
 
-PeopleBase là hệ thống quản lý nhân sự cho một công ty, một địa điểm làm việc. Phạm vi nghiệp vụ gồm Organization, Employee, Auth, Workflow, Lifecycle, Contract, Attendance, Leave, Overtime, KPI và Payroll. Mức độ triển khai từng module phải xác minh từ source và kiểm thử hiện có.
+- Xác định mục tiêu, phạm vi và hướng dẫn `AGENTS.md` áp dụng. Tận dụng context đã có. Chỉ mở tài liệu khi thiếu thông tin cần thiết để thực hiện hoặc xác minh task.
+- Chỉ đọc source, configuration, caller, kiểm thử và dependency trực tiếp liên quan. Tìm theo tên file hoặc symbol rồi đọc đoạn cần thiết. Xác minh implementation hiện tại trước khi sửa hoặc tạo mới.
+- Dùng [yêu cầu nghiệp vụ](docs/requirements/) để xác định hành vi mục tiêu. Dùng source, configuration và kiểm thử để xác định hành vi thực tế. Khi nguồn mâu thuẫn, ghi rõ nguồn, ảnh hưởng và quyết định còn thiếu.
+- Giữ phạm vi sản phẩm một công ty, một địa điểm làm việc. Chỉ thay đổi module và hành vi được giao. Tái sử dụng thành phần phù hợp, giữ convention và tránh code, abstraction, dependency hoặc tài liệu dư thừa. Mọi thay đổi kiến trúc, công nghệ, cấu hình hoặc Business Rule phải nằm trong phạm vi được giao.
+- Tuân thủ điều kiện phê duyệt trong backlog đối với quyết định, cấu hình và Technical HOLD còn mở. Không tự chọn giá trị để làm luồng chạy được.
 
-- [backend/](backend/) chứa API Java/Spring, persistence, migration và kiểm thử. Đọc thêm [hướng dẫn Backend](backend/AGENTS.md) khi làm việc ở đây.
-- [frontend/](frontend/) chứa ứng dụng React/TypeScript. Đọc thêm [hướng dẫn Frontend](frontend/AGENTS.md) khi làm việc ở đây.
-- [docs/requirements/](docs/requirements/) chứa yêu cầu nghiệp vụ V1.1 Hybrid RBAC, S01–S10 và [changelog](docs/requirements/CHANGELOG_V1_1.md).
-- [README Database và Backend Contract](docs/database/backend_contract/README.md) là điểm bắt đầu chọn tài liệu module. Baseline Database chính thức là V1–V11.
-- [docs/design/](docs/design/) chứa Design System, UI Specification và Figma Export. Chọn tài liệu tương ứng với màn hình hoặc component đang làm.
+## Kiểm thử và bàn giao
 
-Yêu cầu nghiệp vụ xác định hành vi cần đạt, tài liệu thiết kế xác định thiết kế mục tiêu, source/configuration và kết quả kiểm thử xác định implementation thực tế. Khi có mâu thuẫn, ghi rõ nguồn, ảnh hưởng và phần cần quyết định. Không tự đổi Business Rule hoặc coi tính năng có trong thiết kế là đã triển khai.
-
-## Quy tắc thực hiện task
-
-1. Đọc task, xác định phạm vi và kiểm tra implementation/caller hiện có trước khi sửa hoặc tạo mới.
-2. Ưu tiên tái sử dụng thành phần phù hợp. Giữ convention của module, tránh code, abstraction, dependency hoặc tài liệu dư thừa.
-3. Chỉ sửa module và hành vi thuộc task. Không tự đổi kiến trúc, công nghệ, cấu hình hoặc phạm vi nghiệp vụ.
-4. Quyết định, cấu hình và Technical HOLD còn mở cần điều kiện được phê duyệt theo backlog. Không tự chọn giá trị để làm luồng chạy được.
-5. Kiểm thử theo thay đổi thực tế. Báo rõ kiểm thử đã chạy, kết quả, phần bị skip/chưa xác minh và blocker.
-6. Bàn giao ngắn gọn phạm vi thay đổi, hành vi đạt được, bằng chứng kiểm tra và công việc còn phụ thuộc. Chỉ kết luận hoàn thành theo đúng phạm vi đã xác minh.
+- Chọn kiểm thử theo thay đổi thực tế. Đối chiếu diff với phạm vi trước khi bàn giao.
+- Báo ngắn gọn phạm vi thay đổi, hành vi đạt được, kiểm thử đã chạy và kết quả, phần skip hoặc chưa xác minh, blocker và công việc còn phụ thuộc. Chỉ kết luận hoàn thành trong phạm vi đã xác minh và dừng ở ranh giới task.
 
 ## Git và dữ liệu làm việc
 

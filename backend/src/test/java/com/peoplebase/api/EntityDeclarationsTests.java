@@ -20,8 +20,13 @@ import jakarta.persistence.*;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.persistence.autoconfigure.EntityScan;
-import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Primary;
+import org.springframework.core.io.ResourceLoader;
+import org.springframework.orm.jpa.persistenceunit.PersistenceManagedTypes;
+import org.springframework.orm.jpa.persistenceunit.PersistenceManagedTypesScanner;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.lang.reflect.Field;
@@ -46,13 +51,16 @@ import static org.assertj.core.api.Assertions.assertThat;
         "app.bootstrap.admin.username=",
         "app.bootstrap.admin.password="
 })
-@EntityScan("com.peoplebase.api")
-@EnableJpaRepositories(basePackageClasses = {
-        com.peoplebase.api.attendance.repository.AttendanceRepository.class,
-        com.peoplebase.api.contract.repository.ContractRepository.class, LeaveRequestRepository.class
-})
+@Import(EntityDeclarationsTests.AllSourceDeclarations.class)
 @Transactional
 class EntityDeclarationsTests {
+    @TestConfiguration(proxyBeanMethods = false)
+    static class AllSourceDeclarations {
+        @Bean @Primary
+        PersistenceManagedTypes allSourceManagedTypes(ResourceLoader loader) {
+            return new PersistenceManagedTypesScanner(loader).scan("com.peoplebase.api");
+        }
+    }
     @Autowired EntityManager em;
     @Autowired UserAccountRepository accounts;
     @Autowired LeaveRequestRepository leaves;
@@ -60,9 +68,9 @@ class EntityDeclarationsTests {
     @Test
     void discoversEmployeeAndPayrollEntities() {
         var entities = em.getMetamodel().getEntities();
-        assertThat(entities).hasSize(57);
+        assertThat(entities).hasSize(81);
         assertThat(entities.stream().filter(e -> e.getJavaType().getPackageName()
-                .equals("com.peoplebase.api.payroll.entity"))).hasSize(7);
+                .equals("com.peoplebase.api.payroll.entity"))).hasSize(10);
         assertThat(entities).allSatisfy(e -> assertThat(e.hasSingleIdAttribute()).isTrue());
     }
 
@@ -124,12 +132,16 @@ class EntityDeclarationsTests {
         workflow.setRequestType(WorkflowRequestType.LEAVE); workflow.setStatus(WorkflowRequestStatus.DRAFT);
         workflow.setRoutingSnapshot(new RoutingSnapshot(1, List.of(), false, null, null, null, null, null));
         em.persist(workflow);
-        LeaveRequest leave = new LeaveRequest(); leave.setWorkflowRequest(workflow); em.persist(leave);
+        var type = new com.peoplebase.api.leave.entity.LeaveType();
+        type.setCode("UNPAID_LEAVE"); type.setName("Unpaid leave fixture");
+        type.setStatus(com.peoplebase.api.leave.entity.LeaveType.Status.ACTIVE); em.persist(type);
+        LeaveRequest leave = new LeaveRequest(); leave.setId(workflow.getId());
+        leave.setEmployeeId(employee.getId()); leave.setLeaveTypeCode(type.getCode()); em.persist(leave);
         em.flush();
         Long leaveId = leave.getId(); Long employeeId = employee.getId(); em.clear();
         LeaveRequest loaded = em.find(LeaveRequest.class, leaveId);
-        assertThat(loaded.getStartDate()).isNull();
-        assertThat(loaded.getLeaveType()).isNull();
+        assertThat(loaded.getRegistrationSettingsId()).isNull();
+        assertThat(loaded.getLeaveTypeCode()).isEqualTo("UNPAID_LEAVE");
         assertThat(loaded.getWorkflowRequest().getRoutingSnapshot().schemaVersion()).isEqualTo(1);
         assertThat(loaded.getWorkflowRequest().getRequester().getId()).isEqualTo(requester.getId());
         assertThat(loaded.getWorkflowRequest().getStatus()).isEqualTo(WorkflowRequestStatus.DRAFT);
@@ -138,8 +150,9 @@ class EntityDeclarationsTests {
         assertThat(loaded.getWorkflowRequest().getDecidedAt()).isNull();
         assertThat(loaded.getWorkflowRequest().getApplicationKey()).isNull();
         assertThat(loaded.getWorkflowRequest().getEffectiveDate()).isNull();
-        assertThat(loaded.getRequester().getId()).isEqualTo(employeeId);
-        assertThat(leaves.findByRequesterIdOrderByCreatedAtDesc(employeeId)).hasSize(1);
+        assertThat(loaded.getEmployeeId()).isEqualTo(employeeId);
+        assertThat(leaves.findByRequesterIdOrderByCreatedAtDesc(requester.getId())).hasSize(1);
+        assertThat(leaves.findByTargetEmployeeIdOrderByCreatedAtDesc(employeeId)).hasSize(1);
     }
 
     @Test

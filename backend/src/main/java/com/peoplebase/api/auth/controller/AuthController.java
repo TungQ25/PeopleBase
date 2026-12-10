@@ -8,6 +8,7 @@ import com.peoplebase.api.auth.service.AccountService;
 import com.peoplebase.api.common.exception.UnauthorizedException;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -40,7 +41,7 @@ public class AuthController {
         accounts.logout(session(actor));
     }
 
-    @PostMapping("/password/change")
+    @PostMapping("/change-password")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void changePassword(@Valid @RequestBody PasswordChange request, Authentication actor) {
         accounts.changePassword(session(actor), request.currentPassword(), request.password());
@@ -69,13 +70,13 @@ public class AuthController {
         throw new UnauthorizedException("Xác thực không hợp lệ hoặc đã hết hạn.");
     }
 
-    public record TokenPassword(@NotBlank @Size(max = 64) String token, @NotBlank @Size(max = 72) String password) {
+    public record TokenPassword(@NotBlank @Size(max = 64) String token, @NotEmpty @Size(max = 72) String password) {
     }
 
     public record ResetRequest(@NotBlank @Size(max = 100) String username) {
     }
 
-    public record PasswordChange(@NotBlank @Size(max = 72) String currentPassword,
-                                 @NotBlank @Size(max = 72) String password) {
+    public record PasswordChange(@NotEmpty @Size(max = 72) String currentPassword,
+                                 @NotEmpty @Size(max = 72) String password) {
     }
 }
