@@ -10,6 +10,7 @@ import { EmployeesPage } from "./pages/EmployeesPage";
 import { EmployeeFormPage } from "./pages/EmployeeFormPage";
 import { EmployeeDetailPage } from "./pages/EmployeeDetailPage";
 import { AccountsPage } from "./pages/AccountsPage";
+import { AccountDetailPage } from "./pages/AccountDetailPage";
 import { ProfilePage } from "./pages/ProfilePage";
 import { AccountPasswordPage } from "./pages/AccountPasswordPage";
 import { AccessPage } from "./pages/AccessPage";
@@ -84,6 +85,7 @@ function App() {
                 </PermissionRoute>
               }
             />
+            <Route path="accounts/:id" element={<PermissionRoute route="accounts"><AccountDetailPage /></PermissionRoute>} />
             <Route path="*" element={<NotFoundPage />} />
           </Route>
           <Route path="*" element={<Navigate to="/login" replace />} />

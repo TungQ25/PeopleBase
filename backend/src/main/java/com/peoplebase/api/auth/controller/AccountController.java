@@ -1,6 +1,10 @@
 package com.peoplebase.api.auth.controller;
 
 import com.peoplebase.api.auth.dto.AccountResponse;
+import com.peoplebase.api.auth.dto.AccountDetailResponse;
+import com.peoplebase.api.auth.enums.AccountType;
+import com.peoplebase.api.auth.enums.AccountStatus;
+import com.peoplebase.api.organization.enums.ManagementLevel;
 import com.peoplebase.api.auth.service.AccountProvisioningService;
 import com.peoplebase.api.auth.service.AccountService;
 import com.peoplebase.api.auth.service.AccountService.LifecycleAction;
@@ -21,8 +25,19 @@ public class AccountController {
     private final AccountProvisioningService provisioning;
 
     @GetMapping
-    public List<AccountResponse> list(Authentication actor) {
-        return accounts.getAll(actor.getName());
+    public Object list(Authentication actor, @RequestParam(required = false) String search,
+            @RequestParam(required = false) AccountType accountType, @RequestParam(required = false) AccountStatus status,
+            @RequestParam(required = false) ManagementLevel managementLevel, @RequestParam(required = false) String role,
+            @RequestParam(required = false) Long departmentId, @RequestParam(required = false) Integer page,
+            @RequestParam(required = false) Integer size) {
+        if (page == null && size == null) return accounts.getAll(actor.getName());
+        return accounts.directory(actor.getName(), search, accountType, status, managementLevel, role, departmentId,
+                page == null ? 0 : page, size == null ? 20 : size);
+    }
+
+    @GetMapping("/{id}")
+    public AccountDetailResponse detail(@PathVariable Long id, Authentication actor) {
+        return accounts.getById(id, actor.getName());
     }
 
     @PostMapping("/{id}/lifecycle/{action}")

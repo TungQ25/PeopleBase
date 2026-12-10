@@ -1,0 +1,36 @@
+.accounts-page .page-header h1 { font-size: 1.75rem; }
+.account-summary { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 16px; margin-bottom: 20px; }
+.account-summary section { padding: 13px; display: flex; flex-direction: column; gap: 6px; }
+.account-summary span { color: var(--muted); font-size: var(--font-small); }
+.account-summary strong { font-size: 1.5rem; line-height: 1.2; }
+.account-directory-heading { padding: 18px 18px 0; }
+.account-directory-heading h2 { margin: 0; }
+.account-search { align-items: flex-end; }
+.account-search label { flex: 1; min-width: 0; }
+.account-search input { width: 100%; min-width: 0; }
+.account-search label, .account-filters label { display: flex; flex-direction: column; gap: 6px; font-size: var(--font-caption); min-width: 0; }
+.account-filters { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+.accounts-page .account-filters select { width: 100%; min-width: 0; }
+.accounts-page .account-table { table-layout: fixed; min-width: 1030px; }
+.account-table th { white-space: normal; }
+.account-table td { overflow-wrap: anywhere; }
+.account-table th:nth-child(1) { width: 24%; }
+.account-table th:nth-child(2) { width: 10%; }
+.account-table th:nth-child(3) { width: 15%; }
+.account-table th:nth-child(4) { width: 13%; }
+.account-table th:nth-child(5) { width: 15%; }
+.account-table th:nth-child(6) { width: 23%; }
+.account-table .row-actions { flex-wrap: wrap; justify-content: flex-start; }
+.account-directory-error { padding: 20px; }
+.account-pagination { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; justify-content: space-between; padding: 16px 20px; }
+.account-pagination label { display: flex; align-items: center; gap: 8px; }
+.account-pagination select { width: auto; }
+@media (max-width: 900px) { .account-summary { grid-template-columns: repeat(3, minmax(0, 1fr)); } .account-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 560px) {
+  .account-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .account-summary section { padding: 15px; }
+  .account-filters { grid-template-columns: minmax(0, 1fr); }
+  .account-search { flex-wrap: wrap; }
+  .account-search label { flex-basis: 100%; }
+  .account-pagination { align-items: flex-start; flex-direction: column; }
+}
