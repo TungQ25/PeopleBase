@@ -39,7 +39,7 @@ export function AppLayout() {
     (item) => !item.route || canOpenRoute(account?.grants, item.route),
   );
   const pageTitle =
-    [...navigation]
+    location.pathname === "/change-password" ? "Change Password" : [...navigation]
       .sort((a, b) => b.to.length - a.to.length)
       .find((item) => location.pathname.startsWith(item.to))?.label ??
     "PeopleBase";

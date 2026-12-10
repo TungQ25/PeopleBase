@@ -65,6 +65,20 @@
 .auth01-login .alert {
   margin-top: 16px;
 }
+.login-recovery {
+  display: flex;
+  justify-content: flex-end;
+}
+.login-recovery a {
+  color: var(--blue);
+  font-size: var(--font-small);
+  font-weight: 600;
+  line-height: 1.5;
+}
+.login-recovery a:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 3px;
+}
 .login-arrow {
   display: inline-block;
   position: relative;
