@@ -1,0 +1,17 @@
+{
+  "name": "PeopleBase Backend",
+  "dockerComposeFile": "../../compose.yaml",
+  "service": "backend",
+  "workspaceFolder": "/workspace/backend",
+  "overrideCommand": false,
+  "shutdownAction": "none",
+  "customizations": {
+    "vscode": {
+      "extensions": ["vscjava.vscode-java-pack"],
+      "settings": {
+        "java.jdt.ls.java.home": "/opt/java/openjdk",
+        "java.autobuild.enabled": false
+      }
+    }
+  }
+}
