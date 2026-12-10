@@ -1,31 +1,30 @@
 package com.peoplebase.api.employee.dto;
 
+import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.peoplebase.api.employee.enums.Gender;
-import jakarta.validation.constraints.Email;
-import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.NotNull;
-import jakarta.validation.constraints.Past;
-import jakarta.validation.constraints.Pattern;
-import jakarta.validation.constraints.Size;
+import com.peoplebase.api.organization.enums.ReportingProfile;
+import jakarta.validation.constraints.*;
 
 import java.time.LocalDate;
 
 public record EmployeeCreateRequest(
-        @NotBlank
-        @Size(max = 30)
-        @Pattern(regexp = "^[A-Za-z0-9_-]+$", message = "Mã nhân viên chỉ gồm chữ, số, gạch dưới hoặc gạch ngang.")
-        String employeeCode,
         @NotBlank @Size(max = 75) String firstName,
         @NotBlank @Size(max = 75) String lastName,
-        @Past LocalDate dateOfBirth,
-        Gender gender,
-        @Size(max = 20) String phone,
-        @Email @Size(max = 150) String personalEmail,
-        @NotBlank @Email @Size(max = 150) String companyEmail,
-        @Size(max = 500) String address,
+        @NotNull @Past LocalDate dateOfBirth,
+        @NotNull Gender gender,
+        @NotBlank @Size(max = 20) String phone,
+        @NotBlank @Email @Size(max = 150) String personalEmail,
+        @NotBlank @Size(max = 500) String address,
+        @NotBlank @Size(max = 30) String cccdNumber,
         @NotNull LocalDate hireDate,
-        @NotNull Long departmentId,
-        @NotNull Long positionId,
-        Long managerId
+        @NotNull @Positive Long departmentId,
+        @NotNull @Positive Long teamId,
+        @NotNull @Positive Long positionId,
+        @NotBlank @Size(max = 30) String employeeTypeCode,
+        ReportingProfile reportingProfile
 ) {
+    @JsonAnySetter
+    public void rejectUnknown(String field, Object value) {
+        throw new IllegalArgumentException("Không thể thiết lập trường " + field + " khi tạo hồ sơ.");
+    }
 }

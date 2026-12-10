@@ -1,77 +1,85 @@
 package com.peoplebase.api.payroll.entity;
 
-import com.peoplebase.api.common.entity.VersionedEntity;
-import com.peoplebase.api.common.snapshot.Snapshots.CalculationDetail;
-import com.peoplebase.api.payroll.enums.PayComponentType;
-import com.peoplebase.api.payroll.enums.PayrollItemOrigin;
 import jakarta.persistence.*;
-import java.math.BigDecimal;
+import org.hibernate.annotations.Type;
+import com.peoplebase.api.payroll.mapping.PayrollMoneyType;
+import lombok.AccessLevel;
 import lombok.Getter;
-import lombok.NoArgsConstructor;
 import lombok.Setter;
+import lombok.NoArgsConstructor;
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import org.hibernate.annotations.CreationTimestamp;
+import org.hibernate.annotations.SourceType;
+import org.hibernate.annotations.Formula;
+import org.hibernate.annotations.Immutable;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
+import com.peoplebase.api.payroll.enums.*;
 
-/** Từng dòng lương với công thức và nguồn giải trình. */
+/** V11 core persistence. SQL owns generated values, domain checks and composite source integrity. */
 @Getter
 @Setter
 @NoArgsConstructor
 @Entity
-@Table(name = "payroll_items",
-        uniqueConstraints = {@UniqueConstraint(name = "uk_payroll_items_1", columnNames = {"payslip_id", "line_no"}),
-                @UniqueConstraint(name = "uk_payroll_items_adjustment_code", columnNames = "adjustment_code")},
-        indexes = {@Index(name = "idx_payroll_items_payslip_id", columnList = "payslip_id"), @Index(name = "idx_payroll_items_component_id", columnList = "component_id")})
-public class PayrollItem extends VersionedEntity {
+@Table(name = "payroll_items")
+public class PayrollItem {
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    @Setter(AccessLevel.NONE)
+    private Long id;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "payslip_id", nullable = false)
-    private Payslip payslip;
+    @Column(name = "payslip_id", nullable = false)
+    private Long payslipId;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "component_id", nullable = false)
-    private PayComponent component;
+    @Column(name = "run_id", nullable = false)
+    private Long runId;
 
-    @Column(name = "line_no", nullable = false)
-    private Integer lineNo;
+    @Column(name = "period_id", nullable = false)
+    private Long periodId;
 
-    @Column(name = "component_code_snapshot", nullable = false, length = 255)
-    private String componentCodeSnapshot;
+    @Column(name = "snapshot_id", nullable = false)
+    private Long snapshotId;
 
-    @Column(name = "component_name_snapshot", nullable = false, length = 150)
-    private String componentNameSnapshot;
+    @Column(name = "employee_id", nullable = false)
+    private Long employeeId;
+
+    @Column(name = "component_code", nullable = false, length = 30)
+    private String componentCode;
 
     @Enumerated(EnumType.STRING)
-    @Column(name = "component_type_snapshot", nullable = false, length = 40)
-    private PayComponentType componentTypeSnapshot;
+    @Column(name = "direction", nullable = false, length = 10)
+    private PayComponentType direction;
 
-    @Column(name = "quantity", nullable = true, precision = 12, scale = 4)
-    private BigDecimal quantity;
-
-    @Column(name = "unit_rate", nullable = true, precision = 18, scale = 2)
-    private BigDecimal unitRate;
-
-    @Column(name = "amount", nullable = false, precision = 18, scale = 2)
+    @Type(PayrollMoneyType.class)
+    @Column(name = "amount", nullable = false, columnDefinition = "numeric")
     private BigDecimal amount;
 
-    @JdbcTypeCode(SqlTypes.JSON)
-    @Column(name = "calculation_detail", nullable = false, columnDefinition = "jsonb")
-    private CalculationDetail calculationDetail;
-
-    @ManyToOne(fetch = FetchType.LAZY, optional = true)
-    @JoinColumn(name = "original_payslip_id")
-    private Payslip originalPayslip;
-
-    @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "original_item_id")
-    private PayrollItem originalItem;
+    @Column(name = "source_reference_id", nullable = false)
+    private Long sourceReferenceId;
 
     @Enumerated(EnumType.STRING)
-    @Column(name = "origin", nullable = false, length = 40)
-    private PayrollItemOrigin origin = PayrollItemOrigin.CALCULATED;
+    @Column(name = "source_kind", nullable = false, length = 15)
+    private PayrollSourceKind sourceKind;
 
-    @Column(name = "adjustment_code", length = 100)
-    private String adjustmentCode;
+    @Column(name = "basis_quantity", columnDefinition = "numeric")
+    private BigDecimal basisQuantity;
 
-    @Column(name = "reason", length = 2000)
-    private String reason;
+    @Column(name = "basis_rate", columnDefinition = "numeric")
+    private BigDecimal basisRate;
+
+    @Column(name = "ot_multiplier", columnDefinition = "numeric")
+    private BigDecimal otMultiplier;
+
+    @Column(name = "calculation_note", length = 2000)
+    private String calculationNote;
+
+    @Column(name = "expected_source_component", length = 30, insertable = false, updatable = false)
+    @Setter(AccessLevel.NONE)
+    private String expectedSourceComponent;
+
+    @Column(name = "expected_bonus_basis", columnDefinition = "numeric", insertable = false, updatable = false)
+    @Setter(AccessLevel.NONE)
+    private BigDecimal expectedBonusBasis;
 }

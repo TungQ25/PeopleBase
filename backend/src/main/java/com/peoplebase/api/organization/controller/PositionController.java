@@ -9,7 +9,7 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -30,30 +30,27 @@ public class PositionController {
     private final PositionService positionService;
 
     @GetMapping
-    public List<PositionResponse> getAll(@RequestParam(required = false) Boolean active) {
-        return positionService.getAll(active);
+    public List<PositionResponse> getAll(@RequestParam(required = false) Boolean active, Authentication actor) {
+        return positionService.getAll(active, actor.getName());
     }
 
     @GetMapping("/{id}")
-    public PositionResponse getById(@PathVariable Long id) {
-        return positionService.getById(id);
+    public PositionResponse getById(@PathVariable Long id, Authentication actor) {
+        return positionService.getById(id, actor.getName());
     }
 
     @PostMapping
-    @PreAuthorize("hasAnyRole('ADMIN', 'HR')")
-    public ResponseEntity<PositionResponse> create(@Valid @RequestBody PositionCreateRequest request) {
-        return ResponseEntity.status(HttpStatus.CREATED).body(positionService.create(request));
+    public ResponseEntity<PositionResponse> create(@Valid @RequestBody PositionCreateRequest request, Authentication actor) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(positionService.create(request, actor.getName()));
     }
 
     @PutMapping("/{id}")
-    @PreAuthorize("hasAnyRole('ADMIN', 'HR')")
-    public PositionResponse update(@PathVariable Long id, @Valid @RequestBody PositionUpdateRequest request) {
-        return positionService.update(id, request);
+    public PositionResponse update(@PathVariable Long id, @Valid @RequestBody PositionUpdateRequest request, Authentication actor) {
+        return positionService.update(id, request, actor.getName());
     }
 
     @PatchMapping("/{id}/status")
-    @PreAuthorize("hasAnyRole('ADMIN', 'HR')")
-    public PositionResponse updateStatus(@PathVariable Long id, @Valid @RequestBody ActiveStatusRequest request) {
-        return positionService.updateStatus(id, request.active());
+    public PositionResponse updateStatus(@PathVariable Long id, @Valid @RequestBody ActiveStatusRequest request, Authentication actor) {
+        return positionService.updateStatus(id, request.active(), actor.getName());
     }
 }

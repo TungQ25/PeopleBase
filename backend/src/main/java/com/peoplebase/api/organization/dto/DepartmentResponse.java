@@ -8,7 +8,9 @@ public record DepartmentResponse(
         String name,
         String description,
         boolean active,
+        boolean hrDepartment,
         LocalDateTime createdAt,
-        LocalDateTime updatedAt
+        LocalDateTime updatedAt,
+        boolean canUpdate
 ) {
 }

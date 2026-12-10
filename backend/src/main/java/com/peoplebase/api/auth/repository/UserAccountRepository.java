@@ -1,38 +1,37 @@
 package com.peoplebase.api.auth.repository;
 
 import com.peoplebase.api.auth.entity.UserAccount;
-import com.peoplebase.api.auth.enums.Role;
-import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Lock;
-import org.springframework.data.jpa.repository.EntityGraph;
-import org.springframework.data.jpa.repository.Query;
-import org.springframework.data.repository.query.Param;
+import com.peoplebase.api.auth.enums.AccountType;
 import jakarta.persistence.LockModeType;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
+import org.springframework.data.jpa.repository.EntityGraph;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
 
 import java.util.Optional;
+import java.util.List;
 
-public interface UserAccountRepository extends JpaRepository<UserAccount, Long> {
-
-    @EntityGraph(attributePaths = "accountRoles")
+public interface UserAccountRepository extends JpaRepository<UserAccount, Long>, JpaSpecificationExecutor<UserAccount> {
     Optional<UserAccount> findByUsernameIgnoreCase(String username);
+    Optional<UserAccount> findByEmployeeId(Long employeeId);
+    boolean existsByAccountType(AccountType accountType);
 
     @Override
-    @EntityGraph(attributePaths = "accountRoles")
-    Optional<UserAccount> findById(Long id);
-
-    boolean existsByUsernameIgnoreCase(String username);
-
-    boolean existsByEmployeeId(Long employeeId);
-
-    @EntityGraph(attributePaths = "accountRoles")
-    Optional<UserAccount> findByEmployeeId(Long employeeId);
+    @EntityGraph(attributePaths = "employee")
+    List<UserAccount> findAll(Specification<UserAccount> spec, Sort sort);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("select account from UserAccount account where account.employee.id = :employeeId")
-    Optional<UserAccount> findByEmployeeIdForUpdate(@Param("employeeId") Long employeeId);
+    @Query("select a from UserAccount a where a.id = :id")
+    Optional<UserAccount> lockById(Long id);
 
-    @Query("select (count(account) > 0) from UserAccount account join account.accountRoles grant "
-            + "where grant.role = :role and grant.validFrom <= local datetime "
-            + "and (grant.validTo is null or grant.validTo > local datetime)")
-    boolean existsByRole(@Param("role") Role role);
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select a from UserAccount a where a.employee.id = :employeeId")
+    Optional<UserAccount> findByEmployeeIdForUpdate(Long employeeId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select a from UserAccount a where a.accountType = :type")
+    Optional<UserAccount> lockByType(AccountType type);
 }

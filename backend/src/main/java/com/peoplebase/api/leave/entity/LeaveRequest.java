@@ -1,48 +1,53 @@
 package com.peoplebase.api.leave.entity;
 
-import com.peoplebase.api.common.entity.VersionedEntity;
-import com.peoplebase.api.common.snapshot.Snapshots.LeavePolicySnapshot;
-import com.peoplebase.api.employee.entity.Employee;
-import com.peoplebase.api.leave.enums.LeaveUnit;
-import com.peoplebase.api.workflow.entity.WorkflowRequest;
 import jakarta.persistence.*;
+import lombok.AccessLevel;
 import lombok.Getter;
-import lombok.NoArgsConstructor;
 import lombok.Setter;
-import org.hibernate.annotations.JdbcTypeCode;
-import org.hibernate.type.SqlTypes;
-import java.math.BigDecimal;
+import lombok.NoArgsConstructor;
 import java.time.LocalDate;
+import com.peoplebase.api.workflow.enums.WorkflowRequestType;
+import com.peoplebase.api.workflow.entity.WorkflowRequest;
 
-/** WorkflowRequest owns requester, submission and status; decisions own approval history. */
+/** V8 persistence facts; SQL owns generated values, temporal lineage and operational HOLDs. */
 @Getter
 @Setter
 @NoArgsConstructor
 @Entity
-@Table(name = "leave_requests", uniqueConstraints =
-        @UniqueConstraint(name = "uk_leave_requests_workflow", columnNames = "workflow_request_id"))
-public class LeaveRequest extends VersionedEntity {
-    @OneToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "workflow_request_id", nullable = false, unique = true)
-    private WorkflowRequest workflowRequest;
-    @Column(name = "start_date")
-    private LocalDate startDate;
-    @Column(name = "end_date")
-    private LocalDate endDate;
-    @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "leave_type_id")
-    private LeaveType leaveType;
-    @Column(name = "reason", length = 1000)
-    private String reason;
-    @Column(name = "total_units", precision = 12, scale = 4)
-    private BigDecimal totalUnits;
-    @Enumerated(EnumType.STRING)
-    @Column(name = "unit", nullable = false, length = 40)
-    private LeaveUnit unit = LeaveUnit.DAY;
-    @JdbcTypeCode(SqlTypes.JSON)
-    @Column(name = "policy_snapshot", columnDefinition = "jsonb")
-    private LeavePolicySnapshot policySnapshot;
+@Table(name = "leave_requests")
+public class LeaveRequest {
+    @Id
+    @Column(name = "request_id")
+    private Long id;
 
-    @Transient
-    public Employee getRequester() { return workflowRequest.getTargetEmployee(); }
+    @OneToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "request_id", insertable = false, updatable = false)
+    @Setter(AccessLevel.NONE)
+    private WorkflowRequest workflowRequest;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "request_type", length = 40, insertable = false, updatable = false)
+    @Setter(AccessLevel.NONE)
+    private WorkflowRequestType requestType;
+
+    @Column(name = "employee_id", nullable = false)
+    private Long employeeId;
+
+    @Column(name = "leave_type_code", nullable = false, length = 30)
+    private String leaveTypeCode;
+
+    @Column(name = "registration_settings_id")
+    private Long registrationSettingsId;
+
+    @Column(name = "registration_timezone", length = 80)
+    private String registrationTimezone;
+
+    @Column(name = "policy_assignment_id")
+    private Long policyAssignmentId;
+
+    @Column(name = "policy_id")
+    private Long policyId;
+
+    @Column(name = "policy_basis_date")
+    private LocalDate policyBasisDate;
 }

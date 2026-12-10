@@ -1,0 +1,129 @@
+package com.peoplebase.api.employee.service;
+
+import com.peoplebase.api.common.exception.BusinessRuleException;
+import com.peoplebase.api.employee.entity.Employee;
+import com.peoplebase.api.employee.repository.EmployeeRepository;
+import com.peoplebase.api.organization.entity.OrganizationSettings;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
+import jakarta.validation.Validator;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+
+import java.text.Normalizer;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.Locale;
+import java.util.Map;
+
+@Service
+@RequiredArgsConstructor
+public class EmployeeIdentityService {
+
+    private final EntityManager entityManager;
+    private final EmployeeRepository employees;
+    private final Validator validator;
+
+    public LocalDate businessDate(Instant time) {
+        return dateAt(settingsAt(time), time);
+    }
+
+    public LocalDate authorizationDate(Instant time) {
+        return time.atZone(authorizationZone(time)).toLocalDate();
+    }
+
+    public Instant authorizationDayStart(LocalDate date, Instant referenceTime) {
+        return date.atStartOfDay(authorizationZone(referenceTime)).toInstant();
+    }
+
+    private ZoneId authorizationZone(Instant time) {
+        return effectiveSettings(time).map(settings -> ZoneId.of(settings.getBusinessTimezone())).orElse(ZoneOffset.UTC);
+    }
+
+    public void assignIdentity(Employee employee, Instant time) {
+        OrganizationSettings settings = settingsAt(time);
+        // Serialize same-name allocation across requests using the effective settings revision.
+        entityManager.refresh(settings, LockModeType.PESSIMISTIC_WRITE);
+        if (!effectiveAt(settings, time)) {
+            throw new BusinessRuleException("Cấu hình tổ chức đã thay đổi. Vui lòng thực hiện lại.");
+        }
+
+        Map<String, Object> codeFormat = settings.getEmployeeCodeFormat();
+        Map<String, Object> emailRule = settings.getEmailNamingRule();
+        String domain = settings.getEmailDomain();
+        if (codeFormat == null || !(codeFormat.get("prefix") instanceof String prefix)
+                || !prefix.matches("[A-Z0-9_-]*") || !(codeFormat.get("minimumDigits") instanceof Integer digits)
+                || digits < 1 || digits > 19 || prefix.length() + digits > 30
+                || emailRule == null || !(emailRule.get("pattern") instanceof String pattern)
+                || !pattern.matches("FIRST_DOT_LAST|LAST_DOT_FIRST") || domain == null) {
+            throw new BusinessRuleException("Cần cấu hình sinh mã và email công ty hợp lệ đã được phê duyệt.");
+        }
+
+        long sequence = employees.nextEmployeeCode();
+        String code = prefix + String.format(Locale.ROOT, "%0" + digits + "d", sequence);
+        if (code.length() > 30) {
+            throw new BusinessRuleException("Dãy số hiện tại vượt độ dài cấu hình mã nhân viên.");
+        }
+
+        String first = emailPart(employee.getFirstName());
+        String last = emailPart(employee.getLastName());
+        if (first.isEmpty() || last.isEmpty()) {
+            throw new BusinessRuleException("Tên nhân viên không phù hợp với quy tắc tạo email đang cấu hình.");
+        }
+        String local = pattern.equals("FIRST_DOT_LAST") ? first + "." + last : last + "." + first;
+        String emailDomain = domain.strip().toLowerCase(Locale.ROOT);
+        // Keep room for the suffix and for the existing account username column.
+        int localLimit = Math.min(64, 99 - emailDomain.length());
+        if (localLimit < 1) {
+            throw new BusinessRuleException("Tên miền công ty quá dài.");
+        }
+        local = shorten(local, localLimit);
+        String email = local + "@" + emailDomain;
+        if (employees.existsByCompanyEmail(email)) {
+            String suffix = "+" + sequence;
+            if (suffix.length() >= localLimit) {
+                throw new BusinessRuleException("Tên miền công ty không còn đủ chỗ cho hậu tố email.");
+            }
+            email = shorten(local, localLimit - suffix.length()) + suffix + "@" + emailDomain;
+        }
+        if (!validator.validateValue(Employee.class, "companyEmail", email).isEmpty()) {
+            throw new BusinessRuleException("Cấu hình tổ chức không sinh được email công ty hợp lệ.");
+        }
+        employee.setEmployeeCode(code);
+        employee.setCompanyEmail(email);
+    }
+
+    private OrganizationSettings settingsAt(Instant time) {
+        return effectiveSettings(time)
+                .orElseThrow(() -> new BusinessRuleException("Chưa có cấu hình tổ chức được phê duyệt và có hiệu lực."));
+    }
+
+    private java.util.Optional<OrganizationSettings> effectiveSettings(Instant time) {
+        return entityManager.createQuery("""
+                select s from OrganizationSettings s
+                where s.approvedAt <= :time order by s.effectiveFrom desc
+                """, OrganizationSettings.class).setParameter("time", time).getResultList().stream()
+                .filter(s -> effectiveAt(s, time)).findFirst();
+    }
+
+    private boolean effectiveAt(OrganizationSettings settings, Instant time) {
+        LocalDate date = dateAt(settings, time);
+        return !settings.getEffectiveFrom().isAfter(date)
+                && (settings.getEffectiveTo() == null || settings.getEffectiveTo().isAfter(date));
+    }
+
+    private LocalDate dateAt(OrganizationSettings settings, Instant time) {
+        return time.atZone(ZoneId.of(settings.getBusinessTimezone())).toLocalDate();
+    }
+
+    private String emailPart(String value) {
+        return Normalizer.normalize(value.toLowerCase(Locale.ROOT).replace('đ', 'd'), Normalizer.Form.NFD)
+                .replaceAll("[^a-z0-9]", "");
+    }
+
+    private String shorten(String value, int limit) {
+        return value.substring(0, Math.min(value.length(), limit)).replaceFirst("\\.$", "");
+    }
+}

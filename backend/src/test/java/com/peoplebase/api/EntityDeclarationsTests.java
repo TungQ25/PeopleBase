@@ -1,11 +1,14 @@
 package com.peoplebase.api;
 
 import com.peoplebase.api.auth.entity.UserAccount;
-import com.peoplebase.api.auth.enums.Role;
+import com.peoplebase.api.auth.enums.AccountStatus;
+import com.peoplebase.api.auth.enums.AccountType;
 import com.peoplebase.api.auth.repository.UserAccountRepository;
 import com.peoplebase.api.common.entity.VersionedEntity;
 import com.peoplebase.api.common.snapshot.Snapshots.RoutingSnapshot;
 import com.peoplebase.api.employee.entity.Employee;
+import com.peoplebase.api.employee.entity.EmployeeType;
+import com.peoplebase.api.employee.enums.Gender;
 import com.peoplebase.api.leave.entity.LeaveRequest;
 import com.peoplebase.api.leave.repository.LeaveRequestRepository;
 import com.peoplebase.api.organization.entity.Department;
@@ -17,6 +20,8 @@ import jakarta.persistence.*;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.persistence.autoconfigure.EntityScan;
+import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.lang.reflect.Field;
@@ -26,7 +31,7 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /** Mapping checks only; no new workflow, payroll or authorization service is exercised. */
-@SpringBootTest(properties = {
+@SpringBootTest(classes = {PeoplebaseApiApplication.class, EntityDeclarationsTests.class}, properties = {
         "spring.datasource.url=${declarations.test.url:jdbc:h2:mem:entity-declarations;MODE=PostgreSQL;DB_CLOSE_DELAY=-1}",
         "spring.datasource.username=${declarations.test.username:sa}",
         "spring.datasource.password=",
@@ -36,9 +41,15 @@ import static org.assertj.core.api.Assertions.assertThat;
         "spring.flyway.target=5",
         "spring.docker.compose.enabled=false",
         "spring.jpa.show-sql=false",
+        "app.security.jwt.secret=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
         "logging.level.org.hibernate.SQL=WARN",
         "app.bootstrap.admin.username=",
         "app.bootstrap.admin.password="
+})
+@EntityScan("com.peoplebase.api")
+@EnableJpaRepositories(basePackageClasses = {
+        com.peoplebase.api.attendance.repository.AttendanceRepository.class,
+        com.peoplebase.api.contract.repository.ContractRepository.class, LeaveRequestRepository.class
 })
 @Transactional
 class EntityDeclarationsTests {
@@ -47,9 +58,9 @@ class EntityDeclarationsTests {
     @Autowired LeaveRequestRepository leaves;
 
     @Test
-    void discoversAll51EntitiesIncludingSevenPayrollEntities() {
+    void discoversEmployeeAndPayrollEntities() {
         var entities = em.getMetamodel().getEntities();
-        assertThat(entities).hasSize(51);
+        assertThat(entities).hasSize(57);
         assertThat(entities.stream().filter(e -> e.getJavaType().getPackageName()
                 .equals("com.peoplebase.api.payroll.entity"))).hasSize(7);
         assertThat(entities).allSatisfy(e -> assertThat(e.hasSingleIdAttribute()).isTrue());
@@ -92,10 +103,24 @@ class EntityDeclarationsTests {
         position.setCode("DECL"); position.setName("Declaration fixture"); em.persist(position);
         Employee employee = new Employee();
         employee.setEmployeeCode("DECL"); employee.setFirstName("Fixture"); employee.setLastName("Person");
-        employee.setFullName("Fixture Person"); employee.setHireDate(LocalDate.of(2026, 1, 1));
-        employee.setDepartment(department); employee.setPosition(position); em.persist(employee);
+        employee.setHireDate(LocalDate.of(2026, 1, 1));
+        employee.setCompanyEmail("fixture@peoplebase.test"); employee.setPersonalEmail("fixture@personal.test");
+        employee.setPhone("123456"); employee.setAddress("Fixture address"); employee.setGender(Gender.OTHER);
+        employee.setDateOfBirth(LocalDate.of(1990, 1, 1)); employee.setCccdCiphertext(new byte[29]);
+        employee.setCccdFingerprint("a".repeat(64));
+        em.createNativeQuery("""
+                INSERT INTO employee_types(id,code,name,active,auto_create_account,created_at,updated_at,version)
+                VALUES (92,'DECL','Fixture type',true,false,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,0)
+                """).executeUpdate();
+        employee.setEmployeeType(em.getReference(EmployeeType.class, 92L)); em.persist(employee);
+        // A draft needs an existing requesting account, without implying submission.
+        UserAccount requester = new UserAccount();
+        requester.setUsername("decl.requester@peoplebase.test");
+        requester.setAccountType(AccountType.MEMBER); requester.setEmployee(employee);
+        requester.setStatus(AccountStatus.PENDING_ACTIVATION); em.persist(requester);
         WorkflowRequest workflow = new WorkflowRequest();
         workflow.setRequestCode("DECL-DRAFT"); workflow.setTargetEmployee(employee);
+        workflow.setRequester(requester);
         workflow.setRequestType(WorkflowRequestType.LEAVE); workflow.setStatus(WorkflowRequestStatus.DRAFT);
         workflow.setRoutingSnapshot(new RoutingSnapshot(1, List.of(), false, null, null, null, null, null));
         em.persist(workflow);
@@ -106,19 +131,27 @@ class EntityDeclarationsTests {
         assertThat(loaded.getStartDate()).isNull();
         assertThat(loaded.getLeaveType()).isNull();
         assertThat(loaded.getWorkflowRequest().getRoutingSnapshot().schemaVersion()).isEqualTo(1);
+        assertThat(loaded.getWorkflowRequest().getRequester().getId()).isEqualTo(requester.getId());
+        assertThat(loaded.getWorkflowRequest().getStatus()).isEqualTo(WorkflowRequestStatus.DRAFT);
+        assertThat(loaded.getWorkflowRequest().getSubmittedAt()).isNull();
+        assertThat(loaded.getWorkflowRequest().getCurrentStepNo()).isNull();
+        assertThat(loaded.getWorkflowRequest().getDecidedAt()).isNull();
+        assertThat(loaded.getWorkflowRequest().getApplicationKey()).isNull();
+        assertThat(loaded.getWorkflowRequest().getEffectiveDate()).isNull();
         assertThat(loaded.getRequester().getId()).isEqualTo(employeeId);
         assertThat(leaves.findByRequesterIdOrderByCreatedAtDesc(employeeId)).hasSize(1);
     }
 
     @Test
-    void existingSingleRoleAccessorsAndQueriesUseAccountRoleAssociation() {
+    void systemOwnerIsAnIndependentAccountType() {
         UserAccount account = new UserAccount();
-        account.setUsername("declaration-fixture"); account.setPasswordHash("fixture-hash");
-        account.setRole(Role.ADMIN); em.persist(account); em.flush(); em.clear();
+        account.setUsername("declaration-fixture");
+        account.setAccountType(AccountType.SYSTEM_OWNER);
+        account.setStatus(AccountStatus.ACTIVE);
+        em.persist(account); em.flush(); em.clear();
         UserAccount loaded = accounts.findByUsernameIgnoreCase("DECLARATION-FIXTURE").orElseThrow();
-        assertThat(loaded.getActiveRoles()).containsExactly(Role.ADMIN);
-        assertThat(loaded.getAccountRoles()).hasSize(1);
-        assertThat(accounts.existsByRole(Role.ADMIN)).isTrue();
-        assertThat(accounts.existsByRole(Role.MANAGER)).isFalse();
+        assertThat(loaded.getAccountType()).isEqualTo(AccountType.SYSTEM_OWNER);
+        assertThat(loaded.getEmployee()).isNull();
+        assertThat(accounts.existsByAccountType(AccountType.SYSTEM_OWNER)).isTrue();
     }
 }

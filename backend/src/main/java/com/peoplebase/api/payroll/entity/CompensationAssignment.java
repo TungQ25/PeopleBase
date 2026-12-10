@@ -1,58 +1,69 @@
 package com.peoplebase.api.payroll.entity;
 
-import com.peoplebase.api.auth.entity.UserAccount;
-import com.peoplebase.api.common.entity.VersionedEntity;
-import com.peoplebase.api.contract.entity.Contract;
-import com.peoplebase.api.employee.entity.Employee;
-import com.peoplebase.api.workflow.entity.WorkflowRequest;
 import jakarta.persistence.*;
-import java.math.BigDecimal;
-import java.time.LocalDate;
-import java.time.LocalDateTime;
+import org.hibernate.annotations.Type;
+import com.peoplebase.api.payroll.mapping.PayrollMoneyType;
+import lombok.AccessLevel;
 import lombok.Getter;
-import lombok.NoArgsConstructor;
 import lombok.Setter;
+import lombok.NoArgsConstructor;
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import org.hibernate.annotations.CreationTimestamp;
+import org.hibernate.annotations.SourceType;
+import org.hibernate.annotations.Formula;
+import org.hibernate.annotations.Immutable;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
+import com.peoplebase.api.payroll.enums.*;
 
-/** Mức lương cơ bản theo thời gian, tách khỏi phiếu lương. */
+/** V11 core persistence. SQL owns generated values, domain checks and composite source integrity. */
 @Getter
 @Setter
 @NoArgsConstructor
 @Entity
-@Table(name = "compensation_assignments",
-        indexes = {@Index(name = "idx_compensation_assignments_employee_id", columnList = "employee_id"), @Index(name = "idx_compensation_assignments_contract_id", columnList = "contract_id"), @Index(name = "idx_compensation_assignments_approved_by_id", columnList = "approved_by_id"), @Index(name = "idx_compensation_assignments_source_request_id", columnList = "source_request_id")})
-public class CompensationAssignment extends VersionedEntity {
+@Table(name = "compensation_assignments")
+public class CompensationAssignment {
+    @Column(name = "requires_rate", insertable = false, updatable = false)
+    @Setter(AccessLevel.NONE)
+    private Boolean requiresRate;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "employee_id", nullable = false)
-    private Employee employee;
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    @Setter(AccessLevel.NONE)
+    private Long id;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = true)
-    @JoinColumn(name = "contract_id", nullable = true)
-    private Contract contract;
+    @Column(name = "employee_id", nullable = false)
+    private Long employeeId;
 
-    @Column(name = "base_salary", nullable = false, precision = 18, scale = 2)
-    private BigDecimal baseSalary;
+    @Column(name = "component_code", nullable = false, length = 30)
+    private String componentCode;
 
-    @Column(name = "currency", nullable = false, length = 3)
-    private String currency;
+    @Column(name = "contract_id")
+    private Long contractId;
+
+    @Type(PayrollMoneyType.class)
+    @Column(name = "rate", nullable = false, columnDefinition = "numeric")
+    private BigDecimal rate;
 
     @Column(name = "effective_from", nullable = false)
     private LocalDate effectiveFrom;
 
-    @Column(name = "effective_to", nullable = true)
+    @Column(name = "effective_to")
     private LocalDate effectiveTo;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "approved_by_id", nullable = false)
-    private UserAccount approvedBy;
+    @Column(name = "decision_asset_id", nullable = false)
+    private Long decisionAssetId;
 
-    @Column(name = "approved_at", nullable = false)
-    private LocalDateTime approvedAt;
+    @Column(name = "decided_by_id", nullable = false)
+    private Long decidedById;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = true)
-    @JoinColumn(name = "source_request_id", nullable = true)
-    private WorkflowRequest sourceRequest;
+    @Column(name = "decided_at", nullable = false)
+    private Instant decidedAt;
 
-    @Column(name = "reason", nullable = false, length = 2000)
-    private String reason;
+    /** Exact SQL range text; no range normalization or policy writer is supplied by this mapping. */
+    @Formula("cast(effective_period as text)")
+    @Setter(AccessLevel.NONE)
+    private String effectivePeriod;
 }

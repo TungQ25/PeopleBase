@@ -1,56 +1,54 @@
 package com.peoplebase.api.performance.entity;
 
-import com.peoplebase.api.auth.entity.UserAccount;
-import com.peoplebase.api.common.entity.VersionedEntity;
-import com.peoplebase.api.employee.entity.Employee;
-import com.peoplebase.api.performance.enums.KPIAssignmentStatus;
 import jakarta.persistence.*;
-import java.math.BigDecimal;
-import java.time.LocalDate;
-import java.time.LocalDateTime;
+import lombok.AccessLevel;
 import lombok.Getter;
-import lombok.NoArgsConstructor;
 import lombok.Setter;
+import lombok.NoArgsConstructor;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.math.BigDecimal;
+import org.hibernate.annotations.CreationTimestamp;
+import org.hibernate.annotations.SourceType;
+import com.peoplebase.api.performance.enums.*;
 
-/** Giao target và trọng số KPI cho một nhân viên trong kỳ. */
+/** V10 persistence; SQL owns generated values and source integrity. Business revisions are not optimistic versions. */
 @Getter
 @Setter
 @NoArgsConstructor
 @Entity
-@Table(name = "employee_kpi_assignments",
-        uniqueConstraints = {@UniqueConstraint(name = "uk_employee_kpi_assignments_1", columnNames = {"cycle_id", "employee_id", "definition_id"})},
-        indexes = {@Index(name = "idx_employee_kpi_assignments_cycle_id", columnList = "cycle_id"), @Index(name = "idx_employee_kpi_assignments_employee_id", columnList = "employee_id"), @Index(name = "idx_employee_kpi_assignments_definition_id", columnList = "definition_id"), @Index(name = "idx_employee_kpi_assignments_assigned_by_id", columnList = "assigned_by_id")})
-public class EmployeeKPIAssignment extends VersionedEntity {
+@Table(name = "employee_kpi_assignments")
+public class EmployeeKPIAssignment {
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    @Setter(AccessLevel.NONE)
+    private Long id;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "cycle_id", nullable = false)
-    private PerformanceCycle cycle;
+    @Column(name = "employee_id", nullable = false)
+    private Long employeeId;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "employee_id", nullable = false)
-    private Employee employee;
+    @Column(name = "cycle_id", nullable = false)
+    private Long cycleId;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "definition_id", nullable = false)
-    private KPIDefinition definition;
-
-    @Column(name = "target_value", nullable = true, precision = 12, scale = 4)
-    private BigDecimal targetValue;
-
-    @Column(name = "weight", nullable = false, precision = 12, scale = 4)
-    private BigDecimal weight;
-
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "assigned_by_id", nullable = false)
-    private UserAccount assignedBy;
-
-    @Column(name = "assigned_at", nullable = false)
-    private LocalDateTime assignedAt;
-
-    @Column(name = "due_date", nullable = true)
-    private LocalDate dueDate;
+    @Column(name = "kpi_code", nullable = false, length = 50)
+    private String kpiCode;
 
     @Enumerated(EnumType.STRING)
-    @Column(name = "status", nullable = false, length = 40)
+    @Column(name = "status", nullable = false, length = 10)
     private KPIAssignmentStatus status;
+
+    @Column(name = "current_revision_no")
+    private Integer currentRevisionNo;
+
+    @Column(name = "required_context", insertable = false, updatable = false)
+    @Setter(AccessLevel.NONE)
+    private Boolean requiredContext;
+
+    @Column(name = "created_by_id", nullable = false)
+    private Long createdById;
+
+    @CreationTimestamp(source = SourceType.DB)
+    @Column(name = "created_at", nullable = false, updatable = false)
+    @Setter(AccessLevel.NONE)
+    private Instant createdAt;
 }

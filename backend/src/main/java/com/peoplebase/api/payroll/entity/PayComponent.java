@@ -1,45 +1,40 @@
 package com.peoplebase.api.payroll.entity;
 
-import com.peoplebase.api.common.entity.VersionedEntity;
-import com.peoplebase.api.payroll.enums.PayCalculationMethod;
-import com.peoplebase.api.payroll.enums.PayComponentType;
 import jakarta.persistence.*;
+import lombok.AccessLevel;
 import lombok.Getter;
-import lombok.NoArgsConstructor;
 import lombok.Setter;
+import lombok.NoArgsConstructor;
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import org.hibernate.annotations.CreationTimestamp;
+import org.hibernate.annotations.SourceType;
+import org.hibernate.annotations.Formula;
+import org.hibernate.annotations.Immutable;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
+import com.peoplebase.api.payroll.enums.*;
 
-/** Danh mục khoản thu nhập, khấu trừ và phần doanh nghiệp đóng. */
+/** V11 core persistence. SQL owns generated values, domain checks and composite source integrity. */
 @Getter
 @Setter
 @NoArgsConstructor
 @Entity
-@Table(name = "pay_components",
-        uniqueConstraints = {@UniqueConstraint(name = "uk_pay_components_1", columnNames = {"code"})})
-public class PayComponent extends VersionedEntity {
-
-    @Column(name = "code", nullable = false, length = 50)
+@Table(name = "pay_components")
+public class PayComponent {
+    @Id
+    @Column(name = "code", length = 30)
     private String code;
 
-    @Column(name = "name", nullable = false, length = 150)
-    private String name;
+    @Enumerated(EnumType.STRING)
+    @Column(name = "direction", nullable = false, length = 10)
+    private PayComponentType direction;
 
     @Enumerated(EnumType.STRING)
-    @Column(name = "component_type", nullable = false, length = 40)
-    private PayComponentType componentType;
-
-    @Enumerated(EnumType.STRING)
-    @Column(name = "calculation_method", nullable = false, length = 40)
+    @Column(name = "calculation_method", nullable = false, length = 30)
     private PayCalculationMethod calculationMethod;
 
-    @Column(name = "taxable", nullable = false)
-    private boolean taxable = false;
-
-    @Column(name = "insurance_applicable", nullable = false)
-    private boolean insuranceApplicable = false;
-
-    @Column(name = "active", nullable = false)
-    private boolean active = false;
-
-    @Column(name = "description", nullable = true, length = 2000)
-    private String description;
+    @Column(name = "rate_based", nullable = false)
+    private Boolean rateBased;
 }
