@@ -36,7 +36,7 @@ export const authApi = {
   requestReset: (username: string) => authPassword("/api/auth/password/reset/request", { username }, null),
   resetPassword: (token: string, password: string) => authPassword("/api/auth/password/reset", { token, password }, null),
   changePassword: (accessToken: string, currentPassword: string, password: string) =>
-    authPassword("/api/auth/password/change", { currentPassword, password }, accessToken),
+    authPassword("/api/auth/change-password", { currentPassword, password }, accessToken),
 };
 
 function authPassword(path: string, payload: object, accessToken: string | null) {
