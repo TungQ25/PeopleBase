@@ -1,0 +1,190 @@
+export type AccountStatus = "PENDING_ACTIVATION" | "ACTIVE" | "LOCKED" | "DISABLED";
+export type EmployeeStatus = "PENDING_ONBOARDING" | "ACTIVE" | "TEMPORARILY_INACTIVE" | "RESIGNED";
+export type Gender = "MALE" | "FEMALE" | "OTHER";
+
+export interface Account {
+  accountId: number;
+  username: string;
+  accountType: "SYSTEM_OWNER" | "MEMBER";
+  roles: string[];
+  managementLevel: ManagementLevel | null;
+  grants: EffectiveGrant[];
+  status: AccountStatus;
+  employeeId: number | null;
+  employeeCode: string | null;
+  fullName: string | null;
+  lastLoginAt: string | null;
+  lifecycleActions: AccountLifecycleAction[];
+  canResendActivation: boolean;
+}
+
+export interface LoginResponse {
+  accessToken: string;
+  tokenType: string;
+  expiresAt: string;
+  account: Account;
+}
+
+export interface Department {
+  id: number;
+  code: string;
+  name: string;
+  description: string | null;
+  active: boolean;
+  hrDepartment: boolean;
+  canUpdate: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Position {
+  id: number;
+  code: string;
+  name: string;
+  description: string | null;
+  responsibilities: string | null;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ManagementLevel = "EMPLOYEE" | "TEAM_MANAGER" | "DEPARTMENT_MANAGER" | "CEO";
+export type ReportingProfile = "HR_SPECIALIST";
+export type EmployeeAction = "EDIT_PROFILE" | "CONFIRM_JOIN" | "CANCEL_ONBOARDING" | "PROVISION_ACCOUNT" | "RESEND_ACTIVATION";
+
+interface EmployeePersonal {
+  firstName: string;
+  lastName: string;
+  dateOfBirth: string;
+  gender: Gender;
+  phone: string;
+  personalEmail: string;
+  address: string;
+}
+
+interface ReportingManager {
+  id: number;
+  employeeCode: string;
+  fullName: string;
+}
+
+export interface Employee extends EmployeePersonal {
+  actions: EmployeeAction[];
+  id: number;
+  employeeCode: string;
+  fullName: string;
+  companyEmail: string;
+  hireDate: string;
+  actualJoinDate: string | null;
+  terminationDate: string | null;
+  onboardingClosedAt: string | null;
+  status: EmployeeStatus;
+  employeeTypeCode: string;
+  avatarAssetId: number | null;
+  accountId: number | null;
+  accountStatus: AccountStatus | null;
+  accountUsername: string | null;
+  departmentId: number | null;
+  departmentCode: string | null;
+  departmentName: string | null;
+  teamId: number | null;
+  teamName: string | null;
+  positionId: number | null;
+  positionCode: string | null;
+  positionName: string | null;
+  managementLevel: ManagementLevel | null;
+  reportingProfile: ReportingProfile | null;
+  managerId: number | null;
+  managerEmployeeCode: string | null;
+  managerFullName: string | null;
+  m2: ReportingManager | null;
+  m3: ReportingManager | null;
+  createdAt: string;
+  updatedAt: string;
+  version: number;
+}
+
+export interface EmployeeCreatePayload extends EmployeePersonal {
+  cccdNumber: string;
+  hireDate: string;
+  departmentId: number;
+  teamId: number;
+  positionId: number;
+  employeeTypeCode: string;
+  reportingProfile: ReportingProfile | null;
+}
+
+export interface EmployeeUpdatePayload extends EmployeePersonal {
+  cccdNumber: string | null;
+  version: number;
+}
+
+export type EmployeeSelfUpdatePayload = Pick<Employee, "phone" | "address" | "avatarAssetId" | "version">;
+
+export interface EmployeeTypeOption {
+  code: string;
+  name: string;
+  autoCreateAccount: boolean;
+}
+
+export interface TeamOption {
+  id: number;
+  name: string;
+}
+
+export interface EmployeeCreationResponse {
+  employee: Employee;
+  provisioningWarning: string | null;
+}
+
+export interface ApiErrorBody {
+  status?: number;
+  error?: string;
+  message?: string;
+  path?: string;
+  fieldErrors?: Record<string, string>;
+}
+
+
+export type DataScope = "SELF" | "TEAM" | "DEPARTMENT" | "ORGANIZATION";
+
+export interface EffectiveGrant {
+  permission: string;
+  scope: DataScope;
+  source: string;
+}
+
+export interface RoleDefinition {
+  id: number;
+  code: string;
+  name: string;
+  description: string | null;
+  scope: DataScope;
+  active: boolean;
+  version: number;
+  permissions: string[];
+}
+
+export interface AccessCatalog {
+  permissions: { code: string; name: string; module: string }[];
+  roles: RoleDefinition[];
+  levels: { level: ManagementLevel; permission: string; scope: DataScope; mandatory: boolean }[];
+}
+
+export interface RoleGrant {
+  id: number;
+  role: string;
+  effectiveFrom: string;
+  effectiveTo: string | null;
+  reason: string;
+}
+
+export interface RoleGrantOptions {
+  canAssign: boolean;
+  roles: { id: number; name: string }[];
+  revocableGrantIds: number[];
+}
+
+export type AccountLifecycleAction = "LOCK" | "UNLOCK" | "DISABLE" | "REVOKE_SESSIONS";
+export type ActivationDelivery = "SENT" | "UNSENT" | "NOT_NEEDED";
+export interface PageResult<T> { items: T[]; total: number; page: number; size: number }
