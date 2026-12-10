@@ -1,4 +1,9 @@
 /* UI-01 keeps its Auth layout; the project Design System supplies the theme and controls. */
+/* Let narrow auth pages use the available width even when a scrollbar is present. */
+html:has(.auth01-login),
+body:has(.auth01-login) {
+  min-width: 0;
+}
 .auth01-login {
   grid-template-columns: minmax(420px, 1fr) minmax(0, 1fr);
   min-height: 100dvh;
@@ -10,6 +15,7 @@
   min-height: 100dvh;
   margin: 0 auto;
   padding: 48px clamp(32px, 5vw, 72px);
+  justify-content: flex-start;
 }
 .auth01-login .login-brand {
   margin: 0 0 56px;
@@ -17,7 +23,8 @@
 .auth01-login .login-content {
   width: 100%;
   max-width: 390px;
-  margin: auto 0;
+  /* Keep introductions aligned even when the forms have different lengths. */
+  margin: clamp(0px, calc(50dvh - 300px), 240px) 0 0;
 }
 .auth01-login .login-intro {
   margin-top: 0;
@@ -35,7 +42,8 @@
 .auth01-login input {
   min-width: 0;
 }
-.auth01-login #login-password {
+.auth01-login #login-password,
+.auth01-login .auth-password-control input {
   padding-right: 64px;
 }
 .auth01-login .input-with-icon > img {
@@ -170,7 +178,7 @@
     margin-bottom: 48px;
   }
   .auth01-login .login-content {
-    margin: auto 0;
+    margin-top: clamp(0px, calc(50dvh - 296px), 240px);
     max-width: none;
   }
   .auth01-login input {
@@ -183,5 +191,17 @@
   }
   .auth01-login .login-form .button {
     min-height: 44px;
+  }
+}
+
+@media (max-width: 820px) and (max-height: 650px) {
+  .auth01-login .login-panel {
+    padding-block: 24px;
+  }
+  .auth01-login .login-brand {
+    margin-bottom: 24px;
+  }
+  .auth01-login .login-content {
+    margin-top: 0;
   }
 }

@@ -6,13 +6,15 @@ import { ApiRequestError, errorMessage } from "../api/client";
 import { Alert, PageHeader } from "../components/Common";
 import { AuthActionArrow, AuthLayout } from "../components/AuthLayout";
 import { useAuth } from "../context/AuthContext";
+import userInput from "../assets/login/user-input.svg";
+import shieldInput from "../assets/login/shield-input.svg";
 import "./AccountPasswordPage.css";
 
 type Mode = "activate" | "request" | "reset" | "change";
 
 const copy = {
   activate: { title: "Activate your account", introduction: "Set your password using the activation link sent to your personal email.", action: "Activate account" },
-  request: { title: "Forgot your password?", introduction: "Enter your account identifier to request password reset instructions.", action: "Send reset link" },
+  request: { title: "Forgot your password?", introduction: "Enter your username to request password reset instructions.", action: "Send reset link" },
   reset: { title: "Reset your password", introduction: "Set a new password using your password reset link.", action: "Reset password" },
   change: { title: "Change Password", introduction: "Update the password for your signed-in account.", action: "Change password" },
 };
@@ -23,15 +25,16 @@ function PasswordField({ mode, name, label, placeholder, disabled, error, first 
 }) {
   const [visible, setVisible] = useState(false);
   const id = `${mode}-${name}`;
-  return <div className="security-field">
+  return <div className={mode === "change" ? "security-field" : "auth-field"}>
     <label htmlFor={id}>{label}</label>
-    <div className="security-password-control">
+    <div className={mode === "change" ? "security-password-control" : "input-with-icon auth-password-control"}>
+      {mode !== "change" && <img src={shieldInput} alt="" aria-hidden="true" />}
       <input id={id} name={name} type={visible ? "text" : "password"} placeholder={placeholder}
         autoComplete={name === "current" ? "current-password" : "new-password"}
         minLength={name === "current" ? undefined : 6} maxLength={72} required disabled={disabled}
         autoFocus={first} aria-invalid={Boolean(error)}
         aria-describedby={`${mode}-password-guidance${error ? ` ${id}-error` : ""}`} />
-      <button type="button" className="text-button security-password-toggle" disabled={disabled}
+      <button type="button" className={"text-button " + (mode === "change" ? "security-password-toggle" : "password-toggle")} disabled={disabled}
         aria-label={`${visible ? "Hide" : "Show"} ${label.toLowerCase()}`} aria-pressed={visible} aria-controls={id}
         onClick={() => setVisible((value) => !value)}>{visible ? "Hide" : "Show"}</button>
     </div>
@@ -159,16 +162,19 @@ function AccountPasswordForm({ mode, token }: { mode: Mode; token: string }) {
       {missing && !displayedNotice && <Alert>This link is missing or invalid. Open the complete link received by email.</Alert>}
   </>;
   const passwordForm = !displayedNotice && !missing && (
-        <form className={mode === "change" ? "panel security-form security-change-form" : "security-form"}
+        <form className={mode === "change" ? "panel security-form security-change-form" : "login-form"}
           onSubmit={submit} aria-busy={saving} aria-describedby={error ? "account-password-error" : undefined}>
           {mode === "change" && <h2>Account security</h2>}
           <div className="security-credentials">
           {mode === "request" ? (
-            <div className="security-field">
-              <label htmlFor="reset-username">Account identifier</label>
-              <input id="reset-username" name="username" placeholder="Enter account identifier" autoComplete="username"
-                maxLength={100} disabled={saving} aria-invalid={Boolean(fieldErrors.username)}
-                aria-describedby={`reset-privacy${fieldErrors.username ? " reset-username-error" : ""}`} required autoFocus />
+            <div>
+              <label htmlFor="reset-username">Username</label>
+              <div className="input-with-icon">
+                <img src={userInput} alt="" aria-hidden="true" />
+                <input id="reset-username" name="username" placeholder="Enter your username" autoComplete="username"
+                  maxLength={100} disabled={saving} aria-invalid={Boolean(fieldErrors.username)}
+                  aria-describedby={`reset-privacy${fieldErrors.username ? " reset-username-error" : ""}`} required autoFocus />
+              </div>
               {fieldErrors.username && <p id="reset-username-error" className="field-error">{fieldErrors.username}</p>}
             </div>
           ) : (
@@ -185,10 +191,10 @@ function AccountPasswordForm({ mode, token }: { mode: Mode; token: string }) {
           {mode === "request"
             ? <p id="reset-privacy" className="security-guidance">If an eligible account matches, reset instructions will be sent.</p>
             : <p id={`${mode}-password-guidance`} className="security-guidance">Use a password that meets the current security requirements.</p>}
-          <div className={mode === "change" ? "security-actions" : "security-submit"}>
+          <div className={mode === "change" ? "security-actions" : undefined}>
             {mode === "change" && <button type="button" className="button button-secondary" disabled={saving}
               onClick={() => navigate("/profile")}>Cancel</button>}
-            <button type="submit" className="button button-primary" disabled={saving}>
+            <button type="submit" className={"button button-primary" + (mode !== "change" ? " button-block" : "")} disabled={saving}>
               {saving ? <><span className="spinner spinner-light" />Submitting…</> : <>{copy[mode].action}{mode !== "change" && <AuthActionArrow />}</>}
             </button>
           </div>
@@ -202,7 +208,7 @@ function AccountPasswordForm({ mode, token }: { mode: Mode; token: string }) {
   </div>;
 
   return <AuthLayout mode={mode}>
-    <div className="security-intro">
+    <div className="login-intro">
       <p className="eyebrow">Human resource management</p>
       <h1>{copy[mode].title}</h1>
       <p>{copy[mode].introduction}</p>

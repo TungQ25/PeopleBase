@@ -29,6 +29,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
   const [passwordChanged, setPasswordChanged] = useState(false);
   const refreshSequence = useRef(0);
   const authSequence = useRef(0);
+  const verificationSequence = useRef(0);
   const [sessionError, setSessionError] = useState("");
 
   const clearSession = useCallback((accessToken: string) => {
@@ -77,14 +78,15 @@ export function AuthProvider({ children }: PropsWithChildren) {
 
   const retrySession = useCallback(async () => {
     const saved = readSession();
+    const sequence = ++verificationSequence.current;
     setIsLoading(true);
     try {
       await refreshAccount();
     } catch {
-      if (saved && readSession()?.accessToken === saved.accessToken)
+      if (sequence === verificationSequence.current && saved && readSession()?.accessToken === saved.accessToken)
         setSessionError("Cannot verify your session. Check your connection and retry.");
     } finally {
-      setIsLoading(false);
+      if (sequence === verificationSequence.current) setIsLoading(false);
     }
   }, [refreshAccount]);
 
@@ -95,20 +97,20 @@ export function AuthProvider({ children }: PropsWithChildren) {
 
   useEffect(() => {
     const saved = readSession();
-    const sequence = authSequence.current;
+    const sequence = ++verificationSequence.current;
     let active = true;
     refreshAccount()
       .catch(() => {
-        if (active && saved && sequence === authSequence.current && readSession()?.accessToken === saved.accessToken)
+        if (active && sequence === verificationSequence.current && saved && readSession()?.accessToken === saved.accessToken)
           setSessionError("Cannot verify your session. Check your connection and retry.");
       })
       .finally(() => {
-        if (active) setIsLoading(false);
+        if (active && sequence === verificationSequence.current) setIsLoading(false);
       });
     return () => {
       active = false;
     };
-  }, [clearSession, refreshAccount]);
+  }, [refreshAccount]);
 
   const login = useCallback(async (username: string, password: string) => {
     const sequence = ++authSequence.current;
@@ -136,12 +138,19 @@ export function AuthProvider({ children }: PropsWithChildren) {
         ++authSequence.current;
         ++refreshSequence.current;
         setSessionError("");
-        setSession(readSession());
+        const next = readSession();
+        setSession(next);
+        if (next) {
+          void retrySession();
+        } else {
+          ++verificationSequence.current;
+          setIsLoading(false);
+        }
       }
     };
     window.addEventListener("storage", syncSession);
     return () => window.removeEventListener("storage", syncSession);
-  }, []);
+  }, [retrySession]);
 
   const accessToken = session?.accessToken;
   const expiresAt = session?.expiresAt;
