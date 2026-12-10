@@ -68,6 +68,34 @@ public class AccountProvisioningService {
         return deliver(accountId, Purpose.ACTIVATION, actorUsername, true);
     }
 
+    public Delivery resendActivation(Long accountId, String actorUsername, String reason) {
+        if (reason != null && reason.length() > 2000) throw new BusinessRuleException("Lý do không được vượt quá 2000 ký tự.");
+        return deliver(accountId, Purpose.ACTIVATION, actorUsername, true, reason == null || reason.isBlank() ? null : reason.strip());
+    }
+
+    public record ActivationOptions(boolean eligible, String destination, Instant retryAt, Instant serverTime) {}
+
+    public ActivationOptions activationOptions(Long accountId, String username) {
+        return new TransactionTemplate(transactionManager).execute(status -> {
+            UserAccount account = accountService.lockAccount(accountId);
+            var actor = authorization.access(username);
+            accountService.authorizeMemberAction(actor, "account.view", account);
+            accountService.authorizeMemberAction(actor, "account.resend_activation", account);
+            Instant time = now();
+            if (!accepts(account, Purpose.ACTIVATION)) return new ActivationOptions(false, null, null, time);
+            Instant retryAt = em.createQuery("""
+                    from AccountActionToken t where t.account = :account and t.purpose = :purpose
+                    and t.revokedAt is null and t.consumedAt is null
+                    """, AccountActionToken.class).setParameter("account", account).setParameter("purpose", Purpose.ACTIVATION)
+                    .getResultList().stream().map(t -> t.getExpiresAt().isBefore(t.getIssuedAt().plus(cooldown))
+                            ? t.getExpiresAt() : t.getIssuedAt().plus(cooldown)).filter(t -> t.isAfter(time)).findFirst().orElse(null);
+            String email = account.getEmployee().getPersonalEmail();
+            int at = email == null ? -1 : email.indexOf('@');
+            String masked = at > 0 ? email.substring(0, 1) + "***@" + email.substring(at + 1) : null;
+            return new ActivationOptions(true, masked, retryAt, time);
+        });
+    }
+
     public void requestPasswordReset(String username) {
         accounts.findByUsernameIgnoreCase(TextNormalizer.username(username))
                 .ifPresent(account -> deliver(account.getId(), Purpose.PASSWORD_RESET, null, false));
@@ -82,8 +110,12 @@ public class AccountProvisioningService {
     }
 
     private Delivery deliver(Long accountId, Purpose purpose, String username, boolean manual) {
+        return deliver(accountId, purpose, username, manual, null);
+    }
+
+    private Delivery deliver(Long accountId, Purpose purpose, String username, boolean manual, String reason) {
         var transaction = new TransactionTemplate(transactionManager);
-        Issued issued = transaction.execute(status -> issue(accountId, purpose, username, manual));
+        Issued issued = transaction.execute(status -> issue(accountId, purpose, username, manual, reason));
         if (issued == null) return Delivery.NOT_NEEDED;
 
         boolean sent = send(issued, purpose);
@@ -95,12 +127,12 @@ public class AccountProvisioningService {
             }
             UserAccount actor = username == null ? null : accounts.findByUsernameIgnoreCase(username).orElse(null);
             audit.record(actor, sent ? "ACCOUNT_EMAIL_SENT" : "ACCOUNT_EMAIL_FAILED", "UserAccount", accountId,
-                    Map.of(), Map.of("purpose", purpose.name(), "requestId", issued.id().toString()), null);
+                    Map.of(), Map.of("purpose", purpose.name(), "requestId", issued.id().toString()), reason);
         });
         return sent ? Delivery.SENT : Delivery.UNSENT;
     }
 
-    private Issued issue(Long accountId, Purpose purpose, String username, boolean manual) {
+    private Issued issue(Long accountId, Purpose purpose, String username, boolean manual, String reason) {
         UserAccount account = accountService.lockAccount(accountId);
         if (manual) {
             accountService.authorizeMemberAction(authorization.access(username), "account.resend_activation", account);
@@ -134,7 +166,7 @@ public class AccountProvisioningService {
         em.persist(token);
         UserAccount actor = username == null ? null : accounts.findByUsernameIgnoreCase(username).orElse(null);
         audit.record(actor, "ACCOUNT_EMAIL_REQUESTED", "UserAccount", accountId, Map.of(),
-                Map.of("purpose", purpose.name(), "requestId", token.getId().toString()), null);
+                Map.of("purpose", purpose.name(), "requestId", token.getId().toString()), reason);
         return new Issued(token.getId(), token.getEmailSnapshot(), raw);
     }
 

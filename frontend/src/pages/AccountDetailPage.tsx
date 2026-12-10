@@ -3,14 +3,22 @@ import { Link, useParams } from "react-router-dom";
 import { accountApi, accessApi } from "../api/peoplebase";
 import { ApiRequestError, errorMessage } from "../api/client";
 import { Alert, LoadingState, PageHeader, StatusBadge } from "../components/Common";
-import type { AccountDetail, RoleGrant } from "../types";
+import { AccountLifecycleDialog } from "../components/AccountLifecycleDialog";
+import { ManageAccountRolesDialog } from "../components/ManageAccountRolesDialog";
+import { ResendActivationDialog } from "../components/ResendActivationDialog";
+import { accountOperations } from "../utils/accountLifecycle";
+import type { Account, AccountDetail, AccountLifecycleAction, RoleGrant } from "../types";
 import { useAuth } from "../context/AuthContext";
 import { formatDateTime, titleCase } from "../utils/format";
 import "./AccountDetailPage.css";
 
 export function AccountDetailPage() {
   const { id = "" } = useParams();
-  const { account: actor } = useAuth();
+  const { account: actor, can } = useAuth();
+  const [operation, setOperation] = useState<{ account: Account; action: AccountLifecycleAction }>();
+  const [notice, setNotice] = useState("");
+  const [rolesAccount, setRolesAccount] = useState<Account>();
+  const [activation, setActivation] = useState<Account>();
   const accountId = Number(id);
   const validId = /^[1-9]\d*$/.test(id) && Number.isSafeInteger(accountId);
   const [revision, setRevision] = useState(0);
@@ -50,11 +58,18 @@ export function AccountDetailPage() {
     <p className="page-description">Accounts / Account Detail</p>
     <PageHeader title="Account Detail" description="Review account identity and access information."
       action={<Link className="button button-secondary" to="/accounts">Back to Accounts</Link>} />
+    {notice && <Alert type="success">{notice}</Alert>}
     {missing ? <Alert>Account not found.</Alert> : forbidden ? <Alert>You do not have permission to view this account.</Alert>
       : current?.error ? <div><Alert>{current.error}</Alert><button className="button button-secondary" onClick={() => setRevision((value) => value + 1)}>Retry</button></div>
       : !account ? <LoadingState label="Loading account…" /> : <>
         <section className="panel detail-section account-detail-identity">
-          <div><h2>{account.fullName || account.username}</h2><p>{account.username}{account.employeeCode && ` · ${account.employeeCode}`}</p></div>
+          <div><h2>{account.fullName || account.username}</h2><p>{account.username}{account.employeeCode && ` · ${account.employeeCode}`}</p>
+            <div className="row-actions" aria-label="Account actions">{accountOperations.filter(({ action, permission }) => action !== "REVOKE_SESSIONS" && account.lifecycleActions.includes(action) && can(permission))
+              .map(({ action, label }) => <button key={action} className="button button-small" onClick={() => { setNotice(""); setOperation({ account, action }); }}>{label}</button>)}
+              {account.employeeId !== null && <button className="button button-small" onClick={() => setRolesAccount(account)}>Manage roles</button>}
+              {account.canResendActivation && can("account.resend_activation") && <button className="button button-small" onClick={() => setActivation(account)}>Resend activation</button>}
+            </div>
+          </div>
           <StatusBadge value={account.status} />
         </section>
         <div className="detail-grid">
@@ -88,10 +103,10 @@ export function AccountDetailPage() {
             : currentGrants.error ? <><Alert>{currentGrants.error}</Alert><button className="button button-secondary" onClick={() => setRevision((value) => value + 1)}>Retry role grants</button></>
             : !currentGrants.grants?.length ? <p>No supplementary role grants.</p>
             : <div className="table-wrap"><table className="employee-table">
-              <thead><tr><th>Role</th><th>Valid From</th><th>Valid To</th><th>Reason</th></tr></thead>
+              <thead><tr><th>Role</th><th>Default Scope</th><th>Valid From</th><th>Valid To</th><th>Grant History</th></tr></thead>
               <tbody>{currentGrants.grants.map((grant) => <tr key={grant.id}>
-                <td>{grant.role}</td><td>{formatDateTime(grant.effectiveFrom)}</td>
-                <td>{grant.effectiveTo ? formatDateTime(grant.effectiveTo) : "Open-ended"}</td><td>{grant.reason}</td>
+                <td>{grant.role}{!grant.roleActive && " (inactive)"}</td><td>{titleCase(grant.scope)}</td><td>{formatDateTime(grant.effectiveFrom)}</td>
+                <td>{grant.effectiveTo ? formatDateTime(grant.effectiveTo) : "Open-ended"}</td><td>{grant.reason}<small className="table-secondary">Granted by {grant.grantedBy}{grant.revokedBy && ` · Revoked by ${grant.revokedBy}`}</small></td>
               </tr>)}</tbody>
             </table></div>}
         </section>
@@ -107,5 +122,9 @@ export function AccountDetailPage() {
             </table></div>}
         </section>
       </>}
+    {operation && <AccountLifecycleDialog account={operation.account} action={operation.action} onClose={() => setOperation(undefined)}
+      onInvalidate={() => setRevision(value => value + 1)} onSuccess={message => { setOperation(undefined); setNotice(message); setRevision(value => value + 1); }} />}
+    {rolesAccount && <ManageAccountRolesDialog account={rolesAccount} onClose={() => setRolesAccount(undefined)} onChanged={() => setRevision(value => value + 1)} />}
+    {activation && <ResendActivationDialog account={activation} onClose={() => setActivation(undefined)} onChanged={() => setRevision(value => value + 1)} />}
   </div>;
 }

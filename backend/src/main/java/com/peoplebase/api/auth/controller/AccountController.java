@@ -10,6 +10,7 @@ import com.peoplebase.api.auth.service.AccountService;
 import com.peoplebase.api.auth.service.AccountService.LifecycleAction;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.Authentication;
@@ -43,15 +44,22 @@ public class AccountController {
     @PostMapping("/{id}/lifecycle/{action}")
     public AccountResponse lifecycle(@PathVariable Long id, @PathVariable LifecycleAction action,
                                      @Valid @RequestBody Reason request, Authentication actor) {
-        return accounts.lifecycle(id, action, request.reason().strip(), actor.getName());
+        return accounts.lifecycle(id, action, request.reason().strip(), request.version(), actor.getName());
     }
 
     @PostMapping("/{id}/resend-activation")
-    public ActivationDelivery resend(@PathVariable Long id, Authentication actor) {
-        return new ActivationDelivery(provisioning.resendActivation(id, actor.getName()));
+    public ActivationDelivery resend(@PathVariable Long id, @Valid @RequestBody(required = false) ActivationRequest request, Authentication actor) {
+        return new ActivationDelivery(provisioning.resendActivation(id, actor.getName(), request == null ? null : request.reason()));
     }
 
-    public record Reason(@NotBlank @Size(max = 2000) String reason) {
+    @GetMapping("/{id}/activation-options")
+    public AccountProvisioningService.ActivationOptions activationOptions(@PathVariable Long id, Authentication actor) {
+        return provisioning.activationOptions(id, actor.getName());
+    }
+
+    public record ActivationRequest(@Size(max = 2000) String reason) {}
+
+    public record Reason(@NotBlank @Size(max = 2000) String reason, @PositiveOrZero Long version) {
     }
 
     public record ActivationDelivery(AccountProvisioningService.Delivery delivery) {

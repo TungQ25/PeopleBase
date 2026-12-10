@@ -147,10 +147,11 @@ export const accountApi = {
     return request<AccountDirectory>(`/api/accounts?${params}`);
   },
   detail: (id: number) => request<AccountDetail>(`/api/accounts/${id}`),
-  lifecycle: (id: number, action: AccountLifecycleAction, reason: string) =>
-    request<Account>(`/api/accounts/${id}/lifecycle/${action}`, { method: "POST", body: JSON.stringify({ reason }) }),
-  resend: (id: number) =>
-    request<{ delivery: ActivationDelivery }>(`/api/accounts/${id}/resend-activation`, { method: "POST" }),
+  lifecycle: (id: number, action: AccountLifecycleAction, reason: string, version: number) =>
+    request<Account>(`/api/accounts/${id}/lifecycle/${action}`, { method: "POST", body: JSON.stringify({ reason, version }) }),
+  activationOptions: (id: number) => request<import("../types").ActivationOptions>(`/api/accounts/${id}/activation-options`),
+  resend: (id: number, reason?: string) =>
+    request<{ delivery: ActivationDelivery }>(`/api/accounts/${id}/resend-activation`, { method: "POST", body: JSON.stringify({ reason }) }),
 };
 
 export const accessApi = {

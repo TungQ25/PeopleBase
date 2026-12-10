@@ -1,20 +1,16 @@
 import { useEffect, useState } from "react";
-import type { FormEvent } from "react";
 import { Link } from "react-router-dom";
-import { accountApi, accessApi } from "../api/peoplebase";
+import { accountApi } from "../api/peoplebase";
 import { ApiRequestError, errorMessage } from "../api/client";
-import { Alert, EmptyState, LoadingState, Modal, PageHeader, StatusBadge } from "../components/Common";
+import { Alert, EmptyState, LoadingState, PageHeader, StatusBadge } from "../components/Common";
 import { useAuth } from "../context/AuthContext";
-import type { Account, AccountDirectory, AccountDirectoryQuery, AccountLifecycleAction, RoleGrant, RoleGrantOptions } from "../types";
-import { formatDateTime, titleCase } from "../utils/format";
+import { ManageAccountRolesDialog } from "../components/ManageAccountRolesDialog";
+import { ResendActivationDialog } from "../components/ResendActivationDialog";
+import { AccountLifecycleDialog } from "../components/AccountLifecycleDialog";
+import { accountOperations } from "../utils/accountLifecycle";
+import type { Account, AccountDirectory, AccountDirectoryQuery, AccountLifecycleAction } from "../types";
+import { titleCase } from "../utils/format";
 import "./AccountsPage.css";
-
-const operations: { action: AccountLifecycleAction; permission: string; label: string }[] = [
-  { action: "LOCK", permission: "account.lock", label: "Lock" },
-  { action: "UNLOCK", permission: "account.unlock", label: "Unlock" },
-  { action: "DISABLE", permission: "account.disable", label: "Disable" },
-  { action: "REVOKE_SESSIONS", permission: "account.revoke_sessions", label: "Revoke sessions" },
-];
 
 export function AccountsPage() {
   const { account: current, can } = useAuth();
@@ -26,19 +22,10 @@ export function AccountsPage() {
   const directoryError = result?.key === key ? result.error : undefined;
   const forbidden = result?.key === key && result.status === 403;
   const search = query.search ?? "";
-  const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [busy, setBusy] = useState(false);
   const [operation, setOperation] = useState<{ account: Account; action: AccountLifecycleAction }>();
   const [selected, setSelected] = useState<Account>();
-  const [grants, setGrants] = useState<RoleGrant[]>([]);
-  const [options, setOptions] = useState<RoleGrantOptions>();
-  const [optionsError, setOptionsError] = useState("");
-  const [effectiveFrom, setEffectiveFrom] = useState("");
-  const [effectiveTo, setEffectiveTo] = useState("");
-  const selectedId = selected?.accountId;
-  const canAssignRole = can("role.assign") && selectedId !== current?.accountId;
-
+  const [activation, setActivation] = useState<Account>();
   useEffect(() => {
     let active = true;
     const timer = window.setTimeout(() => {
@@ -55,87 +42,6 @@ export function AccountsPage() {
   function filter(values: Partial<AccountDirectoryQuery>) { setQuery((previous) => ({ ...previous, ...values, page: 0 })); }
   function reload() { setRevision((value) => value + 1); }
 
-  useEffect(() => {
-    if (!selectedId || !canAssignRole) return;
-    let active = true;
-    const timer = window.setTimeout(() => {
-      const from = effectiveFrom ? new Date(effectiveFrom).toISOString() : "";
-      const to = effectiveTo ? new Date(effectiveTo).toISOString() : "";
-      accessApi.grantOptions(selectedId, from, to)
-        .then((result) => { if (active) { setOptions(result); setOptionsError(""); } })
-        .catch((failure) => { if (active) setOptionsError(errorMessage(failure)); });
-    }, 150);
-    return () => { active = false; window.clearTimeout(timer); };
-  }, [selectedId, canAssignRole, effectiveFrom, effectiveTo, grants]);
-
-  async function perform(work: () => Promise<void>) {
-    setBusy(true);
-    setError("");
-    setNotice("");
-    try {
-      await work();
-    } catch (failure) {
-      setError(errorMessage(failure));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  function change(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!operation) return;
-    const reason = String(new FormData(event.currentTarget).get("reason"));
-    void perform(async () => {
-      await accountApi.lifecycle(operation.account.accountId, operation.action, reason);
-      reload();
-      setOperation(undefined);
-      setNotice("Account updated.");
-    });
-  }
-
-  function openGrants(account: Account) {
-    void perform(async () => {
-      setGrants(await accessApi.grants(account.accountId));
-      setOptions(undefined);
-      setOptionsError("");
-      setEffectiveFrom("");
-      setEffectiveTo("");
-      setSelected(account);
-    });
-  }
-
-  function grant(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!selected) return;
-    const form = new FormData(event.currentTarget);
-    void perform(async () => {
-      await accessApi.grant(selected.accountId, {
-        roleId: Number(form.get("role")),
-        reason: String(form.get("reason")),
-        effectiveFrom: effectiveFrom ? new Date(effectiveFrom).toISOString() : undefined,
-        effectiveTo: effectiveTo ? new Date(effectiveTo).toISOString() : undefined,
-      });
-      setOptions((currentOptions) => currentOptions && { ...currentOptions, roles: [] });
-      setGrants(await accessApi.grants(selected.accountId));
-      reload();
-      setNotice(effectiveFrom ? "Role grant scheduled." : "Role granted.");
-    });
-  }
-
-  function revoke(grant: RoleGrant) {
-    if (!selected) return;
-    const reason = window.prompt("Reason for revoking this grant");
-    if (!reason?.trim()) return;
-    void perform(async () => {
-      await accessApi.revoke(selected.accountId, grant.id, reason);
-      setOptions((currentOptions) => currentOptions && {
-        ...currentOptions, revocableGrantIds: currentOptions.revocableGrantIds.filter((id) => id !== grant.id),
-      });
-      setGrants(await accessApi.grants(selected.accountId));
-      reload();
-    });
-  }
-
   const visible = directory?.items;
   const filtered = !!(search || query.accountType || query.status || query.managementLevel || query.role || query.departmentId);
 
@@ -146,7 +52,6 @@ export function AccountsPage() {
         {([['Total Accounts', 'total'], ['Active', 'active'], ['Pending Activation', 'pendingActivation'], ['Locked', 'locked'], ['Disabled', 'disabled']] as const)
           .map(([label, field]) => <section className="panel" key={field}><span>{label}</span><strong>{directory.summary[field]}</strong></section>)}
       </div>}
-      {error && !selected && !operation && <Alert>{error}</Alert>}
       {notice && !selected && <Alert type="info">{notice}</Alert>}
       <section className="panel list-panel">
         <div className="account-directory-heading"><h2>Account Directory</h2></div>
@@ -185,18 +90,11 @@ export function AccountsPage() {
               <td><div className="row-actions">
                 <Link className="button button-small" to={`/accounts/${item.accountId}`}>View</Link>
                 {item.accountType === "MEMBER" &&
-                  <button className="button button-small" disabled={busy} onClick={() => openGrants(item)}>Role grants</button>}
-                {item.canResendActivation && can("account.resend_activation") &&
-                  <button className="button button-small" disabled={busy} onClick={() => void perform(async () => {
-                    const result = await accountApi.resend(item.accountId);
-                    setNotice(result.delivery === "SENT" ? "Activation email sent."
-                      : result.delivery === "UNSENT" ? "Email could not be sent. You can try again."
-                      : "A link is already available or this account is no longer pending.");
-                    if (result.delivery === "NOT_NEEDED") reload();
-                  })}>Resend activation</button>}
-                {operations.filter(({ action, permission }) => item.lifecycleActions.includes(action) && can(permission))
-                  .map(({ action, label }) => <button key={action} className="button button-small" disabled={busy}
-                    onClick={() => setOperation({ account: item, action })}>{label}</button>)}
+                  <button className="button button-small" onClick={() => setSelected(item)}>Manage roles</button>}
+                {item.canResendActivation && can("account.resend_activation") && <button className="button button-small" onClick={() => setActivation(item)}>Resend activation</button>}
+                {accountOperations.filter(({ action, permission }) => item.lifecycleActions.includes(action) && can(permission))
+                  .map(({ action, label }) => <button key={action} className="button button-small"
+                    onClick={() => { setNotice(""); setOperation({ account: item, action }); }}>{label}</button>)}
               </div></td>
             </tr>
           ))}</tbody>
@@ -208,43 +106,10 @@ export function AccountsPage() {
             <button className="button button-small" disabled={(query.page + 1) * query.size >= directory.total} onClick={() => setQuery({ ...query, page: query.page + 1 })}>Next</button></div>
         </div>}
       </section>
-      {operation && <Modal title={titleCase(operation.action)} description={operation.account.username} onClose={() => setOperation(undefined)}>
-        {error && <Alert>{error}</Alert>}
-        <form className="modal-form" onSubmit={change}>
-          <label><span>Reason</span><textarea name="reason" required maxLength={2000} /></label>
-          <button className="button button-primary" disabled={busy}>Apply</button>
-        </form>
-      </Modal>}
-      {selected && <Modal title="Role grants" description={selected.username} onClose={() => setSelected(undefined)}>
-        {error && <Alert>{error}</Alert>}
-        {notice && <Alert type="info">{notice}</Alert>}
-        {optionsError && canAssignRole && <Alert>{optionsError}</Alert>}
-        {grants.length === 0 && <p>No role grants.</p>}
-        <ul>{grants.map((item) => <li key={item.id}>
-          {item.role} · {formatDateTime(item.effectiveFrom)} to {item.effectiveTo ? formatDateTime(item.effectiveTo) : "open"}
-          {canAssignRole && options?.revocableGrantIds.includes(item.id) &&
-            <button className="text-button" disabled={busy} onClick={() => revoke(item)}>Revoke</button>}
-        </li>)}</ul>
-        {canAssignRole && !options && !optionsError && <LoadingState label="Checking role grants…" />}
-        {canAssignRole && options?.canAssign && <form className="modal-form" onSubmit={grant}>
-          <label><span>Starts (local time, optional)</span><input type="datetime-local" name="effectiveFrom" value={effectiveFrom}
-            onChange={(event) => {
-              setEffectiveFrom(event.target.value);
-              setOptions({ ...options, roles: [] });
-            }} /></label>
-          <label><span>Ends (local time, optional)</span><input type="datetime-local" name="effectiveTo" value={effectiveTo}
-            onChange={(event) => {
-              setEffectiveTo(event.target.value);
-              setOptions({ ...options, roles: [] });
-            }} /></label>
-          <label><span>Role</span><select name="role" required disabled={options.roles.length === 0}>
-            <option value="">{options.roles.length ? "Choose a role" : "No roles available for this period"}</option>
-            {options.roles.map((role) => <option key={role.id} value={role.id}>{role.name}</option>)}
-          </select></label>
-          <label><span>Reason</span><textarea name="reason" required maxLength={2000} /></label>
-          <button className="button button-primary" disabled={busy || options.roles.length === 0}>Save role grant</button>
-        </form>}
-      </Modal>}
+      {operation && <AccountLifecycleDialog account={operation.account} action={operation.action} onClose={() => setOperation(undefined)} onInvalidate={reload}
+        onSuccess={(message) => { setOperation(undefined); setNotice(message); reload(); }} />}
+      {selected && <ManageAccountRolesDialog account={selected} onClose={() => setSelected(undefined)} onChanged={reload} />}
+      {activation && <ResendActivationDialog account={activation} onClose={() => setActivation(undefined)} onChanged={reload} />}
     </div>
   );
 }

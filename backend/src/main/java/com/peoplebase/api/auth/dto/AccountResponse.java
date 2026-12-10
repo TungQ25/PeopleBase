@@ -12,7 +12,7 @@ import java.util.List;
 public record AccountResponse(Long accountId, String username, AccountType accountType, AccountStatus status,
         Long employeeId, String employeeCode, String fullName, LocalDateTime lastLoginAt,
         ManagementLevel managementLevel, List<String> roles, List<Grant> grants,
-        List<LifecycleAction> lifecycleActions, boolean canResendActivation, NavigationContext navigationContext) {
+        List<LifecycleAction> lifecycleActions, boolean canResendActivation, NavigationContext navigationContext, Long version) {
     /** General navigation eligibility only; each future module must still enforce its own business eligibility. */
     public record NavigationContext(boolean linkedEmployee, boolean personalWorkflowsSupported) {}
 }

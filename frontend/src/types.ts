@@ -17,6 +17,7 @@ export interface Account {
   lifecycleActions: AccountLifecycleAction[];
   canResendActivation: boolean;
   navigationContext?: NavigationContext | null;
+  version: number;
 }
 
 export interface NavigationContext {
@@ -209,14 +210,20 @@ export interface RoleGrant {
   effectiveFrom: string;
   effectiveTo: string | null;
   reason: string;
+  scope: DataScope;
+  grantedBy: string;
+  revokedBy: string | null;
+  hrAppointmentId: number | null;
+  roleActive: boolean;
 }
 
 export interface RoleGrantOptions {
   canAssign: boolean;
-  roles: { id: number; name: string }[];
+  roles: { id: number; name: string; code: string; scope: DataScope }[];
   revocableGrantIds: number[];
 }
 
 export type AccountLifecycleAction = "LOCK" | "UNLOCK" | "DISABLE" | "REVOKE_SESSIONS";
 export type ActivationDelivery = "SENT" | "UNSENT" | "NOT_NEEDED";
+export interface ActivationOptions { eligible: boolean; destination: string | null; retryAt: string | null; serverTime: string }
 export interface PageResult<T> { items: T[]; total: number; page: number; size: number }

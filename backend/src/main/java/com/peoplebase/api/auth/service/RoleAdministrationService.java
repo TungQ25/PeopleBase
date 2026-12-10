@@ -132,7 +132,7 @@ public class RoleAdministrationService {
         UserAccount target = accounts.findById(accountId).orElseThrow(RoleAdministrationService::missing);
         accountService.authorizeMemberAction(access, "account.view", target);
         return accountGrants(target).stream()
-                .map(g -> new GrantEntry(g.getId(), g.getRole().getCode(), g.getValidFrom(), g.getValidTo(), g.getReason())).toList();
+                .map(this::grantEntry).toList();
     }
 
     @Transactional(readOnly = true)
@@ -174,7 +174,7 @@ public class RoleAdministrationService {
         Set<Long> effectiveDelegatable = effective == access ? delegatable : delegatableRoleIds(effective, candidates);
         return new GrantOptions(canAssign, candidates.stream()
                 .filter(role -> delegatable.contains(role.getId()) && effectiveDelegatable.contains(role.getId()))
-                .map(role -> new AssignableRole(role.getId(), role.getName())).toList(),
+                .map(role -> new AssignableRole(role.getId(), role.getName(), role.getCode(), role.getDefaultScope())).toList(),
                 open.stream().filter(grant -> delegatable.contains(grant.getRole().getId())).map(AccountRole::getId).toList());
     }
 
@@ -220,7 +220,7 @@ public class RoleAdministrationService {
                 "effectiveFrom", start.toString(), "effectiveTo", effectiveEnd == null ? "OPEN" : effectiveEnd.toString()));
         if (hrAppointment != null) snapshot.put("hrAppointmentId", hrAppointment.getId().toString());
         audit.record(actor(access), "ROLE_GRANTED", "UserAccount", accountId, Map.of(), snapshot, reason);
-        return new GrantEntry(grant.getId(), role.getCode(), start, effectiveEnd, reason);
+        return grantEntry(grant);
     }
 
     public void revoke(Long accountId, Long grantId, String reason, String username) {
@@ -360,10 +360,18 @@ public class RoleAdministrationService {
     public record Catalog(List<PermissionEntry> permissions, List<RoleEntry> roles, List<LevelEntry> levels) {
     }
 
-    public record GrantEntry(Long id, String role, Instant effectiveFrom, Instant effectiveTo, String reason) {
+    private GrantEntry grantEntry(AccountRole grant) {
+        return new GrantEntry(grant.getId(), grant.getRole().getCode(), grant.getValidFrom(), grant.getValidTo(), grant.getReason(),
+                grant.getRole().getDefaultScope(), grant.getGrantedBy().getUsername(),
+                grant.getRevokedBy() == null ? null : grant.getRevokedBy().getUsername(),
+                grant.getHrAppointment() == null ? null : grant.getHrAppointment().getId(), grant.getRole().isActive());
     }
 
-    public record AssignableRole(Long id, String name) {
+    public record GrantEntry(Long id, String role, Instant effectiveFrom, Instant effectiveTo, String reason,
+            DataScopeType scope, String grantedBy, String revokedBy, Long hrAppointmentId, boolean roleActive) {
+    }
+
+    public record AssignableRole(Long id, String name, String code, DataScopeType scope) {
     }
 
     public record GrantOptions(boolean canAssign, List<AssignableRole> roles, List<Long> revocableGrantIds) {

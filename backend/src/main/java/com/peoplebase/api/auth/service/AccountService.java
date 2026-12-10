@@ -15,6 +15,7 @@ import com.peoplebase.api.auth.service.AuthorizationService.Access;
 import com.peoplebase.api.auth.service.AuthorizationService.EmployeeAccess;
 import com.peoplebase.api.auth.service.AuthorizationService.Location;
 import com.peoplebase.api.common.exception.BusinessRuleException;
+import com.peoplebase.api.common.exception.ConflictException;
 import com.peoplebase.api.common.exception.ResourceNotFoundException;
 import com.peoplebase.api.common.exception.UnauthorizedException;
 import com.peoplebase.api.common.util.TextNormalizer;
@@ -160,7 +161,7 @@ public class AccountService implements EmployeeAccountProvisioning {
                 .map(a -> a.getManagementLevel()).orElse(null);
         return new AccountResponse(original.accountId(), original.username(), original.accountType(), original.status(),
                 original.employeeId(), original.employeeCode(), original.fullName(), original.lastLoginAt(), level,
-                original.roles(), original.grants(), original.lifecycleActions(), original.canResendActivation(), original.navigationContext());
+                original.roles(), original.grants(), original.lifecycleActions(), original.canResendActivation(), original.navigationContext(), original.version());
     }
 
     @Transactional(readOnly = true)
@@ -240,6 +241,10 @@ public class AccountService implements EmployeeAccountProvisioning {
     }
 
     public AccountResponse lifecycle(Long id, LifecycleAction action, String reason, String username) {
+        return lifecycle(id, action, reason, null, username);
+    }
+
+    public AccountResponse lifecycle(Long id, LifecycleAction action, String reason, Long version, String username) {
         UserAccount target = lockAccount(id);
         Access actor = authorization.access(username);
         if (target.getAccountType() != AccountType.MEMBER || target.getEmployee() == null || actor.accountId().equals(id)) {
@@ -247,6 +252,14 @@ public class AccountService implements EmployeeAccountProvisioning {
         }
         EmployeeAccess targetAccess = authorization.employeeAccess(actor, target.getEmployee().getId(), actor.date());
         if (!targetAccess.allows(action.permission, "account.manage_protected")) throw AuthorizationService.denied();
+        // Optional for existing callers; versioned clients reject stale intent after the aggregate lock.
+        if (version != null && !version.equals(target.getVersion())) {
+            throw new ConflictException("Tài khoản đã được cập nhật. Vui lòng tải lại và thử lại.");
+        }
+        if (reason == null || reason.isBlank() || reason.length() > 2000) {
+            throw new BusinessRuleException("Lý do bắt buộc và không được vượt quá 2000 ký tự.");
+        }
+        reason = reason.strip();
         AccountStatus before = target.getStatus();
         switch (action) {
             case LOCK -> transition(target, AccountStatus.ACTIVE, AccountStatus.LOCKED);
@@ -263,6 +276,7 @@ public class AccountService implements EmployeeAccountProvisioning {
         if (action != LifecycleAction.UNLOCK) revokeTokens(target.getId(), Instant.now());
         audit.record(em.getReference(UserAccount.class, actor.accountId()), action.name(), "UserAccount", target.getId(),
                 Map.of("status", before.name()), Map.of("status", target.getStatus().name()), reason);
+        em.flush();
         return response(target, false, targetAccess);
     }
 
@@ -373,7 +387,7 @@ public class AccountService implements EmployeeAccountProvisioning {
                 lifecycleActions(account, target), target != null && activationPending(account)
                         && target.allows("account.resend_activation", "account.manage_protected"),
                 !current ? null : new AccountResponse.NavigationContext(employee != null,
-                        employee != null && employee.canHaveAccount() && access.level() != null && access.level() != ManagementLevel.CEO));
+                        employee != null && employee.canHaveAccount() && access.level() != null && access.level() != ManagementLevel.CEO), account.getVersion());
     }
 
     private List<String> directoryRoles(UserAccount account, Employee employee, EmployeeAccess target) {
