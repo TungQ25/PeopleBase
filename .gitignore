@@ -21,3 +21,6 @@ docker-data/
 
 # Local configuration
 backend/src/main/resources/application-local.yml
+
+docs
+.tmp

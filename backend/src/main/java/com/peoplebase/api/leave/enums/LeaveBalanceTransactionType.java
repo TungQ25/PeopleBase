@@ -1,0 +1,6 @@
+package com.peoplebase.api.leave.enums;
+
+public enum LeaveBalanceTransactionType {
+    ACCRUAL, ADJUSTMENT, REVERSAL, RESERVE, APPROVE, RELEASE, CANCELLATION_REFUND,
+    CARRY_FORWARD, PRIOR_YEAR_RESERVE, PRIOR_YEAR_CONSUME, PRIOR_YEAR_RELEASE
+}
