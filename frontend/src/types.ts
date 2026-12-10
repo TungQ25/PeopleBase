@@ -16,6 +16,12 @@ export interface Account {
   lastLoginAt: string | null;
   lifecycleActions: AccountLifecycleAction[];
   canResendActivation: boolean;
+  navigationContext?: NavigationContext | null;
+}
+
+export interface NavigationContext {
+  linkedEmployee: boolean;
+  personalWorkflowsSupported: boolean;
 }
 
 export interface LoginResponse {

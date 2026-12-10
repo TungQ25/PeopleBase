@@ -1,7 +1,7 @@
 import type { DataScope, EffectiveGrant } from "../types";
 
 export const organizationScope = ["ORGANIZATION"] as const;
-const nonSelfScopes = ["TEAM", "DEPARTMENT", "ORGANIZATION"] as const;
+export const nonSelfScopes = ["TEAM", "DEPARTMENT", "ORGANIZATION"] as const;
 
 interface RequiredGrant {
   permission: string;
@@ -9,6 +9,8 @@ interface RequiredGrant {
 }
 
 const routePermissions = {
+  overview: [],
+  profile: [{ permission: "employee.view_self", scopes: ["SELF"] }],
   departments: [
     { permission: "organization.view", scopes: nonSelfScopes },
     { permission: "employee.create", scopes: nonSelfScopes },
@@ -23,6 +25,25 @@ const routePermissions = {
   addEmployee: [{ permission: "employee.create", scopes: nonSelfScopes }],
   editEmployee: [{ permission: "employee.update" }],
   accounts: [{ permission: "account.view" }],
+  tasks: [{ permission: "workflow.view" }],
+  myAttendance: [{ permission: "attendance.view" }],
+  myLeave: [{ permission: "leave.create", scopes: ["SELF"] }, { permission: "leave.view", scopes: ["SELF"] }],
+  myOvertime: [{ permission: "overtime.create", scopes: ["SELF"] }, { permission: "overtime.view", scopes: ["SELF"] }],
+  myContracts: [{ permission: "contract.view" }],
+  myPayslips: [{ permission: "payslip.view_self", scopes: ["SELF"] }],
+  myPerformance: [{ permission: "kpi.view" }],
+  myResignation: [{ permission: "lifecycle.view" }],
+  contracts: [{ permission: "contract.view", scopes: nonSelfScopes }],
+  attendance: [{ permission: "attendance.view", scopes: nonSelfScopes }],
+  schedules: [{ permission: "attendance.view", scopes: nonSelfScopes }, { permission: "attendance.finalize", scopes: nonSelfScopes }],
+  leaveApprovals: [{ permission: "leave.approve", scopes: nonSelfScopes }, { permission: "leave.reject", scopes: nonSelfScopes }],
+  leaveBalances: [{ permission: "leave.view", scopes: nonSelfScopes }],
+  overtime: [{ permission: "overtime.view", scopes: nonSelfScopes }, { permission: "overtime.approve", scopes: nonSelfScopes }],
+  personnel: [{ permission: "lifecycle.view", scopes: nonSelfScopes }],
+  kpi: [{ permission: "kpi.view", scopes: nonSelfScopes }],
+  kpiBonus: [{ permission: "kpi.approve", scopes: nonSelfScopes }, { permission: "payroll.run", scopes: nonSelfScopes }],
+  payroll: [{ permission: "payroll.view", scopes: nonSelfScopes }],
+  reports: ["employee.view", "attendance.view", "leave.view", "kpi.view", "payroll.view"].map(permission => ({ permission, scopes: nonSelfScopes })),
 } satisfies Record<string, readonly RequiredGrant[]>;
 
 export type RouteWithPermission = keyof typeof routePermissions;
@@ -32,22 +53,8 @@ export function hasGrant(grants: readonly EffectiveGrant[] | undefined, permissi
 }
 
 export function canOpenRoute(grants: readonly EffectiveGrant[] | undefined, route: RouteWithPermission) {
+  if (!grants) return false;
+  if (route === "overview") return true;
   const requirements: readonly RequiredGrant[] = routePermissions[route];
-  return requirements.some(({ permission, scopes }) => hasGrant(grants, permission, scopes));
-}
-
-/** Only return implemented internal destinations the refreshed account may open. */
-export function postLoginPath(from: unknown, grants: readonly EffectiveGrant[] | undefined) {
-  if (typeof from !== "string" || !from.startsWith("/") || from.includes("\\") ||
-      [...from].some(character => character.charCodeAt(0) <= 32)) return "/dashboard";
-  const path = from.split(/[?#]/)[0];
-  if (["/dashboard", "/profile", "/change-password"].includes(path)) return from;
-  const route: RouteWithPermission | undefined = {
-    "/departments": "departments", "/positions": "positions", "/employees": "employees",
-    "/employees/new": "addEmployee", "/accounts": "accounts", "/access": "access",
-  }[path] as RouteWithPermission | undefined;
-  if (route && canOpenRoute(grants, route)) return from;
-  if (/^\/employees\/\d+(\/edit)?$/.test(path) && canOpenRoute(grants, "employees") &&
-      (!path.endsWith("/edit") || canOpenRoute(grants, "editEmployee"))) return from;
-  return "/dashboard";
+  return requirements?.some(({ permission, scopes }) => hasGrant(grants, permission, scopes)) ?? false;
 }

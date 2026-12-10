@@ -1,8 +1,10 @@
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import "./App.css";
+import { navigationItems } from "./routes/navigation";
+import { UnderDevelopmentPage } from "./pages/UnderDevelopmentPage";
 import { AuthProvider } from "./context/AuthContext";
 import { AppLayout } from "./components/AppLayout";
-import { ProtectedRoute, PermissionRoute } from "./routes/Guards";
+import { ProtectedRoute, PermissionRoute, NavigationRoute } from "./routes/Guards";
 import { LoginPage } from "./pages/LoginPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { OrganizationPage } from "./pages/OrganizationPage";
@@ -33,59 +35,61 @@ function App() {
             }
           >
             <Route index element={<Navigate to="/dashboard" replace />} />
-            <Route path="dashboard" element={<DashboardPage />} />
+            <Route path="dashboard" element={<NavigationRoute id="overview"><DashboardPage /></NavigationRoute>} />
             <Route
               path="departments"
-              element={<PermissionRoute route="departments"><OrganizationPage key="departments" kind="department" /></PermissionRoute>}
+              element={<NavigationRoute id="departments"><OrganizationPage key="departments" kind="department" /></NavigationRoute>}
             />
             <Route
               path="positions"
-              element={<PermissionRoute route="positions"><OrganizationPage key="positions" kind="position" /></PermissionRoute>}
+              element={<NavigationRoute id="positions"><OrganizationPage key="positions" kind="position" /></NavigationRoute>}
             />
-            <Route path="profile" element={<ProfilePage />} />
+            <Route path="profile" element={<NavigationRoute id="profile"><ProfilePage /></NavigationRoute>} />
             <Route path="change-password" element={<AccountPasswordPage mode="change" />} />
-            <Route path="access" element={<PermissionRoute route="access"><AccessPage /></PermissionRoute>} />
+            <Route path="access" element={<NavigationRoute id="roles"><AccessPage /></NavigationRoute>} />
             <Route
               path="employees"
               element={
-                <PermissionRoute route="employees">
+                <NavigationRoute id="employees">
                   <EmployeesPage />
-                </PermissionRoute>
+                </NavigationRoute>
               }
             />
             <Route
               path="employees/new"
               element={
-                <PermissionRoute route="addEmployee">
+                <NavigationRoute id="employees" permission="addEmployee">
                   <EmployeeFormPage />
-                </PermissionRoute>
+                </NavigationRoute>
               }
             />
             <Route
               path="employees/:id"
               element={
-                <PermissionRoute route="employees">
+                <NavigationRoute id="employees">
                   <EmployeeDetailPage />
-                </PermissionRoute>
+                </NavigationRoute>
               }
             />
             <Route
               path="employees/:id/edit"
               element={
-                <PermissionRoute route="employees">
+                <NavigationRoute id="employees">
                   <PermissionRoute route="editEmployee"><EmployeeFormPage /></PermissionRoute>
-                </PermissionRoute>
+                </NavigationRoute>
               }
             />
             <Route
               path="accounts"
               element={
-                <PermissionRoute route="accounts">
+                <NavigationRoute id="accounts">
                   <AccountsPage />
-                </PermissionRoute>
+                </NavigationRoute>
               }
             />
-            <Route path="accounts/:id" element={<PermissionRoute route="accounts"><AccountDetailPage /></PermissionRoute>} />
+            <Route path="accounts/:id" element={<NavigationRoute id="accounts"><AccountDetailPage /></NavigationRoute>} />
+            {navigationItems.filter((item) => item.availability !== "implemented").map((item) =>
+              <Route key={item.id} path={item.to.slice(1)} element={<NavigationRoute id={item.id}><UnderDevelopmentPage id={item.id} /></NavigationRoute>} />)}
             <Route path="*" element={<NotFoundPage />} />
           </Route>
           <Route path="*" element={<Navigate to="/login" replace />} />

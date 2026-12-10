@@ -160,7 +160,7 @@ public class AccountService implements EmployeeAccountProvisioning {
                 .map(a -> a.getManagementLevel()).orElse(null);
         return new AccountResponse(original.accountId(), original.username(), original.accountType(), original.status(),
                 original.employeeId(), original.employeeCode(), original.fullName(), original.lastLoginAt(), level,
-                original.roles(), original.grants(), original.lifecycleActions(), original.canResendActivation());
+                original.roles(), original.grants(), original.lifecycleActions(), original.canResendActivation(), original.navigationContext());
     }
 
     @Transactional(readOnly = true)
@@ -371,7 +371,9 @@ public class AccountService implements EmployeeAccountProvisioning {
                 employee == null ? null : employee.getFullName(), account.getLastLoginAt(),
                 current ? access.level() : null, roleCodes, current ? access.grants() : List.of(),
                 lifecycleActions(account, target), target != null && activationPending(account)
-                        && target.allows("account.resend_activation", "account.manage_protected"));
+                        && target.allows("account.resend_activation", "account.manage_protected"),
+                !current ? null : new AccountResponse.NavigationContext(employee != null,
+                        employee != null && employee.canHaveAccount() && access.level() != null && access.level() != ManagementLevel.CEO));
     }
 
     private List<String> directoryRoles(UserAccount account, Employee employee, EmployeeAccess target) {
