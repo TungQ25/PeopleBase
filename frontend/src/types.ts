@@ -25,6 +25,32 @@ export interface LoginResponse {
   account: Account;
 }
 
+export interface AccountDirectoryQuery {
+  search?: string;
+  accountType?: Account["accountType"] | "";
+  status?: AccountStatus | "";
+  managementLevel?: ManagementLevel | "";
+  role?: string;
+  departmentId?: string;
+  page: number;
+  size: number;
+}
+
+export interface AccountDirectory extends PageResult<Account> {
+  summary: { total: number; active: number; pendingActivation: number; locked: number; disabled: number };
+  filters: { roles: string[]; departments: { id: number; name: string }[] };
+}
+
+export interface AccountDetail {
+  account: Account;
+  employee: {
+    employeeId: number; employeeCode: string; fullName: string; employeeStatus: EmployeeStatus;
+    workEmail: string; department: { id: number; name: string } | null; managementLevel: ManagementLevel | null;
+  } | null;
+  effectivePermissions: EffectiveGrant[] | null;
+  canViewEmployee: boolean;
+}
+
 export interface Department {
   id: number;
   code: string;

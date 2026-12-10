@@ -1,0 +1,62 @@
+name: peoplebase-prod
+
+services:
+  postgres:
+    image: postgres:18.4
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: peoplebase
+      POSTGRES_USER: peoplebase
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U peoplebase -d peoplebase"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  backend:
+    build:
+      context: ./backend
+      target: production
+    restart: unless-stopped
+    environment:
+      SPRING_DOCKER_COMPOSE_ENABLED: "false"
+      DB_URL: jdbc:postgresql://postgres:5432/peoplebase
+      DB_USERNAME: peoplebase
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      APP_JWT_SECRET: ${APP_JWT_SECRET:?Set APP_JWT_SECRET in .env}
+      APP_SYSTEM_OWNER_USERNAME: ${APP_SYSTEM_OWNER_USERNAME:-}
+      APP_SYSTEM_OWNER_PASSWORD: ${APP_SYSTEM_OWNER_PASSWORD:-}
+      APP_FRONTEND_URL: ${PROD_FRONTEND_URL:-http://localhost:8081}
+      APP_AUTH_MAIL_FROM: ${APP_AUTH_MAIL_FROM:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail --silent http://127.0.0.1:8080/actuator/health > /dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 90s
+
+  frontend:
+    build:
+      context: ./frontend
+      target: production
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${PROD_FRONTEND_PORT:-8081}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+# Compose creates an isolated bridge network and prefixes the volume by project.
+networks:
+  default:
+    driver: bridge
+
+volumes:
+  postgres_data:

@@ -1,6 +1,10 @@
 package com.peoplebase.api.auth.service;
 
 import com.peoplebase.api.auth.dto.AccountResponse;
+import com.peoplebase.api.auth.dto.AccountDirectoryResponse;
+import com.peoplebase.api.auth.dto.AccountDetailResponse;
+import com.peoplebase.api.organization.enums.ManagementLevel;
+import com.peoplebase.api.organization.repository.EmployeeAssignmentRepository;
 import com.peoplebase.api.auth.entity.AccountActionToken;
 import com.peoplebase.api.auth.entity.UserAccount;
 import com.peoplebase.api.auth.enums.AccountStatus;
@@ -23,6 +27,7 @@ import jakarta.persistence.EntityManager;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -49,6 +54,8 @@ public class AccountService implements EmployeeAccountProvisioning {
     private final PasswordEncoder passwords;
     private final EntityManager em;
     private final AuthAudit audit;
+    private final AccountDirectoryQuery directoryQuery;
+    private final EmployeeAssignmentRepository assignments;
 
     @Value("${app.auth.password-min-length:6}")
     private int minimumPasswordLength;
@@ -102,6 +109,58 @@ public class AccountService implements EmployeeAccountProvisioning {
                     var target = new EmployeeAccess(access, id, locations.getOrDefault(id, unscoped), protectedIds.contains(id));
                     return response(account, false, target);
                 }).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public AccountDirectoryResponse directory(String username, String search, AccountType type, AccountStatus status,
+            ManagementLevel level, String role, Long departmentId, int page, int size) {
+        Access access = authorization.access(username);
+        if (!access.has("account.view")) throw AuthorizationService.denied();
+        if (page < 0 || size < 1 || size > 100 || (long) page * size > Integer.MAX_VALUE
+                || departmentId != null && departmentId < 1 || search != null && search.length() > 200
+                || role != null && role.length() > 100) throw new BusinessRuleException("Tham số danh sách tài khoản không hợp lệ.");
+        var visible = authorization.visibleAccounts(access, authorization.protectedEmployees(access.date()));
+        var now = Instant.now();
+        var filtered = visible.and(directoryQuery.filters(search, type, status, level, role, departmentId, access.date(), now));
+        var result = accounts.findAll(filtered, PageRequest.of(page, size, Sort.by("username", "id")));
+        var items = result.getContent().stream().map(account -> directoryResponse(account, access)).toList();
+        return new AccountDirectoryResponse(items, result.getTotalElements(), page, size,
+                directoryQuery.summary(visible), directoryQuery.options(visible, access.date(), now));
+    }
+
+    @Transactional(readOnly = true)
+    public AccountDetailResponse getById(Long id, String username) {
+        Access access = authorization.access(username);
+        if (!access.has("account.view")) throw AuthorizationService.denied();
+        var visible = authorization.visibleAccounts(access, authorization.protectedEmployees(access.date()));
+        UserAccount account = accounts.findOne(visible.and((root, query, cb) -> cb.equal(root.get("id"), id)))
+                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy tài khoản."));
+        var employee = account.getEmployee();
+        var target = employee == null ? null : authorization.employeeAccess(access, employee.getId(), access.date());
+        var assignment = employee == null ? null : assignments.findEffective(employee.getId(), access.date()).orElse(null);
+        var department = assignment == null ? null : assignment.getDepartment();
+        var linked = employee == null ? null : new AccountDetailResponse.LinkedEmployee(employee.getId(), employee.getEmployeeCode(),
+                employee.getFullName(), employee.getStatus(), employee.getCompanyEmail(), department == null ? null
+                : new AccountDirectoryResponse.DepartmentOption(department.getId(), department.getName()),
+                assignment == null ? null : assignment.getManagementLevel());
+        List<AuthorizationService.Grant> effective = null;
+        if (access.hasOrganization("role.view")) {
+            effective = account.getStatus() == AccountStatus.ACTIVE && eligible(account)
+                    ? authorization.access(account.getUsername()).grants() : List.of();
+        }
+        return new AccountDetailResponse(directoryResponse(account, access), linked, effective,
+                target != null && target.allows("employee.view", "employee.view_protected"));
+    }
+
+    private AccountResponse directoryResponse(UserAccount account, Access access) {
+        var employee = account.getEmployee();
+        var target = employee == null ? null : authorization.employeeAccess(access, employee.getId(), access.date());
+        var original = response(account, false, target);
+        var level = employee == null ? null : assignments.findEffective(employee.getId(), access.date())
+                .map(a -> a.getManagementLevel()).orElse(null);
+        return new AccountResponse(original.accountId(), original.username(), original.accountType(), original.status(),
+                original.employeeId(), original.employeeCode(), original.fullName(), original.lastLoginAt(), level,
+                original.roles(), original.grants(), original.lifecycleActions(), original.canResendActivation());
     }
 
     @Transactional(readOnly = true)

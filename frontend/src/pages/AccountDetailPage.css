@@ -1,0 +1,18 @@
+.account-detail-page .page-header h1 { font-size: 1.75rem; }
+.account-detail-page .detail-section { min-width: 0; }
+.account-detail-page .details-list dd { overflow-wrap: anywhere; }
+.account-detail-identity { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 17px; }
+.account-detail-identity > div { min-width: 0; overflow-wrap: anywhere; }
+.account-detail-identity h2 { margin: 0 0 6px; }
+.account-detail-identity p { margin: 0; font-size: var(--font-small); }
+.account-detail-roles { margin-top: 17px; }
+.account-detail-permissions { margin-top: 17px; }
+.account-detail-permissions .table-wrap { margin-top: 14px; }
+.account-detail-roles .table-wrap { margin-top: 14px; }
+.account-detail-roles td:last-child { max-width: 28rem; white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 560px) {
+  .account-detail-page .details-list { grid-template-columns: minmax(0, 1fr); }
+  .account-detail-page .details-list > div { border-bottom: 1px solid var(--border); }
+  .account-detail-page .details-list > div:last-child { border-bottom: 0; }
+  .account-detail-page .detail-section { padding: 18px; }
+}

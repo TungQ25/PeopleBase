@@ -1,0 +1,86 @@
+name: peoplebase
+
+services:
+  postgres:
+    image: postgres:18.4
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: peoplebase
+      POSTGRES_USER: peoplebase
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    ports:
+      - "127.0.0.1:${DB_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U peoplebase -d peoplebase"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: ./backend
+      target: development
+    init: true
+    environment:
+      SPRING_DOCKER_COMPOSE_ENABLED: "false"
+      DB_URL: jdbc:postgresql://postgres:5432/peoplebase
+      DB_USERNAME: peoplebase
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      APP_JWT_SECRET: ${APP_JWT_SECRET:?Set APP_JWT_SECRET}
+      APP_SYSTEM_OWNER_USERNAME: ${APP_SYSTEM_OWNER_USERNAME:-}
+      APP_SYSTEM_OWNER_PASSWORD: ${APP_SYSTEM_OWNER_PASSWORD:-}
+      APP_FRONTEND_URL: ${DEV_FRONTEND_URL:-http://localhost:5173}
+      APP_AUTH_MAIL_FROM: ${APP_AUTH_MAIL_FROM:-}
+    ports:
+      - "127.0.0.1:${BACKEND_PORT:-8080}:8080"
+    volumes:
+      - ./backend:/workspace/backend
+      - backend_target:/workspace/backend/target
+      - maven_cache:/root/.m2
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail --silent http://127.0.0.1:8080/actuator/health > /dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      start_period: 120s
+      retries: 12
+
+  frontend:
+    build:
+      context: ./frontend
+      target: development
+    init: true
+    environment:
+      VITE_API_BASE_URL: /
+      API_PROXY_TARGET: http://backend:8080
+      VITE_USE_POLLING: ${VITE_USE_POLLING:-false}
+    ports:
+      - "127.0.0.1:${DEV_FRONTEND_PORT:-5173}:5173"
+    volumes:
+      - ./frontend:/workspace/frontend
+      - node_modules:/workspace/frontend/node_modules
+      - npm_cache:/root/.npm
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5173/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      start_period: 90s
+      retries: 12
+
+networks:
+  default:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  backend_target:
+  maven_cache:
+  node_modules:
+  npm_cache:
