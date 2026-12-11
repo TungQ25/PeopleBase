@@ -1,6 +1,7 @@
 package com.peoplebase.api.employee.service;
 
 import com.peoplebase.api.common.exception.BusinessRuleException;
+import com.peoplebase.api.common.exception.ConflictException;
 import com.peoplebase.api.employee.entity.Employee;
 import com.peoplebase.api.employee.repository.EmployeeRepository;
 import com.peoplebase.api.organization.entity.OrganizationSettings;
@@ -12,6 +13,7 @@ import org.springframework.stereotype.Service;
 
 import java.text.Normalizer;
 import java.time.Instant;
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
@@ -29,6 +31,20 @@ public class EmployeeIdentityService {
     public LocalDate businessDate(Instant time) {
         return dateAt(settingsAt(time), time);
     }
+
+    /** Caller owns the command transaction; recheck the clock after waiting for the Settings lock. */
+    public BusinessDateContext lockBusinessDate(Clock clock) {
+        OrganizationSettings settings = settingsAt(clock.instant());
+        entityManager.refresh(settings, LockModeType.PESSIMISTIC_READ);
+        Instant checkedAt = clock.instant();
+        if (settings.getApprovedAt() == null || settings.getApprovedAt().isAfter(checkedAt) || !effectiveAt(settings, checkedAt)
+                || !settingsAt(checkedAt).getId().equals(settings.getId())) {
+            throw new ConflictException("Cấu hình tổ chức đã đổi hiệu lực. Vui lòng thực hiện lại.");
+        }
+        return new BusinessDateContext(settings.getId(), settings.getBusinessTimezone(), dateAt(settings, checkedAt), checkedAt);
+    }
+
+    public record BusinessDateContext(Long settingsId, String timezone, LocalDate date, Instant checkedAt) {}
 
     public LocalDate authorizationDate(Instant time) {
         return time.atZone(authorizationZone(time)).toLocalDate();
