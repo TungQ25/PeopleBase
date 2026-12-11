@@ -1,129 +1,51 @@
-import { useEffect, useState } from "react";
-import type { FormEvent } from "react";
-import { accessApi } from "../api/peoplebase";
-import { errorMessage } from "../api/client";
-import { Alert, LoadingState, PageHeader } from "../components/Common";
-import { useAuth } from "../context/AuthContext";
-import { organizationScope } from "../routes/permissions";
-import type { AccessCatalog, DataScope, ManagementLevel, RoleDefinition } from "../types";
+import {useEffect,useState} from "react";
+import {Link,NavLink,useLocation,useParams} from "react-router-dom";
+import {rolesApi as api} from "../api/roles";
+import type {RoleAudit,RoleDirectory,RoleHistory,RoleMember,RolePage,RoleView,RoleWorkspace} from "../api/roles";
+import {errorMessage} from "../api/client";
+import {Alert,EmptyState,LoadingState,PageHeader} from "../components/Common";
+import {useAuth} from "../context/AuthContext";
+import {RoleEditor} from "./RoleEditor";
+import {RolePermissionFilters,filterRolePermissions,RolePager} from "../components/RoleConfiguration";
+import "./AccessPage.css";
+const base="/access";
+function NoRows({title="No matching results"}:{title?:string}){return <EmptyState title={title} description="Try another filter or check your authorized scope."/>;}
 
-const scopes: DataScope[] = ["SELF", "TEAM", "DEPARTMENT", "ORGANIZATION"];
-const levels: ManagementLevel[] = ["EMPLOYEE", "TEAM_MANAGER", "DEPARTMENT_MANAGER", "CEO"];
-
-export function AccessPage() {
-  const { can, refreshAccount } = useAuth();
-  const canConfigureRole = can("role.configure", organizationScope);
-  const [catalog, setCatalog] = useState<AccessCatalog>();
-  const [editing, setEditing] = useState<RoleDefinition | "new">();
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    accessApi.catalog().then((data) => { if (active) setCatalog(data); })
-      .catch((failure) => { if (active) setError(errorMessage(failure)); });
-    return () => { active = false; };
-  }, []);
-
-  async function save(work: () => Promise<unknown>) {
-    setBusy(true);
-    setError("");
-    try {
-      await work();
-      setEditing(undefined);
-      setCatalog(await accessApi.catalog());
-      await refreshAccount();
-    } catch (failure) {
-      setError(errorMessage(failure));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  function saveRole(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const data = new FormData(event.currentTarget);
-    const previous = editing === "new" ? undefined : editing;
-    void save(() => accessApi.saveRole(previous?.id ?? null, {
-      code: String(data.get("code")), name: String(data.get("name")),
-      description: String(data.get("description") ?? "").trim() || null,
-      scope: data.get("scope") as DataScope, active: data.has("active"),
-      permissions: data.getAll("permission").map(String), version: previous?.version, reason: String(data.get("reason")),
-    }));
-  }
-
-  function saveLevel(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const data = new FormData(event.currentTarget);
-    void save(() => accessApi.levelPermission(data.get("level") as ManagementLevel, String(data.get("permission")),
-      (data.get("scope") || null) as DataScope | null, String(data.get("reason"))));
-  }
-
-  const role = editing === "new" ? undefined : editing;
-  return (
-    <div className="page">
-      <PageHeader title="Roles & permissions" action={canConfigureRole && (
-        <button className="button button-primary" onClick={() => setEditing("new")}>Create role</button>
-      )} />
-      {error && <Alert>{error}</Alert>}
-      {!catalog && !error && <LoadingState />}
-      {catalog && <>
-        <section className="panel form-section">
-          <div className="panel-heading"><h2>Additional roles</h2></div>
-          <div className="table-wrap"><table className="employee-table">
-            <thead><tr><th>Role</th><th>Default scope</th><th>Permissions</th><th>Status</th><th /></tr></thead>
-            <tbody>{catalog.roles.map((entry) => <tr key={entry.id}>
-              <td>{entry.name}<small className="table-secondary">{entry.code}</small></td>
-              <td>{entry.scope}</td><td>{entry.permissions.join(", ") || "—"}</td><td>{entry.active ? "Active" : "Inactive"}</td>
-              <td>{canConfigureRole && <button className="text-button" onClick={() => setEditing(entry)}>Edit</button>}</td>
-            </tr>)}</tbody>
-          </table></div>
-        </section>
-        {editing && canConfigureRole && <section className="panel form-section">
-          <div className="panel-heading"><h2>{role ? role.name : "New role"}</h2></div>
-          <form key={role?.id ?? "new"} className="modal-form" onSubmit={saveRole}>
-            <div className="form-grid">
-              <label><span>Code</span><input name="code" defaultValue={role?.code} pattern="[A-Z][A-Z0-9_]{0,49}" readOnly={!!role} required /></label>
-              <label><span>Name</span><input name="name" defaultValue={role?.name} maxLength={150} required /></label>
-              <label><span>Description</span><textarea name="description" defaultValue={role?.description ?? ""} maxLength={2000} /></label>
-              <label><span>Default scope</span><select name="scope" defaultValue={role?.scope ?? "SELF"}>
-                {scopes.map((scope) => <option key={scope}>{scope}</option>)}
-              </select></label>
-            </div>
-            <label><span><input type="checkbox" name="active" defaultChecked={role?.active ?? true} /> Active</span></label>
-            <fieldset><legend>Permissions</legend>
-              {catalog.permissions.map((p) => <label key={p.code}>
-                <span><input type="checkbox" name="permission" value={p.code} defaultChecked={role?.permissions.includes(p.code)} /> {p.code}</span>
-              </label>)}
-            </fieldset>
-            <label><span>Reason</span><textarea name="reason" required maxLength={2000} /></label>
-            <div className="row-actions">
-              <button className="button button-primary" disabled={busy}>Save role</button>
-              <button className="button button-secondary" type="button" onClick={() => setEditing(undefined)}>Cancel</button>
-            </div>
-          </form>
-        </section>}
-        <section className="panel form-section">
-          <div className="panel-heading"><h2>Management level permissions</h2></div>
-          <div className="table-wrap"><table className="employee-table">
-            <thead><tr><th>Level</th><th>Permission</th><th>Scope</th><th>Required</th></tr></thead>
-            <tbody>{catalog.levels.map((entry) => <tr key={entry.level + entry.permission}>
-              <td>{entry.level}</td><td>{entry.permission}</td><td>{entry.scope}</td><td>{entry.mandatory ? "Yes" : "—"}</td>
-            </tr>)}</tbody>
-          </table></div>
-          {can("management_level.configure", organizationScope) && <form className="modal-form" onSubmit={saveLevel}>
-            <div className="form-grid">
-              <label><span>Level</span><select name="level">{levels.map((level) => <option key={level}>{level}</option>)}</select></label>
-              <label><span>Permission</span><select name="permission" required><option value="">Choose permission</option>
-                {catalog.permissions.map((p) => <option key={p.code}>{p.code}</option>)}</select></label>
-              <label><span>Scope</span><select name="scope">{scopes.map((scope) => <option key={scope}>{scope}</option>)}
-                <option value="">Remove permission</option></select></label>
-              <label><span>Reason</span><input name="reason" maxLength={2000} required /></label>
-            </div>
-            <button className="button button-primary" disabled={busy}>Save level permission</button>
-          </form>}
-        </section>
-      </>}
-    </div>
-  );
+export function AccessPage(){
+ const {id}=useParams(),location=useLocation(),{account}=useAuth();const [data,setData]=useState<RoleWorkspace>(),[error,setError]=useState(""),[reload,setReload]=useState(0),[loaded,setLoaded]=useState("");
+ const key=`${location.pathname}:${reload}:${JSON.stringify(account?.grants)}`;
+ useEffect(()=>{let active=true;api.workspace().then(r=>{if(active){setData(r);setError("");setLoaded(key);}}).catch(e=>{if(active){setData(undefined);setError(errorMessage(e));setLoaded(key);}});return()=>{active=false;};},[key]);
+ const section=location.pathname.split("/")[2]??"",role=data?.roles.find(r=>String(r.id)===id),editing=section==="new"||location.pathname.endsWith("/edit")||location.pathname.endsWith("/permissions");
+ return <div className="page role-access"><PageHeader eyebrow="Account & Access Management" title="Roles & Permissions" description="Manage supplementary roles and business access."/><nav className="access-tabs" aria-label="Roles & Permissions views"><NavLink to={base} end className={!['catalog','matrix','scopes','audit'].includes(section)?"active":""}>Roles</NavLink>{[['catalog','Permission Catalog'],['matrix','Permission Matrix'],['scopes','Data Scope'],['audit','Change Audit']].map(([path,label])=><NavLink key={path} to={`${base}/${path}`}>{label}</NavLink>)}</nav>
+ {error&&<Alert>{error} <button className="text-button" onClick={()=>setReload(n=>n+1)}>Retry</button></Alert>}{loaded!==key?<LoadingState/>:data&&<>
+ {editing?section==="new"||role?<RoleEditor key={`${role?.id??'new'}:${role?.revision??key}`} role={role} workspace={data} permissionsOnly={location.pathname.endsWith('/permissions')} reload={()=>setReload(n=>n+1)}/>:<Alert>Role not found.</Alert>:id?role?<RoleDetail key={`${role.id}:${key}`} role={role} workspace={data}/>:<Alert>Role not found. <Link to={base}>Return to Roles</Link></Alert>:section==='catalog'||section==='matrix'?<Catalog workspace={data} matrix={section==='matrix'}/>:section==='scopes'?<Scopes workspace={data}/>:section==='audit'?<Audit roles={data.roles}/>:<Directory workspace={data}/>}
+ </>}</div>;
+}
+function Directory({workspace}:{workspace:RoleWorkspace}){
+ const [filters,setFilters]=useState({search:"",active:"",scope:""}),[page,setPage]=useState(0),[data,setData]=useState<RoleDirectory>(),[error,setError]=useState(""),[loaded,setLoaded]=useState(""),[retry,setRetry]=useState(0);const key=JSON.stringify({...filters,page,retry});
+ useEffect(()=>{let active=true;const f=JSON.parse(key);delete f.retry;const timer=setTimeout(()=>{api.directory({...f,size:20}).then(r=>{if(active){setData(r);setError("");setLoaded(key);}}).catch(e=>{if(active){setData(undefined);setError(errorMessage(e));setLoaded(key);}});},150);return()=>{active=false;clearTimeout(timer);};},[key]);
+ function filter(name:keyof typeof filters,value:string){setFilters({...filters,[name]:value});setPage(0);}
+ return <><Alert type="info">Each Role has one Default Scope. Management Levels and Manager Assignments remain separate. No direct user permissions or Role inheritance.</Alert>{data&&<div className="access-cards">{[['Total Roles',data.summary.total],['Active Roles',data.summary.active],['Inactive Roles',data.summary.inactive],['Permission Catalog',data.summary.permissions]].map(([name,n])=><section className="panel" key={name}><span>{name}</span><strong>{n}</strong></section>)}</div>}<section className="panel"><div className="panel-heading"><h2>Role Directory</h2>{workspace.canCreate&&<Link className="button button-primary" to={`${base}/new`}>Create Role</Link>}</div><div className="access-filters"><label><span>Search</span><input type="search" maxLength={150} placeholder="Search name or code" value={filters.search} onChange={e=>filter('search',e.target.value)}/></label><label><span>Status</span><select value={filters.active} onChange={e=>filter('active',e.target.value)}><option value="">All statuses</option><option value="true">Active</option><option value="false">Inactive</option></select></label><label><span>Default Scope</span><select value={filters.scope} onChange={e=>filter('scope',e.target.value)}><option value="">All scopes</option>{workspace.scopeOptions.map(s=><option key={s}>{s}</option>)}</select></label></div>{error&&<Alert>{error} <button className="text-button" onClick={()=>setRetry(n=>n+1)}>Retry</button></Alert>}{loaded!==key?<LoadingState/>:data&&<><div className="table-wrap"><table className="employee-table"><thead><tr><th>Role Code / Name</th><th>Default Scope</th><th>Permissions</th><th>Visible current accounts</th><th>Status</th><th>Action</th></tr></thead><tbody>{data.roles.items.map(r=><tr key={r.id}><td><strong>{r.code}</strong><small className="table-secondary">{r.name}</small></td><td>{r.scope}</td><td>{r.permissions.length}</td><td>{r.visibleAccountCount??'Restricted'}</td><td>{r.active?'Active':'Inactive'}</td><td><Link to={`${base}/${r.id}`}>View</Link></td></tr>)}</tbody></table></div>{!data.roles.items.length&&<NoRows/>}<RolePager {...data.roles} onPage={setPage}/></>}</section><Alert type="info">HR_MANAGER requires an eligible HR Head appointment and explicit grant. Grant/Revoke belong to Account Management. <Link to="/management-levels">View Management Levels</Link></Alert></>;
+}
+function RoleDetail({role,workspace}:{role:RoleView;workspace:RoleWorkspace}){
+ const location=useLocation();return <><Link className="text-button" to={base}>← All Roles</Link>{(location.state as {saved?:boolean}|null)?.saved&&<Alert type="success">Role configuration saved.</Alert>}<section className="panel access-padding"><h2>{role.name} · Role Information</h2><dl className="access-info">{[['Role Code',role.code],['Role Name',role.name],['Default Scope',role.scope],['Status',role.active?'Active':'Inactive'],['Version',role.version],['Description',role.description??'—']].map(([k,v])=><div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl><div className="row-actions">{role.canConfigure&&<><Link className="button button-secondary" to={`${base}/${role.id}/edit`}>Edit Role</Link><Link className="button button-primary" to={`${base}/${role.id}/permissions`}>Configure Permissions</Link></>}<Link className="button button-secondary" to={`${base}/matrix`}>View Matrix</Link></div></section><section className="panel"><div className="panel-heading"><h2>Permissions</h2><span>{role.permissions.length} selections · {role.scope}</span></div><div className="table-wrap"><table className="employee-table"><thead><tr><th>Permission</th><th>Module</th><th>Status</th></tr></thead><tbody>{role.permissions.map(code=>{const p=workspace.permissions.find(p=>p.code===code);return <tr key={code}><td>{p?.name??code}<small className="table-secondary">{code}</small></td><td>{p?.module??'—'}</td><td>{p?.active?'Active':'Inactive'}</td></tr>;})}</tbody></table></div>{!role.permissions.length&&<NoRows title="No selected permissions"/>}<p className="access-padding">One Default Scope applies to the entire Role. Mandatory SELF belongs to Management Levels.</p></section><Assignments role={role}/><Alert type="info">HR_MANAGER grants retain appointment provenance and history. There is no automatic successor grant or CEO fallback.</Alert></>;
+}
+function Assignments({role}:{role:RoleView}){
+ const [mode,setMode]=useState<'members'|'history'>('members'),[page,setPage]=useState(0),[members,setMembers]=useState<RolePage<RoleMember>>(),[history,setHistory]=useState<RolePage<RoleHistory>>(),[error,setError]=useState(""),[loaded,setLoaded]=useState(""),[retry,setRetry]=useState(0);const key=`${mode}:${page}:${retry}`;
+ useEffect(()=>{let active=true;if(role.visibleAccountCount!==null)(mode==='members'?api.members(role.id,page).then(r=>{if(active)setMembers(r);}):api.history(role.id,page).then(r=>{if(active)setHistory(r);})).then(()=>{if(active){setError("");setLoaded(key);}}).catch(e=>{if(active){setError(errorMessage(e));setLoaded(key);setMembers(undefined);setHistory(undefined);}});return()=>{active=false;};},[role.id,role.visibleAccountCount,page,mode,key]);
+ const result=mode==='members'?members:history;return <section className="panel"><div className="panel-heading"><h2>Assigned Accounts / RoleGrant History</h2>{role.visibleAccountCount!==null&&<Link to="/accounts">View Accounts</Link>}</div>{role.visibleAccountCount===null?<p className="access-padding">Account visibility is restricted by your permissions.</p>:<><div className="access-filters">{(['members','history'] as const).map(m=><button key={m} className={'button button-'+(mode===m?'primary':'secondary')} aria-pressed={mode===m} onClick={()=>{setMode(m);setPage(0);}}>{m==='members'?'Current accounts':'Grant history'}</button>)}</div><p className="access-padding">Current accounts counts grant windows, including inactive Roles. Effective access also depends on Role status, eligibility, scope and appointment. History is filtered to Accounts you can read.</p>{error&&<Alert>{error} <button className="text-button" onClick={()=>setRetry(n=>n+1)}>Retry</button></Alert>}{loaded!==key?<LoadingState/>:result&&<><div className="table-wrap"><table className="employee-table"><thead>{mode==='members'?<tr><th>Account</th><th>Employee</th><th>Action</th></tr>:<tr><th>Account / Employee</th><th>Valid From</th><th>Valid To</th><th>Granted / Revoked By</th><th>Appointment</th><th>Reason</th></tr>}</thead><tbody>{mode==='members'?members?.items.map(m=><tr key={m.accountId}><td>{m.username}</td><td>{m.fullName??'—'}<small className="table-secondary">{m.employeeCode}</small></td><td><Link to={`/accounts/${m.accountId}`}>View Account</Link></td></tr>):history?.items.map(g=><tr key={g.id}><td><Link to={`/accounts/${g.account.accountId}`}>{g.account.username}</Link><small className="table-secondary">{g.account.fullName}</small></td><td>{g.validFrom}</td><td>{g.validTo??'Open'}</td><td>{g.grantedBy}<small className="table-secondary">{g.revokedBy??'—'}</small></td><td>{g.hrAppointmentId??'—'}</td><td className="access-wrap">{g.reason}</td></tr>)}</tbody></table></div>{!result.items.length&&<NoRows/>}<RolePager {...result} onPage={setPage}/></>}</>}</section>;
+}
+function Catalog({workspace,matrix}:{workspace:RoleWorkspace;matrix:boolean}){
+ const [search,setSearch]=useState(""),[module,setModule]=useState(""),[status,setStatus]=useState("");const visible=filterRolePermissions(workspace.permissions,search,module).filter(p=>!status||String(p.active)===status);
+ return <section className="panel"><div className="panel-heading"><h2>{matrix?'Permission by Role':'Permission Catalog'}</h2><span>Shared with Management Levels</span></div><RolePermissionFilters permissions={workspace.permissions} {...{search,module,setSearch,setModule}}/>{!matrix&&<div className="access-filters"><label><span>Status</span><select value={status} onChange={e=>setStatus(e.target.value)}><option value="">All statuses</option><option value="true">Active</option><option value="false">Inactive</option></select></label></div>}<div className="table-wrap"><table className="employee-table"><thead><tr><th>Permission</th>{matrix?workspace.roles.map(r=><th key={r.id}><Link to={`${base}/${r.id}`}>{r.name}</Link><small className="table-secondary">{r.active?'Active':'Inactive'}</small></th>):<><th>Module</th><th>Description</th><th>Status</th></>}</tr></thead><tbody>{matrix&&<tr><th>Default Scope</th>{workspace.roles.map(r=><td key={r.id}>{r.scope}</td>)}</tr>}{visible.map(p=><tr key={p.code}><td>{p.name}<small className="table-secondary">{p.code}</small></td>{matrix?workspace.roles.map(r=><td key={r.id}>{r.permissions.includes(p.code)?'Selected':'—'}</td>):<><td>{p.module}</td><td className="access-wrap">{p.description??'—'}</td><td>{p.active?'Active':'Inactive'}</td></>}</tr>)}</tbody></table></div>{!visible.length&&<NoRows/>}<p className="access-padding">One Default Scope per Role; no per-permission scope. Backend independently checks eligibility, effective dates, scope and protected targets. No Permission CRUD.</p></section>;
+}
+function Scopes({workspace}:{workspace:RoleWorkspace}){
+ const descriptions={SELF:'Own data when eligible for the action',TEAM:'Team covered by the effective manager assignment and action policy',DEPARTMENT:'Department covered by the effective manager assignment and action policy',ORGANIZATION:'Organization for permitted actions; protected targets require separate authority'};
+ return <><section className="panel"><div className="panel-heading"><h2>Four Data Scopes</h2></div><div className="table-wrap"><table className="employee-table"><thead><tr><th>Scope</th><th>Meaning</th></tr></thead><tbody>{workspace.scopeOptions.map(s=><tr key={s}><td>{s}</td><td>{descriptions[s]}</td></tr>)}</tbody></table></div></section><section className="panel access-padding"><h2>Permission + Scope must stay together</h2><p>One effective grant must contain both the action Permission and a Scope covering the target. An unrelated broader grant cannot widen that action.</p><p>Revoking one Role preserves independent valid grants. Managerial scopes require an effective appointment. ORGANIZATION does not bypass protected targets or business constraints.</p></section><Alert type="info">Management Levels have scope per Permission. Roles have one Default Scope. Accounts own grant/revoke; personnel workflows own assignments. CEO is not SYSTEM_OWNER.</Alert></>;
+}
+function Audit({roles}:{roles:RoleView[]}){
+ const [filters,setFilters]=useState({roleId:'',action:'',from:'',to:''}),[page,setPage]=useState(0),[result,setResult]=useState<RolePage<RoleAudit>>(),[error,setError]=useState(''),[loaded,setLoaded]=useState(''),[retry,setRetry]=useState(0);const key=JSON.stringify({...filters,page,retry});
+ useEffect(()=>{let active=true;const f=JSON.parse(key);delete f.retry;api.audit({...f,size:20}).then(r=>{if(active){setResult(r);setError('');setLoaded(key);}}).catch(e=>{if(active){setResult(undefined);setError(errorMessage(e));setLoaded(key);}});return()=>{active=false;};},[key]);
+ function filter(field:keyof typeof filters,value:string){setFilters({...filters,[field]:value});setPage(0);}
+ return <section className="panel"><div className="panel-heading"><h2>Configuration Audit</h2></div><div className="access-filters"><label><span>Role</span><select value={filters.roleId} onChange={e=>filter('roleId',e.target.value)}><option value="">All roles</option>{roles.map(r=><option key={r.id} value={r.id}>{r.code}</option>)}</select></label><label><span>Action</span><select value={filters.action} onChange={e=>filter('action',e.target.value)}><option value="">All changes</option><option>ROLE_CREATED</option><option>ROLE_CONFIGURED</option></select></label>{(['from','to'] as const).map(f=><label key={f}><span>{f==='from'?'From':'To'} date (UTC)</span><input type="date" value={filters[f]} onChange={e=>filter(f,e.target.value)}/></label>)}</div>{error&&<Alert>{error} <button className="text-button" onClick={()=>setRetry(n=>n+1)}>Retry</button></Alert>}{loaded!==key?<LoadingState/>:result&&<><div className="table-wrap"><table className="employee-table"><thead><tr><th>Time (UTC) / Actor</th><th>Role</th><th>Action</th><th>Before / After</th><th>Reason</th></tr></thead><tbody>{result.items.map(a=><tr key={a.id}><td>{a.occurredAt.replace('T',' ')}<small className="table-secondary">{a.actor}</small></td><td>{a.role??a.roleId}</td><td>{a.action}</td><td className="access-wrap">{[...new Set([...Object.keys(a.before),...Object.keys(a.after)])].map(k=><div key={k}><strong>{k}</strong>: {a.before[k]??'—'} → {a.after[k]??'—'}</div>)}</td><td className="access-wrap">{a.reason}</td></tr>)}</tbody></table></div>{!result.items.length&&<NoRows title="No configuration changes"/>}<RolePager {...result} onPage={setPage}/></>}</section>;
 }

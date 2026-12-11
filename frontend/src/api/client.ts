@@ -15,11 +15,13 @@ export class ApiRequestError extends Error {
   status: number;
   fieldErrors: Record<string, string>;
 
-  constructor(status: number, body?: ApiErrorBody) {
+  readonly retryAfterSeconds?: number;
+  constructor(status: number, body?: ApiErrorBody, retryAfterSeconds?: number) {
     super(body?.message || defaultMessage(status));
     this.name = "ApiRequestError";
     this.status = status;
     this.fieldErrors = body?.fieldErrors ?? {};
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
@@ -30,6 +32,8 @@ function defaultMessage(status: number) {
     return "You do not have permission to perform this action.";
   if (status === 404) return "The requested resource was not found.";
   if (status === 409) return "This data conflicts with an existing record.";
+  if (status === 429) return "Too many requests. Try again later.";
+  if (status === 503) return "The service is temporarily unavailable. Try again later.";
   return "The server could not complete the request.";
 }
 
@@ -59,7 +63,9 @@ export async function request<T>(
       body = undefined;
     }
     if (response.status === 401 && accessToken) unauthorizedHandler?.(accessToken);
-    throw new ApiRequestError(response.status, body);
+    const retryAfter = response.headers.get("Retry-After");
+    const seconds = retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) : undefined;
+    throw new ApiRequestError(response.status, body, seconds !== undefined && Number.isSafeInteger(seconds) && seconds > 0 ? seconds : undefined);
   }
 
   if (response.status === 204 || response.status === 202) return undefined as T;
@@ -67,6 +73,8 @@ export async function request<T>(
 }
 
 export function errorMessage(error: unknown) {
+  if (error instanceof ApiRequestError && error.status === 429 && error.retryAfterSeconds !== undefined)
+    return `${error.message} Retry after ${error.retryAfterSeconds} seconds.`;
   return error instanceof Error
     ? error.message
     : "An unexpected error occurred.";

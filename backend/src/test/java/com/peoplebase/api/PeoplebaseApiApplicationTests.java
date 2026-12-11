@@ -9,7 +9,6 @@ import org.springframework.test.context.ActiveProfiles;
         "spring.datasource.username=sa", "spring.datasource.password=",
         "spring.datasource.driver-class-name=org.h2.Driver",
         "spring.jpa.hibernate.ddl-auto=create-drop", "spring.flyway.enabled=false",
-        "spring.docker.compose.enabled=false",
         "app.security.jwt.secret=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
         "app.bootstrap.admin.username=", "app.bootstrap.admin.password="
 })

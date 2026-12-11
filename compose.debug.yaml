@@ -1,7 +1,0 @@
-# Optional overlay: docker compose -f compose.yaml -f compose.debug.yaml up -d backend
-services:
-  backend:
-    environment:
-      BACKEND_DEBUG: "true"
-    ports:
-      - "127.0.0.1:${DEBUG_PORT:-5005}:5005"

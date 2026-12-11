@@ -1,11 +1,4 @@
 # syntax=docker/dockerfile:1
-FROM node:24-bookworm-slim AS development
-WORKDIR /workspace/frontend
-COPY docker/dev.sh /usr/local/bin/peoplebase-dev
-RUN sed -i 's/\r$//' /usr/local/bin/peoplebase-dev && chmod +x /usr/local/bin/peoplebase-dev
-EXPOSE 5173
-ENTRYPOINT ["peoplebase-dev"]
-
 FROM node:24-bookworm-slim AS build
 WORKDIR /build
 COPY package.json package-lock.json ./

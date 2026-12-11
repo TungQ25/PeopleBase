@@ -1,0 +1,36 @@
+.management-levels { display: grid; gap: 24px; }
+.management-levels .page-header, .management-levels > .alert { margin-bottom: 0; }
+.management-levels > *, .management-levels .panel { min-width: 0; max-width: 100%; }
+.management-levels .panel { overflow: hidden; }
+.management-levels .panel-heading { padding: 20px 24px; margin: 0; }
+.management-levels .form-section .panel-heading { padding: 0 0 20px; }
+.level-tabs { display: flex; gap: 24px; border-bottom: 1px solid var(--border); overflow-x: auto; }
+.level-tabs a { padding: 12px 0; white-space: nowrap; color: var(--muted); border-bottom: 2px solid transparent; text-decoration: none; }
+.level-tabs a.active { color: var(--blue); border-color: var(--blue); font-weight: 600; }
+.level-cards { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 16px; }
+.level-card { padding: 16px; min-width: 0; }
+.level-card h2 { font-size: 18px; margin: 8px 0; }
+.level-card p { color: var(--muted); font-size: 13px; margin-bottom: 0; }
+.level-number { font-size: 12px; color: var(--muted); font-weight: 600; }
+.level-scope { display: inline-block; white-space: nowrap; padding: 5px 8px; border-radius: 6px; background: var(--canvas); font-size: 12px; }
+.level-mandatory { font-weight: 600; }
+.level-info { display: flex; flex-wrap: wrap; gap: 24px 48px; }
+.level-info dt { color: var(--muted); font-size: 12px; margin-bottom: 8px; }
+.level-info dd { margin: 0; font-weight: 600; }
+.level-filters { display: flex; flex-wrap: wrap; gap: 16px; padding: 16px 24px; border-bottom: 1px solid var(--border); }
+.level-filters label { display: grid; gap: 6px; font-size: 12px; color: var(--muted); flex: 1 1 170px; max-width: 320px; }
+.level-filters input,.level-filters select,.management-levels td select { width: 100%; min-height: 40px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); padding: 8px 12px; }
+.management-levels input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--blue); }
+.level-padding { padding: 20px 24px; }
+.level-padding p { margin: 8px 0; }
+.level-pager,.level-editor-actions { padding: 16px 24px; display: flex; justify-content: space-between; align-items: center; gap: 16px; border-top: 1px solid var(--border); }
+.level-pager { font-size: 12px; color: var(--muted); }
+.level-editor-actions { justify-content: flex-end; }
+.level-matrix { min-width: 900px; }
+.level-audit-reason { min-width: 180px; max-width: 320px; overflow-wrap: anywhere; white-space: normal; }
+.account-lifecycle-dialog:has(.level-confirm) .modal { width: min(920px, calc(100vw - 32px)); }
+.level-confirm .table-wrap { max-height: 35vh; overflow: auto; }
+.level-confirm .employee-table { min-width: 620px; }
+.level-confirm textarea { min-height: 96px; }
+@media(max-width:1200px) { .level-cards { grid-template-columns: repeat(2,minmax(0,1fr)); } }
+@media(max-width:600px) { .level-cards { grid-template-columns: 1fr; } .level-tabs { gap: 18px; } .level-pager { align-items: flex-start; flex-direction: column; } .management-levels .panel-heading { flex-wrap: wrap; gap: 12px; } .level-filters label { max-width: none; } .level-info { flex-direction: column; gap: 16px; } }

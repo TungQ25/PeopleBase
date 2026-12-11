@@ -2,12 +2,14 @@
 
 React + TypeScript + Vite client for the current PeopleBase foundation modules: authentication, organization, employees, and account access management.
 
-## Run in Docker
+## Local Development
 
-Follow the [repository Docker guide](../README.md) for Development, Production,
-Dev Containers, HMR and tests. From the repository root, run `docker compose up -d --build --wait --wait-timeout 360` after setting up `.env`.
-Frontend dependencies and Vite run inside the `frontend` service; run scripts with
-`docker compose exec frontend npm run <script>`. The development API uses the Vite proxy.
+Follow the [repository guide](../README.md) for local Development and Full Docker
+Production. Start PostgreSQL from the repository root with `docker compose up -d --wait`.
+Run the backend locally with the `local` profile. From `frontend/`, copy
+`.env.example` to `.env`, run `npm ci`, then `npm run dev` (PowerShell: `npm.cmd`).
+Use Node 24/npm 11. Vite reads development ports from the root `.env`; browser
+requests to `/api` are proxied to the local backend. Production uses Nginx.
 
 ## Commands
 

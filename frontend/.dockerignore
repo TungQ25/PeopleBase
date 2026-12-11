@@ -5,8 +5,6 @@
 !tsconfig*.json
 !vite.config.ts
 !nginx.conf
-!docker/
-!docker/dev.sh
 !public/
 !public/**
 !src/

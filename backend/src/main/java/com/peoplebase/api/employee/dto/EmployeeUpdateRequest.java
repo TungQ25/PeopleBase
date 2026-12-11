@@ -2,6 +2,7 @@ package com.peoplebase.api.employee.dto;
 
 import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.peoplebase.api.employee.enums.Gender;
+import com.peoplebase.api.common.util.TextNormalizer;
 import jakarta.validation.constraints.*;
 
 import java.time.LocalDate;
@@ -17,6 +18,10 @@ public record EmployeeUpdateRequest(
         @Size(max = 30) String cccdNumber,
         @NotNull @PositiveOrZero Long version
 ) {
+    public EmployeeUpdateRequest {
+        if (personalEmail != null) personalEmail = TextNormalizer.email(personalEmail);
+    }
+
     @JsonAnySetter
     public void rejectUnknown(String field, Object value) {
         throw new IllegalArgumentException("Không thể cập nhật trường " + field + " qua hồ sơ nhân viên.");

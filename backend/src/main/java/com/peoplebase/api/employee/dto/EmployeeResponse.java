@@ -51,6 +51,7 @@ public record EmployeeResponse(
         Long accountId,
         AccountStatus accountStatus,
         String accountUsername,
+        boolean personalEmailEditable,
         List<Action> actions
 ) {
     public enum Action { EDIT_PROFILE, CONFIRM_JOIN, CANCEL_ONBOARDING, PROVISION_ACCOUNT, RESEND_ACTIVATION }

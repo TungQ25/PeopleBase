@@ -38,6 +38,7 @@ export function EmployeeFormPage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [personalEmailEditable, setPersonalEmailEditable] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -49,11 +50,14 @@ export function EmployeeFormPage() {
             if (active) setError("You do not have permission to edit this employee profile.");
             return;
           }
-          if (active) setForm({
-            ...blank, firstName: employee.firstName, lastName: employee.lastName,
-            dateOfBirth: employee.dateOfBirth, gender: employee.gender, phone: employee.phone,
-            personalEmail: employee.personalEmail, address: employee.address, version: employee.version,
-          });
+          if (active) {
+            setPersonalEmailEditable(employee.personalEmailEditable === true);
+            setForm({
+              ...blank, firstName: employee.firstName, lastName: employee.lastName,
+              dateOfBirth: employee.dateOfBirth, gender: employee.gender, phone: employee.phone,
+              personalEmail: employee.personalEmail, address: employee.address, version: employee.version,
+            });
+          }
         } else {
           const [org, jobs, catalog] = await Promise.all([
             departmentApi.list(true), positionApi.list(true), employeeApi.types(),
@@ -149,8 +153,13 @@ export function EmployeeFormPage() {
                     type={"type" in field ? field.type : "text"}
                     maxLength={"maxLength" in field ? field.maxLength : undefined}
                     required={field.name !== "cccdNumber" || editId === null}
+                    readOnly={field.name === "personalEmail" && editId !== null && !personalEmailEditable}
+                    aria-describedby={field.name === "personalEmail" && editId !== null && !personalEmailEditable ? "personal-email-policy" : undefined}
                     autoComplete={field.name === "cccdNumber" ? "off" : undefined}
                   />
+                  {field.name === "personalEmail" && editId !== null && !personalEmailEditable && (
+                    <small id="personal-email-policy" className="field-hint">Personal email is read-only in this profile. It is a managed contact for activation and password reset.</small>
+                  )}
                   {field.name === "cccdNumber" && editId !== null && (
                     <small className="field-hint">Leave blank to keep the current number.</small>
                   )}
