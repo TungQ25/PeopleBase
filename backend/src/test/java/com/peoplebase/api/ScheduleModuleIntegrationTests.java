@@ -3191,6 +3191,48 @@ from scheduled_shifts where id=? returning id
         assertThat(run.blockingIssueIds()).hasSize(2);
     }
 
+    @Test
+    void firstAssignmentCanReuseAScheduleCorrectedForAnotherEmployee() {
+        Fixture f = fixture(true);
+        long base = generation.generate(f.employee(), request(f), OWNER).shifts().getFirst().id();
+        long replacement = schedule(shiftId);
+        addCycle(replacement, f.from(), f.to());
+        var corrected =
+                sourceCorrections.correct(
+                        f.employee(),
+                        new CorrectSourceRequest(
+                                f.from(),
+                                0,
+                                List.of(base),
+                                replacement,
+                                "Correct one employee source"),
+                        OWNER);
+        long coworker = joined();
+        var assigned =
+                assignments.create(
+                        coworker,
+                        new AssignmentCreateRequest(replacement, f.from(), "Reuse shared schedule"),
+                        OWNER);
+        assertThat(assigned.scheduleId()).isEqualTo(replacement);
+        assertThat(assigned.employeeId()).isEqualTo(coworker);
+        assertThat(assigned.configurationIssues()).isEmpty();
+        assertThat(
+                        previews.effective(
+                                        f.employee(),
+                                        new PreviewRequest(f.from(), f.from().plusDays(1)),
+                                        OWNER)
+                                .days()
+                                .getFirst()
+                                .sourceCorrectionId())
+                .isEqualTo(corrected.id());
+        assertThat(
+                        count(
+                                "select count(*) from schedule_source_corrections where"
+                                    + " employee_id=?",
+                                coworker))
+                .isZero();
+    }
+
     private record Fixture(
             long employee,
             long schedule,
