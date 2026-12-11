@@ -67,7 +67,7 @@ class EntityDeclarationsTests {
     @Test
     void discoversEmployeeAndPayrollEntities() {
         var entities = em.getMetamodel().getEntities();
-        assertThat(entities).hasSize(81);
+        assertThat(entities).hasSize(82);
         assertThat(entities.stream().filter(e -> e.getJavaType().getPackageName()
                 .equals("com.peoplebase.api.payroll.entity"))).hasSize(10);
         assertThat(entities).allSatisfy(e -> assertThat(e.hasSingleIdAttribute()).isTrue());

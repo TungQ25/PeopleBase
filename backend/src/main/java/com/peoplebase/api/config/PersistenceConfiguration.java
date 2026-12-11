@@ -33,7 +33,7 @@ public class PersistenceConfiguration {
                 EmployeeScheduleAssignment.class, WorkCalendarDay.class, Shift.class, ShiftRevision.class,
                 ScheduledShift.class, AttendancePolicyVersion.class, RegisteredDevice.class, MissingAttendanceRequest.class,
                 DeviceChangeRequest.class, AttendanceLog.class, AttendanceLogRevision.class, AttendanceResult.class,
-                AttendanceIssue.class, AttendanceCycle.class, AttendancePeriod.class, AttendancePeriodVersion.class,
+                AttendanceIssue.class, AttendanceCycle.class, AttendanceCycleSchedule.class, AttendancePeriod.class, AttendancePeriodVersion.class,
                 LeaveType.class, LeavePolicy.class, LeavePolicyAssignment.class, LeaveEntitlement.class,
                 LeaveRequest.class, LeaveRequestDay.class, LeaveCancellationRequest.class, LeaveBalanceTransaction.class,
                 OvertimePolicy.class, CompensatoryPolicy.class, OvertimeWindow.class, OvertimeRequest.class,
