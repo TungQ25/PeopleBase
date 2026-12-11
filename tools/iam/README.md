@@ -1,10 +1,14 @@
-# IAM-01 approved-default rollout
+# PeopleBase approved-default rollout
 
 This tool prepares and applies only the approved subset in `approved-template.v1.json`. The complete proposal is `default-permission-matrix.v1.json`: PROPOSED, UNRESOLVED and NOT_GRANTED cells are never executable instructions. NOT_GRANTED does not revoke a legitimate existing grant.
 
 No database driver or SQL writer is used. The tool calls the existing authenticated Role and Management Level APIs. Backend remains the authorization authority. Default source templates never assign a Role to an Account, mutate Employee/Assignment/catalog/migrations, activate an inactive Role, or remove a non-template Permission.
 
-IAM-01 has **not** applied this to development or production. Obtain Owner approval for the target and reviewed plan before an operational apply. The current development snapshot was read-only, V11/58 permissions, no Roles/Employees/RoleGrants; V12 deployment and missing defaults are separate from approval of new default rights.
+IAM-02 updates the executable template to `IAM-02/approved-defaults-v2`: **39 approved cells** (12 Management Level links, HR_SPECIALIST 9, HR_MANAGER 18). The JSON filenames and schemaVersion remain v1; policy version, template ID and content hash change. The matrix also retains 27 PROPOSED and 76 UNRESOLVED cells, which are not executable. Protected Employee rights are excluded from HR defaults; existing legitimate delegation remains untouched. CB_SPECIALIST and FINANCE are not created.
+
+IAM-02 has applied the Owner-approved live plan to Native Development `localhost:5432/peoplebase`, schema public, through `http://localhost:8080`: V12/59 active permissions, 12 Level links, HR_SPECIALIST9 and HR_MANAGER18 at ORGANIZATION (27 RolePermission links). Three committed API operations added 29 links; a fresh live dry-run is a no-op. No Account/Employee/Assignment/RoleGrant was created or assigned. Receipt: `.tmp/iam02/development-apply-receipt.json`; actual rollout and approval are recorded in `docs/reports/IAM-02_DEVELOPMENT_PERMISSION_ROLLOUT_REPORT.md`. Production was not changed. This target-specific approval does not authorize another target or a changed live plan. Offline diffs remain review-only and cannot be applied.
+
+IAM-01 plans/receipts are bound to the prior template ID/hash and cannot be used with IAM-02. Preserve the prior tool/template artifacts if restoring an earlier operational rollout; never rewrite a historical receipt. The engine retains its `IAM-01 apply/rollback` audit marker as tool provenance; include IAM-02 and the approved target/plan reference in the operator reason.
 
 ## Plan
 
@@ -24,7 +28,7 @@ node tools/iam/rollout.mjs dry-run --development-snapshot .tmp/iam01/development
 
 ## Apply
 
-Apply requires a live reviewed plan, a nonblank reason and output receipt. This is a write command; it was executed only on the isolated IAM-01 test fixture during this task.
+Apply requires a live reviewed plan, a nonblank reason and output receipt. This is a write command. The approved Native Development rollout above is complete; the example below targets a test fixture and does not authorize another operational apply.
 
 ```powershell
 node tools/iam/rollout.mjs apply --url http://127.0.0.1:18082 --plan .tmp/iam-plan.json --reason "Owner-approved target rollout" --out .tmp/iam-receipt.json
@@ -57,4 +61,4 @@ If another actor edits policy after rollout, preserve that work, inspect the dif
 node --test tools/iam/rollout.test.mjs
 ```
 
-The focused PostgreSQL fixture test is guarded by `iam01.pg` and a private database prefix; do not run it on an existing development database. Real CLI/API/Browser evidence and scope preservation are in `.tmp/iam01/`; the one task report is `docs/reports/IAM-01_DEFAULT_PERMISSION_MATRIX_REPORT.md`.
+The focused PostgreSQL fixture test is guarded by `iam01.pg` and a private database prefix; do not run it on an existing development database. Accepted IAM-01 CLI/API/Browser evidence is retained in `.tmp/iam01/`. IAM-02 rollout evidence is in `.tmp/iam02/`; IAM-03 acceptance evidence is in `.tmp/iam03/`. See `docs/reports/IAM-02_DEVELOPMENT_PERMISSION_ROLLOUT_REPORT.md` and `docs/reports/IAM-03_ACCESS_MANAGEMENT_ACCEPTANCE_REPORT.md`. Do not rerun the old IAM-01 scripts expecting its earlier 21-cell policy against the updated template.

@@ -6,6 +6,7 @@ import { Alert, EmptyState, LoadingState, PageHeader, StatusBadge } from "../com
 import { useAuth } from "../context/AuthContext";
 import { ManageAccountRolesDialog } from "../components/ManageAccountRolesDialog";
 import { ResendActivationDialog } from "../components/ResendActivationDialog";
+import { AdminResetPasswordDialog } from "../components/AdminResetPasswordDialog";
 import { AccountLifecycleDialog } from "../components/AccountLifecycleDialog";
 import { accountOperations } from "../utils/accountLifecycle";
 import type { Account, AccountDirectory, AccountDirectoryQuery, AccountLifecycleAction } from "../types";
@@ -26,6 +27,7 @@ export function AccountsPage() {
   const [operation, setOperation] = useState<{ account: Account; action: AccountLifecycleAction }>();
   const [selected, setSelected] = useState<Account>();
   const [activation, setActivation] = useState<Account>();
+  const [resetAccount, setResetAccount] = useState<Account>();
   useEffect(() => {
     let active = true;
     const timer = window.setTimeout(() => {
@@ -92,6 +94,7 @@ export function AccountsPage() {
                 {item.accountType === "MEMBER" &&
                   <button className="button button-small" onClick={() => setSelected(item)}>Manage roles</button>}
                 {item.canResendActivation && can("account.resend_activation") && <button className="button button-small" onClick={() => setActivation(item)}>Resend activation</button>}
+                {item.canResetPassword && can("account.reset_password") && <button className="button button-small" onClick={() => setResetAccount(item)}>Admin reset password</button>}
                 {accountOperations.filter(({ action, permission }) => item.lifecycleActions.includes(action) && can(permission))
                   .map(({ action, label }) => <button key={action} className="button button-small"
                     onClick={() => { setNotice(""); setOperation({ account: item, action }); }}>{label}</button>)}
@@ -110,6 +113,7 @@ export function AccountsPage() {
         onSuccess={(message) => { setOperation(undefined); setNotice(message); reload(); }} />}
       {selected && <ManageAccountRolesDialog account={selected} onClose={() => setSelected(undefined)} onChanged={reload} />}
       {activation && <ResendActivationDialog account={activation} onClose={() => setActivation(undefined)} onChanged={reload} />}
+      {resetAccount && <AdminResetPasswordDialog account={resetAccount} onClose={() => setResetAccount(undefined)} onChanged={reload} />}
     </div>
   );
 }

@@ -16,6 +16,7 @@ export interface Account {
   lastLoginAt: string | null;
   lifecycleActions: AccountLifecycleAction[];
   canResendActivation: boolean;
+  canResetPassword: boolean;
   navigationContext?: NavigationContext | null;
   version: number;
 }

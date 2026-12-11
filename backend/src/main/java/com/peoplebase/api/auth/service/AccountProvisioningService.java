@@ -76,17 +76,32 @@ public class AccountProvisioningService {
     public record ActivationOptions(boolean eligible, String destination, Instant retryAt, Instant serverTime) {}
 
     public ActivationOptions activationOptions(Long accountId, String username) {
+        return deliveryOptions(accountId, username, Purpose.ACTIVATION, "account.resend_activation");
+    }
+
+    public ActivationOptions passwordResetOptions(Long accountId, String username) {
+        return deliveryOptions(accountId, username, Purpose.PASSWORD_RESET, "account.reset_password");
+    }
+
+    public Delivery adminResetPassword(Long accountId, String username, String reason) {
+        if (reason == null || reason.isBlank() || reason.length() > 2000) {
+            throw new BusinessRuleException("Lý do bắt buộc và không được vượt quá 2000 ký tự.");
+        }
+        return deliver(accountId, Purpose.PASSWORD_RESET, username, true, reason.strip());
+    }
+
+    private ActivationOptions deliveryOptions(Long accountId, String username, Purpose purpose, String permission) {
         return new TransactionTemplate(transactionManager).execute(status -> {
             UserAccount account = accountService.lockAccount(accountId);
             var actor = authorization.access(username);
             accountService.authorizeMemberAction(actor, "account.view", account);
-            accountService.authorizeMemberAction(actor, "account.resend_activation", account);
+            accountService.authorizeMemberAction(actor, permission, account);
             Instant time = now();
-            if (!accepts(account, Purpose.ACTIVATION)) return new ActivationOptions(false, null, null, time);
+            if (!accepts(account, purpose)) return new ActivationOptions(false, null, null, time);
             Instant retryAt = em.createQuery("""
                     from AccountActionToken t where t.account = :account and t.purpose = :purpose
                     and t.revokedAt is null and t.consumedAt is null
-                    """, AccountActionToken.class).setParameter("account", account).setParameter("purpose", Purpose.ACTIVATION)
+                    """, AccountActionToken.class).setParameter("account", account).setParameter("purpose", purpose)
                     .getResultList().stream().map(t -> t.getExpiresAt().isBefore(t.getIssuedAt().plus(cooldown))
                             ? t.getExpiresAt() : t.getIssuedAt().plus(cooldown)).filter(t -> t.isAfter(time)).findFirst().orElse(null);
             String email = account.getEmployee().getPersonalEmail();
@@ -135,9 +150,14 @@ public class AccountProvisioningService {
     private Issued issue(Long accountId, Purpose purpose, String username, boolean manual, String reason) {
         UserAccount account = accountService.lockAccount(accountId);
         if (manual) {
-            accountService.authorizeMemberAction(authorization.access(username), "account.resend_activation", account);
+            accountService.authorizeMemberAction(authorization.access(username),
+                    purpose == Purpose.ACTIVATION ? "account.resend_activation" : "account.reset_password", account);
         }
-        if (!accepts(account, purpose)) return null;
+        boolean adminReset = manual && purpose == Purpose.PASSWORD_RESET;
+        if (!accepts(account, purpose)) {
+            if (adminReset) throw new BusinessRuleException("Tài khoản không đủ điều kiện đặt lại mật khẩu.");
+            return null;
+        }
         Instant time = now();
         Duration ttl = purpose == Purpose.ACTIVATION ? activationTtl : resetTtl;
         if (ttl.isNegative() || ttl.isZero() || cooldown.isNegative()) {
@@ -149,7 +169,10 @@ public class AccountProvisioningService {
                 """, AccountActionToken.class).setParameter("account", account).setParameter("purpose", purpose)
                 .getResultList().stream().findFirst().orElse(null);
         if (open != null) {
-            if (open.getExpiresAt().isAfter(time) && time.isBefore(open.getIssuedAt().plus(cooldown))) return null;
+            if (open.getExpiresAt().isAfter(time) && time.isBefore(open.getIssuedAt().plus(cooldown))) {
+                if (adminReset) adminResetAudit(account, username, reason, "COOLDOWN");
+                return null;
+            }
             open.setRevokedAt(time);
             em.flush();
         }
@@ -167,7 +190,14 @@ public class AccountProvisioningService {
         UserAccount actor = username == null ? null : accounts.findByUsernameIgnoreCase(username).orElse(null);
         audit.record(actor, "ACCOUNT_EMAIL_REQUESTED", "UserAccount", accountId, Map.of(),
                 Map.of("purpose", purpose.name(), "requestId", token.getId().toString()), reason);
+        if (adminReset) adminResetAudit(account, username, reason, "ISSUED");
         return new Issued(token.getId(), token.getEmailSnapshot(), raw);
+    }
+
+    private void adminResetAudit(UserAccount account, String username, String reason, String outcome) {
+        UserAccount actor = accounts.findByUsernameIgnoreCase(username).orElseThrow(AuthorizationService::denied);
+        audit.record(actor, "ADMIN_PASSWORD_RESET_REQUESTED", "UserAccount", account.getId(),
+                Map.of("status", account.getStatus().name()), Map.of("status", account.getStatus().name(), "outcome", outcome), reason);
     }
 
     private boolean send(Issued issued, Purpose purpose) {

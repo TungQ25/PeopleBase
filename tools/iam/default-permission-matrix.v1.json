@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "version": "IAM-01/defaults-v1",
+  "version": "IAM-02/defaults-v2",
   "catalogBaseline": "V1-V12 (59 Permission codes)",
   "statusDefinitions": {
     "APPROVED": "Explicit Owner decision or accepted existing baseline; eligible for approved rollout only.",
@@ -31,7 +31,10 @@
     "CAT_CB": "S06 §23, S08 §17, S09 §16; missing fine-grained actions.",
     "CAT_PAYMENT": "S09 §16 payroll.payment.record vs V3 payroll.pay; payment != approval.",
     "NG_DEFAULT": "Least default proposal for responsibilities outside this source. NOT_GRANTED is not a deny override or revocation instruction.",
-    "CAT_SCOPE_OVERLAP": "S01 §§5.3,6,7 permits a manager level without appointment; one Level-Permission has one scope and resolver requires appointment for TEAM/DEPARTMENT. Do not borrow scope or change schema here."
+    "CAT_SCOPE_OVERLAP": "S01 §§5.3,6,7 permits a manager level without appointment; one Level-Permission has one scope and resolver requires appointment for TEAM/DEPARTMENT. Do not borrow scope or change schema here.",
+    "OWNER_IAM02_D1": "Owner IAM-02 §1 D1: approved Employee & Organization defaults; HR_SPECIALIST/HR_MANAGER ORGANIZATION, plus HR_MANAGER department/position create/update. Prior HR Account & Access defaults preserved.",
+    "OWNER_IAM02_D2": "Owner IAM-02 §1 D2: no protected Employee defaults for either HR Role; existing independent legitimate delegation must be preserved. Prior excluded Account/configuration defaults remain excluded.",
+    "OWNER_IAM02_D3": "Owner IAM-02 §1 D3: CEO employee.view and organization.view at ORGANIZATION; mandatory SELF retained; CEO is not SYSTEM_OWNER and has no Protected Target bypass."
   },
   "rationales": {
     "NG_DEFAULT": [
@@ -107,6 +110,15 @@
     ],
     "CAT_PAYMENT": [
       "S09 payment.record/retry/reference and payslip views are not proven equivalent to coarse payroll.pay/view."
+    ],
+    "OWNER_IAM02_D1": [
+      "Owner approved the exact default bundle at ORGANIZATION; effective authorization still enforces target, scope, workflow and appointment rules."
+    ],
+    "OWNER_IAM02_D2": [
+      "Explicitly excluded from default; NOT_GRANTED never deletes or denies a legitimate independently delegated permission."
+    ],
+    "OWNER_IAM02_D3": [
+      "Owner approved ordinary organization-wide Employee/Organization read; mandatory SELF retained, no protected-target capability or Owner equivalence."
     ]
   },
   "catalog": [
@@ -1559,11 +1571,11 @@
         },
         {
           "permission": "employee.view",
-          "status": "PROPOSED",
+          "status": "APPROVED",
           "scopes": [
             "ORGANIZATION"
           ],
-          "basis": "S01_CEO"
+          "basis": "OWNER_IAM02_D3"
         },
         {
           "permission": "employee.view_protected",
@@ -1654,11 +1666,11 @@
         },
         {
           "permission": "organization.view",
-          "status": "PROPOSED",
+          "status": "APPROVED",
           "scopes": [
             "ORGANIZATION"
           ],
-          "basis": "S01_CEO"
+          "basis": "OWNER_IAM02_D3"
         },
         {
           "permission": "overtime.approve",
@@ -1926,41 +1938,41 @@
         },
         {
           "permission": "employee.cancel_onboarding",
-          "status": "PROPOSED",
+          "status": "APPROVED",
           "scopes": [
             "ORGANIZATION"
           ],
-          "basis": "S02_EMPLOYEE"
+          "basis": "OWNER_IAM02_D1"
         },
         {
           "permission": "employee.confirm_join",
-          "status": "PROPOSED",
+          "status": "APPROVED",
           "scopes": [
             "ORGANIZATION"
           ],
-          "basis": "S02_EMPLOYEE"
+          "basis": "OWNER_IAM02_D1"
         },
         {
           "permission": "employee.create",
-          "status": "PROPOSED",
+          "status": "APPROVED",
           "scopes": [
             "ORGANIZATION"
           ],
-          "basis": "S02_EMPLOYEE"
+          "basis": "OWNER_IAM02_D1"
         },
         {
           "permission": "employee.update",
-          "status": "PROPOSED",
+          "status": "APPROVED",
           "scopes": [
             "ORGANIZATION"
           ],
-          "basis": "S02_EMPLOYEE"
+          "basis": "OWNER_IAM02_D1"
         },
         {
           "permission": "employee.update_protected",
           "status": "NOT_GRANTED",
           "scopes": [],
-          "basis": "NG_DEFAULT"
+          "basis": "OWNER_IAM02_D2"
         },
         {
           "permission": "employee.update_self",
@@ -1970,17 +1982,17 @@
         },
         {
           "permission": "employee.view",
-          "status": "PROPOSED",
+          "status": "APPROVED",
           "scopes": [
             "ORGANIZATION"
           ],
-          "basis": "S02_EMPLOYEE"
+          "basis": "OWNER_IAM02_D1"
         },
         {
           "permission": "employee.view_protected",
           "status": "NOT_GRANTED",
           "scopes": [],
-          "basis": "NG_DEFAULT"
+          "basis": "OWNER_IAM02_D2"
         },
         {
           "permission": "employee.view_self",
@@ -2079,11 +2091,11 @@
         },
         {
           "permission": "organization.view",
-          "status": "PROPOSED",
+          "status": "APPROVED",
           "scopes": [
             "ORGANIZATION"
           ],
-          "basis": "S02_EMPLOYEE"
+          "basis": "OWNER_IAM02_D1"
         },
         {
           "permission": "overtime.approve",
@@ -2354,59 +2366,57 @@
         },
         {
           "permission": "department.create",
-          "status": "PROPOSED",
+          "status": "APPROVED",
           "scopes": [
             "ORGANIZATION"
           ],
-          "basis": "S01_ORGANIZATION"
+          "basis": "OWNER_IAM02_D1"
         },
         {
           "permission": "department.update",
-          "status": "PROPOSED",
+          "status": "APPROVED",
           "scopes": [
             "ORGANIZATION"
           ],
-          "basis": "S01_ORGANIZATION"
+          "basis": "OWNER_IAM02_D1"
         },
         {
           "permission": "employee.cancel_onboarding",
-          "status": "PROPOSED",
+          "status": "APPROVED",
           "scopes": [
             "ORGANIZATION"
           ],
-          "basis": "S02_EMPLOYEE"
+          "basis": "OWNER_IAM02_D1"
         },
         {
           "permission": "employee.confirm_join",
-          "status": "PROPOSED",
+          "status": "APPROVED",
           "scopes": [
             "ORGANIZATION"
           ],
-          "basis": "S02_EMPLOYEE"
+          "basis": "OWNER_IAM02_D1"
         },
         {
           "permission": "employee.create",
-          "status": "PROPOSED",
+          "status": "APPROVED",
           "scopes": [
             "ORGANIZATION"
           ],
-          "basis": "S02_EMPLOYEE"
+          "basis": "OWNER_IAM02_D1"
         },
         {
           "permission": "employee.update",
-          "status": "PROPOSED",
+          "status": "APPROVED",
           "scopes": [
             "ORGANIZATION"
           ],
-          "basis": "S02_EMPLOYEE"
+          "basis": "OWNER_IAM02_D1"
         },
         {
           "permission": "employee.update_protected",
-          "status": "PROPOSED",
-          "scopes": [
-            "ORGANIZATION"
-          ],
-          "basis": "S01_PROTECTED"
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "OWNER_IAM02_D2"
         },
         {
           "permission": "employee.update_self",
@@ -2416,19 +2426,17 @@
         },
         {
           "permission": "employee.view",
-          "status": "PROPOSED",
+          "status": "APPROVED",
           "scopes": [
             "ORGANIZATION"
           ],
-          "basis": "S02_EMPLOYEE"
+          "basis": "OWNER_IAM02_D1"
         },
         {
           "permission": "employee.view_protected",
-          "status": "PROPOSED",
-          "scopes": [
-            "ORGANIZATION"
-          ],
-          "basis": "S01_PROTECTED"
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "OWNER_IAM02_D2"
         },
         {
           "permission": "employee.view_self",
@@ -2530,11 +2538,11 @@
         },
         {
           "permission": "organization.view",
-          "status": "PROPOSED",
+          "status": "APPROVED",
           "scopes": [
             "ORGANIZATION"
           ],
-          "basis": "S02_EMPLOYEE"
+          "basis": "OWNER_IAM02_D1"
         },
         {
           "permission": "overtime.approve",
@@ -2623,19 +2631,19 @@
         },
         {
           "permission": "position.create",
-          "status": "PROPOSED",
+          "status": "APPROVED",
           "scopes": [
             "ORGANIZATION"
           ],
-          "basis": "S01_ORGANIZATION"
+          "basis": "OWNER_IAM02_D1"
         },
         {
           "permission": "position.update",
-          "status": "PROPOSED",
+          "status": "APPROVED",
           "scopes": [
             "ORGANIZATION"
           ],
-          "basis": "S01_ORGANIZATION"
+          "basis": "OWNER_IAM02_D1"
         },
         {
           "permission": "role.assign",

@@ -1,8 +1,13 @@
 .account-detail-page .page-header h1 { font-size: 1.75rem; }
 .account-detail-page .detail-section { min-width: 0; }
 .account-detail-page .details-list dd { overflow-wrap: anywhere; }
-.account-detail-identity { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 17px; }
+.account-detail-identity { margin-bottom: 17px; }
 .account-detail-identity > div { min-width: 0; overflow-wrap: anywhere; }
+.account-detail-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.account-detail-heading > div { min-width: 0; }
+.account-detail-heading .badge { flex-shrink: 0; }
+.account-detail-identity .row-actions { flex-wrap: wrap; justify-content: flex-start; gap: 8px; margin-top: 12px; }
+.account-detail-identity .row-actions .button { flex: 0 0 auto; max-width: 100%; overflow-wrap: normal; }
 .account-detail-identity h2 { margin: 0 0 6px; }
 .account-detail-identity p { margin: 0; font-size: var(--font-small); }
 .account-detail-roles { margin-top: 17px; }

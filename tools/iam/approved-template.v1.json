@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "id": "IAM-01/approved-defaults-v1",
+  "id": "IAM-02/approved-defaults-v2",
   "catalogBaseline": "V1-V12 (59 Permission codes)",
   "levels": [
     {
@@ -76,10 +76,22 @@
           "basis": "BASELINE_V3"
         },
         {
+          "permission": "employee.view",
+          "scope": "ORGANIZATION",
+          "mandatory": false,
+          "basis": "OWNER_IAM02_D3"
+        },
+        {
           "permission": "employee.view_self",
           "scope": "SELF",
           "mandatory": true,
           "basis": "BASELINE_V3"
+        },
+        {
+          "permission": "organization.view",
+          "scope": "ORGANIZATION",
+          "mandatory": false,
+          "basis": "OWNER_IAM02_D3"
         }
       ]
     }
@@ -91,9 +103,15 @@
       "permissions": [
         "account.provision",
         "account.resend_activation",
-        "account.view"
+        "account.view",
+        "employee.cancel_onboarding",
+        "employee.confirm_join",
+        "employee.create",
+        "employee.update",
+        "employee.view",
+        "organization.view"
       ],
-      "basis": "OWNER_IAM01"
+      "basis": "OWNER_IAM01 + OWNER_IAM02_D1"
     },
     {
       "code": "HR_MANAGER",
@@ -106,9 +124,19 @@
         "account.revoke_sessions",
         "account.unlock",
         "account.view",
+        "department.create",
+        "department.update",
+        "employee.cancel_onboarding",
+        "employee.confirm_join",
+        "employee.create",
+        "employee.update",
+        "employee.view",
+        "organization.view",
+        "position.create",
+        "position.update",
         "role.view"
       ],
-      "basis": "OWNER_IAM01"
+      "basis": "OWNER_IAM01 + OWNER_IAM02_D1"
     }
   ]
 }

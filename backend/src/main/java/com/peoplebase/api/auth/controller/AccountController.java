@@ -57,6 +57,18 @@ public class AccountController {
         return provisioning.activationOptions(id, actor.getName());
     }
 
+    @GetMapping("/{id}/password-reset-options")
+    public AccountProvisioningService.ActivationOptions passwordResetOptions(@PathVariable Long id, Authentication actor) {
+        return provisioning.passwordResetOptions(id, actor.getName());
+    }
+
+    @PostMapping("/{id}/reset-password")
+    public ActivationDelivery adminResetPassword(@PathVariable Long id, @Valid @RequestBody ResetRequest request, Authentication actor) {
+        return new ActivationDelivery(provisioning.adminResetPassword(id, actor.getName(), request.reason()));
+    }
+
+    public record ResetRequest(@NotBlank @Size(max = 2000) String reason) {}
+
     public record ActivationRequest(@Size(max = 2000) String reason) {}
 
     public record Reason(@NotBlank @Size(max = 2000) String reason, @PositiveOrZero Long version) {

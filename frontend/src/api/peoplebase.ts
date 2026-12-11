@@ -150,6 +150,8 @@ export const accountApi = {
   lifecycle: (id: number, action: AccountLifecycleAction, reason: string, version: number) =>
     request<Account>(`/api/accounts/${id}/lifecycle/${action}`, { method: "POST", body: JSON.stringify({ reason, version }) }),
   activationOptions: (id: number) => request<import("../types").ActivationOptions>(`/api/accounts/${id}/activation-options`),
+  passwordResetOptions: (id: number) => request<import("../types").ActivationOptions>(`/api/accounts/${id}/password-reset-options`),
+  resetPassword: (id: number, reason: string) => request<{delivery: ActivationDelivery}>(`/api/accounts/${id}/reset-password`, {method: "POST", body: JSON.stringify({reason})}),
   resend: (id: number, reason?: string) =>
     request<{ delivery: ActivationDelivery }>(`/api/accounts/${id}/resend-activation`, { method: "POST", body: JSON.stringify({ reason }) }),
 };

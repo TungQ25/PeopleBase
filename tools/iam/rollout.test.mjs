@@ -13,26 +13,45 @@ class MemoryApi {
 }
 test('Every catalog/source cell has an explicit disposition and executable template contains only approved grants',()=>{
  assert.equal(matrix.catalog.length,59);assert.equal(matrix.sources.length,8);for(const s of matrix.sources){assert.equal(s.entries.length,59);assert.deepEqual([...s.entries.map(e=>e.permission)].sort(),matrix.catalog);for(const e of s.entries)assert(['APPROVED','PROPOSED','UNRESOLVED','NOT_GRANTED'].includes(e.status));}
- for(const r of template.roles){assert(['HR_SPECIALIST','HR_MANAGER'].includes(r.code));assert.equal(r.scope,'ORGANIZATION');for(const denied of ['account.manage_protected','account.reset_password','role.assign','role.configure','management_level.configure'])assert(!r.permissions.includes(denied));}
- assert.equal(template.roles.find(r=>r.code==='HR_SPECIALIST').permissions.length,3);assert.equal(template.roles.find(r=>r.code==='HR_MANAGER').permissions.length,8);
+ for(const r of template.roles){assert(['HR_SPECIALIST','HR_MANAGER'].includes(r.code));assert.equal(r.scope,'ORGANIZATION');for(const denied of ['account.manage_protected','account.reset_password','role.assign','role.configure','management_level.configure','employee.view_protected','employee.update_protected'])assert(!r.permissions.includes(denied));}
+ assert.equal(template.roles.find(r=>r.code==='HR_SPECIALIST').permissions.length,9);assert.equal(template.roles.find(r=>r.code==='HR_MANAGER').permissions.length,18);
+});
+test('IAM-02 executable template equals all 39 approved cells, with exact Owner bundles and mandatory SELF',()=>{
+ const shared=['employee.view','employee.create','employee.update','employee.confirm_join','employee.cancel_onboarding','organization.view'];
+ const specialist=['account.view','account.provision','account.resend_activation',...shared].sort();
+ const manager=[...specialist,'account.lock','account.unlock','account.disable','account.revoke_sessions','role.view','department.create','department.update','position.create','position.update'].sort();
+ assert.deepEqual(template.roles.map(r=>r.code),['HR_SPECIALIST','HR_MANAGER']);
+ assert.deepEqual(template.roles[0].permissions,specialist);assert.deepEqual(template.roles[1].permissions,manager);
+ const approved=matrix.sources.flatMap(s=>s.entries.filter(e=>e.status==='APPROVED').flatMap(e=>e.scopes.map(scope=>`${s.id}:${e.permission}:${scope}:${!!e.mandatory}`))).sort();
+ const executable=[...template.levels.flatMap(l=>l.grants.map(g=>`${l.level}:${g.permission}:${g.scope}:${g.mandatory}`)),...template.roles.flatMap(r=>r.permissions.map(p=>`${r.code}:${p}:${r.scope}:false`))].sort();
+ assert.equal(approved.length,39);assert.deepEqual(executable,approved);assert.equal(template.levels.reduce((n,l)=>n+l.grants.length,0),12);
+ for(const l of template.levels)assert.deepEqual(l.grants.filter(g=>g.mandatory).map(g=>[g.permission,g.scope]).sort(),[['employee.update_self','SELF'],['employee.view_self','SELF']]);
+ assert.deepEqual(template.levels.find(l=>l.level==='CEO').grants.filter(g=>!g.mandatory).map(g=>[g.permission,g.scope]).sort(),[['employee.view','ORGANIZATION'],['organization.view','ORGANIZATION']]);
+ assert.deepEqual(Object.fromEntries(['APPROVED','PROPOSED','UNRESOLVED','NOT_GRANTED'].map(status=>[status,matrix.sources.flatMap(s=>s.entries).filter(e=>e.status===status).length])),{APPROVED:39,PROPOSED:27,UNRESOLVED:76,NOT_GRANTED:330});
 });
 test('Dry-run is additive and pure; custom metadata, grants and standalone custom roles are preserved',()=>{
- const s=initial(),before=clone(s),plan=buildPlan(s);assert.deepEqual(s,before);assert.equal(plan.operations.length,4);assert.equal(plan.conflicts.length,0);
+ const s=initial(),before=clone(s),plan=buildPlan(s);assert.deepEqual(s,before);assert.equal(plan.operations.length,5);assert.equal(plan.conflicts.length,0);
  const hr=plan.operations.find(o=>o.code==='HR_SPECIALIST');assert(hr.after.permissions.includes('employee.view'));assert.equal(hr.after.name,'Existing delegated HR');assert.equal(hr.after.description,'Preserve metadata');assert(!plan.operations.some(o=>o.code==='CUSTOM_DELEGATE'));assert(plan.operations.every(o=>o.kind!=='ACCOUNT'&&o.kind!=='GRANT'));
 });
+test('Accepted ten-link baseline and absent HR Roles yield three operations and exactly 29 additions',()=>{
+ const s=initial();s.roles=[];for(const l of s.levels)l.permissions=template.levels.find(t=>t.level===l.code).grants.filter(g=>g.basis==='BASELINE_V3').map(({permission,scope,mandatory})=>({permission,scope,mandatory}));
+ const plan=buildPlan(s);assert.equal(plan.conflicts.length,0);assert.deepEqual(plan.operations.map(o=>[o.kind,o.code,o.additions.length]),[['LEVEL','CEO',2],['ROLE','HR_SPECIALIST',9],['ROLE','HR_MANAGER',18]]);
+ assert.equal(plan.operations.reduce((n,o)=>n+o.additions.length,0),29);assert.equal(s.levels.reduce((n,l)=>n+l.permissions.length,0),10);
+});
 test('Missing mandatory, inactive required catalog, inactive Role and scope drift block preflight without writes',async()=>{
- for(const modify of [s=>s.levels[0].permissions.pop(),s=>s.catalog.find(p=>p.code==='account.view').active=false,s=>s.roles[0].active=false,s=>s.roles[0].scope='SELF',s=>s.levels.find(l=>l.code==='TEAM_MANAGER').permissions.push({permission:'employee.view',scope:'SELF',mandatory:false})]){const s=initial();modify(s);const api=new MemoryApi(s),p=buildPlan(s);assert(p.conflicts.length);await assert.rejects(applyPlan(api,p,'Do not mutate'));assert.equal(api.writes.length,0);}
+ for(const modify of [s=>s.levels[0].permissions.pop(),s=>s.catalog.find(p=>p.code==='account.view').active=false,s=>s.catalog.find(p=>p.code==='employee.create').active=false,s=>s.roles[0].active=false,s=>s.roles[0].scope='SELF',s=>s.levels.find(l=>l.code==='TEAM_MANAGER').permissions.push({permission:'employee.view',scope:'SELF',mandatory:false}),s=>s.levels.find(l=>l.code==='CEO').permissions.push({permission:'organization.view',scope:'SELF',mandatory:false})]){const s=initial();modify(s);const api=new MemoryApi(s),p=buildPlan(s);assert(p.conflicts.length);await assert.rejects(applyPlan(api,p,'Do not mutate'));assert.equal(api.writes.length,0);}
 });
 test('Tampered or offline review plans and absent/oversized reasons never authorize writes',async()=>{
- const api=new MemoryApi(),p=buildPlan(await api.snapshot()),changed=clone(p);changed.operations[2].after.permissions.push('account.reset_password');await assert.rejects(applyPlan(api,changed,'Tampered'));
+ const api=new MemoryApi(),p=buildPlan(await api.snapshot()),changed=clone(p);changed.operations.find(o=>o.code==='HR_SPECIALIST').after.permissions.push('account.reset_password');await assert.rejects(applyPlan(api,changed,'Tampered'));
  for(const reason of ['', ' ', 'x'.repeat(2000)])await assert.rejects(applyPlan(api,p,reason));assert.equal(api.writes.length,0);
  const off={readOnly:'on',isolation:'repeatable read',catalog:api.state.catalog,roles:[],levelLinks:template.levels.flatMap(l=>l.grants.map(g=>({management_level:l.level,code:g.permission,scope:g.scope,mandatory:g.mandatory})))};const offline=buildPlan(developmentSnapshot(off));await assert.rejects(applyPlan(api,offline,'No development writes'));
 });
 test('Apply and replay are idempotent, preserve non-template permissions and emit audit reasons',async()=>{
- const api=new MemoryApi(),plan=buildPlan(await api.snapshot());const receipt=await applyPlan(api,plan,'Approved fixture');assert.equal(receipt.status,'APPLIED');assert.equal(receipt.entries.length,4);assert(api.audit.every(r=>r.startsWith('IAM-01 apply ')));
+ const api=new MemoryApi(),plan=buildPlan(await api.snapshot());const receipt=await applyPlan(api,plan,'Approved fixture');assert.equal(receipt.status,'APPLIED');assert.equal(receipt.entries.length,5);assert(api.audit.every(r=>r.startsWith('IAM-01 apply ')));
  assert(api.state.roles.find(r=>r.code==='HR_SPECIALIST').permissions.includes('employee.view'));const count=api.writes.length;const replay=await applyPlan(api,plan,'Replay');assert.equal(replay.entries.length,0);assert.equal(api.writes.length,count);assert.equal(buildPlan(await api.snapshot()).operations.length,0);
 });
-test('NOT_GRANTED is not a purge instruction for pre-existing legitimate HR delegation',async()=>{const state=initial();state.roles[0].permissions.push('account.reset_password');const api=new MemoryApi(state),receipt=await applyPlan(api,buildPlan(await api.snapshot()),'Preserve existing delegation');assert(api.state.roles.find(r=>r.code==='HR_SPECIALIST').permissions.includes('account.reset_password'));const plan=await rollbackPlan(api,receipt);await rollback(api,receipt,plan,'Restore only template delta');assert(api.state.roles.find(r=>r.code==='HR_SPECIALIST').permissions.includes('account.reset_password'));});
+test('NOT_GRANTED preserves pre-existing legitimate reset and protected Employee delegation through apply/rollback',async()=>{const state=initial(),delegated=['account.reset_password','employee.view_protected','employee.update_protected'];state.roles[0].permissions.push(...delegated);const api=new MemoryApi(state),receipt=await applyPlan(api,buildPlan(await api.snapshot()),'Preserve existing delegation');for(const p of delegated)assert(api.state.roles.find(r=>r.code==='HR_SPECIALIST').permissions.includes(p));const plan=await rollbackPlan(api,receipt);await rollback(api,receipt,plan,'Restore only template delta');assert.deepEqual(api.state.roles.find(r=>r.code==='HR_SPECIALIST').permissions.slice().sort(),['employee.view',...delegated].sort());});
+test('IAM-01 plans and receipts cannot authorize a changed IAM-02 executable template',async()=>{const api=new MemoryApi(),old=buildPlan(await api.snapshot());old.templateId='IAM-01/approved-defaults-v1';await assert.rejects(applyPlan(api,old,'Old policy plan'),/Plan\/template mismatch/);assert.equal(api.writes.length,0);await assert.rejects(rollbackPlan(api,{schemaVersion:1,templateId:old.templateId,templateHash:old.templateHash,entries:[]}),/Receipt\/template mismatch/);});
 test('All-object stale preflight prevents earlier unrelated operations from committing',async()=>{
  const api=new MemoryApi(),plan=buildPlan(await api.snapshot());api.state.roles[0].revision='concurrent';await assert.rejects(applyPlan(api,plan,'Stale'),e=>e.status===409);assert.equal(api.writes.length,0);
 });

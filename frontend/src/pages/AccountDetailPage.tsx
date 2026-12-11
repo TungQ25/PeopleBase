@@ -6,6 +6,7 @@ import { Alert, LoadingState, PageHeader, StatusBadge } from "../components/Comm
 import { AccountLifecycleDialog } from "../components/AccountLifecycleDialog";
 import { ManageAccountRolesDialog } from "../components/ManageAccountRolesDialog";
 import { ResendActivationDialog } from "../components/ResendActivationDialog";
+import { AdminResetPasswordDialog } from "../components/AdminResetPasswordDialog";
 import { accountOperations } from "../utils/accountLifecycle";
 import type { Account, AccountDetail, AccountLifecycleAction, RoleGrant } from "../types";
 import { useAuth } from "../context/AuthContext";
@@ -19,6 +20,7 @@ export function AccountDetailPage() {
   const [notice, setNotice] = useState("");
   const [rolesAccount, setRolesAccount] = useState<Account>();
   const [activation, setActivation] = useState<Account>();
+  const [resetAccount, setResetAccount] = useState<Account>();
   const accountId = Number(id);
   const validId = /^[1-9]\d*$/.test(id) && Number.isSafeInteger(accountId);
   const [revision, setRevision] = useState(0);
@@ -63,14 +65,13 @@ export function AccountDetailPage() {
       : current?.error ? <div><Alert>{current.error}</Alert><button className="button button-secondary" onClick={() => setRevision((value) => value + 1)}>Retry</button></div>
       : !account ? <LoadingState label="Loading account…" /> : <>
         <section className="panel detail-section account-detail-identity">
-          <div><h2>{account.fullName || account.username}</h2><p>{account.username}{account.employeeCode && ` · ${account.employeeCode}`}</p>
-            <div className="row-actions" aria-label="Account actions">{accountOperations.filter(({ action, permission }) => action !== "REVOKE_SESSIONS" && account.lifecycleActions.includes(action) && can(permission))
+          <div className="account-detail-heading"><div><h2>{account.fullName || account.username}</h2><p>{account.username}{account.employeeCode && ` · ${account.employeeCode}`}</p></div><StatusBadge value={account.status} /></div>
+          <div className="row-actions" aria-label="Account actions">{accountOperations.filter(({ action, permission }) => action !== "REVOKE_SESSIONS" && account.lifecycleActions.includes(action) && can(permission))
               .map(({ action, label }) => <button key={action} className="button button-small" onClick={() => { setNotice(""); setOperation({ account, action }); }}>{label}</button>)}
               {account.employeeId !== null && <button className="button button-small" onClick={() => setRolesAccount(account)}>Manage roles</button>}
               {account.canResendActivation && can("account.resend_activation") && <button className="button button-small" onClick={() => setActivation(account)}>Resend activation</button>}
-            </div>
+              {account.canResetPassword && can("account.reset_password") && <button className="button button-small" onClick={() => setResetAccount(account)}>Admin reset password</button>}
           </div>
-          <StatusBadge value={account.status} />
         </section>
         <div className="detail-grid">
           <section className="panel detail-section">
@@ -126,5 +127,6 @@ export function AccountDetailPage() {
       onInvalidate={() => setRevision(value => value + 1)} onSuccess={message => { setOperation(undefined); setNotice(message); setRevision(value => value + 1); }} />}
     {rolesAccount && <ManageAccountRolesDialog account={rolesAccount} onClose={() => setRolesAccount(undefined)} onChanged={() => setRevision(value => value + 1)} />}
     {activation && <ResendActivationDialog account={activation} onClose={() => setActivation(undefined)} onChanged={() => setRevision(value => value + 1)} />}
+    {resetAccount && <AdminResetPasswordDialog account={resetAccount} onClose={() => setResetAccount(undefined)} onChanged={() => setRevision(value => value + 1)} />}
   </div>;
 }
