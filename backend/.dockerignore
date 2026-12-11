@@ -1,8 +1,6 @@
 **
 !pom.xml
 !mvnw
-!docker/
-!docker/dev.sh
 !.mvn/
 !.mvn/wrapper/
 !.mvn/wrapper/maven-wrapper.properties

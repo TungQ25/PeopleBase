@@ -44,7 +44,6 @@ import static org.assertj.core.api.Assertions.assertThat;
         "spring.jpa.hibernate.ddl-auto=${declarations.test.ddl:create-drop}",
         "spring.flyway.enabled=${declarations.test.flyway:false}",
         "spring.flyway.target=5",
-        "spring.docker.compose.enabled=false",
         "spring.jpa.show-sql=false",
         "app.security.jwt.secret=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
         "logging.level.org.hibernate.SQL=WARN",
