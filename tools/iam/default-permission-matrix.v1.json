@@ -1,0 +1,3585 @@
+{
+  "schemaVersion": 1,
+  "version": "IAM-01/defaults-v1",
+  "catalogBaseline": "V1-V12 (59 Permission codes)",
+  "statusDefinitions": {
+    "APPROVED": "Explicit Owner decision or accepted existing baseline; eligible for approved rollout only.",
+    "PROPOSED": "Concrete recommended default with business basis; not approved and never applied by the tool.",
+    "UNRESOLVED": "Binding/catalog/default-source decision is missing; fail closed.",
+    "NOT_GRANTED": "No default proposed for this source; does not override or revoke independent grants."
+  },
+  "references": {
+    "BASELINE_V3": "Accepted V3 migration final two INSERT statements; S01 §§5–7, Appendix B; S02 self-service; AUTH/LVL contracts.",
+    "OWNER_IAM01": "Current Owner task §2 and AUTHENTICATION_SECURITY CFG-02 approved matrix.",
+    "OWNER_IAM01_EXCLUSIONS": "Current Owner task §2 explicit exclusions.",
+    "S02_EMPLOYEE": "V1.1 S02 Employee creation/actual_join/no-show/self-service and S01 permission model; no default bundle declared.",
+    "S01_ORGANIZATION": "S01 §§2,5–7; organization controllers have guarded catalog commands.",
+    "S01_PROTECTED": "S01 §5.3/BR-ACC-08, S03 §3.1.",
+    "S01_CEO": "S01 §7/BR-ACC-10/Appendix A; CEO != Owner.",
+    "SELF_MODULES": "S04 §16 contract.view, S05 §24 leave.create, S06 §23 attendance.view, S07 §20 overtime.view; semantics are not a full default matrix.",
+    "MANAGER_MODULES": "S01 §6 illustrative manager bundle; S05 §24, S06 §23, S07 §20; proposal only.",
+    "HR_MODULES": "S04 §16, S05 §24, S06 §23, S07 §20; HR operational responsibility is not default authority.",
+    "S09_CB": "S09 actor table (C&B), §§16/Payroll Run gates; payroll.run/export matching names.",
+    "S09_FINANCE": "S09 actor table Finance/Payment Officer and §16 export; not payment authority by name.",
+    "S09_APPROVER": "S09 actor table, Run gates/§16; S01 BR-ACC-14: no preset PAYROLL_APPROVER role.",
+    "CAT_PAYSLIP": "S09 §16 payroll.payslip.view_self vs V3 payslip.view_self; SIDEBAR-02 PREVIEW.",
+    "CAT_PERSONAL": "S06 §23, S07 §20, S08 §17 and S01 Appendix A exclusions.",
+    "CAT_MANAGER": "S05 manager vs HR final approval; S08 performance assignment/review steps; S03 personnel commands.",
+    "CAT_CEO": "S01 Appendix A; S03 workflow routing; no automatic CEO fallback.",
+    "CAT_HR": "S03/S04/S05/S06/S07/S08 operation contracts; coarse catalog cannot be assumed equivalent.",
+    "CAT_KPI": "S08 §17 expressly does not replace Permission Matrix; review/bonus/payroll are separate.",
+    "CAT_CB": "S06 §23, S08 §17, S09 §16; missing fine-grained actions.",
+    "CAT_PAYMENT": "S09 §16 payroll.payment.record vs V3 payroll.pay; payment != approval.",
+    "NG_DEFAULT": "Least default proposal for responsibilities outside this source. NOT_GRANTED is not a deny override or revocation instruction.",
+    "CAT_SCOPE_OVERLAP": "S01 §§5.3,6,7 permits a manager level without appointment; one Level-Permission has one scope and resolver requires appointment for TEAM/DEPARTMENT. Do not borrow scope or change schema here."
+  },
+  "rationales": {
+    "NG_DEFAULT": [
+      "Not proposed as a default for this source; independent authorized delegation remains possible."
+    ],
+    "CAT_PERSONAL": [
+      "Missing/split semantics: attendance capture vs manual/missing requests; overtime.create_self vs create; performance.* vs kpi.*.",
+      "Own request read is a legitimate self-service need, but the coarse leave.view resource/read contract is not settled by S05 semantics or the PREVIEW alias."
+    ],
+    "SELF_MODULES": [
+      "Exact catalog semantics match S04/S05/S06; self default bundle and eligibility remain to be approved.",
+      "Exact overtime.view semantics match S07; propose SELF read for eligible employees, subject to Owner approval."
+    ],
+    "BASELINE_V3": [
+      "Accepted mandatory SELF baseline and S01/S02 self-profile contract.",
+      "Existing accepted V3 basic manager-read links; effective scope requires a current manager appointment."
+    ],
+    "CAT_PAYSLIP": [
+      "S09 uses payroll.payslip.view_self; catalog alias payslip.view_self is PREVIEW and has no verified resource contract."
+    ],
+    "CAT_SCOPE_OVERLAP": [
+      "One current Level-Permission link cannot preserve SELF read without an appointment and also carry managed TEAM/DEPARTMENT read; a canonical action/scope contract is needed before defaults."
+    ],
+    "CAT_MANAGER": [
+      "Catalog aliases do not settle fine-grained resource/step or default bundle; no alias may become an operational grant by inference."
+    ],
+    "MANAGER_MODULES": [
+      "Manager action semantics have matching catalog names; default grants require approval and effective assignment/workflow/protected checks."
+    ],
+    "CAT_CEO": [
+      "CEO may approve permitted workflow steps but no full-access default or resource/step contract is settled."
+    ],
+    "S01_CEO": [
+      "Propose organization-level ordinary personnel read; CEO is not Owner and receives no protected-target bypass."
+    ],
+    "OWNER_IAM01_EXCLUSIONS": [
+      "Explicit Owner decision: no default grant to either HR Role; independent legitimate delegation remains valid."
+    ],
+    "OWNER_IAM01": [
+      "Owner-approved Account & Access default, unchanged.",
+      "Owner-approved Account & Access default, unchanged; HR_MANAGER appointment provenance still required."
+    ],
+    "CAT_HR": [
+      "Coarse catalog lacks module-specific operations/default ownership; preserve approval/apply/HR-final/manager-step separation."
+    ],
+    "HR_MODULES": [
+      "Propose operational HR read/rejection responsibilities at ORGANIZATION; not yet an approved default.",
+      "Propose HR Head approval/finalization default only with action workflow and anti-self-approval checks."
+    ],
+    "S02_EMPLOYEE": [
+      "HR Employee administration responsibilities are specified; exact default bundle beyond the approved Account matrix needs Owner approval."
+    ],
+    "S01_ORGANIZATION": [
+      "Propose HR Head as default organization catalog maintainer; no title-based grant at runtime."
+    ],
+    "S01_PROTECTED": [
+      "S01 allows explicit HR Head protected permissions, but does not mandate these default grants; Owner must decide."
+    ],
+    "CAT_KPI": [
+      "Review approval, KPI bonus approval and Payroll approval are distinct; performance.* catalog binding is not settled."
+    ],
+    "S09_APPROVER": [
+      "Reviewer/Approver are independent workflow responsibilities, not automatically HR_MANAGER; default source and separation of duties need Owner decision."
+    ],
+    "CAT_CB": [
+      "Attendance/Payroll/KPI fine-grained import/compensation/adjustment/bonus/view/publish contracts are incomplete; do not collapse independent actions."
+    ],
+    "S09_CB": [
+      "C&B prepares inputs/runs and reconciles; propose ORG default for matching codes, with payroll source gates and salary privacy."
+    ],
+    "S09_FINANCE": [
+      "Propose export limited to payment work; Owner must decide dataset/Scope and salary privacy."
+    ],
+    "CAT_PAYMENT": [
+      "S09 payment.record/retry/reference and payslip views are not proven equivalent to coarse payroll.pay/view."
+    ]
+  },
+  "catalog": [
+    "account.disable",
+    "account.lock",
+    "account.manage_protected",
+    "account.provision",
+    "account.resend_activation",
+    "account.reset_password",
+    "account.revoke_sessions",
+    "account.unlock",
+    "account.view",
+    "attendance.adjust",
+    "attendance.finalize",
+    "attendance.record",
+    "attendance.view",
+    "contract.finalize",
+    "contract.update",
+    "contract.view",
+    "department.create",
+    "department.update",
+    "employee.cancel_onboarding",
+    "employee.confirm_join",
+    "employee.create",
+    "employee.update",
+    "employee.update_protected",
+    "employee.update_self",
+    "employee.view",
+    "employee.view_protected",
+    "employee.view_self",
+    "kpi.approve",
+    "kpi.assign",
+    "kpi.review",
+    "kpi.view",
+    "leave.approve",
+    "leave.create",
+    "leave.reject",
+    "leave.view",
+    "lifecycle.apply",
+    "lifecycle.view",
+    "management_level.configure",
+    "organization.view",
+    "overtime.approve",
+    "overtime.create",
+    "overtime.view",
+    "payroll.adjust",
+    "payroll.approve",
+    "payroll.export",
+    "payroll.pay",
+    "payroll.publish",
+    "payroll.review",
+    "payroll.run",
+    "payroll.view",
+    "payslip.view_self",
+    "position.create",
+    "position.update",
+    "role.assign",
+    "role.configure",
+    "role.view",
+    "workflow.apply",
+    "workflow.approve",
+    "workflow.view"
+  ],
+  "sources": [
+    {
+      "id": "EMPLOYEE",
+      "kind": "MANAGEMENT_LEVEL",
+      "allowedScopes": [
+        "SELF"
+      ],
+      "entries": [
+        {
+          "permission": "account.disable",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.lock",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.manage_protected",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.provision",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.resend_activation",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.reset_password",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.revoke_sessions",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.unlock",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "attendance.adjust",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "attendance.finalize",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "attendance.record",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_PERSONAL",
+          "candidateScopes": [
+            "SELF"
+          ]
+        },
+        {
+          "permission": "attendance.view",
+          "status": "PROPOSED",
+          "scopes": [
+            "SELF"
+          ],
+          "basis": "SELF_MODULES"
+        },
+        {
+          "permission": "contract.finalize",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "contract.update",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "contract.view",
+          "status": "PROPOSED",
+          "scopes": [
+            "SELF"
+          ],
+          "basis": "SELF_MODULES"
+        },
+        {
+          "permission": "department.create",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "department.update",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.cancel_onboarding",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.confirm_join",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.create",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.update",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.update_protected",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.update_self",
+          "status": "APPROVED",
+          "scopes": [
+            "SELF"
+          ],
+          "basis": "BASELINE_V3",
+          "mandatory": true
+        },
+        {
+          "permission": "employee.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.view_protected",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.view_self",
+          "status": "APPROVED",
+          "scopes": [
+            "SELF"
+          ],
+          "basis": "BASELINE_V3",
+          "mandatory": true
+        },
+        {
+          "permission": "kpi.approve",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "kpi.assign",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "kpi.review",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "kpi.view",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_PERSONAL",
+          "candidateScopes": [
+            "SELF"
+          ]
+        },
+        {
+          "permission": "leave.approve",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "leave.create",
+          "status": "PROPOSED",
+          "scopes": [
+            "SELF"
+          ],
+          "basis": "SELF_MODULES"
+        },
+        {
+          "permission": "leave.reject",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "leave.view",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_PERSONAL",
+          "candidateScopes": [
+            "SELF"
+          ]
+        },
+        {
+          "permission": "lifecycle.apply",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "lifecycle.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "management_level.configure",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "organization.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "overtime.approve",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "overtime.create",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_PERSONAL",
+          "candidateScopes": [
+            "SELF"
+          ]
+        },
+        {
+          "permission": "overtime.view",
+          "status": "PROPOSED",
+          "scopes": [
+            "SELF"
+          ],
+          "basis": "SELF_MODULES"
+        },
+        {
+          "permission": "payroll.adjust",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.approve",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.export",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.pay",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.publish",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.review",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.run",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payslip.view_self",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_PAYSLIP",
+          "candidateScopes": [
+            "SELF"
+          ]
+        },
+        {
+          "permission": "position.create",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "position.update",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "role.assign",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "role.configure",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "role.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "workflow.apply",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "workflow.approve",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "workflow.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        }
+      ]
+    },
+    {
+      "id": "TEAM_MANAGER",
+      "kind": "MANAGEMENT_LEVEL",
+      "allowedScopes": [
+        "SELF",
+        "TEAM"
+      ],
+      "entries": [
+        {
+          "permission": "account.disable",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.lock",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.manage_protected",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.provision",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.resend_activation",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.reset_password",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.revoke_sessions",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.unlock",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "attendance.adjust",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "attendance.finalize",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "attendance.record",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_PERSONAL",
+          "candidateScopes": [
+            "SELF"
+          ]
+        },
+        {
+          "permission": "attendance.view",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_SCOPE_OVERLAP",
+          "candidateScopes": [
+            "SELF",
+            "TEAM"
+          ]
+        },
+        {
+          "permission": "contract.finalize",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "contract.update",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "contract.view",
+          "status": "PROPOSED",
+          "scopes": [
+            "SELF"
+          ],
+          "basis": "SELF_MODULES"
+        },
+        {
+          "permission": "department.create",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "department.update",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.cancel_onboarding",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.confirm_join",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.create",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.update",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.update_protected",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.update_self",
+          "status": "APPROVED",
+          "scopes": [
+            "SELF"
+          ],
+          "basis": "BASELINE_V3",
+          "mandatory": true
+        },
+        {
+          "permission": "employee.view",
+          "status": "APPROVED",
+          "scopes": [
+            "TEAM"
+          ],
+          "basis": "BASELINE_V3"
+        },
+        {
+          "permission": "employee.view_protected",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.view_self",
+          "status": "APPROVED",
+          "scopes": [
+            "SELF"
+          ],
+          "basis": "BASELINE_V3",
+          "mandatory": true
+        },
+        {
+          "permission": "kpi.approve",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "kpi.assign",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_MANAGER",
+          "candidateScopes": [
+            "TEAM"
+          ]
+        },
+        {
+          "permission": "kpi.review",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_MANAGER",
+          "candidateScopes": [
+            "TEAM"
+          ]
+        },
+        {
+          "permission": "kpi.view",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_PERSONAL",
+          "candidateScopes": [
+            "SELF"
+          ]
+        },
+        {
+          "permission": "leave.approve",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_MANAGER",
+          "candidateScopes": [
+            "TEAM"
+          ]
+        },
+        {
+          "permission": "leave.create",
+          "status": "PROPOSED",
+          "scopes": [
+            "SELF"
+          ],
+          "basis": "SELF_MODULES"
+        },
+        {
+          "permission": "leave.reject",
+          "status": "PROPOSED",
+          "scopes": [
+            "TEAM"
+          ],
+          "basis": "MANAGER_MODULES"
+        },
+        {
+          "permission": "leave.view",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_MANAGER",
+          "candidateScopes": [
+            "TEAM"
+          ]
+        },
+        {
+          "permission": "lifecycle.apply",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "lifecycle.view",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_MANAGER",
+          "candidateScopes": [
+            "TEAM"
+          ]
+        },
+        {
+          "permission": "management_level.configure",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "organization.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "overtime.approve",
+          "status": "PROPOSED",
+          "scopes": [
+            "TEAM"
+          ],
+          "basis": "MANAGER_MODULES"
+        },
+        {
+          "permission": "overtime.create",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_PERSONAL",
+          "candidateScopes": [
+            "SELF"
+          ]
+        },
+        {
+          "permission": "overtime.view",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_SCOPE_OVERLAP",
+          "candidateScopes": [
+            "SELF",
+            "TEAM"
+          ]
+        },
+        {
+          "permission": "payroll.adjust",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.approve",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.export",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.pay",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.publish",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.review",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.run",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payslip.view_self",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_PAYSLIP",
+          "candidateScopes": [
+            "SELF"
+          ]
+        },
+        {
+          "permission": "position.create",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "position.update",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "role.assign",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "role.configure",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "role.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "workflow.apply",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "workflow.approve",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "workflow.view",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_MANAGER",
+          "candidateScopes": [
+            "TEAM"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "DEPARTMENT_MANAGER",
+      "kind": "MANAGEMENT_LEVEL",
+      "allowedScopes": [
+        "SELF",
+        "DEPARTMENT"
+      ],
+      "entries": [
+        {
+          "permission": "account.disable",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.lock",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.manage_protected",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.provision",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.resend_activation",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.reset_password",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.revoke_sessions",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.unlock",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "attendance.adjust",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "attendance.finalize",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "attendance.record",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_PERSONAL",
+          "candidateScopes": [
+            "SELF"
+          ]
+        },
+        {
+          "permission": "attendance.view",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_SCOPE_OVERLAP",
+          "candidateScopes": [
+            "SELF",
+            "DEPARTMENT"
+          ]
+        },
+        {
+          "permission": "contract.finalize",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "contract.update",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "contract.view",
+          "status": "PROPOSED",
+          "scopes": [
+            "SELF"
+          ],
+          "basis": "SELF_MODULES"
+        },
+        {
+          "permission": "department.create",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "department.update",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.cancel_onboarding",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.confirm_join",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.create",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.update",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.update_protected",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.update_self",
+          "status": "APPROVED",
+          "scopes": [
+            "SELF"
+          ],
+          "basis": "BASELINE_V3",
+          "mandatory": true
+        },
+        {
+          "permission": "employee.view",
+          "status": "APPROVED",
+          "scopes": [
+            "DEPARTMENT"
+          ],
+          "basis": "BASELINE_V3"
+        },
+        {
+          "permission": "employee.view_protected",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.view_self",
+          "status": "APPROVED",
+          "scopes": [
+            "SELF"
+          ],
+          "basis": "BASELINE_V3",
+          "mandatory": true
+        },
+        {
+          "permission": "kpi.approve",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "kpi.assign",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_MANAGER",
+          "candidateScopes": [
+            "DEPARTMENT"
+          ]
+        },
+        {
+          "permission": "kpi.review",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_MANAGER",
+          "candidateScopes": [
+            "DEPARTMENT"
+          ]
+        },
+        {
+          "permission": "kpi.view",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_PERSONAL",
+          "candidateScopes": [
+            "SELF"
+          ]
+        },
+        {
+          "permission": "leave.approve",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_MANAGER",
+          "candidateScopes": [
+            "DEPARTMENT"
+          ]
+        },
+        {
+          "permission": "leave.create",
+          "status": "PROPOSED",
+          "scopes": [
+            "SELF"
+          ],
+          "basis": "SELF_MODULES"
+        },
+        {
+          "permission": "leave.reject",
+          "status": "PROPOSED",
+          "scopes": [
+            "DEPARTMENT"
+          ],
+          "basis": "MANAGER_MODULES"
+        },
+        {
+          "permission": "leave.view",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_MANAGER",
+          "candidateScopes": [
+            "DEPARTMENT"
+          ]
+        },
+        {
+          "permission": "lifecycle.apply",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "lifecycle.view",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_MANAGER",
+          "candidateScopes": [
+            "DEPARTMENT"
+          ]
+        },
+        {
+          "permission": "management_level.configure",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "organization.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "overtime.approve",
+          "status": "PROPOSED",
+          "scopes": [
+            "DEPARTMENT"
+          ],
+          "basis": "MANAGER_MODULES"
+        },
+        {
+          "permission": "overtime.create",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_PERSONAL",
+          "candidateScopes": [
+            "SELF"
+          ]
+        },
+        {
+          "permission": "overtime.view",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_SCOPE_OVERLAP",
+          "candidateScopes": [
+            "SELF",
+            "DEPARTMENT"
+          ]
+        },
+        {
+          "permission": "payroll.adjust",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.approve",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.export",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.pay",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.publish",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.review",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.run",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payslip.view_self",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_PAYSLIP",
+          "candidateScopes": [
+            "SELF"
+          ]
+        },
+        {
+          "permission": "position.create",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "position.update",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "role.assign",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "role.configure",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "role.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "workflow.apply",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "workflow.approve",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "workflow.view",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_MANAGER",
+          "candidateScopes": [
+            "DEPARTMENT"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "CEO",
+      "kind": "MANAGEMENT_LEVEL",
+      "allowedScopes": [
+        "SELF",
+        "ORGANIZATION"
+      ],
+      "entries": [
+        {
+          "permission": "account.disable",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.lock",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.manage_protected",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.provision",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.resend_activation",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.reset_password",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.revoke_sessions",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.unlock",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "attendance.adjust",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "attendance.finalize",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "attendance.record",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "attendance.view",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_CEO",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "contract.finalize",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "contract.update",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "contract.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "department.create",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "department.update",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.cancel_onboarding",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.confirm_join",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.create",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.update",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.update_protected",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.update_self",
+          "status": "APPROVED",
+          "scopes": [
+            "SELF"
+          ],
+          "basis": "BASELINE_V3",
+          "mandatory": true
+        },
+        {
+          "permission": "employee.view",
+          "status": "PROPOSED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "S01_CEO"
+        },
+        {
+          "permission": "employee.view_protected",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.view_self",
+          "status": "APPROVED",
+          "scopes": [
+            "SELF"
+          ],
+          "basis": "BASELINE_V3",
+          "mandatory": true
+        },
+        {
+          "permission": "kpi.approve",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "kpi.assign",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "kpi.review",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "kpi.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "leave.approve",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "leave.create",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "leave.reject",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "leave.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "lifecycle.apply",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_CEO",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "lifecycle.view",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_CEO",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "management_level.configure",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "organization.view",
+          "status": "PROPOSED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "S01_CEO"
+        },
+        {
+          "permission": "overtime.approve",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "overtime.create",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "overtime.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.adjust",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.approve",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.export",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.pay",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.publish",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.review",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.run",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payslip.view_self",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "position.create",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "position.update",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "role.assign",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "role.configure",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "role.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "workflow.apply",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_CEO",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "workflow.approve",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_CEO",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "workflow.view",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_CEO",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "HR_SPECIALIST",
+      "kind": "ROLE",
+      "defaultScope": "ORGANIZATION",
+      "scopeStatus": "APPROVED",
+      "entries": [
+        {
+          "permission": "account.disable",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.lock",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.manage_protected",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "OWNER_IAM01_EXCLUSIONS"
+        },
+        {
+          "permission": "account.provision",
+          "status": "APPROVED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "OWNER_IAM01"
+        },
+        {
+          "permission": "account.resend_activation",
+          "status": "APPROVED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "OWNER_IAM01"
+        },
+        {
+          "permission": "account.reset_password",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "OWNER_IAM01_EXCLUSIONS"
+        },
+        {
+          "permission": "account.revoke_sessions",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.unlock",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.view",
+          "status": "APPROVED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "OWNER_IAM01"
+        },
+        {
+          "permission": "attendance.adjust",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_HR",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "attendance.finalize",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_HR",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "attendance.record",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "attendance.view",
+          "status": "PROPOSED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "HR_MODULES"
+        },
+        {
+          "permission": "contract.finalize",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "contract.update",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_HR",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "contract.view",
+          "status": "PROPOSED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "HR_MODULES"
+        },
+        {
+          "permission": "department.create",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "department.update",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.cancel_onboarding",
+          "status": "PROPOSED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "S02_EMPLOYEE"
+        },
+        {
+          "permission": "employee.confirm_join",
+          "status": "PROPOSED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "S02_EMPLOYEE"
+        },
+        {
+          "permission": "employee.create",
+          "status": "PROPOSED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "S02_EMPLOYEE"
+        },
+        {
+          "permission": "employee.update",
+          "status": "PROPOSED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "S02_EMPLOYEE"
+        },
+        {
+          "permission": "employee.update_protected",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.update_self",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.view",
+          "status": "PROPOSED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "S02_EMPLOYEE"
+        },
+        {
+          "permission": "employee.view_protected",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.view_self",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "kpi.approve",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "kpi.assign",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_HR",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "kpi.review",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_HR",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "kpi.view",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_HR",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "leave.approve",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_HR",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "leave.create",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "leave.reject",
+          "status": "PROPOSED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "HR_MODULES"
+        },
+        {
+          "permission": "leave.view",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_HR",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "lifecycle.apply",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_HR",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "lifecycle.view",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_HR",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "management_level.configure",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "OWNER_IAM01_EXCLUSIONS"
+        },
+        {
+          "permission": "organization.view",
+          "status": "PROPOSED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "S02_EMPLOYEE"
+        },
+        {
+          "permission": "overtime.approve",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "overtime.create",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_HR",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "overtime.view",
+          "status": "PROPOSED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "HR_MODULES"
+        },
+        {
+          "permission": "payroll.adjust",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.approve",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.export",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.pay",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.publish",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.review",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.run",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payslip.view_self",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "position.create",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "position.update",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "role.assign",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "OWNER_IAM01_EXCLUSIONS"
+        },
+        {
+          "permission": "role.configure",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "OWNER_IAM01_EXCLUSIONS"
+        },
+        {
+          "permission": "role.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "workflow.apply",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_HR",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "workflow.approve",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_HR",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "workflow.view",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_HR",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "HR_MANAGER",
+      "kind": "ROLE",
+      "defaultScope": "ORGANIZATION",
+      "scopeStatus": "APPROVED",
+      "entries": [
+        {
+          "permission": "account.disable",
+          "status": "APPROVED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "OWNER_IAM01"
+        },
+        {
+          "permission": "account.lock",
+          "status": "APPROVED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "OWNER_IAM01"
+        },
+        {
+          "permission": "account.manage_protected",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "OWNER_IAM01_EXCLUSIONS"
+        },
+        {
+          "permission": "account.provision",
+          "status": "APPROVED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "OWNER_IAM01"
+        },
+        {
+          "permission": "account.resend_activation",
+          "status": "APPROVED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "OWNER_IAM01"
+        },
+        {
+          "permission": "account.reset_password",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "OWNER_IAM01_EXCLUSIONS"
+        },
+        {
+          "permission": "account.revoke_sessions",
+          "status": "APPROVED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "OWNER_IAM01"
+        },
+        {
+          "permission": "account.unlock",
+          "status": "APPROVED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "OWNER_IAM01"
+        },
+        {
+          "permission": "account.view",
+          "status": "APPROVED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "OWNER_IAM01"
+        },
+        {
+          "permission": "attendance.adjust",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_HR",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "attendance.finalize",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_HR",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "attendance.record",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "attendance.view",
+          "status": "PROPOSED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "HR_MODULES"
+        },
+        {
+          "permission": "contract.finalize",
+          "status": "PROPOSED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "HR_MODULES"
+        },
+        {
+          "permission": "contract.update",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_HR",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "contract.view",
+          "status": "PROPOSED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "HR_MODULES"
+        },
+        {
+          "permission": "department.create",
+          "status": "PROPOSED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "S01_ORGANIZATION"
+        },
+        {
+          "permission": "department.update",
+          "status": "PROPOSED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "S01_ORGANIZATION"
+        },
+        {
+          "permission": "employee.cancel_onboarding",
+          "status": "PROPOSED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "S02_EMPLOYEE"
+        },
+        {
+          "permission": "employee.confirm_join",
+          "status": "PROPOSED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "S02_EMPLOYEE"
+        },
+        {
+          "permission": "employee.create",
+          "status": "PROPOSED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "S02_EMPLOYEE"
+        },
+        {
+          "permission": "employee.update",
+          "status": "PROPOSED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "S02_EMPLOYEE"
+        },
+        {
+          "permission": "employee.update_protected",
+          "status": "PROPOSED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "S01_PROTECTED"
+        },
+        {
+          "permission": "employee.update_self",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.view",
+          "status": "PROPOSED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "S02_EMPLOYEE"
+        },
+        {
+          "permission": "employee.view_protected",
+          "status": "PROPOSED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "S01_PROTECTED"
+        },
+        {
+          "permission": "employee.view_self",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "kpi.approve",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_KPI",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "kpi.assign",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_HR",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "kpi.review",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_HR",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "kpi.view",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_HR",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "leave.approve",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_HR",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "leave.create",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "leave.reject",
+          "status": "PROPOSED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "HR_MODULES"
+        },
+        {
+          "permission": "leave.view",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_HR",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "lifecycle.apply",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_HR",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "lifecycle.view",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_HR",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "management_level.configure",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "OWNER_IAM01_EXCLUSIONS"
+        },
+        {
+          "permission": "organization.view",
+          "status": "PROPOSED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "S02_EMPLOYEE"
+        },
+        {
+          "permission": "overtime.approve",
+          "status": "PROPOSED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "HR_MODULES"
+        },
+        {
+          "permission": "overtime.create",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_HR",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "overtime.view",
+          "status": "PROPOSED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "HR_MODULES"
+        },
+        {
+          "permission": "payroll.adjust",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.approve",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "S09_APPROVER",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "payroll.export",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.pay",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.publish",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.review",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "S09_APPROVER",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "payroll.run",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payslip.view_self",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "position.create",
+          "status": "PROPOSED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "S01_ORGANIZATION"
+        },
+        {
+          "permission": "position.update",
+          "status": "PROPOSED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "S01_ORGANIZATION"
+        },
+        {
+          "permission": "role.assign",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "OWNER_IAM01_EXCLUSIONS"
+        },
+        {
+          "permission": "role.configure",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "OWNER_IAM01_EXCLUSIONS"
+        },
+        {
+          "permission": "role.view",
+          "status": "APPROVED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "OWNER_IAM01"
+        },
+        {
+          "permission": "workflow.apply",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_HR",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "workflow.approve",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_HR",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "workflow.view",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_HR",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "CB_SPECIALIST",
+      "kind": "ROLE",
+      "defaultScope": "ORGANIZATION",
+      "scopeStatus": "PROPOSED",
+      "entries": [
+        {
+          "permission": "account.disable",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.lock",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.manage_protected",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.provision",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.resend_activation",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.reset_password",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.revoke_sessions",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.unlock",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "attendance.adjust",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_CB",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "attendance.finalize",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_CB",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "attendance.record",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "attendance.view",
+          "status": "PROPOSED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "S09_CB"
+        },
+        {
+          "permission": "contract.finalize",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "contract.update",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "contract.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "department.create",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "department.update",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.cancel_onboarding",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.confirm_join",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.create",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.update",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.update_protected",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.update_self",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.view_protected",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.view_self",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "kpi.approve",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_CB",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "kpi.assign",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "kpi.review",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "kpi.view",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_CB",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "leave.approve",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "leave.create",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "leave.reject",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "leave.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "lifecycle.apply",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "lifecycle.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "management_level.configure",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "organization.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "overtime.approve",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "overtime.create",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "overtime.view",
+          "status": "PROPOSED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "S09_CB"
+        },
+        {
+          "permission": "payroll.adjust",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_CB",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "payroll.approve",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.export",
+          "status": "PROPOSED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "S09_CB"
+        },
+        {
+          "permission": "payroll.pay",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.publish",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_CB",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "payroll.review",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_CB",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "payroll.run",
+          "status": "PROPOSED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "S09_CB"
+        },
+        {
+          "permission": "payroll.view",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_CB",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "payslip.view_self",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "position.create",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "position.update",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "role.assign",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "role.configure",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "role.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "workflow.apply",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "workflow.approve",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "workflow.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        }
+      ]
+    },
+    {
+      "id": "FINANCE",
+      "kind": "ROLE",
+      "defaultScope": "ORGANIZATION",
+      "scopeStatus": "PROPOSED",
+      "entries": [
+        {
+          "permission": "account.disable",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.lock",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.manage_protected",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.provision",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.resend_activation",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.reset_password",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.revoke_sessions",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.unlock",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "account.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "attendance.adjust",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "attendance.finalize",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "attendance.record",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "attendance.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "contract.finalize",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "contract.update",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "contract.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "department.create",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "department.update",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.cancel_onboarding",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.confirm_join",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.create",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.update",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.update_protected",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.update_self",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.view_protected",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "employee.view_self",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "kpi.approve",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "kpi.assign",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "kpi.review",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "kpi.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "leave.approve",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "leave.create",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "leave.reject",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "leave.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "lifecycle.apply",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "lifecycle.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "management_level.configure",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "organization.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "overtime.approve",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "overtime.create",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "overtime.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.adjust",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.approve",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.export",
+          "status": "PROPOSED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "S09_FINANCE"
+        },
+        {
+          "permission": "payroll.pay",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_PAYMENT",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "payroll.publish",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.review",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.run",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "payroll.view",
+          "status": "UNRESOLVED",
+          "scopes": [],
+          "basis": "CAT_PAYMENT",
+          "candidateScopes": [
+            "ORGANIZATION"
+          ]
+        },
+        {
+          "permission": "payslip.view_self",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "position.create",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "position.update",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "role.assign",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "role.configure",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "role.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "workflow.apply",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "workflow.approve",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "workflow.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        }
+      ]
+    }
+  ],
+  "gaps": [
+    {
+      "module": "Employee",
+      "missing": [
+        "employee.delete"
+      ],
+      "source": "S01 §5.2 illustrative only",
+      "proposal": "No delete grant or endpoint; keep outside default and require business lifecycle decision if requested."
+    },
+    {
+      "module": "Contract",
+      "missing": [
+        "contract.create",
+        "contract.update_draft",
+        "contract.return_to_draft",
+        "contract.renew",
+        "contract.cancel",
+        "contract.terminate",
+        "contract.upload_file"
+      ],
+      "source": "S04 §16",
+      "proposal": "Owner approve canonical operation catalog before configuring defaults; no broad contract.update alias grant."
+    },
+    {
+      "module": "Leave",
+      "missing": [
+        "leave.create_for_others",
+        "leave.approve_manager",
+        "leave.approve_hr",
+        "leave.cancel_request",
+        "leave.cancel_approve",
+        "leave.adjust_balance"
+      ],
+      "source": "S05 §24",
+      "proposal": "Keep Manager and HR final actions separate; create-for-others distinct from SELF create."
+    },
+    {
+      "module": "Attendance",
+      "missing": [
+        "attendance.manual_entry",
+        "attendance.manual_edit",
+        "attendance.resolve_exception",
+        "attendance.missing_request.create",
+        "attendance.missing_request.approve",
+        "attendance.period.manage",
+        "attendance.period.finalize",
+        "attendance.period.reopen",
+        "attendance.schedule.manage",
+        "attendance.cycle.manage",
+        "attendance.device_change.create",
+        "attendance.device_change.approve"
+      ],
+      "source": "S06 §23",
+      "proposal": "Do not use record/adjust/finalize as unapproved blanket aliases."
+    },
+    {
+      "module": "Overtime",
+      "missing": [
+        "overtime.create_self",
+        "overtime.create_for_others",
+        "overtime.update_draft",
+        "overtime.cancel",
+        "overtime.confirm",
+        "overtime.unconfirm",
+        "overtime.resolve_exception",
+        "overtime.manage_policy"
+      ],
+      "source": "S07 §20",
+      "proposal": "Approval and actual confirmation stay separate; CEO excluded from normal OT."
+    },
+    {
+      "module": "KPI",
+      "missing": [
+        "performance.cycle.manage",
+        "performance.kpi.manage",
+        "performance.assignment.create",
+        "performance.assignment.revise",
+        "performance.progress.create_self",
+        "performance.progress.create_for_others",
+        "performance.progress.verify",
+        "performance.review.view",
+        "performance.review.evaluate",
+        "performance.review.submit",
+        "performance.review.approve",
+        "performance.review.lock",
+        "performance.review.correct",
+        "performance.bonus.create",
+        "performance.bonus.approve",
+        "performance.bonus.post",
+        "performance.report.view",
+        "performance.export",
+        "performance.view_protected",
+        "performance.update_protected"
+      ],
+      "source": "S08 §17",
+      "proposal": "Do not map all performance review/bonus approval onto kpi.approve; no CEO KPI target."
+    },
+    {
+      "module": "Payroll",
+      "missing": [
+        "payroll.period.create",
+        "payroll.period.manage",
+        "payroll.input.lock",
+        "payroll.recalculate",
+        "payroll.workcredit.resolve",
+        "payroll.compensation.manage",
+        "payroll.payslip.view_self",
+        "payroll.payslip.view",
+        "payroll.payment.record",
+        "payroll.adjust.create",
+        "payroll.adjust.approve",
+        "payroll.adjust.post",
+        "payroll.period.close",
+        "payroll.issue.waive",
+        "payroll.view_protected",
+        "payroll.update_protected"
+      ],
+      "source": "S09 §16",
+      "proposal": "Owner decide canonical catalog and reviewer/approver/payment separation; no protected salary access by broad view or HR title."
+    },
+    {
+      "module": "Personnel/workflow",
+      "missing": [],
+      "source": "S03 §3.1 and action workflows; S10 master policy",
+      "proposal": "Resource-specific read/approve/apply capabilities and step bindings must be finalized per module; no wildcard lifecycle.apply/workflow.apply default."
+    }
+  ],
+  "owner": {
+    "accountType": "SYSTEM_OWNER",
+    "policy": "Full access over active catalog, subject to current business invariants; no Role/Account grant created by rollout."
+  }
+}

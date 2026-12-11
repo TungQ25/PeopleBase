@@ -1,0 +1,114 @@
+{
+  "schemaVersion": 1,
+  "id": "IAM-01/approved-defaults-v1",
+  "catalogBaseline": "V1-V12 (59 Permission codes)",
+  "levels": [
+    {
+      "level": "EMPLOYEE",
+      "grants": [
+        {
+          "permission": "employee.update_self",
+          "scope": "SELF",
+          "mandatory": true,
+          "basis": "BASELINE_V3"
+        },
+        {
+          "permission": "employee.view_self",
+          "scope": "SELF",
+          "mandatory": true,
+          "basis": "BASELINE_V3"
+        }
+      ]
+    },
+    {
+      "level": "TEAM_MANAGER",
+      "grants": [
+        {
+          "permission": "employee.update_self",
+          "scope": "SELF",
+          "mandatory": true,
+          "basis": "BASELINE_V3"
+        },
+        {
+          "permission": "employee.view",
+          "scope": "TEAM",
+          "mandatory": false,
+          "basis": "BASELINE_V3"
+        },
+        {
+          "permission": "employee.view_self",
+          "scope": "SELF",
+          "mandatory": true,
+          "basis": "BASELINE_V3"
+        }
+      ]
+    },
+    {
+      "level": "DEPARTMENT_MANAGER",
+      "grants": [
+        {
+          "permission": "employee.update_self",
+          "scope": "SELF",
+          "mandatory": true,
+          "basis": "BASELINE_V3"
+        },
+        {
+          "permission": "employee.view",
+          "scope": "DEPARTMENT",
+          "mandatory": false,
+          "basis": "BASELINE_V3"
+        },
+        {
+          "permission": "employee.view_self",
+          "scope": "SELF",
+          "mandatory": true,
+          "basis": "BASELINE_V3"
+        }
+      ]
+    },
+    {
+      "level": "CEO",
+      "grants": [
+        {
+          "permission": "employee.update_self",
+          "scope": "SELF",
+          "mandatory": true,
+          "basis": "BASELINE_V3"
+        },
+        {
+          "permission": "employee.view_self",
+          "scope": "SELF",
+          "mandatory": true,
+          "basis": "BASELINE_V3"
+        }
+      ]
+    }
+  ],
+  "roles": [
+    {
+      "code": "HR_SPECIALIST",
+      "scope": "ORGANIZATION",
+      "permissions": [
+        "account.provision",
+        "account.resend_activation",
+        "account.view"
+      ],
+      "basis": "OWNER_IAM01"
+    },
+    {
+      "code": "HR_MANAGER",
+      "scope": "ORGANIZATION",
+      "permissions": [
+        "account.disable",
+        "account.lock",
+        "account.provision",
+        "account.resend_activation",
+        "account.revoke_sessions",
+        "account.unlock",
+        "account.view",
+        "role.view"
+      ],
+      "basis": "OWNER_IAM01"
+    }
+  ]
+}
