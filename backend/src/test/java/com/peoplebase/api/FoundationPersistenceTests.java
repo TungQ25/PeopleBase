@@ -54,7 +54,7 @@ class FoundationPersistenceTests {
         flyway = Flyway.configure().dataSource(URL, USER, "")
                 .cleanDisabled(true).baselineOnMigrate(false).load();
         assertThat(flyway.info().applied()).isEmpty();
-        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(13);
+        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(14);
         flyway.validate();
         assertThat(flyway.migrate().migrationsExecuted).isZero();
         registry = new StandardServiceRegistryBuilder()
@@ -92,7 +92,7 @@ class FoundationPersistenceTests {
 
     @Test
     void validatesFoundationMappingsAgainstBaselineAndSchedulePermissionMigration() {
-        assertThat(flyway.info().applied()).hasSize(13);
+        assertThat(flyway.info().applied()).hasSize(14);
         assertThat(factory.getMetamodel().getEntities()).hasSize(18);
         assertThat(factory.getMetamodel().entity(EmployeeStatusPeriod.class)
                 .getAttribute("status").getJavaType()).isEqualTo(EmployeePeriodStatus.class);

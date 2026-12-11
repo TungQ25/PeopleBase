@@ -46,6 +46,31 @@ public class EmployeeIdentityService {
 
     public record BusinessDateContext(Long settingsId, String timezone, LocalDate date, Instant checkedAt) {}
 
+    /** Pin the approved revision for a source DATE, which may differ from today's revision. */
+    public SettingsDateContext lockSettingsAt(LocalDate date, Clock clock) {
+        OrganizationSettings settings = settingsForDate(date, clock.instant());
+        entityManager.refresh(settings, LockModeType.PESSIMISTIC_READ);
+        Instant checkedAt = clock.instant();
+        if (settings.getApprovedAt() == null || settings.getApprovedAt().isAfter(checkedAt)
+                || date.isBefore(settings.getEffectiveFrom())
+                || (settings.getEffectiveTo() != null && !date.isBefore(settings.getEffectiveTo()))
+                || !settingsForDate(date, checkedAt).getId().equals(settings.getId())) {
+            throw new ConflictException("Cấu hình cho ngày nguồn đã đổi hiệu lực. Vui lòng thực hiện lại.");
+        }
+        return new SettingsDateContext(settings.getId(), settings.getBusinessTimezone());
+    }
+
+    public record SettingsDateContext(Long settingsId, String timezone) {}
+
+    private OrganizationSettings settingsForDate(LocalDate date, Instant approvedBy) {
+        return entityManager.createQuery("""
+                select s from OrganizationSettings s where s.approvedAt <= :time
+                    and s.effectiveFrom <= :date and (s.effectiveTo is null or s.effectiveTo > :date)
+                """, OrganizationSettings.class).setParameter("time", approvedBy).setParameter("date", date)
+                .getResultList().stream().findFirst()
+                .orElseThrow(() -> new BusinessRuleException("Chưa có Settings được phê duyệt cho ngày nguồn."));
+    }
+
     public LocalDate authorizationDate(Instant time) {
         return time.atZone(authorizationZone(time)).toLocalDate();
     }
