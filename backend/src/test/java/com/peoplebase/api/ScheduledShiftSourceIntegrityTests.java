@@ -33,7 +33,7 @@ class ScheduledShiftSourceIntegrityTests {
         assertThat(string(db, "show server_version")).startsWith("18.4");
         var flyway = flyway(URL);
         assertThat(flyway.info().applied()).isEmpty();
-        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(19);
+        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(26);
         flyway.validate();
         assertThat(flyway.migrate().migrationsExecuted).isZero();
         sources = sources(db);
@@ -192,7 +192,7 @@ class ScheduledShiftSourceIntegrityTests {
             assertThat(number(old, "select count(*) from permissions where code='account.reset_password' and active")).isEqualTo(1);
             assertThat(number(old, "select count(*) from permissions where code='attendance.manage_schedule'")).isZero();
             var current = flyway(url);
-            assertThat(current.migrate().migrationsExecuted).isEqualTo(7);
+            assertThat(current.migrate().migrationsExecuted).isEqualTo(14);
             current.validate();
             assertThat(current.migrate().migrationsExecuted).isZero();
             assertThat(string(old, "select script from flyway_schema_history where version='12'")).isEqualTo("V12__account_reset_password_permission.sql");
@@ -222,7 +222,7 @@ class ScheduledShiftSourceIntegrityTests {
                 assertThat(number(old, "select count(*) from information_schema.columns where table_name='organization_settings' and column_name='effective_period'")).isZero();
                 assertThat(current.info().applied()).hasSize(17);
             } else {
-                assertThat(current.migrate().migrationsExecuted).isEqualTo(2);
+                assertThat(current.migrate().migrationsExecuted).isEqualTo(9);
                 current.validate(); assertThat(current.migrate().migrationsExecuted).isZero();
                 assertIntegrity(old);
                 reject("23503", "fk_scheduled_shift_settings_period", () -> closeAt(old, oldFixture, oldFixture.day()));

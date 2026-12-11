@@ -1,0 +1,555 @@
+package com.peoplebase.api.attendance.service;
+
+import com.peoplebase.api.attendance.dto.ScheduleCorrectionDtos.*;
+import com.peoplebase.api.attendance.dto.ScheduledShiftPreviewDtos.*;
+import com.peoplebase.api.attendance.entity.*;
+import com.peoplebase.api.attendance.repository.*;
+import com.peoplebase.api.audit.entity.AuditLog;
+import com.peoplebase.api.auth.entity.UserAccount;
+import com.peoplebase.api.auth.enums.AccountType;
+import com.peoplebase.api.auth.repository.UserAccountRepository;
+import com.peoplebase.api.auth.service.AuthorizationService;
+import com.peoplebase.api.common.exception.*;
+import com.peoplebase.api.common.snapshot.Snapshots.AuditData;
+import com.peoplebase.api.common.util.TextNormalizer;
+import com.peoplebase.api.employee.service.EmployeeIdentityService;
+import jakarta.persistence.EntityManager;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
+import java.time.*;
+import java.util.*;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.*;
+import org.springframework.validation.annotation.Validated;
+
+@Service
+@Validated
+@RequiredArgsConstructor
+public class ScheduleSourceCorrectionService {
+    public static final String CORRECT = "attendance.correct_schedule_source";
+    public static final String PROTECTED = "attendance.correct_schedule_source_protected";
+    private final ScheduledShiftPreviewService projection;
+    private final SchedulePreviewSourceRepository sources;
+    private final ScheduleCorrectionRepository corrections;
+    private final WorkCalendarRepository calendar;
+    private final WorkScheduleDayRepository patterns;
+    private final ShiftRevisionRepository revisions;
+    private final AssignmentSourceRepository assignmentSources;
+    private final ScheduleAssignmentEmployeeLock employeeLock;
+    private final AttendanceCycleScheduleLock scheduleLock;
+    private final WorkCalendarDateLock dateLock;
+    private final UserAccountRepository accounts;
+    private final AuthorizationService authorization;
+    private final EmployeeIdentityService businessTime;
+    private final Clock clock;
+    private final EntityManager em;
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public SourceCorrectionResponse correct(
+            Long employee, @NotNull @Valid CorrectSourceRequest request, String username) {
+        finite(request.workDate());
+        var access = authority(username);
+        authorize(username, employee, request.workDate());
+        employeeLock.lock(employee);
+        lockEmployeeSources(List.of(employee));
+        var base = sources.stored(employee, request.workDate(), request.workDate().plusDays(1));
+        List<Long> schedules =
+                new ArrayList<>(base.stream().map(ScheduledShift::getScheduleId).toList());
+        schedules.add(request.replacementScheduleId());
+        corrections
+                .current(employee, request.workDate(), request.workDate().plusDays(1))
+                .forEach(c -> schedules.add(c.getScheduleId()));
+        scheduleLock.lockAll(schedules);
+        dateLock.lock(request.workDate());
+        em.clear();
+        base = sources.stored(employee, request.workDate(), request.workDate().plusDays(1));
+        if (!base.stream()
+                .map(ScheduledShift::getId)
+                .sorted()
+                .toList()
+                .equals(request.expectedStoredShiftIds().stream().distinct().sorted().toList()))
+            throw stale();
+        var current =
+                corrections.current(employee, request.workDate(), request.workDate().plusDays(1));
+        int revision = current.isEmpty() ? 0 : current.getFirst().getRevisionNo();
+        if (revision != request.expectedRevisionNo()) throw stale();
+        var business = businessTime.lockBusinessDate(clock);
+        var day = checkedDay(employee, request.workDate(), username);
+        guardConsumers(employee, request.workDate(), day.settings().timezone());
+        var slots = replacement(request.replacementScheduleId(), request.workDate());
+        var inclusion =
+                assignmentSources
+                        .coverageAt(request.replacementScheduleId(), request.workDate())
+                        .orElseThrow(
+                                () ->
+                                        new ConflictException(
+                                                "Schedule thay thế thiếu Cycle inclusion cho ngày"
+                                                        + " correction."));
+        var holiday = calendar.states(request.workDate(), request.workDate().plusDays(1));
+        var active =
+                holiday.stream()
+                        .filter(WorkCalendarRepository.CalendarState::getActive)
+                        .findFirst()
+                        .orElse(null);
+        if ((day.sourceCorrectionId() != null
+                        || day.storedShifts().stream()
+                                .allMatch(s -> Boolean.TRUE.equals(s.matchesPreviewSources())))
+                && day.scheduleId().equals(request.replacementScheduleId())
+                && day.candidates().equals(slots)
+                && Objects.equals(
+                        day.calendar() == null ? null : day.calendar().id(),
+                        active == null ? null : active.getId())
+                && Objects.equals(
+                        day.calendar() == null ? null : day.calendar().type(),
+                        active == null ? null : active.getDayType()))
+            throw new ConflictException("Không có thay đổi nguồn lịch.");
+        var result =
+                append(
+                        employee,
+                        request.workDate(),
+                        base.getFirst().getId(),
+                        request.replacementScheduleId(),
+                        day.settings(),
+                        inclusion.getInclusionId(),
+                        active == null ? null : active.getId(),
+                        active == null ? null : active.getDayType(),
+                        holiday.isEmpty() ? 0 : holiday.getFirst().getRevisionNo(),
+                        revision + 1,
+                        slots,
+                        request.reason(),
+                        access.accountId());
+        revalidate(username, employee, request.workDate(), business);
+        audit(
+                access,
+                "SCHEDULE_SOURCE_CORRECTED",
+                "ScheduleSourceCorrection",
+                result.id(),
+                request.reason(),
+                Map.of(
+                        "employeeId",
+                        employee.toString(),
+                        "workDate",
+                        request.workDate().toString(),
+                        "previousRevisionNo",
+                        Integer.toString(revision),
+                        "source",
+                        result.toString(),
+                        "checkedAt",
+                        clock.instant().toString()));
+        em.flush();
+        return result;
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public CalendarCorrectionResponse correctCalendar(
+            @NotNull @Valid CorrectCalendarRequest request, String username) {
+        finite(request.workDate());
+        var access = authority(username);
+        authorization.requireOrganization(
+                authorization.access(username), WorkCalendarService.MANAGE_CALENDAR);
+        LocalDate date = request.workDate();
+        var targets = calendarTargets(date);
+        for (Long target : targets) authorize(username, target, date);
+        if (!targets.isEmpty()) {
+            employeeLock.lockAll(targets);
+            lockEmployeeSources(targets);
+        }
+        var schedules = calendarSchedules(date);
+        scheduleLock.lockAll(schedules);
+        dateLock.lock(date);
+        em.clear();
+        if (!targets.equals(calendarTargets(date)) || !schedules.equals(calendarSchedules(date)))
+            throw stale();
+        var business = businessTime.lockBusinessDate(clock);
+        var settings = businessTime.lockSettingsAt(date, clock);
+        // This guard includes theoretical locked scopes even when no Employee or shift row exists.
+        guardGlobalConsumers(date);
+        for (Long target : targets) guardConsumers(target, date, settings.timezone());
+        var states = calendar.states(date, date.plusDays(1));
+        var old = states.isEmpty() ? null : states.getFirst();
+        if ((old == null ? -1 : old.getRevisionNo()) != request.expectedRevisionNo()) throw stale();
+        if (old == null && !request.active())
+            throw new ConflictException("Ngày chưa có holiday để hủy.");
+        if (old != null
+                && old.getActive() == request.active()
+                && old.getDayType().equals(request.dayType().name())
+                && old.getName().equals(TextNormalizer.required(request.name())))
+            throw new ConflictException("Không có thay đổi Calendar.");
+        List<DayPreview> days = new ArrayList<>();
+        List<Long> materialized = new ArrayList<>();
+        for (Long target : targets)
+            if (!sources.stored(target, date, date.plusDays(1)).isEmpty()) {
+                days.add(checkedDay(target, date, username));
+                materialized.add(target);
+            }
+        Long calendarId;
+        int calendarRevision;
+        if (old == null) {
+            WorkCalendarDay day = new WorkCalendarDay();
+            day.setCalendarDate(date);
+            day.setDayType(request.dayType());
+            day.setName(TextNormalizer.required(request.name()));
+            day.setCreatedById(access.accountId());
+            calendar.save(day);
+            calendarId = day.getId();
+            calendarRevision = 0;
+        } else {
+            calendarId = old.getId();
+            calendarRevision = old.getRevisionNo() + 1;
+            em.createNativeQuery(
+                            """
+insert into work_calendar_adjustments(calendar_day_id,revision_no,active,day_type,name,reason,created_by_id)
+values (:id,:revision,:active,:type,:name,:reason,:actor)
+""")
+                    .setParameter("id", calendarId)
+                    .setParameter("revision", calendarRevision)
+                    .setParameter("active", request.active())
+                    .setParameter("type", request.dayType().name())
+                    .setParameter("name", TextNormalizer.required(request.name()))
+                    .setParameter("reason", TextNormalizer.required(request.reason()))
+                    .setParameter("actor", access.accountId())
+                    .executeUpdate();
+        }
+        List<SourceCorrectionResponse> output = new ArrayList<>();
+        for (int i = 0; i < materialized.size(); i++) {
+            Long employee = materialized.get(i);
+            var day = days.get(i);
+            var stored = sources.stored(employee, date, date.plusDays(1));
+            output.add(
+                    append(
+                            employee,
+                            date,
+                            stored.getFirst().getId(),
+                            day.scheduleId(),
+                            day.settings(),
+                            day.cycle().inclusionId(),
+                            request.active() ? calendarId : null,
+                            request.active() ? request.dayType().name() : null,
+                            calendarRevision,
+                            day.sourceRevisionNo() + 1,
+                            day.candidates(),
+                            request.reason(),
+                            access.accountId()));
+        }
+        for (Long target : targets) revalidate(username, target, date, business);
+        if (targets.isEmpty()) checkBusiness(business);
+        authorization.requireOrganization(
+                authorization.access(username), WorkCalendarService.MANAGE_CALENDAR);
+        audit(
+                access,
+                "WORK_CALENDAR_SOURCE_CORRECTED",
+                "WorkCalendarDay",
+                calendarId,
+                request.reason(),
+                Map.of(
+                        "workDate",
+                        date.toString(),
+                        "previousRevisionNo",
+                        old == null ? "ABSENT" : Integer.toString(old.getRevisionNo()),
+                        "revisionNo",
+                        Integer.toString(calendarRevision),
+                        "active",
+                        request.active().toString(),
+                        "dayType",
+                        request.dayType().name(),
+                        "corrections",
+                        output.toString(),
+                        "checkedAt",
+                        clock.instant().toString()));
+        em.flush();
+        return new CalendarCorrectionResponse(calendarId, calendarRevision, List.copyOf(output));
+    }
+
+    private DayPreview checkedDay(Long employee, LocalDate date, String username) {
+        var day =
+                projection
+                        .project(
+                                employee,
+                                new PreviewRequest(date, date.plusDays(1)),
+                                username,
+                                CORRECT,
+                                PROTECTED,
+                                false)
+                        .days()
+                        .getFirst();
+        if (day.diagnostics().stream()
+                .anyMatch(d -> !Set.of("STORED_SOURCE_DIFFERS").contains(d.code())))
+            throw new ConflictException("Nguồn Employee/lịch chưa đủ để correction.");
+        if (day.contexts().stream()
+                .anyMatch(
+                        c ->
+                                Set.of(
+                                                "ACTUAL_JOIN_UNCONFIRMED",
+                                                "BEFORE_ACTUAL_JOIN",
+                                                "AFTER_APPROVED_LWD",
+                                                "RESIGNED",
+                                                "ONBOARDING_CLOSED")
+                                        .contains(c)))
+            throw new ConflictException(
+                    "Correction nằm ngoài nguồn nhận việc/Last Working Date hợp lệ.");
+        if (day.storedShifts().isEmpty())
+            throw new ConflictException(
+                    "Chỉ correction nguồn đã có ca lưu; dùng sinh ca cho lịch chưa sử dụng.");
+        businessTime.lockSettingsAt(date, clock);
+        return day;
+    }
+
+    private List<Candidate> replacement(Long schedule, LocalDate date) {
+        WorkSchedule source = em.find(WorkSchedule.class, schedule);
+        em.refresh(source);
+        if (source.getAvailableFrom() != null && date.isBefore(source.getAvailableFrom()))
+            throw new ConflictException(
+                    "Revision lịch thay thế chưa có hiệu lực tại ngày correction.");
+        List<Candidate> output = new ArrayList<>();
+        for (var p : patterns.findDays(List.of(schedule)))
+            if (p.getId().getWeekday() == date.getDayOfWeek().getValue()) {
+                var available =
+                        revisions.findByShiftIdOrderByRevisionNoAsc(p.getShiftId()).stream()
+                                .filter(
+                                        r ->
+                                                !date.isBefore(r.getEffectiveFrom())
+                                                        && (r.getEffectiveTo() == null
+                                                                || date.isBefore(
+                                                                        r.getEffectiveTo())))
+                                .toList();
+                if (available.size() != 1)
+                    throw new ConflictException(
+                            "Shift thay thế thiếu exact revision cho ngày correction.");
+                var r = available.getFirst();
+                output.add(
+                        new Candidate(
+                                p.getId().getSlot(),
+                                p.getShiftId(),
+                                new RevisionSource(
+                                        r.getId(),
+                                        r.getRevisionNo(),
+                                        r.getEffectiveFrom(),
+                                        r.getEffectiveTo(),
+                                        r.getStartTime(),
+                                        r.getEndTime(),
+                                        r.getCheckinFrom(),
+                                        r.getCheckinTo(),
+                                        r.getCheckoutFrom(),
+                                        r.getCheckoutTo(),
+                                        r.getLateGraceMinutes(),
+                                        r.getEarlyGraceMinutes())));
+            }
+        return List.copyOf(output);
+    }
+
+    private SourceCorrectionResponse append(
+            Long employee,
+            LocalDate date,
+            Long anchor,
+            Long schedule,
+            SettingsSource settings,
+            Long inclusion,
+            Long calendarId,
+            String calendarType,
+            int calendarRevision,
+            int revision,
+            List<Candidate> slots,
+            String reason,
+            Long actor) {
+        Long id =
+                (Long)
+                        em.createNativeQuery(
+                                        """
+insert into schedule_source_corrections(employee_id,work_date,revision_no,anchor_shift_id,schedule_id,cycle_inclusion_id,
+    organization_settings_id,business_timezone,calendar_day_id,calendar_type,calendar_revision_no,slot_count,reason,created_by_id)
+values (:employee,:date,:revision,:anchor,:schedule,:inclusion,:settings,:zone,:calendar,:type,:calendarRevision,:slots,:reason,:actor) returning id
+""",
+                                        Long.class)
+                                .setParameter("employee", employee)
+                                .setParameter("date", date)
+                                .setParameter("revision", revision)
+                                .setParameter("anchor", anchor)
+                                .setParameter("schedule", schedule)
+                                .setParameter("inclusion", inclusion)
+                                .setParameter("settings", settings.id())
+                                .setParameter("zone", settings.timezone())
+                                .setParameter("calendar", calendarId)
+                                .setParameter("type", calendarType)
+                                .setParameter("calendarRevision", calendarRevision)
+                                .setParameter("slots", slots.size())
+                                .setParameter("reason", TextNormalizer.required(reason))
+                                .setParameter("actor", actor)
+                                .getSingleResult();
+        for (var slot : slots)
+            em.createNativeQuery(
+                            """
+insert into schedule_source_correction_slots(correction_id,schedule_id,work_date,slot,shift_id,shift_revision_id)
+values (:id,:schedule,:date,:slot,:shift,:revision)
+""")
+                    .setParameter("id", id)
+                    .setParameter("schedule", schedule)
+                    .setParameter("date", date)
+                    .setParameter("slot", slot.slot().name())
+                    .setParameter("shift", slot.shiftId())
+                    .setParameter("revision", slot.revision().id())
+                    .executeUpdate();
+        return new SourceCorrectionResponse(
+                id,
+                employee,
+                date,
+                revision,
+                anchor,
+                schedule,
+                settings.id(),
+                calendarId,
+                inclusion,
+                slots);
+    }
+
+    private AuthorizationService.Access authority(String username) {
+        accounts.lockByType(AccountType.SYSTEM_OWNER).orElseThrow(AuthorizationService::denied);
+        var access = authorization.access(username);
+        authorization.requireOrganization(access, CORRECT);
+        accounts.lockById(access.accountId()).orElseThrow(AuthorizationService::denied);
+        authorization.requireOrganization(authorization.access(username), CORRECT);
+        return access;
+    }
+
+    private void authorize(String username, Long employee, LocalDate date) {
+        var access = authorization.access(username);
+        authorization.requireOrganization(access, CORRECT);
+        if (!authorization.canEmployee(access, CORRECT, PROTECTED, employee, date))
+            throw AuthorizationService.denied();
+    }
+
+    private void lockEmployeeSources(List<Long> employees) {
+        for (String table :
+                List.of("employee_assignments", "manager_assignments", "employee_status_periods"))
+            em.createNativeQuery(
+                            "select id from "
+                                    + table
+                                    + " where "
+                                    + (table.equals("manager_assignments")
+                                            ? "manager_id"
+                                            : "employee_id")
+                                    + " in (:ids) order by id for share",
+                            Long.class)
+                    .setParameter("ids", employees)
+                    .getResultList();
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Long> calendarTargets(LocalDate date) {
+        return em.createNativeQuery(
+                        """
+select employee_id from employee_schedule_assignments where effective_period @> cast(:date as date)
+union select employee_id from scheduled_shifts where work_date=:date order by employee_id
+""",
+                        Long.class)
+                .setParameter("date", date)
+                .getResultList();
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Long> calendarSchedules(LocalDate date) {
+        return em.createNativeQuery(
+                        """
+select schedule_id from employee_schedule_assignments where effective_period @> cast(:date as date)
+union select schedule_id from scheduled_shifts where work_date=:date
+union select schedule_id from current_schedule_source_corrections where work_date=:date order by schedule_id
+""",
+                        Long.class)
+                .setParameter("date", date)
+                .getResultList();
+    }
+
+    private void guardConsumers(Long employee, LocalDate date, String timezone) {
+        ZoneId zone = ZoneId.of(timezone);
+        boolean used =
+                (Boolean)
+                        em.createNativeQuery(
+                                        """
+select exists(select 1 from attendance_results where employee_id=:employee and work_date=:date)
+    or exists(select 1 from leave_request_days where employee_id=:employee and work_date=:date)
+    or exists(select 1 from overtime_request_details where employee_id=:employee and work_date=:date)
+    or exists(select 1 from payroll_work_credit_results where employee_id=:employee and work_date=:date)
+    or exists(select 1 from attendance_log_matches m join attendance_logs l on l.id=m.log_id
+        where l.employee_id=:employee and (m.event_at>=:start and m.event_at<:end
+            or exists(select 1 from scheduled_shifts s where s.id=m.scheduled_shift_id and s.work_date=:date)))
+    or exists(select 1 from missing_attendance_requests m join workflow_requests w on w.id=m.request_id
+        join scheduled_shifts s on s.id=m.scheduled_shift_id
+        where w.target_employee_id=:employee and s.work_date=:date and w.status not in ('REJECTED','CANCELLED'))
+""",
+                                        Boolean.class)
+                                .setParameter("employee", employee)
+                                .setParameter("date", date)
+                                .setParameter("start", date.atStartOfDay(zone).toInstant())
+                                .setParameter(
+                                        "end", date.plusDays(1).atStartOfDay(zone).toInstant())
+                                .getSingleResult();
+        if (used)
+            throw new ConflictException(
+                    "Nguồn đã có Attendance/Leave/OT/Payroll consumer; cần luồng reopen/đối soát"
+                            + " tương ứng trước correction.");
+        guardGlobalConsumers(date);
+    }
+
+    private void guardGlobalConsumers(LocalDate date) {
+        if ((Boolean)
+                em.createNativeQuery(
+                                """
+select exists(select 1 from attendance_periods p where p.period_span @> cast(:date as date)
+    and (p.state='FINALIZED' or exists(select 1 from attendance_period_versions v where v.period_id=p.id and v.sealed)))
+    or exists(select 1 from payroll_periods p where p.period_span @> cast(:date as date)
+        and (p.status<>'OPEN' or exists(select 1 from payroll_source_snapshots s where s.period_id=p.id and s.sealed)))
+""",
+                                Boolean.class)
+                        .setParameter("date", date)
+                        .getSingleResult())
+            throw new ConflictException(
+                    "Ngày nằm trong Attendance/Payroll đã khóa; cần reopen/đối soát trước"
+                            + " correction.");
+    }
+
+    private void revalidate(
+            String username,
+            Long employee,
+            LocalDate date,
+            EmployeeIdentityService.BusinessDateContext before) {
+        authorize(username, employee, date);
+        checkBusiness(before);
+        businessTime.lockSettingsAt(date, clock);
+    }
+
+    private void checkBusiness(EmployeeIdentityService.BusinessDateContext before) {
+        var after = businessTime.lockBusinessDate(clock);
+        if (!before.settingsId().equals(after.settingsId()) || !before.date().equals(after.date()))
+            throw stale();
+    }
+
+    private void audit(
+            AuthorizationService.Access access,
+            String action,
+            String type,
+            Long id,
+            String reason,
+            Map<String, String> values) {
+        UserAccount actor = em.getReference(UserAccount.class, access.accountId());
+        AuditLog audit = new AuditLog();
+        audit.setActor(actor);
+        audit.setActorUsername(actor.getUsername());
+        audit.setAction(action);
+        audit.setEntityType(type);
+        audit.setEntityId(id);
+        audit.setReason(TextNormalizer.required(reason));
+        audit.setAfterData(new AuditData(1, values));
+        audit.setOccurredAt(LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
+        em.persist(audit);
+    }
+
+    private void finite(LocalDate date) {
+        if (date.getYear() < 1 || date.getYear() > 9999)
+            throw new BusinessRuleException("Ngày correction phải hữu hạn.");
+    }
+
+    private static ConflictException stale() {
+        return new ConflictException(
+                "Source revision/tập ảnh hưởng đã thay đổi. Vui lòng tải lại.");
+    }
+}

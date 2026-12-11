@@ -3,6 +3,7 @@ package com.peoplebase.api.attendance.controller;
 import com.peoplebase.api.attendance.dto.WorkCalendarDtos.*;
 import com.peoplebase.api.attendance.enums.CalendarDayType;
 import com.peoplebase.api.attendance.service.WorkCalendarService;
+import com.peoplebase.api.attendance.service.WorkCalendarAdjustmentService;
 import jakarta.validation.Valid;
 import java.time.LocalDate;
 import java.util.List;
@@ -18,6 +19,12 @@ import org.springframework.web.bind.annotation.*;
 @RequiredArgsConstructor
 public class WorkCalendarController {
     private final WorkCalendarService calendar;
+    private final WorkCalendarAdjustmentService adjustments;
+
+    @PostMapping("/{id}/adjustments")
+    public CalendarDayResponse adjust(@PathVariable Long id,@RequestBody @Valid AdjustCalendarDayRequest request,Authentication actor) {
+        return adjustments.adjust(id,request,actor.getName());
+    }
 
     @GetMapping
     public List<CalendarDayResponse> list(

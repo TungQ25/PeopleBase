@@ -11,6 +11,20 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 public interface WorkCalendarRepository extends JpaRepository<WorkCalendarDay, Long> {
+    @Query(value="""
+            select d.id,d.calendar_date as "date",coalesce(a.day_type,d.day_type) as "dayType",
+                coalesce(a.name,d.name) as name,d.created_by_id as "createdById",d.created_at as "createdAt",
+                coalesce(a.active,true) as active,coalesce(a.revision_no,0) as "revisionNo"
+            from work_calendar_days d left join lateral (select * from work_calendar_adjustments
+                where calendar_day_id=d.id order by revision_no desc limit 1) a on true
+            where d.calendar_date>=:from and d.calendar_date<:to order by d.calendar_date,d.id
+            """,nativeQuery=true)
+    List<CalendarState> states(@Param("from") LocalDate from,@Param("to") LocalDate to);
+
+    interface CalendarState {
+        Long getId(); LocalDate getDate(); String getDayType(); String getName(); Long getCreatedById();
+        Instant getCreatedAt(); boolean getActive(); int getRevisionNo();
+    }
     boolean existsByCalendarDate(LocalDate date);
     Optional<WorkCalendarDay> findByCalendarDate(LocalDate date);
 

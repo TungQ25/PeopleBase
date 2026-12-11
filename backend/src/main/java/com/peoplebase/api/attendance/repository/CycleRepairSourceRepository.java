@@ -73,6 +73,7 @@ public interface CycleRepairSourceRepository extends Repository<AttendanceIssue,
 
     @Query(value = """
             select exists(select 1 from scheduled_shifts where (schedule_id=:schedule or employee_id in (:employees)) and work_date>=:from and work_date<:to)
+                or exists(select 1 from schedule_source_corrections where (schedule_id=:schedule or employee_id in (:employees)) and work_date>=:from and work_date<:to)
                 or exists(select 1 from attendance_results where (schedule_id=:schedule or employee_id in (:employees)) and work_date>=:from and work_date<:to)
                 or exists(select 1 from overtime_request_details where (schedule_id=:schedule or employee_id in (:employees)) and work_date>=:from and work_date<:to)
                 or exists(select 1 from leave_request_days where employee_id in (:employees) and work_date>=:from and work_date<:to)

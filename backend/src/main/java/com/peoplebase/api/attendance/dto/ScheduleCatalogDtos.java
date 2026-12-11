@@ -51,5 +51,5 @@ public final class ScheduleCatalogDtos {
     public record WorkScheduleDayResponse(Short weekday, AttendanceSlot slot, Long shiftId) {}
 
     public record WorkScheduleResponse(Long id, String code, Integer revisionNo, String name,
-                                       List<WorkScheduleDayResponse> days, Long createdById, Instant createdAt) {}
+                                       List<WorkScheduleDayResponse> days, Long createdById, Instant createdAt, LocalDate availableFrom) {}
 }
