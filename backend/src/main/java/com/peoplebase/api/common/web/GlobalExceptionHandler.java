@@ -50,7 +50,8 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler({BusinessRuleException.class, ConstraintViolationException.class})
     public ResponseEntity<ApiError> handleBadRequest(RuntimeException exception, HttpServletRequest request) {
-        return error(HttpStatus.BAD_REQUEST, exception.getMessage(), request, Map.of());
+        return error(HttpStatus.BAD_REQUEST, exception.getMessage(), request,
+                exception instanceof BusinessRuleException business ? business.getFieldErrors() : Map.of());
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)

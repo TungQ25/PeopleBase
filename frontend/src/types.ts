@@ -103,6 +103,7 @@ interface ReportingManager {
 }
 
 export interface Employee extends EmployeePersonal {
+  personalEmailEditable: boolean;
   actions: EmployeeAction[];
   id: number;
   employeeCode: string;
