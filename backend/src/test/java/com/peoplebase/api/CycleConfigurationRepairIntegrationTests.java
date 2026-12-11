@@ -85,7 +85,7 @@ class CycleConfigurationRepairIntegrationTests {
     @BeforeAll void fixtures() {
         assertThat(jdbc.queryForObject("select current_database()", String.class)).isEqualTo("peoplebase_cycle_repair_test");
         assertThat(jdbc.queryForObject("show server_version", String.class)).startsWith("18.4");
-        flyway.validate(); assertThat(flyway.info().applied()).hasSize(16); assertThat(flyway.migrate().migrationsExecuted).isZero();
+        flyway.validate(); assertThat(flyway.info().applied()).hasSize(17); assertThat(flyway.migrate().migrationsExecuted).isZero();
         for (String permission : List.of(REPAIR, PROTECTED)) {
             assertThat(count("select count(*) from permissions where code=? and active", permission)).isEqualTo(1);
             assertThat(count("select count(*) from role_permissions r join permissions p on p.id=r.permission_id where p.code=?", permission)).isZero();
