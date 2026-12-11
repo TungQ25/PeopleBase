@@ -105,7 +105,7 @@ class WorkCalendarIntegrationTests {
         assertThat(jdbc.queryForObject("select current_database()", String.class)).isEqualTo("peoplebase_calendar_test");
         assertThat(jdbc.queryForObject("show server_version", String.class)).startsWith("18.4");
         flyway.validate();
-        assertThat(flyway.info().applied()).hasSize(15);
+        assertThat(flyway.info().applied()).hasSize(16);
         assertThat(flyway.migrate().migrationsExecuted).isZero();
         assertThat(count("select count(*) from permissions where code=? and active", PERMISSION)).isEqualTo(1);
         assertThat(count("select count(*) from role_permissions r join permissions p on p.id=r.permission_id where p.code=?", PERMISSION)).isZero();

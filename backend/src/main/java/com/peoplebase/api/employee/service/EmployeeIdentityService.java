@@ -46,6 +46,18 @@ public class EmployeeIdentityService {
 
     public record BusinessDateContext(Long settingsId, String timezone, LocalDate date, Instant checkedAt) {}
 
+    /** Advisory read-only previews must not acquire row locks or confer command authority. */
+    public BusinessDateContext businessDateContext(Clock clock) {
+        Instant checkedAt = clock.instant();
+        OrganizationSettings settings = settingsAt(checkedAt);
+        return new BusinessDateContext(settings.getId(), settings.getBusinessTimezone(), dateAt(settings, checkedAt), checkedAt);
+    }
+
+    public SettingsDateContext settingsAtDate(LocalDate date, Clock clock) {
+        OrganizationSettings settings = settingsForDate(date, clock.instant());
+        return new SettingsDateContext(settings.getId(), settings.getBusinessTimezone());
+    }
+
     /** Pin the approved revision for a source DATE, which may differ from today's revision. */
     public SettingsDateContext lockSettingsAt(LocalDate date, Clock clock) {
         OrganizationSettings settings = settingsForDate(date, clock.instant());
