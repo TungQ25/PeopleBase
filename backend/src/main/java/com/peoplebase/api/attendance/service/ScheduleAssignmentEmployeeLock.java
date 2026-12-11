@@ -3,6 +3,7 @@ package com.peoplebase.api.attendance.service;
 import com.peoplebase.api.common.exception.ConflictException;
 import com.peoplebase.api.common.exception.ResourceNotFoundException;
 import jakarta.persistence.EntityManager;
+import java.util.Collection;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
@@ -25,24 +26,33 @@ public class ScheduleAssignmentEmployeeLock {
 
     @Transactional(propagation = Propagation.MANDATORY)
     public void lock(Long employeeId) {
+        lockAll(List.of(employeeId));
+    }
+
+    /** Freeze the union of Workflow sources before locking any affected Employee. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void lockAll(Collection<Long> employeeIds) {
         String isolation = (String) em.createNativeQuery("show transaction_isolation", String.class).getSingleResult();
         if (!"read committed".equals(isolation))
             throw new ConflictException("Assignment cần READ COMMITTED để đọc lại nguồn sau khi chờ khóa.");
-        List<Long> before = sourceIds(employeeId);
+        List<Long> ids = employeeIds.stream().distinct().sorted().toList();
+        List<Long> before = sourceIds(ids);
         for (Long id : before)
             em.createNativeQuery("select id from workflow_requests where id=:id for share", Long.class).setParameter("id", id).getResultList();
-        if (em.createNativeQuery("select id from employees where id=:id for update", Long.class)
-                .setParameter("id", employeeId).getResultList().isEmpty())
-            throw new ResourceNotFoundException("Không tìm thấy nhân viên id=" + employeeId);
-        if (!before.equals(sourceIds(employeeId)))
+        for (Long employeeId : ids) {
+            if (em.createNativeQuery("select id from employees where id=:id for update", Long.class)
+                    .setParameter("id", employeeId).getResultList().isEmpty())
+                throw new ResourceNotFoundException("Không tìm thấy nhân viên id=" + employeeId);
+        }
+        if (!before.equals(sourceIds(ids)))
             throw new ConflictException("Nguồn Lifecycle đã thay đổi trong lúc chờ khóa. Vui lòng thực hiện lại.");
     }
 
     @SuppressWarnings("unchecked")
-    private List<Long> sourceIds(Long employeeId) {
+    private List<Long> sourceIds(Collection<Long> employeeIds) {
         return em.createNativeQuery("""
-                select id from workflow_requests where target_employee_id=:employee
+                select id from workflow_requests where target_employee_id in (:employees)
                     and request_type in ('PERSONNEL_CHANGE','TEMPORARY_INACTIVE','RESIGNATION') order by id
-                """, Long.class).setParameter("employee", employeeId).getResultList();
+                """, Long.class).setParameter("employees", employeeIds).getResultList();
     }
 }
