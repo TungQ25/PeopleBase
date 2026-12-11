@@ -2,6 +2,7 @@ package com.peoplebase.api.auth.controller;
 
 import com.peoplebase.api.auth.enums.DataScopeType;
 import com.peoplebase.api.auth.service.RoleAdministrationService;
+import com.peoplebase.api.auth.service.ManagementLevelQuery;
 import com.peoplebase.api.auth.service.RoleAdministrationService.*;
 import com.peoplebase.api.organization.enums.ManagementLevel;
 import jakarta.validation.Valid;
@@ -12,6 +13,7 @@ import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Set;
 
@@ -20,6 +22,36 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class RoleAdministrationController {
     private final RoleAdministrationService policies;
+    private final ManagementLevelQuery levels;
+
+    @GetMapping("/levels")
+    public ManagementLevelQuery.Directory levels(Authentication actor) { return levels.directory(actor.getName()); }
+
+    @GetMapping("/levels/audit")
+    public ManagementLevelQuery.AuditPage levelAudit(@RequestParam(required=false) ManagementLevel level,
+            @RequestParam(required=false) ManagementLevelQuery.ChangeType change,
+            @RequestParam(required=false) LocalDate from, @RequestParam(required=false) LocalDate to,
+            @RequestParam(defaultValue="0") int page, @RequestParam(defaultValue="20") int size, Authentication actor) {
+        return levels.audit(level,change,from,to,page,size,actor.getName());
+    }
+
+    @GetMapping("/levels/{level}")
+    public ManagementLevelQuery.Level level(@PathVariable ManagementLevel level, Authentication actor) { return levels.detail(level,actor.getName()); }
+
+    @GetMapping("/levels/{level}/members")
+    public ManagementLevelQuery.Members levelMembers(@PathVariable ManagementLevel level,
+            @RequestParam(defaultValue="0") int page,@RequestParam(defaultValue="20") int size,Authentication actor) {
+        return levels.members(level,page,size,actor.getName());
+    }
+
+    @PutMapping("/levels/{level}/configuration")
+    public LevelSaved configureLevel(@PathVariable ManagementLevel level,@Valid @RequestBody LevelConfigurationRequest request,Authentication actor) {
+        return policies.configureLevel(level,request.revision(),request.changes().stream().map(c->new LevelChange(c.permission(),c.scope())).toList(),request.reason(),actor.getName());
+    }
+
+    public record LevelChangeRequest(@NotBlank @Size(max=100) String permission,DataScopeType scope) {}
+    public record LevelConfigurationRequest(@NotBlank @Pattern(regexp="[a-f0-9]{64}") String revision,
+            @NotNull @Size(min=1,max=200) List<@NotNull @Valid LevelChangeRequest> changes,@NotBlank @Size(max=2000) String reason) {}
 
     @GetMapping("/catalog")
     public Catalog catalog(Authentication actor) {

@@ -32,6 +32,7 @@ public class RoleAdministrationService {
     private final EmployeeIdentityService calendar;
     private final EntityManager em;
     private final AuthAudit audit;
+    private final ManagementLevelQuery levelQuery;
 
     @Transactional(readOnly = true)
     public Catalog catalog(String username) {
@@ -98,20 +99,56 @@ public class RoleAdministrationService {
         Access access = lockPolicy(username);
         authorization.requireOrganization(access, "management_level.configure");
         Permission permission = permissions(Set.of(code)).getFirst();
+        applyLevelPermission(access, level, permission, scope, levelReason(reason));
+    }
+
+    public record LevelChange(String permission, DataScopeType scope) {}
+    public record LevelSaved(String revision) {}
+
+    public LevelSaved configureLevel(ManagementLevel level, String revision, List<LevelChange> changes, String reason, String username) {
+        Access access = lockPolicy(username);
+        authorization.requireOrganization(access, "management_level.configure");
+        if (!access.owner() && level == access.level()) throw AuthorizationService.denied();
+        if (!Objects.equals(revision, levelQuery.revision(level))) throw new ConflictException("Cấu hình đã thay đổi. Vui lòng tải lại trước khi lưu.");
+        String auditReason = levelReason(reason);
+        if (changes == null || changes.isEmpty() || changes.size() > 200
+                || changes.stream().anyMatch(change -> change == null || change.permission() == null || change.permission().isBlank())
+                || changes.stream().map(LevelChange::permission).distinct().count() != changes.size()) {
+            throw new BusinessRuleException("Danh sách thay đổi không hợp lệ.");
+        }
+        var current = levelQuery.links(level).stream().collect(java.util.stream.Collectors.toMap(m -> m.getPermission().getCode(), m -> m));
+        var actual = changes.stream().filter(change -> !Objects.equals(change.scope(),
+                current.containsKey(change.permission()) ? current.get(change.permission()).getScope() : null)).toList();
+        if (actual.isEmpty()) throw new BusinessRuleException("Không có thay đổi để lưu.");
+        for (LevelChange change : changes) {
+            Permission permission = permissions(Set.of(change.permission())).getFirst();
+            validateLevelChange(access, level, permission, change.scope(), current.get(change.permission()));
+        }
+        for (LevelChange change : actual) applyLevelPermission(access, level, permissions(Set.of(change.permission())).getFirst(), change.scope(), auditReason);
+        em.flush();
+        return new LevelSaved(levelQuery.revision(level));
+    }
+
+    private String levelReason(String reason) {
+        if (reason == null || reason.isBlank() || reason.length() > 2000) throw new BusinessRuleException("Lý do bắt buộc và tối đa 2000 ký tự.");
+        return reason.strip();
+    }
+
+    private void validateLevelChange(Access access, ManagementLevel level, Permission permission, DataScopeType scope, ManagementLevelPermission existing) {
+        String code = permission.getCode();
         if (!access.owner() && (level == access.level() || !access.hasOrganization(code))) throw AuthorizationService.denied();
+        if (existing != null && existing.isMandatory() && scope != DataScopeType.SELF) {
+            throw new BusinessRuleException("Quyền SELF bắt buộc phải được giữ nguyên.");
+        }
+        if (scope != null && !ManagementLevelQuery.allowedScopes(level).contains(scope)) throw new BusinessRuleException("Phạm vi không phù hợp với cấp quản lý.");
+    }
+
+    private void applyLevelPermission(Access access, ManagementLevel level, Permission permission, DataScopeType scope, String reason) {
         var existing = em.createQuery("""
                 from ManagementLevelPermission m where m.managementLevel = :level and m.permission = :permission
                 """, ManagementLevelPermission.class).setParameter("level", level).setParameter("permission", permission)
                 .getResultList().stream().findFirst().orElse(null);
-        if (existing != null && existing.isMandatory() && scope != DataScopeType.SELF) {
-            throw new BusinessRuleException("Quyền SELF bắt buộc phải được giữ nguyên.");
-        }
-        if (scope != null && scope != DataScopeType.SELF && !switch (level) {
-            case EMPLOYEE -> false;
-            case TEAM_MANAGER -> scope == DataScopeType.TEAM;
-            case DEPARTMENT_MANAGER -> scope == DataScopeType.DEPARTMENT;
-            case CEO -> scope == DataScopeType.ORGANIZATION;
-        }) throw new BusinessRuleException("Phạm vi không phù hợp với cấp quản lý.");
+        validateLevelChange(access, level, permission, scope, existing);
         Map<String, String> before = existing == null ? Map.of() : Map.of("scope", existing.getScope().name());
         if (scope == null) {
             if (existing != null) em.remove(existing);
@@ -123,7 +160,7 @@ public class RoleAdministrationService {
             if (existing == null) em.persist(policy);
         }
         audit.record(actor(access), "LEVEL_PERMISSION_CONFIGURED", "ManagementLevel", null, before,
-                Map.of("level", level.name(), "permission", code, "scope", scope == null ? "REMOVED" : scope.name()), reason);
+                Map.of("level", level.name(), "permission", permission.getCode(), "scope", scope == null ? "REMOVED" : scope.name()), reason);
     }
 
     @Transactional(readOnly = true)

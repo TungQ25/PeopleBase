@@ -16,6 +16,7 @@ import { AccountDetailPage } from "./pages/AccountDetailPage";
 import { ProfilePage } from "./pages/ProfilePage";
 import { AccountPasswordPage } from "./pages/AccountPasswordPage";
 import { AccessPage } from "./pages/AccessPage";
+import { ManagementLevelsPage } from "./pages/ManagementLevelsPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
 
 function App() {
@@ -47,6 +48,11 @@ function App() {
             <Route path="profile" element={<NavigationRoute id="profile"><ProfilePage /></NavigationRoute>} />
             <Route path="change-password" element={<AccountPasswordPage mode="change" />} />
             <Route path="access" element={<NavigationRoute id="roles"><AccessPage /></NavigationRoute>} />
+            <Route path="management-levels" element={<NavigationRoute id="management-levels"><ManagementLevelsPage /></NavigationRoute>} />
+            <Route path="management-levels/matrix" element={<NavigationRoute id="management-levels"><ManagementLevelsPage /></NavigationRoute>} />
+            <Route path="management-levels/audit" element={<NavigationRoute id="management-levels"><ManagementLevelsPage /></NavigationRoute>} />
+            <Route path="management-levels/:level" element={<NavigationRoute id="management-levels"><ManagementLevelsPage /></NavigationRoute>} />
+            <Route path="management-levels/:level/edit" element={<NavigationRoute id="management-levels"><ManagementLevelsPage /></NavigationRoute>} />
             <Route
               path="employees"
               element={

@@ -86,7 +86,7 @@ export const navigationCatalog: readonly NavigationSection[] = [
     pending("reports", null, "Reports & Analytics", "/reports", "chart", "reports", "PREVIEW"),
     { id: "access-management", label: "Access Management", icon: "shield", children: [
       ready("accounts", "UI-34", "Accounts", "/accounts", "accounts", "accounts"),
-      { ...ready("management-levels", "UI-35", "Management Levels", "/management-levels", "positions", "access"), availability: "unimplemented" },
+      ready("management-levels", "UI-35", "Management Levels", "/management-levels", "positions", "access"),
       ready("roles", "UI-36", "Roles & Permissions", "/access", "shield", "access"),
     ] },
   ] },
@@ -144,5 +144,7 @@ export function postLoginPath(from: unknown, grants: readonly EffectiveGrant[] |
       (!path.endsWith("/edit") || canOpenRoute(grants, "editEmployee"))) return from;
   const accounts = navigationItems.find(entry => entry.id === "accounts")!;
   if (/^\/accounts\/[1-9]\d*$/.test(path) && navigationState(grants, accounts, undefined, context, preview) === "enabled") return from;
+  const levels = navigationItems.find(entry => entry.id === "management-levels")!;
+  if (/^\/management-levels\/(matrix|audit|(?:EMPLOYEE|TEAM_MANAGER|DEPARTMENT_MANAGER|CEO)(?:\/edit)?)$/.test(path) && navigationState(grants, levels, undefined, context, preview) === "enabled") return from;
   return "/dashboard";
 }

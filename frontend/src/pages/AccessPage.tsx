@@ -1,14 +1,14 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import type { FormEvent } from "react";
 import { accessApi } from "../api/peoplebase";
 import { errorMessage } from "../api/client";
 import { Alert, LoadingState, PageHeader } from "../components/Common";
 import { useAuth } from "../context/AuthContext";
 import { organizationScope } from "../routes/permissions";
-import type { AccessCatalog, DataScope, ManagementLevel, RoleDefinition } from "../types";
+import type { AccessCatalog, DataScope, RoleDefinition } from "../types";
 
 const scopes: DataScope[] = ["SELF", "TEAM", "DEPARTMENT", "ORGANIZATION"];
-const levels: ManagementLevel[] = ["EMPLOYEE", "TEAM_MANAGER", "DEPARTMENT_MANAGER", "CEO"];
 
 export function AccessPage() {
   const { can, refreshAccount } = useAuth();
@@ -50,13 +50,6 @@ export function AccessPage() {
       scope: data.get("scope") as DataScope, active: data.has("active"),
       permissions: data.getAll("permission").map(String), version: previous?.version, reason: String(data.get("reason")),
     }));
-  }
-
-  function saveLevel(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const data = new FormData(event.currentTarget);
-    void save(() => accessApi.levelPermission(data.get("level") as ManagementLevel, String(data.get("permission")),
-      (data.get("scope") || null) as DataScope | null, String(data.get("reason"))));
   }
 
   const role = editing === "new" ? undefined : editing;
@@ -103,26 +96,7 @@ export function AccessPage() {
             </div>
           </form>
         </section>}
-        <section className="panel form-section">
-          <div className="panel-heading"><h2>Management level permissions</h2></div>
-          <div className="table-wrap"><table className="employee-table">
-            <thead><tr><th>Level</th><th>Permission</th><th>Scope</th><th>Required</th></tr></thead>
-            <tbody>{catalog.levels.map((entry) => <tr key={entry.level + entry.permission}>
-              <td>{entry.level}</td><td>{entry.permission}</td><td>{entry.scope}</td><td>{entry.mandatory ? "Yes" : "—"}</td>
-            </tr>)}</tbody>
-          </table></div>
-          {can("management_level.configure", organizationScope) && <form className="modal-form" onSubmit={saveLevel}>
-            <div className="form-grid">
-              <label><span>Level</span><select name="level">{levels.map((level) => <option key={level}>{level}</option>)}</select></label>
-              <label><span>Permission</span><select name="permission" required><option value="">Choose permission</option>
-                {catalog.permissions.map((p) => <option key={p.code}>{p.code}</option>)}</select></label>
-              <label><span>Scope</span><select name="scope">{scopes.map((scope) => <option key={scope}>{scope}</option>)}
-                <option value="">Remove permission</option></select></label>
-              <label><span>Reason</span><input name="reason" maxLength={2000} required /></label>
-            </div>
-            <button className="button button-primary" disabled={busy}>Save level permission</button>
-          </form>}
-        </section>
+        <p><Link to="/management-levels">View Management Levels</Link></p>
       </>}
     </div>
   );
