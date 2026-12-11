@@ -13,6 +13,7 @@ import org.springframework.validation.FieldError;
 import org.springframework.security.access.AccessDeniedException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
@@ -59,6 +60,12 @@ public class GlobalExceptionHandler {
     @ExceptionHandler({HttpMessageNotReadableException.class, MethodArgumentTypeMismatchException.class})
     public ResponseEntity<ApiError> handleMalformedInput(RuntimeException exception, HttpServletRequest request) {
         return error(HttpStatus.BAD_REQUEST, "Định dạng dữ liệu gửi lên không hợp lệ.", request, Map.of());
+    }
+
+    @ExceptionHandler(MissingServletRequestParameterException.class)
+    public ResponseEntity<ApiError> handleMissingParameter(MissingServletRequestParameterException exception, HttpServletRequest request) {
+        return error(HttpStatus.BAD_REQUEST, "Thiếu tham số bắt buộc.", request,
+                Map.of(exception.getParameterName(), "Tham số này là bắt buộc."));
     }
 
     @ExceptionHandler(AccessDeniedException.class)
