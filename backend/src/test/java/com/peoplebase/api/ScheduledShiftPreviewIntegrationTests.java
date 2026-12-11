@@ -89,7 +89,7 @@ class ScheduledShiftPreviewIntegrationTests {
     @BeforeAll void fixtures() {
         assertThat(jdbc.queryForObject("select current_database()", String.class)).isEqualTo("peoplebase_schedule_preview_test");
         assertThat(jdbc.queryForObject("show server_version", String.class)).startsWith("18.4");
-        flyway.validate(); assertThat(flyway.info().applied()).hasSize(17); assertThat(flyway.migrate().migrationsExecuted).isZero();
+        flyway.validate(); assertThat(flyway.info().applied()).hasSize(18); assertThat(flyway.migrate().migrationsExecuted).isZero();
         for (String permission : List.of(ScheduledShiftPreviewService.PREVIEW, ScheduledShiftPreviewService.PREVIEW_PROTECTED)) {
             assertThat(count("select count(*) from permissions where code=? and active", permission)).isEqualTo(1);
             assertThat(count("select count(*) from role_permissions r join permissions p on p.id=r.permission_id where p.code=?", permission)).isZero();
@@ -377,22 +377,28 @@ class ScheduledShiftPreviewIntegrationTests {
         assertThatThrownBy(() -> previews.preview(f.employee(), range(f), authorized())).isInstanceOf(AccessDeniedException.class);
     }
 
-    @Test void zzSettingsCutoversMissingApprovalsGapsAndStoredMismatchAreExplicit() {
+    @Test void zzSettingsCutoversPreserveStoredCoverageAndReportMissingApprovalsAndGaps() {
         Fixture original = fixture(); LocalDate from = LocalDate.of(2090, 1, 2).with(java.time.temporal.TemporalAdjusters.nextOrSame(DayOfWeek.MONDAY));
         Fixture f = new Fixture(original.employee(), original.schedule(), original.assignment(), original.issue(), from, from.plusDays(7));
         long stored = stored(f, 1);
+        assertThatThrownBy(() -> tx().executeWithoutResult(status ->
+                jdbc.update("update organization_settings set effective_to=?,version=version+1 where id=?", from, settingsId)))
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class)
+                .hasMessageContaining("fk_scheduled_shift_settings_period");
+        assertThat(jdbc.queryForObject("select effective_to from organization_settings where id=?", LocalDate.class, settingsId)).isNull();
         tx().executeWithoutResult(status -> {
-            // The baseline permits this closure after a future shift was stored: report, never repair it here.
-            jdbc.update("update organization_settings set effective_to=?,version=version+1 where id=?", from, settingsId);
-            jdbc.update("insert into organization_settings(singleton_key,revision,business_timezone,effective_from,effective_to,created_by_id,approved_by_id,approved_at) values (1,2,'Asia/Tokyo',?,?,?,?,CURRENT_TIMESTAMP)", from, from.plusDays(2), ownerId, ownerId);
+            // A half-open cutover on the following day keeps the stored work_day covered.
+            jdbc.update("update organization_settings set effective_to=?,version=version+1 where id=?", from.plusDays(1), settingsId);
+            jdbc.update("insert into organization_settings(singleton_key,revision,business_timezone,effective_from,effective_to,created_by_id,approved_by_id,approved_at) values (1,2,'Asia/Tokyo',?,?,?,?,CURRENT_TIMESTAMP)", from.plusDays(1), from.plusDays(2), ownerId, ownerId);
             jdbc.update("insert into organization_settings(singleton_key,revision,business_timezone,effective_from,effective_to,created_by_id) values (1,3,'Asia/Tokyo',?,?,?)", from.plusDays(2), from.plusDays(3), ownerId);
             jdbc.update("insert into organization_settings(singleton_key,revision,business_timezone,effective_from,effective_to,created_by_id,approved_by_id,approved_at) values (1,4,'Asia/Tokyo',?,?,?,?,TIMESTAMPTZ '2035-01-01 00:00:00+00')", from.plusDays(3), from.plusDays(4), ownerId, ownerId);
             jdbc.update("insert into organization_settings(singleton_key,revision,business_timezone,effective_from,created_by_id,approved_by_id,approved_at) values (1,5,'Asia/Ho_Chi_Minh',?,?,?,CURRENT_TIMESTAMP)", from.plusDays(5), ownerId, ownerId);
         });
         var result = preview(f); assertThat(result.clockTimezone()).isEqualTo("Asia/Ho_Chi_Minh");
-        assertThat(result.days().getFirst().settings().timezone()).isEqualTo("Asia/Tokyo");
-        assertThat(result.days().getFirst().storedShifts()).singleElement().satisfies(s -> { assertThat(s.id()).isEqualTo(stored); assertThat(s.matchesPreviewSources()).isFalse(); });
-        assertThat(codes(result.days().getFirst())).contains("STORED_SOURCE_DIFFERS");
+        assertThat(result.days().getFirst().settings().timezone()).isEqualTo("Asia/Ho_Chi_Minh");
+        assertThat(result.days().getFirst().storedShifts()).singleElement().satisfies(s -> { assertThat(s.id()).isEqualTo(stored); assertThat(s.matchesPreviewSources()).isTrue(); });
+        assertThat(codes(result.days().getFirst())).doesNotContain("STORED_SOURCE_DIFFERS");
+        assertThat(result.days().get(1).settings().timezone()).isEqualTo("Asia/Tokyo");
         for (int index : List.of(2, 3, 4)) { assertThat(result.days().get(index).settings()).isNull(); assertThat(codes(result.days().get(index))).contains("APPROVED_SETTINGS_MISSING"); }
         assertThat(result.days().get(5).settings().timezone()).isEqualTo("Asia/Ho_Chi_Minh");
         assertThat(jdbc.queryForObject("select organization_settings_id from scheduled_shifts where id=?", Long.class, stored)).isEqualTo(settingsId);
