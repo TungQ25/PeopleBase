@@ -164,7 +164,7 @@ public class ScheduleCatalogService {
         return requireAccess(username);
     }
 
-    private void validateRevision(ShiftCreateRequest r) {
+    void validateRevision(ShiftCreateRequest r) {
         requireFinite(r.effectiveFrom());
         if (r.effectiveTo() != null) {
             requireFinite(r.effectiveTo());
@@ -184,7 +184,7 @@ public class ScheduleCatalogService {
         }
     }
 
-    private void validateAmbiguity(List<WorkScheduleDayRequest> pattern, Map<Long, List<ShiftRevision>> sources) {
+    void validateAmbiguity(List<WorkScheduleDayRequest> pattern, Map<Long, List<ShiftRevision>> sources) {
         for (int i = 0; i < pattern.size(); i++) {
             for (int j = i + 1; j < pattern.size(); j++) {
                 var a = pattern.get(i);
@@ -239,7 +239,7 @@ public class ScheduleCatalogService {
                 .thenComparing(d -> d.getId().getSlot())).map(d ->
                 new WorkScheduleDayResponse(d.getId().getWeekday(), d.getId().getSlot(), d.getShiftId())).toList();
         return new WorkScheduleResponse(schedule.getId(), schedule.getCode(), schedule.getRevisionNo(), schedule.getName(),
-                ordered, schedule.getCreatedById(), schedule.getCreatedAt());
+                ordered, schedule.getCreatedById(), schedule.getCreatedAt(), schedule.getAvailableFrom());
     }
 
     private void audit(Access access, String action, String type, Long id, String reason, Map<String, String> facts) {

@@ -85,7 +85,7 @@ class CycleConfigurationRepairIntegrationTests {
     @BeforeAll void fixtures() {
         assertThat(jdbc.queryForObject("select current_database()", String.class)).isEqualTo("peoplebase_cycle_repair_test");
         assertThat(jdbc.queryForObject("show server_version", String.class)).startsWith("18.4");
-        flyway.validate(); assertThat(flyway.info().applied()).hasSize(19); assertThat(flyway.migrate().migrationsExecuted).isZero();
+        flyway.validate(); assertThat(flyway.info().applied()).hasSize(31); assertThat(flyway.migrate().migrationsExecuted).isZero();
         for (String permission : List.of(REPAIR, PROTECTED)) {
             assertThat(count("select count(*) from permissions where code=? and active", permission)).isEqualTo(1);
             assertThat(count("select count(*) from role_permissions r join permissions p on p.id=r.permission_id where p.code=?", permission)).isZero();
@@ -268,8 +268,10 @@ class CycleConfigurationRepairIntegrationTests {
         assertThatThrownBy(() -> repairs.repair(existing(f, cycle.id()), OWNER)).isInstanceOf(ConflictException.class); assertOpen(f);
     }
 
-    @Test void pastOrCurrentAssignmentAndClosedEmployeeSourcesFailClosed() {
-        Fixture f = fixture(); clock.set(f.from().atStartOfDay(ZoneId.of("Asia/Ho_Chi_Minh")).toInstant());
+    @Test void pastOrStartedAssignmentAndClosedEmployeeSourcesFailClosed() {
+        Fixture f = fixture(); clock.set(f.from().atTime(8, 0).atZone(ZoneId.of("Asia/Ho_Chi_Minh")).toInstant());
+        assertThatThrownBy(() -> repairs.repair(request(f), OWNER)).isInstanceOf(ConflictException.class); assertOpen(f);
+        clock.set(f.from().plusDays(1).atStartOfDay(ZoneId.of("Asia/Ho_Chi_Minh")).toInstant());
         assertThatThrownBy(() -> repairs.repair(request(f), OWNER)).isInstanceOf(BusinessRuleException.class); clock.set(NOW);
         jdbc.update("update employees set status='RESIGNED',termination_date=? where id=?", f.from().minusDays(1), f.employee());
         assertThatThrownBy(() -> repairs.preview(request(f), OWNER)).isInstanceOf(ConflictException.class); assertOpen(f);

@@ -72,6 +72,7 @@ public class ScheduleAssignmentService {
         Employee employee = employee(employeeId);
         em.refresh(employee); // An actor/target may already be managed before the row lock was acquired.
         scheduleLock.lockAll(List.of(request.scheduleId()));
+        requireScheduleAvailable(request.scheduleId(), request.effectiveFrom());
         var business = businessTime.lockBusinessDate(clock);
         requireTarget(access, employeeId, request.effectiveFrom());
         if (!request.effectiveFrom().isAfter(business.date()))
@@ -158,6 +159,13 @@ public class ScheduleAssignmentService {
             throw new ConflictException("Nguồn Last Working Date chưa nhất quán.");
         if (!lwd.isEmpty() && from.isAfter(lwd.getFirst().getLastWorkingDate()))
             throw new BusinessRuleException("Ngày gán lịch không được sau Last Working Date đã phê duyệt.");
+    }
+
+    private void requireScheduleAvailable(Long id, LocalDate from) {
+        WorkSchedule schedule = em.find(WorkSchedule.class, id);
+        em.refresh(schedule);
+        if (schedule.getAvailableFrom() != null && from.isBefore(schedule.getAvailableFrom()))
+            throw new BusinessRuleException("Revision lịch chưa có hiệu lực tại ngày gán.");
     }
 
     private Employee employee(Long id) {

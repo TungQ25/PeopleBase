@@ -27,12 +27,15 @@ import org.springframework.validation.annotation.Validated;
 public class ScheduledShiftPreviewService {
     public static final String PREVIEW = "attendance.preview_schedule";
     public static final String PREVIEW_PROTECTED = "attendance.preview_schedule_protected";
+    public static final String VIEW_SOURCE = "attendance.view_schedule_source";
+    public static final String VIEW_SOURCE_PROTECTED = "attendance.view_schedule_source_protected";
     public static final int MAX_DAYS = 366; // Response/resource limit, never an automatic generation horizon.
     private final SchedulePreviewSourceRepository sources;
     private final WorkScheduleDayRepository patterns;
     private final ShiftRevisionRepository revisions;
     private final WorkCalendarRepository calendar;
     private final AssignmentIssueRepository issues;
+    private final ScheduleCorrectionRepository corrections;
     private final EmployeeRepository employees;
     private final AuthorizationService authorization;
     private final EmployeeIdentityService businessTime;
@@ -41,21 +44,37 @@ public class ScheduledShiftPreviewService {
     /** New read-only snapshot even when called from an outer writer or READ COMMITTED transaction. */
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ, propagation = Propagation.REQUIRES_NEW)
     public SchedulePreview preview(Long employeeId, @NotNull @Valid PreviewRequest request, String username) {
+        return project(employeeId, request, username, PREVIEW, PREVIEW_PROTECTED, true);
+    }
+
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ,propagation=Propagation.REQUIRES_NEW)
+    public SchedulePreview effective(Long employeeId,@NotNull @Valid PreviewRequest request,String username) {
+        var result=project(employeeId,request,username,VIEW_SOURCE,VIEW_SOURCE_PROTECTED,false);
+        return new SchedulePreview("EFFECTIVE_SOURCES",result.employeeId(),result.from(),result.to(),result.checkedAt(),result.businessDate(),result.clockSettingsId(),result.clockTimezone(),result.days());
+    }
+
+    /** Recompute inside a command's transaction after its locks; never consume an advisory preview. */
+    SchedulePreview project(Long employeeId, PreviewRequest request, String username,
+                            String permission, String protectedPermission, boolean futureOnly) {
         validate(request);
         var access = authorization.access(username);
-        authorization.requireOrganization(access, PREVIEW);
+        authorization.requireOrganization(access, permission);
         SortedSet<LocalDate> dates = new TreeSet<>(sources.authorityDates(employeeId, request.from(), request.to()));
         dates.add(request.from()); dates.add(request.to().minusDays(1));
         for (var date : dates)
-            if (!authorization.canEmployee(access, PREVIEW, PREVIEW_PROTECTED, employeeId, date)) throw AuthorizationService.denied();
+            if (!authorization.canEmployee(access, permission, protectedPermission, employeeId, date)) throw AuthorizationService.denied();
         Employee employee = employees.findById(employeeId).orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy Employee."));
         Instant checkedAt = clock.instant();
         var business = businessTime.businessDateContext(Clock.fixed(checkedAt, ZoneOffset.UTC));
-        if (!request.from().isAfter(business.date()))
+        if (futureOnly && !request.from().isAfter(business.date()))
             throw new BusinessRuleException("Phần preview khởi tạo chỉ nhận khoảng ngày trong tương lai.");
 
         var assignments = sources.assignments(employeeId, request.from(), request.to());
-        var scheduleIds = assignments.stream().map(EmployeeScheduleAssignment::getScheduleId).distinct().toList();
+        var corrected = corrections.current(employeeId,request.from(),request.to());
+        var pendingCorrections = corrections.pending(employeeId,request.from(),request.to());
+        var staleReconciliations = corrections.staleReconciliations(employeeId,request.from(),request.to());
+        var scheduleIds = java.util.stream.Stream.concat(assignments.stream().map(EmployeeScheduleAssignment::getScheduleId),
+                corrected.stream().map(ScheduleCorrectionRepository.CorrectionSource::getScheduleId)).distinct().toList();
         var days = scheduleIds.isEmpty() ? List.<WorkScheduleDay>of() : patterns.findDays(scheduleIds);
         var shiftIds = days.stream().map(WorkScheduleDay::getShiftId).distinct().toList();
         var shiftRevisions = shiftIds.isEmpty() ? List.<ShiftRevision>of() : revisions.findByShiftIdInOrderByShiftIdAscRevisionNoAsc(shiftIds);
@@ -64,7 +83,7 @@ public class ScheduledShiftPreviewService {
         var configurationIssues = assignmentIds.isEmpty() ? List.<AttendanceIssue>of()
                 : issues.findByScheduleAssignmentIdInAndCodeOrderByIdAsc(assignmentIds, AttendanceIssue.Code.ATTENDANCE_CYCLE_CONFIGURATION_ISSUE);
         var settings = sources.settings(request.from(), request.to());
-        var holidays = calendar.findDays(request.from(), request.to().minusDays(1), null);
+        var holidays = calendar.states(request.from(), request.to()).stream().filter(WorkCalendarRepository.CalendarState::getActive).toList();
         var statuses = sources.statuses(employeeId, request.from(), request.to());
         var plans = sources.plans(employeeId);
         var resignations = plans.stream().filter(p -> "RESIGNATION".equals(p.getType())).toList();
@@ -73,6 +92,8 @@ public class ScheduledShiftPreviewService {
         List<DayPreview> output = new ArrayList<>();
         for (LocalDate date = request.from(); date.isBefore(request.to()); date = date.plusDays(1)) {
             final LocalDate day = date;
+            var correction=corrected.stream().filter(c->c.getWorkDate().equals(day)).findFirst().orElse(null);
+            var pinnedRevisions=correction==null?List.<Long>of():corrections.revisionIds(correction.getId());
             List<Diagnostic> diagnostics = new ArrayList<>();
             List<String> contexts = new ArrayList<>();
             var assigned = assignments.stream().filter(a -> covers(a.getEffectiveFrom(), a.getEffectiveTo(), day)).toList();
@@ -82,20 +103,28 @@ public class ScheduledShiftPreviewService {
                     && s.getApprovedAt() != null && !s.getApprovedAt().isAfter(checkedAt)).toList();
             SettingsSource setting = daySettings.size() == 1 ? new SettingsSource(daySettings.getFirst().getId(), daySettings.getFirst().getBusinessTimezone()) : null;
             if (setting == null) add(diagnostics, daySettings.isEmpty() ? "APPROVED_SETTINGS_MISSING" : "SETTINGS_AMBIGUOUS", null, null);
-            var holiday = holidays.stream().filter(h -> h.getCalendarDate().equals(day)).findFirst().orElse(null);
-            CalendarSource calendarSource = holiday == null ? null : new CalendarSource(holiday.getId(), holiday.getDayType().name());
+            var holiday = holidays.stream().filter(h -> h.getDate().equals(day)).findFirst().orElse(null);
+            CalendarSource calendarSource = holiday == null ? null : new CalendarSource(holiday.getId(), holiday.getDayType());
             if (holiday != null) contexts.add("HOLIDAY");
+            if (correction!=null) {
+                contexts.add("SOURCE_CORRECTED"); contexts.remove("HOLIDAY");
+                setting=new SettingsSource(correction.getSettingsId(),correction.getTimezone());
+                calendarSource=correction.getCalendarId()==null?null:new CalendarSource(correction.getCalendarId(),correction.getCalendarType());
+                if (calendarSource!=null) contexts.add("HOLIDAY");
+            }
             var employment = employment(employee, day, statuses, plans, resignations, joins, contexts, diagnostics);
 
+            Long effectiveSchedule=correction!=null?correction.getScheduleId():assignment==null?null:assignment.getScheduleId();
             var pattern = assignment == null ? List.<WorkScheduleDay>of() : days.stream()
-                    .filter(d -> d.getId().getScheduleId().equals(assignment.getScheduleId()) && d.getId().getWeekday() == day.getDayOfWeek().getValue()).toList();
+                    .filter(d -> d.getId().getScheduleId().equals(effectiveSchedule) && d.getId().getWeekday() == day.getDayOfWeek().getValue()).toList();
             String patternContext = day.getDayOfWeek() == DayOfWeek.SUNDAY ? "SUNDAY_OFF"
                     : assignment == null ? "ASSIGNMENT_UNRESOLVED" : pattern.isEmpty() ? "PATTERN_OFF" : "CONFIGURED_PATTERN";
             List<Candidate> candidates = new ArrayList<>();
             if (day.getDayOfWeek() != DayOfWeek.SUNDAY) {
                 for (var item : pattern) {
                     var available = shiftRevisions.stream().filter(r -> r.getShiftId().equals(item.getShiftId())
-                            && covers(r.getEffectiveFrom(), r.getEffectiveTo(), day)).toList();
+                            && covers(r.getEffectiveFrom(), r.getEffectiveTo(), day)
+                            && (correction==null || pinnedRevisions.contains(r.getId()))).toList();
                     ShiftRevision revision = available.size() == 1 ? available.getFirst() : null;
                     if (revision == null) add(diagnostics, available.isEmpty() ? "SHIFT_REVISION_MISSING" : "SHIFT_REVISION_AMBIGUOUS", item.getId().getSlot(), item.getShiftId());
                     candidates.add(new Candidate(item.getId().getSlot(), item.getShiftId(), revision == null ? null : revision(revision)));
@@ -103,8 +132,9 @@ public class ScheduledShiftPreviewService {
             }
             CycleSource cycle = null;
             if (assignment != null) {
-                var coverage = inclusions.stream().filter(i -> i.getScheduleId().equals(assignment.getScheduleId())
-                        && covers(i.getEffectiveFrom(), i.getEffectiveTo(), day)).toList();
+                var coverage = inclusions.stream().filter(i -> i.getScheduleId().equals(effectiveSchedule)
+                        && covers(i.getEffectiveFrom(), i.getEffectiveTo(), day)
+                        && (correction==null || correction.getInclusionId().equals(i.getId()))).toList();
                 if (coverage.size() == 1) {
                     var row = coverage.getFirst(); cycle = new CycleSource(row.getCycleId(), row.getId(), row.getEffectiveFrom(), row.getEffectiveTo());
                 } else add(diagnostics, coverage.isEmpty() ? "CYCLE_COVERAGE_MISSING" : "CYCLE_COVERAGE_AMBIGUOUS", null, assignment.getId());
@@ -115,16 +145,21 @@ public class ScheduledShiftPreviewService {
                             i.getResolution() == null ? null : i.getResolution().name())).toList();
             for (var issue : dayIssues)
                 if (issue.blocking() && "OPEN".equals(issue.state())) add(diagnostics, "OPEN_CONFIGURATION_ISSUE", null, issue.id());
+            var pendingIssueIds = pendingCorrections.stream().filter(i -> i.getWorkDate().equals(day)).map(ScheduleCorrectionRepository.PendingIssue::getIssueId).toList();
+            for (var issueId : pendingIssueIds) add(diagnostics, "PENDING_SOURCE_RECONCILIATION", null, issueId);
+            if (staleReconciliations.contains(day)) add(diagnostics, "STALE_SOURCE_RECONCILIATION", null, correction.getId());
+            final var selectedSettings=setting; final var selectedCalendar=calendarSource;
             List<StoredShift> storedSources = stored.stream().filter(s -> s.getWorkDate().equals(day)).map(s -> {
-                Boolean matches = matches(s, assignment, setting, calendarSource, candidates);
-                if (Boolean.FALSE.equals(matches)) add(diagnostics, "STORED_SOURCE_DIFFERS", s.getSlot(), s.getId());
-                else if (matches == null) add(diagnostics, "STORED_SOURCE_UNRESOLVED", s.getSlot(), s.getId());
+                Boolean matches = matches(s, assignment, selectedSettings, selectedCalendar, candidates);
+                if (correction!=null) matches=false; // Base rows are history once a whole-day source is superseded.
+                if (correction==null && Boolean.FALSE.equals(matches)) add(diagnostics, "STORED_SOURCE_DIFFERS", s.getSlot(), s.getId());
+                else if (correction==null && matches == null) add(diagnostics, "STORED_SOURCE_UNRESOLVED", s.getSlot(), s.getId());
                 return new StoredShift(s.getId(), s.getSlot(), s.getRevisionNo(), s.getScheduleAssignmentId(), s.getScheduleId(),
                         s.getShiftId(), s.getShiftRevisionId(), s.getOrganizationSettingsId(), s.getBusinessTimezone(), s.getCalendarDayId(), matches);
             }).toList();
             output.add(new DayPreview(day, patternContext, assignment == null ? null : assignment.getId(),
-                    assignment == null ? null : assignment.getScheduleId(), setting, calendarSource, employment, List.copyOf(contexts), cycle,
-                    dayIssues, List.copyOf(candidates), storedSources, List.copyOf(diagnostics)));
+                    effectiveSchedule, setting, calendarSource, employment, List.copyOf(contexts), cycle,
+                    dayIssues, List.copyOf(candidates), storedSources, List.copyOf(diagnostics),correction==null?null:correction.getId(),correction==null?0:correction.getRevisionNo(),pendingIssueIds));
         }
         return new SchedulePreview("PREVIEW_ONLY", employeeId, request.from(), request.to(), checkedAt,
                 business.date(), business.settingsId(), business.timezone(), List.copyOf(output));

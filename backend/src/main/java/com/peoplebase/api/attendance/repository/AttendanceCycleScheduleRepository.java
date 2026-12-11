@@ -23,6 +23,8 @@ public interface AttendanceCycleScheduleRepository extends JpaRepository<Attenda
                 AND effective_period && daterange(CAST(:from AS date), CAST(:to AS date), '[)'))
                 OR EXISTS(SELECT 1 FROM scheduled_shifts WHERE schedule_id=:schedule
                     AND daterange(CAST(:from AS date), CAST(:to AS date), '[)') @> work_date)
+                OR EXISTS(SELECT 1 FROM schedule_source_corrections WHERE schedule_id=:schedule
+                    AND daterange(CAST(:from AS date), CAST(:to AS date), '[)') @> work_date)
                 OR EXISTS(SELECT 1 FROM attendance_results WHERE schedule_id=:schedule
                     AND daterange(CAST(:from AS date), CAST(:to AS date), '[)') @> work_date)
                 OR EXISTS(SELECT 1 FROM overtime_request_details WHERE schedule_id=:schedule

@@ -35,6 +35,7 @@ public class WorkCalendarService {
     public static final String MANAGE_CALENDAR = "attendance.manage_calendar";
     private final WorkCalendarRepository calendar;
     private final WorkCalendarDateLock dateLock;
+    private final ScheduleAssignmentEmployeeLock employeeLock;
     private final UserAccountRepository accounts;
     private final AuthorizationService authorization;
     private final EmployeeIdentityService businessTime;
@@ -47,12 +48,13 @@ public class WorkCalendarService {
         requireDate(from);
         requireDate(to);
         if (to.isBefore(from)) throw new BusinessRuleException("Ngày kết thúc phải từ ngày bắt đầu trở đi.");
-        return calendar.findDays(from, to, type).stream().map(this::response).toList();
+        return calendar.states(from, to.plusDays(1)).stream().filter(s->s.getActive() && (type==null || s.getDayType().equals(type.name()))).map(this::response).toList();
     }
 
     public CalendarDayResponse get(Long id, String username) {
         requireAccess(username);
-        return response(calendar.findById(id).orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy ngày nghỉ id=" + id)));
+        var day=calendar.findById(id).orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy ngày nghỉ id=" + id));
+        return response(calendar.states(day.getCalendarDate(),day.getCalendarDate().plusDays(1)).getFirst());
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -62,17 +64,33 @@ public class WorkCalendarService {
         accounts.lockByType(AccountType.SYSTEM_OWNER).orElseThrow(AuthorizationService::denied);
         var access = requireAccess(username);
         accounts.lockById(access.accountId()).orElseThrow(AuthorizationService::denied);
+        var targets = affectedEmployees(request.date());
+        requireTargets(username, targets, request.date());
+        if (!targets.isEmpty()) {
+            employeeLock.lockAll(targets);
+            for (String table : List.of("employee_assignments", "manager_assignments", "employee_status_periods"))
+                em.createNativeQuery("select id from " + table + " where " + (table.equals("manager_assignments") ? "manager_id" : "employee_id") + " in (:ids) order by id for share", Long.class)
+                        .setParameter("ids", targets).getResultList();
+        }
         dateLock.lock(request.date());
+        if (!targets.equals(affectedEmployees(request.date())))
+            throw new ConflictException("Tập nhân viên bị ảnh hưởng đã thay đổi. Vui lòng thực hiện lại.");
         var context = businessTime.lockBusinessDate(clock);
         if (!request.date().isAfter(context.date()))
             throw new BusinessRuleException("Phần khởi tạo Calendar chỉ nhận ngày nghỉ trong tương lai; ngày hiện tại/quá khứ cần luồng correction phù hợp.");
         if (calendar.existsByCalendarDate(request.date())) throw new ConflictException("Ngày này đã có cấu hình Calendar.");
-        ZoneId zone = ZoneId.of(context.timezone());
+        var sourceSettings = businessTime.lockSettingsAt(request.date(), clock);
+        ZoneId zone = ZoneId.of(sourceSettings.timezone());
         Instant eventFrom = request.date().atStartOfDay(zone).toInstant();
         Instant eventTo = request.date().plusDays(1).atStartOfDay(zone).toInstant();
+        Instant clockFrom = request.date().atStartOfDay(ZoneId.of(context.timezone())).toInstant();
+        Instant clockTo = request.date().plusDays(1).atStartOfDay(ZoneId.of(context.timezone())).toInstant();
+        if (clockFrom.isBefore(eventFrom)) eventFrom = clockFrom;
+        if (clockTo.isAfter(eventTo)) eventTo = clockTo;
         if (calendar.hasUsage(request.date(), eventFrom, eventTo))
             throw new ConflictException("Ngày này đã được nguồn nghiệp vụ sử dụng hoặc nằm trong phạm vi đã chốt; cần xử lý correction phù hợp.");
         access = requireAccess(username);
+        requireTargets(username, targets, request.date());
         var beforeWrite = businessTime.lockBusinessDate(clock);
         if (!beforeWrite.settingsId().equals(context.settingsId()) || !beforeWrite.date().equals(context.date()))
             throw new ConflictException("Cấu hình hoặc ngày nghiệp vụ đã thay đổi trong lúc xử lý. Vui lòng thực hiện lại.");
@@ -109,6 +127,19 @@ public class WorkCalendarService {
         return access;
     }
 
+    @SuppressWarnings("unchecked")
+    private List<Long> affectedEmployees(LocalDate date) {
+        return em.createNativeQuery("select distinct employee_id from employee_schedule_assignments where effective_period @> cast(:date as date) order by employee_id", Long.class)
+                .setParameter("date", date).getResultList();
+    }
+
+    private void requireTargets(String username, List<Long> employees, LocalDate date) {
+        var access = requireAccess(username);
+        for (Long employee : employees)
+            if (!authorization.canEmployee(access, MANAGE_CALENDAR, WorkCalendarAdjustmentService.MANAGE_PROTECTED, employee, date))
+                throw AuthorizationService.denied();
+    }
+
     private void requireDate(LocalDate date) {
         // The API uses four-digit ISO dates; reject infinity/expanded years before JDBC conversion.
         if (date.getYear() < 1 || date.getYear() > 9999)
@@ -116,6 +147,10 @@ public class WorkCalendarService {
     }
 
     private CalendarDayResponse response(WorkCalendarDay day) {
-        return new CalendarDayResponse(day.getId(), day.getCalendarDate(), day.getDayType(), day.getName(), day.getCreatedById(), day.getCreatedAt());
+        return new CalendarDayResponse(day.getId(), day.getCalendarDate(), day.getDayType(), day.getName(), day.getCreatedById(), day.getCreatedAt(),true,0);
+    }
+
+    private CalendarDayResponse response(WorkCalendarRepository.CalendarState s) {
+        return new CalendarDayResponse(s.getId(),s.getDate(),CalendarDayType.valueOf(s.getDayType()),s.getName(),s.getCreatedById(),s.getCreatedAt(),s.getActive(),s.getRevisionNo());
     }
 }

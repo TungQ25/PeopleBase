@@ -31,7 +31,8 @@ public final class ScheduledShiftPreviewDtos {
     public record DayPreview(LocalDate workDate, String patternContext, Long assignmentId, Long scheduleId,
                              SettingsSource settings, CalendarSource calendar, EmploymentSource employment,
                              List<String> contexts, CycleSource cycle, List<IssueSource> configurationIssues,
-                             List<Candidate> candidates, List<StoredShift> storedShifts, List<Diagnostic> diagnostics) {}
+                             List<Candidate> candidates, List<StoredShift> storedShifts, List<Diagnostic> diagnostics,
+                             Long sourceCorrectionId, int sourceRevisionNo, List<Long> pendingCorrectionIssueIds) {}
     public record SchedulePreview(String mode, Long employeeId, LocalDate from, LocalDate to, Instant checkedAt,
                                   LocalDate businessDate, Long clockSettingsId, String clockTimezone, List<DayPreview> days) {}
 }

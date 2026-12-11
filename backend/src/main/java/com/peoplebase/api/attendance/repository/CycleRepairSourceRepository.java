@@ -12,7 +12,7 @@ import org.springframework.data.repository.query.Param;
 /** Repair impact includes assignments without issues and theoretical sources without assignments. */
 public interface CycleRepairSourceRepository extends Repository<AttendanceIssue, Long> {
     @Query(value = """
-            select exists(select 1 from audit_logs where action='EMPLOYEE_SCHEDULE_ASSIGNED'
+            select exists(select 1 from audit_logs where action in ('EMPLOYEE_SCHEDULE_ASSIGNED','EMPLOYEE_SCHEDULE_CHANGED')
                 and entity_type='EmployeeScheduleAssignment' and entity_id=:assignment
                 and actor_id=:creator
                 and after_data->'values'->>'configurationIssueId'=cast(:issue as text)
@@ -73,6 +73,7 @@ public interface CycleRepairSourceRepository extends Repository<AttendanceIssue,
 
     @Query(value = """
             select exists(select 1 from scheduled_shifts where (schedule_id=:schedule or employee_id in (:employees)) and work_date>=:from and work_date<:to)
+                or exists(select 1 from schedule_source_corrections where (schedule_id=:schedule or employee_id in (:employees)) and work_date>=:from and work_date<:to)
                 or exists(select 1 from attendance_results where (schedule_id=:schedule or employee_id in (:employees)) and work_date>=:from and work_date<:to)
                 or exists(select 1 from overtime_request_details where (schedule_id=:schedule or employee_id in (:employees)) and work_date>=:from and work_date<:to)
                 or exists(select 1 from leave_request_days where employee_id in (:employees) and work_date>=:from and work_date<:to)

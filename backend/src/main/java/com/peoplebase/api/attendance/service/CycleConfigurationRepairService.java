@@ -42,6 +42,8 @@ public class CycleConfigurationRepairService {
     private final AttendanceCycleScheduleRepository inclusions;
     private final CycleRepairSourceRepository sources;
     private final AssignmentSourceRepository employeeSources;
+    private final WorkScheduleDayRepository patterns;
+    private final ShiftRevisionRepository shiftRevisions;
     private final ScheduleAssignmentEmployeeLock employeeLock;
     private final AttendanceCycleScheduleLock scheduleLock;
     private final EmployeeRepository employees;
@@ -147,14 +149,14 @@ public class CycleConfigurationRepairService {
                 || issue.getResultId() != null || issue.getMissingRequestId() != null || issue.getLeaveRequestId() != null
                 || issue.getLeaveConflictMatchId() != null || issue.getOvertimeMatchId() != null
                 || !issue.getEmployeeId().equals(a.getEmployeeId()) || !issue.getCreatedById().equals(a.getCreatedById()))
-            throw new ConflictException("Chỉ hỗ trợ missing-Cycle issue OPEN do command gán lịch khởi tạo, chưa gắn Period/nguồn khác.");
+            throw new ConflictException("Chỉ hỗ trợ missing-Cycle issue OPEN do command gán/đổi lịch, chưa gắn Period/nguồn khác.");
         if (!sources.hasOrigin(issue.getId(), a.getId(), a.getEmployeeId(), a.getScheduleId(), a.getCreatedById(), a.getEffectiveFrom()))
-            throw new ConflictException("Không có audit ASG trỏ đúng issue, assignment và ngày đã kiểm coverage.");
+            throw new ConflictException("Không có audit gán/đổi lịch trỏ đúng issue, assignment và ngày đã kiểm coverage.");
         requireDate(a.getEffectiveFrom());
         var business = locking ? businessTime.lockBusinessDate(clock) : businessTime.businessDateContext(clock);
-        if (!a.getEffectiveFrom().isAfter(business.date()) || !request.effectiveTo().isAfter(a.getEffectiveFrom())
+        if (a.getEffectiveFrom().isBefore(business.date()) || !request.effectiveTo().isAfter(a.getEffectiveFrom())
                 || (a.getEffectiveTo() != null && request.effectiveTo().isAfter(a.getEffectiveTo())))
-            throw new BusinessRuleException("Repair cần khoảng hữu hạn trong assignment còn ở tương lai.");
+            throw new BusinessRuleException("Repair cần khoảng hữu hạn chưa qua ngày bắt đầu assignment.");
         Employee employee = employees.findById(a.getEmployeeId()).orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy Employee nguồn."));
         if (employee.getActualJoinDate() == null || employee.getActualJoinDate().isAfter(business.date())
                 || employee.getOnboardingClosedAt() != null
@@ -187,6 +189,7 @@ public class CycleConfigurationRepairService {
             if (sources.hasUnpublishedPlan(impact.employeeId(), impact.effectiveFrom(), impact.effectiveTo()))
                 throw new ConflictException("Có kế hoạch nguồn đã duyệt chưa publish trong khoảng tác động; cần đối chiếu trước repair.");
         List<SourceSettings> settings = settings(a.getEffectiveFrom(), request.effectiveTo(), locking);
+        requireUnstarted(a.getScheduleId(), a.getEffectiveFrom(), business, settings.getFirst().timezone());
         List<Long> employeeIds = affected.stream().map(AffectedAssignment::employeeId).distinct().sorted().toList();
         if (sources.hasUsage(a.getScheduleId(), employeeIds, a.getEffectiveFrom(), request.effectiveTo())
                 || (cycle != null && sources.hasPeriod(cycle.getId(), a.getEffectiveFrom(), request.effectiveTo()))
@@ -221,7 +224,7 @@ public class CycleConfigurationRepairService {
         }
     }
 
-    private List<SourceSettings> settings(LocalDate from, LocalDate to, boolean locking) {
+    List<SourceSettings> settings(LocalDate from, LocalDate to, boolean locking) {
         List<LocalDate> dates = new ArrayList<>(); dates.add(from); dates.addAll(sources.settingsDates(from, to)); dates.add(to);
         List<SourceSettings> settings = new ArrayList<>();
         for (int index = 0; index < dates.size() - 1; index++) {
@@ -238,7 +241,26 @@ public class CycleConfigurationRepairService {
         if (!before.settingsId().equals(decision.business().settingsId()) || !before.date().equals(decision.business().date())
                 || !source.equals(decision.preview().sourceSettings()))
             throw new ConflictException("Settings hoặc ngày nghiệp vụ đã đổi. Vui lòng thực hiện lại.");
+        requireUnstarted(decision.anchor().assignment().getScheduleId(), decision.preview().effectiveFrom(), before, source.getFirst().timezone());
+        Decision afterWait = analyze(request, decision.anchor(), requireAccess(username), true);
+        if (!afterWait.preview().equals(decision.preview()))
+            throw new ConflictException("Nguồn repair đã thay đổi sau khi chờ Settings. Vui lòng thực hiện lại.");
         return new Decision(decision.anchor(), decision.cycle(), before, decision.preview());
+    }
+
+    void requireUnstarted(Long scheduleId, LocalDate from, BusinessDateContext business, String timezone) {
+        if (!from.equals(business.date())) return;
+        for (var day : patterns.findDays(List.of(scheduleId))) {
+            if (day.getId().getWeekday() != from.getDayOfWeek().getValue()) continue;
+            var available = shiftRevisions.findByShiftIdOrderByRevisionNoAsc(day.getShiftId()).stream()
+                    .filter(r -> !from.isBefore(r.getEffectiveFrom())
+                            && (r.getEffectiveTo() == null || from.isBefore(r.getEffectiveTo()))).toList();
+            if (available.size() != 1)
+                throw new ConflictException("Ca tại ngày repair thiếu exact Shift revision.");
+            Instant start = from.atTime(available.getFirst().getStartTime()).atZone(ZoneId.of(timezone)).toInstant();
+            if (!clock.instant().isBefore(start))
+                throw new ConflictException("Ca tại ngày repair đã bắt đầu; cần correction cấu hình phù hợp.");
+        }
     }
 
     private Anchor anchor(Long issueId, AuthorizationService.Access access) {
