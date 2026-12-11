@@ -370,6 +370,10 @@ public class AccountService implements EmployeeAccountProvisioning {
     }
 
     private void checkPassword(String password) {
+        // Match the new-password form: Unicode White_Space plus the ECMAScript BOM whitespace.
+        if (password.matches("[\\p{IsWhite_Space}\\uFEFF]*")) {
+            throw new BusinessRuleException("Mật khẩu không được chỉ chứa khoảng trắng.");
+        }
         if (password.codePointCount(0, password.length()) < minimumPasswordLength
                 || password.getBytes(StandardCharsets.UTF_8).length > 72) {
             throw new BusinessRuleException("Mật khẩu cần tối thiểu " + minimumPasswordLength + " ký tự và tối đa 72 byte.");
