@@ -9,6 +9,7 @@ import com.peoplebase.api.attendance.dto.ScheduleChangeDtos.*;
 import com.peoplebase.api.attendance.dto.ScheduleCorrectionDtos.*;
 import com.peoplebase.api.attendance.dto.ScheduledShiftPreviewDtos.PreviewRequest;
 import com.peoplebase.api.attendance.dto.WorkCalendarDtos.*;
+import com.peoplebase.api.attendance.dto.CycleCoverageDtos.*;
 import com.peoplebase.api.attendance.service.*;
 import com.peoplebase.api.common.exception.*;
 import com.peoplebase.api.employee.service.EmployeeService;
@@ -113,9 +114,11 @@ class ScheduleModuleIntegrationTests {
     @Autowired WorkCalendarAdjustmentService calendarChanges;
     @Autowired ScheduleSourceCorrectionService sourceCorrections;
     @Autowired ScheduledShiftPreviewService previews;
+    @Autowired ScheduleSourceHistoryService sourceHistory;
     @Autowired ScheduleAssignmentService assignments;
     @Autowired AttendanceCycleService cycles;
     @Autowired CycleConfigurationRepairService repairs;
+    @Autowired CycleCoverageService coverages;
     @Autowired WorkCalendarService calendars;
     @Autowired ScheduleCatalogService catalogs;
     @Autowired EmployeeService employeeService;
@@ -148,7 +151,9 @@ class ScheduleModuleIntegrationTests {
                         ScheduleSourceCorrectionService.CORRECT,
                         ScheduleSourceCorrectionService.PROTECTED,
                         ScheduledShiftPreviewService.VIEW_SOURCE,
-                        ScheduledShiftPreviewService.VIEW_SOURCE_PROTECTED)) {
+                        ScheduledShiftPreviewService.VIEW_SOURCE_PROTECTED,
+                        CycleCoverageService.CONFIGURE,
+                        CycleCoverageService.PROTECTED)) {
             assertThat(
                             count(
                                     "select count(*) from permissions where code=? and active",
@@ -1161,7 +1166,7 @@ class ScheduleModuleIntegrationTests {
             assertThat(
                             count(
                                     "select count(*) from schedule_source_corrections where"
-                                        + " employee_id=?",
+                                            + " employee_id=?",
                                     f.employee()))
                     .isZero();
         } finally {
@@ -1219,13 +1224,13 @@ class ScheduleModuleIntegrationTests {
             assertThat(
                             count(
                                     "select count(*) from schedule_source_corrections where"
-                                        + " employee_id=?",
+                                            + " employee_id=?",
                                     f.employee()))
                     .isEqualTo(1);
             assertThat(
                             count(
                                     "select count(*) from missing_attendance_requests where"
-                                        + " target_employee_id=?",
+                                            + " target_employee_id=?",
                                     f.employee()))
                     .isZero();
         } finally {
@@ -1249,12 +1254,1036 @@ class ScheduleModuleIntegrationTests {
         while (System.nanoTime() < until) {
             if (count(
                             "select count(*) from pg_stat_activity where"
-                                + " ?=any(pg_blocking_pids(pid))",
+                                    + " ?=any(pg_blocking_pids(pid))",
                             pid)
                     > 0) return;
             Thread.sleep(20);
         }
         fail("No PostgreSQL wait observed for holder " + pid);
+    }
+
+    @Test
+    void assignmentChangeWithoutCycleCommitsIssueThenRepairsAndGenerates() throws Exception {
+        Fixture f = fixture(true);
+        LocalDate cut = f.from().plusDays(2);
+        long replacement = schedule(shiftId);
+        var input =
+                new AssignmentChangeRequest(
+                        f.assignment(), replacement, cut, "Synthetic missing-Cycle change");
+        var response =
+                mvc.perform(
+                                post("/api/attendance/employees/"
+                                                + f.employee()
+                                                + "/schedule-assignments/change")
+                                        .with(user(OWNER))
+                                        .contentType("application/json")
+                                        .content(json.writeValueAsString(input)))
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.scheduleId").value(replacement))
+                        .andExpect(jsonPath("$.configurationIssues[0].state").value("OPEN"))
+                        .andExpect(jsonPath("$.configurationIssues[0].blocking").value(true))
+                        .andReturn();
+        long assignmentId =
+                json.readTree(response.getResponse().getContentAsString()).get("id").longValue();
+        long issueId =
+                assignments
+                        .list(f.employee(), cut, OWNER)
+                        .getFirst()
+                        .configurationIssues()
+                        .getFirst()
+                        .id();
+        assertThat(
+                        jdbc.queryForObject(
+                                "select after_data->'values'->>'configurationIssueId' from"
+                                        + " audit_logs where action='EMPLOYEE_SCHEDULE_CHANGED' and"
+                                        + " entity_id=?",
+                                String.class,
+                                assignmentId))
+                .isEqualTo(Long.toString(issueId));
+        assertThat(
+                        count(
+                                "select count(*) from attendance_cycle_schedules where"
+                                        + " schedule_id=?",
+                                replacement))
+                .isZero();
+        long[] before = counts();
+        assertThatThrownBy(() -> generation.generate(f.employee(), request(f), OWNER))
+                .isInstanceOf(ConflictException.class);
+        assertThat(counts()).containsExactly(before);
+        var repair =
+                new RepairRequest(
+                        issueId,
+                        f.to(),
+                        null,
+                        new NewCycle(code(), (short) 1, null, (short) 0),
+                        "Synthetic changed-source repair");
+        assertThat(repairs.preview(repair, OWNER).assignmentId()).isEqualTo(assignmentId);
+        assertThat(repairs.repair(repair, OWNER).state()).isEqualTo("RESOLVED");
+        var generated = generation.generate(f.employee(), request(f), OWNER);
+        assertThat(generated.shifts()).hasSize(6);
+        assertThat(generated.shifts().get(2).assignmentId()).isEqualTo(assignmentId);
+        before = counts();
+        assertThatThrownBy(() -> changes.changeAssignment(f.employee(), input, OWNER))
+                .isInstanceOf(ConflictException.class);
+        assertThat(counts()).containsExactly(before);
+    }
+
+    @Test
+    void sameDayChangeWithoutCycleCanBeRepairedOnlyBeforeShiftStarts() {
+        Fixture f = fixture(true);
+        LocalDate cut = f.from().plusDays(2);
+        long replacement = schedule(shiftId);
+        clock.set(cut.atTime(7, 0).atZone(ZoneId.of("Asia/Ho_Chi_Minh")).toInstant());
+        var changed =
+                changes.changeAssignment(
+                        f.employee(),
+                        new AssignmentChangeRequest(
+                                f.assignment(), replacement, cut, "Synthetic same-day change"),
+                        OWNER);
+        long issue = changed.configurationIssues().getFirst().id();
+        var request =
+                new RepairRequest(
+                        issue,
+                        f.to(),
+                        null,
+                        new NewCycle(code(), (short) 1, null, (short) 0),
+                        "Synthetic same-day repair");
+        assertThat(repairs.preview(request, OWNER).effectiveFrom()).isEqualTo(cut);
+        clock.set(cut.atTime(8, 0).atZone(ZoneId.of("Asia/Ho_Chi_Minh")).toInstant());
+        assertThatThrownBy(() -> repairs.repair(request, OWNER))
+                .isInstanceOf(ConflictException.class);
+        assertThat(
+                        jdbc.queryForObject(
+                                "select state from attendance_issues where id=?",
+                                String.class,
+                                issue))
+                .isEqualTo("OPEN");
+        assertThat(
+                        count(
+                                "select count(*) from attendance_cycle_schedules where"
+                                        + " schedule_id=?",
+                                replacement))
+                .isZero();
+        clock.set(cut.atTime(7, 59).atZone(ZoneId.of("Asia/Ho_Chi_Minh")).toInstant());
+        assertThat(repairs.repair(request, OWNER).state()).isEqualTo("RESOLVED");
+        assertThat(
+                        generation
+                                .generate(
+                                        f.employee(),
+                                        new GenerateRequest(
+                                                cut, f.to(), "Synthetic same-day generation"),
+                                        OWNER)
+                                .shifts())
+                .hasSize(4);
+    }
+
+    @Test
+    void deferredAuditFailureRollsBackMissingCycleAssignmentChangeAndIssue() {
+        Fixture f = fixture(true);
+        long replacement = schedule(shiftId);
+        jdbc.execute(
+                "create function test_changed_assignment_audit_failure() returns trigger language"
+                    + " plpgsql as $$ begin if NEW.action='EMPLOYEE_SCHEDULE_CHANGED' then raise"
+                    + " exception 'Synthetic change audit failure'; end if; return NEW; end $$");
+        jdbc.execute(
+                "create constraint trigger test_changed_assignment_audit_failure after insert on"
+                        + " audit_logs deferrable initially deferred for each row execute function"
+                        + " test_changed_assignment_audit_failure()");
+        try {
+            long[] before = counts();
+            long assignmentCount =
+                    count(
+                            "select count(*) from employee_schedule_assignments where"
+                                    + " employee_id=?",
+                            f.employee());
+            assertThatThrownBy(
+                            () ->
+                                    changes.changeAssignment(
+                                            f.employee(),
+                                            new AssignmentChangeRequest(
+                                                    f.assignment(),
+                                                    replacement,
+                                                    f.from().plusDays(2),
+                                                    "Synthetic rollback"),
+                                            OWNER))
+                    .hasStackTraceContaining("Synthetic change audit failure");
+            assertThat(counts()).containsExactly(before);
+            assertThat(
+                            count(
+                                    "select count(*) from employee_schedule_assignments where"
+                                            + " employee_id=?",
+                                    f.employee()))
+                    .isEqualTo(assignmentCount);
+            assertThat(assignments.list(f.employee(), null, OWNER).getFirst().effectiveTo())
+                    .isNull();
+        } finally {
+            jdbc.execute("drop trigger test_changed_assignment_audit_failure on audit_logs");
+            jdbc.execute("drop function test_changed_assignment_audit_failure()");
+        }
+    }
+
+    @Test
+    void assignmentChangeDoesNotRequireProtectedAccessBeyondItsAffectedInterval() {
+        Fixture f = fixture(true);
+        LocalDate boundary = f.from().plusDays(4), cut = f.from().plusDays(2);
+        long tail = schedule(shiftId), replacement = schedule(shiftId);
+        addCycle(tail, boundary, f.to());
+        changes.changeAssignment(
+                f.employee(),
+                new AssignmentChangeRequest(
+                        f.assignment(), tail, boundary, "Synthetic bounded timeline"),
+                OWNER);
+        jdbc.update(
+                "update employee_assignments set effective_to=? where employee_id=?",
+                boundary,
+                f.employee());
+        placement(f.employee(), "CEO", null, null, boundary, boundary.plusDays(1));
+        placement(f.employee(), "EMPLOYEE", departmentId, teamId, boundary.plusDays(1), null);
+        String actor = member();
+        grant(actor, "ORGANIZATION", ScheduleAssignmentService.MANAGE_ASSIGNMENT);
+        var changed =
+                changes.changeAssignment(
+                        f.employee(),
+                        new AssignmentChangeRequest(
+                                f.assignment(),
+                                replacement,
+                                cut,
+                                "Synthetic exact authorized interval"),
+                        actor);
+        assertThat(changed.effectiveTo()).isEqualTo(boundary);
+        assertThat(changed.configurationIssues())
+                .singleElement()
+                .satisfies(i -> assertThat(i.state()).isEqualTo("OPEN"));
+    }
+
+    @Test
+    void companyCalendarCorrectionPreservesRetainedTraceAfterApprovedLwd() {
+        Fixture f = fixture(true);
+        long coworker = joined();
+        assignments.create(
+                coworker,
+                new AssignmentCreateRequest(f.schedule(), f.from(), "Synthetic coworker"),
+                OWNER);
+        var generated = generation.generate(f.employee(), request(f), OWNER);
+        generation.generate(coworker, request(f), OWNER);
+        LocalDate date = f.from().plusDays(2), lwd = f.from().plusDays(1);
+        tx().executeWithoutResult(
+                        status -> {
+                            long source =
+                                    id(
+                                            "insert into"
+                                                + " workflow_requests(request_code,request_type,requester_id,target_employee_id,reason)"
+                                                + " values (?,'RESIGNATION',?,?,'Synthetic approved"
+                                                + " LWD') returning id",
+                                            code(),
+                                            ownerId,
+                                            f.employee());
+                            jdbc.update(
+                                    "insert into"
+                                        + " resignation_requests(request_id,target_employee_id,proposed_last_working_date,approved_last_working_date)"
+                                        + " values (?,?,?,?)",
+                                    source,
+                                    f.employee(),
+                                    lwd,
+                                    lwd);
+                            jdbc.update(
+                                    "update workflow_requests set"
+                                        + " status='APPROVED',submitted_at=CURRENT_TIMESTAMP-interval"
+                                        + " '1 hour',routing_snapshot='{}',decided_at=CURRENT_TIMESTAMP,effective_date=?"
+                                        + " where id=?",
+                                    lwd.plusDays(1),
+                                    source);
+                        });
+        var corrected =
+                sourceCorrections.correctCalendar(
+                        new CorrectCalendarRequest(
+                                date,
+                                -1,
+                                true,
+                                PUBLIC_HOLIDAY,
+                                "Synthetic company holiday",
+                                "Synthetic retained-trace correction"),
+                        OWNER);
+        assertThat(corrected.corrections()).hasSize(2);
+        var trace =
+                previews.effective(f.employee(), new PreviewRequest(date, date.plusDays(1)), OWNER)
+                        .days()
+                        .getFirst();
+        assertThat(trace.contexts()).contains("AFTER_APPROVED_LWD", "HOLIDAY", "SOURCE_CORRECTED");
+        assertThat(trace.employment().approvedLastWorkingDate()).isEqualTo(lwd);
+        assertThat(trace.candidates()).hasSize(1);
+        assertThat(count("select count(*) from scheduled_shifts where employee_id=?", f.employee()))
+                .isEqualTo(6);
+        assertThat(
+                        count(
+                                "select count(*) from attendance_results where employee_id=?",
+                                f.employee()))
+                .isZero();
+        long replacement = schedule(shiftId);
+        addCycle(replacement, date, f.to());
+        long sourceId =
+                generated.shifts().stream()
+                        .filter(s -> s.workDate().equals(date))
+                        .findFirst()
+                        .orElseThrow()
+                        .id();
+        assertThatThrownBy(
+                        () ->
+                                sourceCorrections.correct(
+                                        f.employee(),
+                                        new CorrectSourceRequest(
+                                                date,
+                                                1,
+                                                List.of(sourceId),
+                                                replacement,
+                                                "Synthetic forbidden schedule change after LWD"),
+                                        OWNER))
+                .isInstanceOf(ConflictException.class);
+        assertThat(
+                        count(
+                                "select count(*) from schedule_source_corrections where"
+                                        + " employee_id=? and work_date=?",
+                                f.employee(),
+                                date))
+                .isEqualTo(1);
+    }
+
+    @Test
+    void nextCycleCoverageContinuesGenerationAfterInitialRepairWindow() throws Exception {
+        Fixture f = fixture(true);
+        long periodCount = count("select count(*) from attendance_periods");
+        generation.generate(f.employee(), request(f), OWNER);
+        clock.set(f.to().minusDays(1).atStartOfDay(ZoneId.of("Asia/Ho_Chi_Minh")).toInstant());
+        var nextRange = new GenerateRequest(f.to(), f.to().plusDays(7), "Synthetic next window");
+        assertThatThrownBy(() -> generation.generate(f.employee(), nextRange, OWNER))
+                .isInstanceOf(ConflictException.class);
+        assertThat(
+                        jdbc.queryForObject(
+                                "select state from attendance_issues where id=?",
+                                String.class,
+                                f.issue()))
+                .isEqualTo("RESOLVED");
+        var input =
+                new CoverageRequest(
+                        f.schedule(),
+                        f.to(),
+                        f.to().plusDays(7),
+                        null,
+                        new NewCycle(code(), (short) 1, null, (short) 0),
+                        "Synthetic next coverage");
+        long[] before = counts();
+        assertThat(coverages.preview(input, OWNER).affectedAssignments())
+                .singleElement()
+                .satisfies(a -> assertThat(a.assignmentId()).isEqualTo(f.assignment()));
+        assertThat(counts()).containsExactly(before);
+        mvc.perform(
+                        post("/api/attendance/cycle-coverages")
+                                .with(user(OWNER))
+                                .contentType("application/json")
+                                .content(json.writeValueAsString(input)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.inclusion.effectiveFrom").value(f.to().toString()));
+        assertThat(generation.generate(f.employee(), nextRange, OWNER).shifts()).hasSize(6);
+        assertThat(count("select count(*) from scheduled_shifts where employee_id=?", f.employee()))
+                .isEqualTo(12);
+        assertThat(
+                        jdbc.queryForObject(
+                                "select effective_to from attendance_cycle_schedules where"
+                                        + " schedule_id=? and effective_from=?",
+                                LocalDate.class,
+                                f.schedule(),
+                                f.from()))
+                .isEqualTo(f.to());
+        assertThat(count("select count(*) from attendance_periods")).isEqualTo(periodCount);
+        assertThatThrownBy(() -> coverages.configure(input, OWNER))
+                .isInstanceOf(ConflictException.class);
+    }
+
+    @Test
+    void coverageUsesExplicitExistingCycleAndDoesNotResolveAssignmentIssue() {
+        Fixture f = fixture(false);
+        long support = schedule(shiftId);
+        var cycle =
+                cycles.create(
+                        new CycleCreateRequest(
+                                code(),
+                                (short) 1,
+                                null,
+                                (short) 0,
+                                f.from(),
+                                f.to(),
+                                List.of(new InclusionCreateRequest(support, f.from(), f.to())),
+                                "Synthetic target cycle"),
+                        OWNER);
+        var configured =
+                coverages.configure(
+                        new CoverageRequest(
+                                f.schedule(),
+                                f.from(),
+                                f.to(),
+                                cycle.id(),
+                                null,
+                                "Synthetic explicit inclusion"),
+                        OWNER);
+        assertThat(configured.configuration().createsCycle()).isFalse();
+        assertThat(configured.cycleId()).isEqualTo(cycle.id());
+        assertThat(
+                        jdbc.queryForObject(
+                                "select state from attendance_issues where id=?",
+                                String.class,
+                                f.issue()))
+                .isEqualTo("OPEN");
+        assertThatThrownBy(() -> generation.generate(f.employee(), request(f), OWNER))
+                .isInstanceOf(ConflictException.class);
+        assertThat(
+                        repairs.repair(
+                                        new RepairRequest(
+                                                f.issue(),
+                                                f.to(),
+                                                cycle.id(),
+                                                null,
+                                                "Synthetic explicit issue resolution"),
+                                        OWNER)
+                                .configuration()
+                                .createsInclusion())
+                .isFalse();
+        assertThat(generation.generate(f.employee(), request(f), OWNER).shifts()).hasSize(6);
+        assertThat(cycles.get(cycle.id(), OWNER).inclusions()).hasSize(2);
+    }
+
+    @Test
+    void coverageRequiresIndependentPermissionAndChecksProtectedSharedImpact() {
+        Fixture f = fixture(true);
+        LocalDate from = f.to(), to = from.plusDays(7);
+        long other = joined();
+        assignments.create(
+                other,
+                new AssignmentCreateRequest(f.schedule(), from, "Synthetic shared assignment"),
+                OWNER);
+        jdbc.update(
+                "update employee_assignments set effective_to=? where employee_id=?",
+                from.plusDays(2),
+                other);
+        placement(other, "CEO", null, null, from.plusDays(2), from.plusDays(3));
+        placement(other, "EMPLOYEE", departmentId, teamId, from.plusDays(3), null);
+        String actor = member();
+        grant(actor, "ORGANIZATION", AttendanceCycleService.MANAGE_CYCLE);
+        grant(actor, "ORGANIZATION", CycleConfigurationRepairService.REPAIR);
+        var input =
+                new CoverageRequest(
+                        f.schedule(),
+                        from,
+                        to,
+                        null,
+                        new NewCycle(code(), (short) 1, null, (short) 0),
+                        "Synthetic authorization");
+        assertThatThrownBy(() -> coverages.preview(input, actor))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(actor, "SELF", CycleCoverageService.CONFIGURE);
+        assertThatThrownBy(() -> coverages.configure(input, actor))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(actor, "ORGANIZATION", CycleCoverageService.CONFIGURE);
+        assertThatThrownBy(() -> coverages.configure(input, actor))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(actor, "ORGANIZATION", CycleCoverageService.PROTECTED);
+        assertThat(coverages.configure(input, actor).configuration().affectedAssignments())
+                .hasSize(2);
+    }
+
+    @Test
+    void coveragePreviewDoesNotAuthorizeAWriteAfterRawEvidenceArrives() {
+        Fixture f = fixture(true);
+        var input = nextCoverage(f);
+        coverages.preview(input, OWNER);
+        jdbc.update(
+                "insert into"
+                    + " attendance_logs(employee_id,source,event_type,event_at,actor_id,reason,idempotency_key)"
+                    + " values (?,'MANUAL','CHECK_IN',?,?,'Synthetic new evidence',?)",
+                f.employee(),
+                input.from().atTime(7, 50).atZone(ZoneId.of("Asia/Ho_Chi_Minh")).toOffsetDateTime(),
+                ownerId,
+                code());
+        long[] before = counts();
+        assertThatThrownBy(() -> coverages.configure(input, OWNER))
+                .isInstanceOf(ConflictException.class);
+        assertThat(counts()).containsExactly(before);
+        assertThat(
+                        count(
+                                "select count(*) from attendance_cycles where code=?",
+                                input.newCycle().code()))
+                .isZero();
+    }
+
+    @Test
+    void coverageCannotModifyOverlapOrASelectedCyclesOpenPeriod() {
+        Fixture f = fixture(true);
+        var overlap =
+                new CoverageRequest(
+                        f.schedule(),
+                        f.to().minusDays(1),
+                        f.to().plusDays(3),
+                        null,
+                        new NewCycle(code(), (short) 1, null, (short) 0),
+                        "Synthetic overlap");
+        assertThatThrownBy(() -> coverages.configure(overlap, OWNER))
+                .isInstanceOf(ConflictException.class);
+        long support = schedule(shiftId);
+        var cycle =
+                cycles.create(
+                        new CycleCreateRequest(
+                                code(),
+                                (short) 1,
+                                null,
+                                (short) 0,
+                                f.to(),
+                                f.to().plusDays(7),
+                                List.of(
+                                        new InclusionCreateRequest(
+                                                support, f.to(), f.to().plusDays(7))),
+                                "Synthetic open period cycle"),
+                        OWNER);
+        jdbc.update(
+                "insert into attendance_periods(cycle_id,start_date,end_date,created_by_id) values"
+                        + " (?,?,?,?)",
+                cycle.id(),
+                f.to(),
+                f.to().plusDays(6),
+                ownerId);
+        assertThatThrownBy(
+                        () ->
+                                coverages.configure(
+                                        new CoverageRequest(
+                                                f.schedule(),
+                                                f.to(),
+                                                f.to().plusDays(7),
+                                                cycle.id(),
+                                                null,
+                                                "Synthetic period guard"),
+                                        OWNER))
+                .isInstanceOf(ConflictException.class);
+        assertThat(
+                        count(
+                                "select count(*) from attendance_cycle_schedules where"
+                                        + " schedule_id=?",
+                                f.schedule()))
+                .isEqualTo(1);
+    }
+
+    @Test
+    void deferredCoverageAuditFailureRollsBackCycleAndInclusion() {
+        Fixture f = fixture(true);
+        var input = nextCoverage(f);
+        jdbc.execute(
+                "create function test_coverage_audit_failure() returns trigger language plpgsql as"
+                    + " $$ begin if NEW.action='ATTENDANCE_CYCLE_COVERAGE_CONFIGURED' then raise"
+                    + " exception 'Synthetic coverage audit failure'; end if; return NEW; end $$");
+        jdbc.execute(
+                "create constraint trigger test_coverage_audit_failure after insert on audit_logs"
+                        + " deferrable initially deferred for each row execute function"
+                        + " test_coverage_audit_failure()");
+        try {
+            long[] before = counts();
+            assertThatThrownBy(() -> coverages.configure(input, OWNER))
+                    .hasStackTraceContaining("Synthetic coverage audit failure");
+            assertThat(counts()).containsExactly(before);
+            assertThat(
+                            count(
+                                    "select count(*) from attendance_cycles where code=?",
+                                    input.newCycle().code()))
+                    .isZero();
+            assertThat(
+                            count(
+                                    "select count(*) from attendance_cycle_schedules where"
+                                            + " schedule_id=?",
+                                    f.schedule()))
+                    .isEqualTo(1);
+        } finally {
+            jdbc.execute("drop trigger test_coverage_audit_failure on audit_logs");
+            jdbc.execute("drop function test_coverage_audit_failure()");
+        }
+    }
+
+    @Test
+    void concurrentCoverageCommandsKeepOneInclusionAndAudit() throws Exception {
+        Fixture f = fixture(true);
+        var input = nextCoverage(f);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Callable<Boolean> operation =
+                    () -> {
+                        try {
+                            coverages.configure(input, OWNER);
+                            return true;
+                        } catch (ConflictException conflict) {
+                            return false;
+                        }
+                    };
+            var first = pool.submit(operation);
+            var second = pool.submit(operation);
+            assertThat(List.of(first.get(20, TimeUnit.SECONDS), second.get(20, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(true, false);
+            assertThat(
+                            count(
+                                    "select count(*) from attendance_cycle_schedules where"
+                                            + " schedule_id=? and effective_from=?",
+                                    f.schedule(),
+                                    f.to()))
+                    .isEqualTo(1);
+            assertThat(
+                            count(
+                                    "select count(*) from audit_logs where"
+                                            + " action='ATTENDANCE_CYCLE_COVERAGE_CONFIGURED' and"
+                                            + " after_data->'values'->>'scheduleId'=?",
+                                    Long.toString(f.schedule())))
+                    .isEqualTo(1);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void coverageOnCurrentDayRequiresAnUnstartedShift() {
+        Fixture f = fixture(true);
+        var input = nextCoverage(f);
+        clock.set(input.from().atTime(8, 0).atZone(ZoneId.of("Asia/Ho_Chi_Minh")).toInstant());
+        assertThatThrownBy(() -> coverages.configure(input, OWNER))
+                .isInstanceOf(ConflictException.class);
+        clock.set(input.from().atTime(7, 59).atZone(ZoneId.of("Asia/Ho_Chi_Minh")).toInstant());
+        assertThat(coverages.configure(input, OWNER).inclusion().effectiveFrom())
+                .isEqualTo(input.from());
+        assertThat(
+                        generation
+                                .generate(
+                                        f.employee(),
+                                        new GenerateRequest(
+                                                input.from(),
+                                                input.to(),
+                                                "Synthetic current-day continuation"),
+                                        OWNER)
+                                .shifts())
+                .hasSize(6);
+    }
+
+    private CoverageRequest nextCoverage(Fixture f) {
+        return new CoverageRequest(
+                f.schedule(),
+                f.to(),
+                f.to().plusDays(7),
+                null,
+                new NewCycle(code(), (short) 1, null, (short) 0),
+                "Synthetic next coverage");
+    }
+
+    @Test
+    void openAttendanceConsumersAreInvalidatedWithoutRewritingHistory() {
+        Fixture f = fixture(true);
+        var generated = generation.generate(f.employee(), request(f), OWNER);
+        long base = generated.shifts().getFirst().id();
+        long match = matchedFixture(f.employee(), base, f.from());
+        long result = attendanceResultFixture(base, 1, match);
+        String oldResult =
+                jdbc.queryForObject(
+                        "select row_to_json(r)::text from attendance_results r where id=?",
+                        String.class,
+                        result);
+        String oldMatch =
+                jdbc.queryForObject(
+                        "select row_to_json(m)::text from attendance_log_matches m where id=?",
+                        String.class,
+                        match);
+        long replacement = schedule(shiftId);
+        addCycle(replacement, f.from(), f.to());
+        var corrected =
+                sourceCorrections.correct(
+                        f.employee(),
+                        new CorrectSourceRequest(
+                                f.from(),
+                                0,
+                                List.of(base),
+                                replacement,
+                                "Synthetic consumed-source correction"),
+                        OWNER);
+        assertThat(corrected.pendingCorrectionIssueIds()).hasSize(1);
+        long issue = corrected.pendingCorrectionIssueIds().getFirst();
+        assertThat(
+                        count(
+                                "select count(*) from pending_schedule_source_reconciliation where"
+                                        + " correction_id=? and issue_id=?",
+                                corrected.id(),
+                                issue))
+                .isEqualTo(2);
+        assertThat(
+                        jdbc.queryForObject(
+                                "select row_to_json(r)::text from attendance_results r where id=?",
+                                String.class,
+                                result))
+                .isEqualTo(oldResult);
+        assertThat(
+                        jdbc.queryForObject(
+                                "select row_to_json(m)::text from attendance_log_matches m where"
+                                        + " id=?",
+                                String.class,
+                                match))
+                .isEqualTo(oldMatch);
+        var effective =
+                previews.effective(
+                                f.employee(),
+                                new PreviewRequest(f.from(), f.from().plusDays(1)),
+                                OWNER)
+                        .days()
+                        .getFirst();
+        assertThat(effective.pendingCorrectionIssueIds()).containsExactly(issue);
+        assertThat(effective.diagnostics())
+                .anySatisfy(d -> assertThat(d.code()).isEqualTo("PENDING_SOURCE_RECONCILIATION"));
+        assertThatThrownBy(() -> attendanceResultFixture(base, 2, match))
+                .hasStackTraceContaining("SCHEDULE_SUPERSESSION_CONSUMER_INTEGRATION_HOLD");
+        assertThatThrownBy(
+                        () ->
+                                jdbc.update(
+                                        "update attendance_issues set"
+                                            + " state='RESOLVED',resolution='SOURCE_RESOLVED',resolution_reason='Synthetic"
+                                            + " fake"
+                                            + " reconciliation',resolved_by_id=?,resolved_at=CURRENT_TIMESTAMP"
+                                            + " where id=?",
+                                        ownerId,
+                                        issue))
+                .hasStackTraceContaining("SCHEDULE_SOURCE_RECONCILIATION_ENGINE_HOLD");
+        assertThatThrownBy(
+                        () ->
+                                jdbc.update(
+                                        "delete from schedule_source_invalidations where"
+                                                + " correction_id=?",
+                                        corrected.id()))
+                .isInstanceOf(RuntimeException.class);
+    }
+
+    @Test
+    void correctionCapturesCurrentResultRevisionAndKeepsOldRevisions() {
+        Fixture f = fixture(true);
+        long base = generation.generate(f.employee(), request(f), OWNER).shifts().getFirst().id();
+        long first = attendanceResultFixture(base, 1, null),
+                current = attendanceResultFixture(base, 2, null);
+        long replacement = schedule(shiftId);
+        addCycle(replacement, f.from(), f.to());
+        var corrected =
+                sourceCorrections.correct(
+                        f.employee(),
+                        new CorrectSourceRequest(
+                                f.from(),
+                                0,
+                                List.of(base),
+                                replacement,
+                                "Synthetic current-result invalidation"),
+                        OWNER);
+        assertThat(
+                        count(
+                                "select count(*) from schedule_source_invalidations where"
+                                        + " correction_id=? and result_id=?",
+                                corrected.id(),
+                                current))
+                .isEqualTo(1);
+        assertThat(
+                        count(
+                                "select count(*) from schedule_source_invalidations where"
+                                        + " correction_id=? and result_id=?",
+                                corrected.id(),
+                                first))
+                .isZero();
+        assertThat(
+                        count(
+                                "select count(*) from attendance_results where"
+                                        + " scheduled_shift_id=?",
+                                base))
+                .isEqualTo(2);
+    }
+
+    @Test
+    void calendarCorrectionRecordsReconciliationOnlyForImpactedConsumers() {
+        Fixture f = fixture(true);
+        long other = joined();
+        assignments.create(
+                other,
+                new AssignmentCreateRequest(f.schedule(), f.from(), "Synthetic shared date"),
+                OWNER);
+        long base = generation.generate(f.employee(), request(f), OWNER).shifts().getFirst().id();
+        generation.generate(other, request(f), OWNER);
+        long match = matchedFixture(f.employee(), base, f.from());
+        var corrected =
+                sourceCorrections.correctCalendar(
+                        new CorrectCalendarRequest(
+                                f.from(),
+                                -1,
+                                true,
+                                PUBLIC_HOLIDAY,
+                                "Synthetic used holiday",
+                                "Synthetic shared reconciliation"),
+                        OWNER);
+        assertThat(corrected.corrections())
+                .filteredOn(c -> c.employeeId().equals(f.employee()))
+                .singleElement()
+                .satisfies(c -> assertThat(c.pendingCorrectionIssueIds()).hasSize(1));
+        assertThat(corrected.corrections())
+                .filteredOn(c -> c.employeeId().equals(other))
+                .singleElement()
+                .satisfies(c -> assertThat(c.pendingCorrectionIssueIds()).isEmpty());
+        assertThat(
+                        count(
+                                "select count(*) from pending_schedule_source_reconciliation where"
+                                        + " employee_id=? and match_id=?",
+                                f.employee(),
+                                match))
+                .isEqualTo(1);
+        assertThat(count("select count(*) from attendance_log_matches where id=?", match))
+                .isEqualTo(1);
+    }
+
+    @Test
+    void deferredSourceAuditFailureRollsBackInvalidationAndBlockingIssue() {
+        Fixture f = fixture(true);
+        long base = generation.generate(f.employee(), request(f), OWNER).shifts().getFirst().id();
+        matchedFixture(f.employee(), base, f.from());
+        long replacement = schedule(shiftId);
+        addCycle(replacement, f.from(), f.to());
+        jdbc.execute(
+                "create function test_invalidation_audit_failure() returns trigger language plpgsql"
+                    + " as $$ begin if NEW.action='SCHEDULE_SOURCE_CORRECTED' then raise exception"
+                    + " 'Synthetic invalidation audit failure'; end if; return NEW; end $$");
+        jdbc.execute(
+                "create constraint trigger test_invalidation_audit_failure after insert on"
+                        + " audit_logs deferrable initially deferred for each row execute function"
+                        + " test_invalidation_audit_failure()");
+        try {
+            long[] before = counts();
+            long invalidations = count("select count(*) from schedule_source_invalidations"),
+                    snapshots = count("select count(*) from schedule_source_corrections");
+            assertThatThrownBy(
+                            () ->
+                                    sourceCorrections.correct(
+                                            f.employee(),
+                                            new CorrectSourceRequest(
+                                                    f.from(),
+                                                    0,
+                                                    List.of(base),
+                                                    replacement,
+                                                    "Synthetic atomic invalidation"),
+                                            OWNER))
+                    .hasStackTraceContaining("Synthetic invalidation audit failure");
+            assertThat(counts()).containsExactly(before);
+            assertThat(count("select count(*) from schedule_source_invalidations"))
+                    .isEqualTo(invalidations);
+            assertThat(count("select count(*) from schedule_source_corrections"))
+                    .isEqualTo(snapshots);
+        } finally {
+            jdbc.execute("drop trigger test_invalidation_audit_failure on audit_logs");
+            jdbc.execute("drop function test_invalidation_audit_failure()");
+        }
+    }
+
+    @Test
+    void consumerMatchCommittedDuringObservedWaitIsCapturedByCorrection() throws Exception {
+        Fixture f = fixture(true);
+        long base = generation.generate(f.employee(), request(f), OWNER).shifts().getFirst().id();
+        long replacement = schedule(shiftId);
+        addCycle(replacement, f.from(), f.to());
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch ready = new CountDownLatch(1), release = new CountDownLatch(1);
+        AtomicInteger pid = new AtomicInteger();
+        try {
+            var consumer =
+                    pool.submit(
+                            () ->
+                                    tx().execute(
+                                                    status -> {
+                                                        pid.set(
+                                                                jdbc.queryForObject(
+                                                                        "select pg_backend_pid()",
+                                                                        Integer.class));
+                                                        long match =
+                                                                matchedFixture(
+                                                                        f.employee(),
+                                                                        base,
+                                                                        f.from());
+                                                        ready.countDown();
+                                                        awaitRelease(release);
+                                                        return match;
+                                                    }));
+            assertThat(ready.await(15, TimeUnit.SECONDS)).isTrue();
+            var correction =
+                    pool.submit(
+                            () ->
+                                    sourceCorrections.correct(
+                                            f.employee(),
+                                            new CorrectSourceRequest(
+                                                    f.from(),
+                                                    0,
+                                                    List.of(base),
+                                                    replacement,
+                                                    "Synthetic matching-source race"),
+                                            OWNER));
+            assertBlockedBy(pid.get());
+            release.countDown();
+            long match = consumer.get(15, TimeUnit.SECONDS);
+            var corrected = correction.get(15, TimeUnit.SECONDS);
+            assertThat(corrected.pendingCorrectionIssueIds()).hasSize(1);
+            assertThat(
+                            count(
+                                    "select count(*) from schedule_source_invalidations where"
+                                            + " correction_id=? and match_id=?",
+                                    corrected.id(),
+                                    match))
+                    .isEqualTo(1);
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    /** Schema-valid source fixtures; these helpers do not implement matching/calculation. */
+    private long matchedFixture(long employee, long shift, LocalDate date) {
+        long log =
+                id(
+                        "insert into"
+                            + " attendance_logs(employee_id,source,event_type,event_at,actor_id,reason,idempotency_key)"
+                            + " values (?,'MANUAL','CHECK_IN',?,?,'Synthetic source match',?)"
+                            + " returning id",
+                        employee,
+                        date.atTime(8, 0).atZone(ZoneId.of("Asia/Ho_Chi_Minh")).toOffsetDateTime(),
+                        ownerId,
+                        code());
+        return id(
+                "insert into"
+                    + " attendance_log_matches(log_id,employee_id,event_type,event_at,match_revision,match_status,scheduled_shift_id,actor_id)"
+                    + " select id,employee_id,event_type,event_at,1,'MATCHED',?,? from"
+                    + " attendance_logs where id=? returning id",
+                shift,
+                ownerId,
+                log);
+    }
+
+    private long attendanceResultFixture(long shift, int revision, Long match) {
+        List<Long> policies =
+                jdbc.queryForList(
+                        "select id from attendance_policy_versions order by id", Long.class);
+        long policy =
+                policies.isEmpty()
+                        ? id(
+                                "insert into"
+                                    + " attendance_policy_versions(revision_no,missing_cutoff_days,effective_from,approved_by_id,approved_at)"
+                                    + " values (1,3,DATE '2020-01-01',?,CURRENT_TIMESTAMP)"
+                                    + " returning id",
+                                ownerId)
+                        : policies.getFirst();
+        return id(
+                """
+insert into attendance_results(scheduled_shift_id,employee_id,work_date,slot,schedule_id,is_holiday,revision_no,policy_id,
+    requirement,completion,presence,effective_in_match_id,effective_check_in,late_minutes,early_leave_minutes,
+    late_violation,early_leave_violation,normal_working_minutes,calculated_by_id)
+select id,employee_id,work_date,slot,schedule_id,is_holiday,?,?, 'REQUIRED',?,?,cast(? as bigint),
+    (select event_at from attendance_log_matches where id=cast(? as bigint)),0,0,false,false,0,?
+from scheduled_shifts where id=? returning id
+""",
+                revision,
+                policy,
+                match == null ? "NO_ATTENDANCE" : "INCOMPLETE",
+                match == null ? "ABSENT" : "INCOMPLETE",
+                match,
+                match,
+                ownerId,
+                shift);
+    }
+
+    @Test
+    void correctionHistoryIncludesEveryRevisionAndPendingLineageWithoutWrites() throws Exception {
+        Fixture f = fixture(true);
+        long base = generation.generate(f.employee(), request(f), OWNER).shifts().getFirst().id();
+        long match = matchedFixture(f.employee(), base, f.from());
+        long replacement = schedule(shiftId);
+        addCycle(replacement, f.from(), f.to());
+        var first =
+                sourceCorrections.correct(
+                        f.employee(),
+                        new CorrectSourceRequest(
+                                f.from(),
+                                0,
+                                List.of(base),
+                                replacement,
+                                "Synthetic first history reason"),
+                        OWNER);
+        long off =
+                catalogs.createSchedule(
+                                new WorkScheduleCreateRequest(
+                                        code(),
+                                        "Synthetic off history",
+                                        List.of(),
+                                        "Synthetic off history"),
+                                OWNER)
+                        .id();
+        addCycle(off, f.from(), f.to());
+        var second =
+                sourceCorrections.correct(
+                        f.employee(),
+                        new CorrectSourceRequest(
+                                f.from(), 1, List.of(base), off, "Synthetic second history reason"),
+                        OWNER);
+        long[] before = counts();
+        long invalidations = count("select count(*) from schedule_source_invalidations");
+        var history =
+                sourceHistory.history(f.employee(), new PreviewRequest(f.from(), f.to()), OWNER);
+        assertThat(history).hasSize(2);
+        assertThat(history.getFirst().id()).isEqualTo(first.id());
+        assertThat(history.getFirst().previousRevisionNo()).isNull();
+        assertThat(history.getFirst().reason()).isEqualTo("Synthetic first history reason");
+        assertThat(history.getFirst().slots()).hasSize(1);
+        assertThat(history.getFirst().invalidations())
+                .singleElement()
+                .satisfies(
+                        i -> {
+                            assertThat(i.matchId()).isEqualTo(match);
+                            assertThat(i.issueState()).isEqualTo("OPEN");
+                            assertThat(i.blocking()).isTrue();
+                        });
+        assertThat(history.getLast().id()).isEqualTo(second.id());
+        assertThat(history.getLast().previousRevisionNo()).isEqualTo(1);
+        assertThat(history.getLast().slots()).isEmpty();
+        assertThat(history.getLast().createdById()).isEqualTo(ownerId);
+        assertThat(history.getLast().createdAt()).isNotNull();
+        mvc.perform(
+                        get("/api/attendance/employees/"
+                                        + f.employee()
+                                        + "/scheduled-shifts/corrections")
+                                .with(user(OWNER))
+                                .param("from", f.from().toString())
+                                .param("to", f.to().toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[1].previousRevisionNo").value(1))
+                .andExpect(jsonPath("$[0].invalidations[0].matchId").value(match));
+        assertThat(counts()).containsExactly(before);
+        assertThat(count("select count(*) from schedule_source_invalidations"))
+                .isEqualTo(invalidations);
+    }
+
+    @Test
+    void correctionHistoryRequiresHistoricalPermissionAndWholeRangeProtectedAccess() {
+        Fixture f = fixture(true);
+        jdbc.update(
+                "update employee_assignments set effective_to=? where employee_id=?",
+                f.from().plusDays(2),
+                f.employee());
+        placement(f.employee(), "CEO", null, null, f.from().plusDays(2), f.from().plusDays(3));
+        placement(f.employee(), "EMPLOYEE", departmentId, teamId, f.from().plusDays(3), null);
+        String actor = member();
+        grant(actor, "ORGANIZATION", ScheduledShiftPreviewService.PREVIEW);
+        var range = new PreviewRequest(f.from(), f.to());
+        assertThatThrownBy(() -> sourceHistory.history(f.employee(), range, actor))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(actor, "SELF", ScheduledShiftPreviewService.VIEW_SOURCE);
+        assertThatThrownBy(() -> sourceHistory.history(f.employee(), range, actor))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(actor, "ORGANIZATION", ScheduledShiftPreviewService.VIEW_SOURCE);
+        assertThatThrownBy(() -> sourceHistory.history(f.employee(), range, actor))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(actor, "ORGANIZATION", ScheduledShiftPreviewService.VIEW_SOURCE_PROTECTED);
+        assertThat(sourceHistory.history(f.employee(), range, actor)).isEmpty();
     }
 
     private record Fixture(

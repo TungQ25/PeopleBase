@@ -32,6 +32,7 @@ public class ScheduleSourceCorrectionService {
     private final ScheduledShiftPreviewService projection;
     private final SchedulePreviewSourceRepository sources;
     private final ScheduleCorrectionRepository corrections;
+    private final ScheduleSourceInvalidationService invalidations;
     private final WorkCalendarRepository calendar;
     private final WorkScheduleDayRepository patterns;
     private final ShiftRevisionRepository revisions;
@@ -76,7 +77,7 @@ public class ScheduleSourceCorrectionService {
         if (revision != request.expectedRevisionNo()) throw stale();
         var business = businessTime.lockBusinessDate(clock);
         var day = checkedDay(employee, request.workDate(), username);
-        guardConsumers(employee, request.workDate(), day.settings().timezone());
+        var impact = guardConsumers(employee, request.workDate(), day.settings().timezone());
         var slots = replacement(request.replacementScheduleId(), request.workDate());
         var inclusion =
                 assignmentSources
@@ -118,7 +119,8 @@ public class ScheduleSourceCorrectionService {
                         revision + 1,
                         slots,
                         request.reason(),
-                        access.accountId());
+                        access.accountId(),
+                        impact);
         revalidate(username, employee, request.workDate(), business);
         audit(
                 access,
@@ -165,7 +167,9 @@ public class ScheduleSourceCorrectionService {
         var settings = businessTime.lockSettingsAt(date, clock);
         // This guard includes theoretical locked scopes even when no Employee or shift row exists.
         guardGlobalConsumers(date);
-        for (Long target : targets) guardConsumers(target, date, settings.timezone());
+        Map<Long, ScheduleSourceInvalidationService.Impact> impacts = new LinkedHashMap<>();
+        for (Long target : targets)
+            impacts.put(target, guardConsumers(target, date, settings.timezone()));
         var states = calendar.states(date, date.plusDays(1));
         var old = states.isEmpty() ? null : states.getFirst();
         if ((old == null ? -1 : old.getRevisionNo()) != request.expectedRevisionNo()) throw stale();
@@ -180,7 +184,7 @@ public class ScheduleSourceCorrectionService {
         List<Long> materialized = new ArrayList<>();
         for (Long target : targets)
             if (!sources.stored(target, date, date.plusDays(1)).isEmpty()) {
-                days.add(checkedDay(target, date, username));
+                days.add(checkedDay(target, date, username, true));
                 materialized.add(target);
             }
         Long calendarId;
@@ -230,7 +234,8 @@ values (:id,:revision,:active,:type,:name,:reason,:actor)
                             day.sourceRevisionNo() + 1,
                             day.candidates(),
                             request.reason(),
-                            access.accountId()));
+                            access.accountId(),
+                            impacts.get(employee)));
         }
         for (Long target : targets) revalidate(username, target, date, business);
         if (targets.isEmpty()) checkBusiness(business);
@@ -262,6 +267,11 @@ values (:id,:revision,:active,:type,:name,:reason,:actor)
     }
 
     private DayPreview checkedDay(Long employee, LocalDate date, String username) {
+        return checkedDay(employee, date, username, false);
+    }
+
+    private DayPreview checkedDay(
+            Long employee, LocalDate date, String username, boolean calendarOnly) {
         var day =
                 projection
                         .project(
@@ -273,19 +283,32 @@ values (:id,:revision,:active,:type,:name,:reason,:actor)
                                 false)
                         .days()
                         .getFirst();
+        // A company-wide Calendar change only classifies an already stored trace.
+        // A known approved LWD does not turn that trace into normal scheduled work.
+        boolean retainedAfterLwd =
+                calendarOnly
+                        && day.employment().resignationRequestId() != null
+                        && day.employment().approvedLastWorkingDate() != null
+                        && date.isAfter(day.employment().approvedLastWorkingDate());
         if (day.diagnostics().stream()
-                .anyMatch(d -> !Set.of("STORED_SOURCE_DIFFERS").contains(d.code())))
+                .anyMatch(
+                        d ->
+                                !Set.of("STORED_SOURCE_DIFFERS", "PENDING_SOURCE_RECONCILIATION")
+                                                .contains(d.code())
+                                        && !(retainedAfterLwd
+                                                && "RESIGNATION_NOT_APPLIED".equals(d.code()))))
             throw new ConflictException("Nguồn Employee/lịch chưa đủ để correction.");
         if (day.contexts().stream()
                 .anyMatch(
                         c ->
                                 Set.of(
-                                                "ACTUAL_JOIN_UNCONFIRMED",
-                                                "BEFORE_ACTUAL_JOIN",
-                                                "AFTER_APPROVED_LWD",
-                                                "RESIGNED",
-                                                "ONBOARDING_CLOSED")
-                                        .contains(c)))
+                                                        "ACTUAL_JOIN_UNCONFIRMED",
+                                                        "BEFORE_ACTUAL_JOIN",
+                                                        "ONBOARDING_CLOSED")
+                                                .contains(c)
+                                        || (!retainedAfterLwd
+                                                && Set.of("AFTER_APPROVED_LWD", "RESIGNED")
+                                                        .contains(c))))
             throw new ConflictException(
                     "Correction nằm ngoài nguồn nhận việc/Last Working Date hợp lệ.");
         if (day.storedShifts().isEmpty())
@@ -351,7 +374,8 @@ values (:id,:revision,:active,:type,:name,:reason,:actor)
             int revision,
             List<Candidate> slots,
             String reason,
-            Long actor) {
+            Long actor,
+            ScheduleSourceInvalidationService.Impact impact) {
         Long id =
                 (Long)
                         em.createNativeQuery(
@@ -399,7 +423,8 @@ values (:id,:schedule,:date,:slot,:shift,:revision)
                 settings.id(),
                 calendarId,
                 inclusion,
-                slots);
+                slots,
+                invalidations.record(id, employee, date, anchor, actor, impact));
     }
 
     private AuthorizationService.Access authority(String username) {
@@ -459,19 +484,15 @@ union select schedule_id from current_schedule_source_corrections where work_dat
                 .getResultList();
     }
 
-    private void guardConsumers(Long employee, LocalDate date, String timezone) {
-        ZoneId zone = ZoneId.of(timezone);
+    private ScheduleSourceInvalidationService.Impact guardConsumers(
+            Long employee, LocalDate date, String timezone) {
         boolean used =
                 (Boolean)
                         em.createNativeQuery(
                                         """
-select exists(select 1 from attendance_results where employee_id=:employee and work_date=:date)
-    or exists(select 1 from leave_request_days where employee_id=:employee and work_date=:date)
+select exists(select 1 from leave_request_days where employee_id=:employee and work_date=:date)
     or exists(select 1 from overtime_request_details where employee_id=:employee and work_date=:date)
     or exists(select 1 from payroll_work_credit_results where employee_id=:employee and work_date=:date)
-    or exists(select 1 from attendance_log_matches m join attendance_logs l on l.id=m.log_id
-        where l.employee_id=:employee and (m.event_at>=:start and m.event_at<:end
-            or exists(select 1 from scheduled_shifts s where s.id=m.scheduled_shift_id and s.work_date=:date)))
     or exists(select 1 from missing_attendance_requests m join workflow_requests w on w.id=m.request_id
         join scheduled_shifts s on s.id=m.scheduled_shift_id
         where w.target_employee_id=:employee and s.work_date=:date and w.status not in ('REJECTED','CANCELLED'))
@@ -479,15 +500,13 @@ select exists(select 1 from attendance_results where employee_id=:employee and w
                                         Boolean.class)
                                 .setParameter("employee", employee)
                                 .setParameter("date", date)
-                                .setParameter("start", date.atStartOfDay(zone).toInstant())
-                                .setParameter(
-                                        "end", date.plusDays(1).atStartOfDay(zone).toInstant())
                                 .getSingleResult();
         if (used)
             throw new ConflictException(
-                    "Nguồn đã có Attendance/Leave/OT/Payroll consumer; cần luồng reopen/đối soát"
-                            + " tương ứng trước correction.");
+                    "Nguồn đã có Missing Attendance/Leave/OT/Payroll consumer; cần luồng"
+                        + " approval/đối soát tương ứng trước correction.");
         guardGlobalConsumers(date);
+        return invalidations.capture(employee, date, timezone);
     }
 
     private void guardGlobalConsumers(LocalDate date) {

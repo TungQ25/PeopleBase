@@ -36,6 +36,7 @@ public class ScheduleChangeService {
     private final WorkScheduleRepository schedules;
     private final WorkScheduleDayRepository patterns;
     private final EmployeeScheduleAssignmentRepository assignments;
+    private final AssignmentIssueRepository issues;
     private final AssignmentSourceRepository used;
     private final SchedulePreviewSourceRepository sources;
     private final CycleRepairSourceRepository repairSources;
@@ -260,7 +261,7 @@ select exists(select 1 from scheduled_shifts where shift_id=:id and work_date>=:
                 username,
                 employee,
                 request.effectiveFrom(),
-                null,
+                request.effectiveFrom().plusDays(1),
                 ScheduleAssignmentService.MANAGE_ASSIGNMENT,
                 ScheduleAssignmentService.MANAGE_PROTECTED);
         employeeLock.lock(employee);
@@ -342,9 +343,7 @@ select exists(select 1 from scheduled_shifts where shift_id=:id and work_date>=:
         }
         for (var start : affectedStarts)
             requireNotStarted(request.effectiveFrom(), start, settings.timezone());
-        if (used.coverageAt(request.scheduleId(), request.effectiveFrom()).isEmpty())
-            throw new ConflictException(
-                    "Lịch mới thiếu Cycle inclusion tại ngày đổi; cần cấu hình Cycle trước.");
+        var coverage = used.coverageAt(request.scheduleId(), request.effectiveFrom());
         old.setEffectiveTo(request.effectiveFrom());
         em.flush();
         EmployeeScheduleAssignment next = new EmployeeScheduleAssignment();
@@ -355,6 +354,24 @@ select exists(select 1 from scheduled_shifts where shift_id=:id and work_date>=:
         next.setCreatedById(access.accountId());
         next.setReason(TextNormalizer.required(request.reason()));
         assignments.save(next);
+        AttendanceIssue configurationIssue = null;
+        if (coverage.isEmpty()) {
+            configurationIssue = new AttendanceIssue();
+            configurationIssue.setEmployeeId(employee);
+            configurationIssue.setScheduleAssignmentId(next.getId());
+            configurationIssue.setCode(AttendanceIssue.Code.ATTENDANCE_CYCLE_CONFIGURATION_ISSUE);
+            configurationIssue.setBlocking(true);
+            configurationIssue.setState(AttendanceIssue.State.OPEN);
+            configurationIssue.setDetails(
+                    "Thiếu Cycle inclusion cho Schedule "
+                            + request.scheduleId()
+                            + " tại ngày đổi lịch="
+                            + request.effectiveFrom()
+                            + ". Thay đổi lịch vẫn có hiệu lực; cần repair cấu hình và kiểm từng"
+                            + " work_date trước sinh ca/finalize.");
+            configurationIssue.setCreatedById(access.accountId());
+            issues.save(configurationIssue);
+        }
         recheckBusiness(business, username, ScheduleAssignmentService.MANAGE_ASSIGNMENT);
         for (var start : affectedStarts)
             requireNotStarted(request.effectiveFrom(), start, settings.timezone());
@@ -383,7 +400,17 @@ select exists(select 1 from scheduled_shifts where shift_id=:id and work_date>=:
                         "effectiveFrom",
                         request.effectiveFrom().toString(),
                         "effectiveTo",
-                        until == null ? "OPEN" : until.toString()));
+                        until == null ? "OPEN" : until.toString(),
+                        "coverageCheckedOn",
+                        request.effectiveFrom().toString(),
+                        "cycleId",
+                        coverage.map(c -> c.getCycleId().toString()).orElse("NONE"),
+                        "inclusionId",
+                        coverage.map(c -> c.getInclusionId().toString()).orElse("NONE"),
+                        "configurationIssueId",
+                        configurationIssue == null
+                                ? "NONE"
+                                : configurationIssue.getId().toString()));
         em.flush();
         return assignmentReader.list(employee, request.effectiveFrom(), username).getFirst();
     }
