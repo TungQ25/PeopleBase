@@ -1,0 +1,34 @@
+package com.peoplebase.api.attendance.repository;
+
+import com.peoplebase.api.attendance.entity.WorkCalendarDay;
+import com.peoplebase.api.attendance.enums.CalendarDayType;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Optional;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+
+public interface WorkCalendarRepository extends JpaRepository<WorkCalendarDay, Long> {
+    boolean existsByCalendarDate(LocalDate date);
+    Optional<WorkCalendarDay> findByCalendarDate(LocalDate date);
+
+    @Query("select d from WorkCalendarDay d where d.calendarDate between :from and :to and (:type is null or d.dayType=:type) order by d.calendarDate, d.id")
+    List<WorkCalendarDay> findDays(@Param("from") LocalDate from, @Param("to") LocalDate to, @Param("type") CalendarDayType type);
+
+    /** Inspect date usage, including sources that captured the absence of a Calendar row. */
+    @Query(value = """
+            SELECT EXISTS(SELECT 1 FROM scheduled_shifts WHERE work_date=:date)
+                OR EXISTS(SELECT 1 FROM attendance_results WHERE work_date=:date)
+                OR EXISTS(SELECT 1 FROM overtime_request_details WHERE work_date=:date)
+                OR EXISTS(SELECT 1 FROM payroll_work_credit_results WHERE work_date=:date)
+                OR EXISTS(SELECT 1 FROM attendance_logs WHERE event_at >= :eventFrom AND event_at < :eventTo)
+                OR EXISTS(SELECT 1 FROM attendance_log_revisions WHERE event_at >= :eventFrom AND event_at < :eventTo)
+                OR EXISTS(SELECT 1 FROM attendance_period_versions v JOIN attendance_periods p ON p.id=v.period_id
+                    WHERE v.sealed AND p.period_span @> CAST(:date AS date))
+                OR EXISTS(SELECT 1 FROM payroll_periods p WHERE p.period_span @> CAST(:date AS date)
+                    AND (p.status <> 'OPEN' OR EXISTS(SELECT 1 FROM payroll_source_snapshots s WHERE s.period_id=p.id AND s.sealed)))
+            """, nativeQuery = true)
+    boolean hasUsage(@Param("date") LocalDate date, @Param("eventFrom") Instant eventFrom, @Param("eventTo") Instant eventTo);
+}
