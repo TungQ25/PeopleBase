@@ -3,6 +3,7 @@ package com.peoplebase.api.auth.controller;
 import com.peoplebase.api.auth.enums.DataScopeType;
 import com.peoplebase.api.auth.service.RoleAdministrationService;
 import com.peoplebase.api.auth.service.ManagementLevelQuery;
+import com.peoplebase.api.auth.service.RoleConfigurationQuery;
 import com.peoplebase.api.auth.service.RoleAdministrationService.*;
 import com.peoplebase.api.organization.enums.ManagementLevel;
 import jakarta.validation.Valid;
@@ -23,6 +24,29 @@ import java.util.Set;
 public class RoleAdministrationController {
     private final RoleAdministrationService policies;
     private final ManagementLevelQuery levels;
+    private final RoleConfigurationQuery roleQuery;
+
+    @GetMapping("/roles")
+    public RoleConfigurationQuery.Directory roles(@RequestParam(required=false) String search,@RequestParam(required=false) Boolean active,
+            @RequestParam(required=false) DataScopeType scope,@RequestParam(defaultValue="0") int page,@RequestParam(defaultValue="20") int size,Authentication actor) {
+        return roleQuery.directory(search,active,scope,page,size,actor.getName());
+    }
+    @GetMapping("/roles/workspace")
+    public RoleConfigurationQuery.Workspace roleWorkspace(Authentication actor) {return roleQuery.workspace(actor.getName());}
+    @GetMapping("/roles/audit")
+    public RoleConfigurationQuery.Page<RoleConfigurationQuery.AuditEntry> roleAudit(@RequestParam(required=false) Long roleId,@RequestParam(required=false) String action,
+            @RequestParam(required=false) LocalDate from,@RequestParam(required=false) LocalDate to,@RequestParam(defaultValue="0") int page,@RequestParam(defaultValue="20") int size,Authentication actor) {
+        return roleQuery.audit(roleId,action,from,to,page,size,actor.getName());
+    }
+    @GetMapping("/roles/{id}")
+    public RoleConfigurationQuery.RoleView roleDetail(@PathVariable Long id,Authentication actor){return roleQuery.detail(id,actor.getName());}
+    @GetMapping("/roles/{id}/members")
+    public RoleConfigurationQuery.Page<RoleConfigurationQuery.Member> roleMembers(@PathVariable Long id,@RequestParam(defaultValue="0") int page,@RequestParam(defaultValue="20") int size,Authentication actor){return roleQuery.members(id,page,size,actor.getName());}
+    @GetMapping("/roles/{id}/history")
+    public RoleConfigurationQuery.Page<RoleConfigurationQuery.GrantHistory> roleHistory(@PathVariable Long id,@RequestParam(defaultValue="0") int page,@RequestParam(defaultValue="20") int size,Authentication actor){return roleQuery.history(id,page,size,actor.getName());}
+    @PutMapping("/roles/{id}/configuration")
+    public RoleEntry roleConfiguration(@PathVariable Long id,@Valid @RequestBody RoleConfigurationRequest request,Authentication actor){var r=request.role();return policies.saveRole(id,r.code(),r.name(),r.description(),r.scope(),r.active(),r.permissions(),r.version(),r.reason(),actor.getName(),request.revision());}
+    public record RoleConfigurationRequest(@NotBlank @Pattern(regexp="[a-f0-9]{64}") String revision,@NotNull @Valid RoleRequest role) {}
 
     @GetMapping("/levels")
     public ManagementLevelQuery.Directory levels(Authentication actor) { return levels.directory(actor.getName()); }

@@ -48,6 +48,7 @@ function App() {
             <Route path="profile" element={<NavigationRoute id="profile"><ProfilePage /></NavigationRoute>} />
             <Route path="change-password" element={<AccountPasswordPage mode="change" />} />
             <Route path="access" element={<NavigationRoute id="roles"><AccessPage /></NavigationRoute>} />
+            {["new","catalog","matrix","scopes","audit",":id",":id/edit",":id/permissions"].map(path => <Route key={path} path={`access/${path}`} element={<NavigationRoute id="roles"><AccessPage /></NavigationRoute>} />)}
             <Route path="management-levels" element={<NavigationRoute id="management-levels"><ManagementLevelsPage /></NavigationRoute>} />
             <Route path="management-levels/matrix" element={<NavigationRoute id="management-levels"><ManagementLevelsPage /></NavigationRoute>} />
             <Route path="management-levels/audit" element={<NavigationRoute id="management-levels"><ManagementLevelsPage /></NavigationRoute>} />

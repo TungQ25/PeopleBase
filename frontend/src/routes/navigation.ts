@@ -145,6 +145,8 @@ export function postLoginPath(from: unknown, grants: readonly EffectiveGrant[] |
   const accounts = navigationItems.find(entry => entry.id === "accounts")!;
   if (/^\/accounts\/[1-9]\d*$/.test(path) && navigationState(grants, accounts, undefined, context, preview) === "enabled") return from;
   const levels = navigationItems.find(entry => entry.id === "management-levels")!;
+  const roles = navigationItems.find(entry => entry.id === "roles")!;
+  if (/^\/access\/(new|catalog|matrix|scopes|audit|[1-9]\d*(?:\/(?:edit|permissions))?)$/.test(path) && navigationState(grants, roles, undefined, context, preview) === "enabled") return from;
   if (/^\/management-levels\/(matrix|audit|(?:EMPLOYEE|TEAM_MANAGER|DEPARTMENT_MANAGER|CEO)(?:\/edit)?)$/.test(path) && navigationState(grants, levels, undefined, context, preview) === "enabled") return from;
   return "/dashboard";
 }

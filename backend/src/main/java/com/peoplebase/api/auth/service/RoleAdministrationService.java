@@ -33,6 +33,7 @@ public class RoleAdministrationService {
     private final EntityManager em;
     private final AuthAudit audit;
     private final ManagementLevelQuery levelQuery;
+    private final RoleConfigurationQuery roleQuery;
 
     @Transactional(readOnly = true)
     public Catalog catalog(String username) {
@@ -52,12 +53,25 @@ public class RoleAdministrationService {
 
     public RoleEntry saveRole(Long id, String code, String name, String description, DataScopeType scope,
                               boolean active, Set<String> permissionCodes, Long version, String reason, String username) {
+        return saveRole(id,code,name,description,scope,active,permissionCodes,version,reason,username,null);
+    }
+
+    public RoleEntry saveRole(Long id, String code, String name, String description, DataScopeType scope,
+                              boolean active, Set<String> permissionCodes, Long version, String reason, String username, String revision) {
         Access access = lockPolicy(username);
         authorization.requireOrganization(access, "role.configure");
-        var permissions = permissions(permissionCodes);
+        if(code==null||!code.matches("[A-Z][A-Z0-9_]{0,49}")||name==null||name.isBlank()||name.length()>150
+                ||description!=null&&description.length()>2000||scope==null||permissionCodes==null||permissionCodes.size()>200
+                ||reason==null||reason.isBlank()||reason.length()>2000)throw new BusinessRuleException("Thông tin Role không hợp lệ.");
+        reason=reason.strip();
         Role role = id == null ? new Role() : role(id);
+        if(id!=null&&revision!=null&&!revision.equals(roleQuery.revision(role)))throw new ConflictException("Role hoặc Permission Catalog đã thay đổi. Vui lòng tải lại.");
+        var permissions = permissionCodes.isEmpty()?List.<Permission>of():em.createQuery("select p from Permission p where p.code in :codes and (p.active=true or p.id in (select rp.permission.id from RolePermission rp where rp.role.id=:role))",Permission.class)
+                .setParameter("codes",permissionCodes).setParameter("role",id==null?0L:id).getResultList();
+        if(permissions.size()!=permissionCodes.size())throw new BusinessRuleException("Danh sách quyền chứa mã không hợp lệ hoặc inactive mới.");
         if (id == null) {
             role.setCode(TextNormalizer.code(code));
+            if(em.createQuery("select count(r) from Role r where r.code=:code",Long.class).setParameter("code",role.getCode()).getSingleResult()>0)throw new ConflictException("Role Code đã tồn tại.");
         } else if (!Objects.equals(role.getVersion(), version) || !role.getCode().equals(TextNormalizer.code(code))) {
             throw new ConflictException("Nhóm quyền đã thay đổi.");
         }
@@ -290,19 +304,7 @@ public class RoleAdministrationService {
     }
 
     private Set<Long> delegatableRoleIds(Access actor, Collection<Role> roles) {
-        Set<Long> allowed = new HashSet<>();
-        roles.stream().map(Role::getId).forEach(allowed::add);
-        if (actor.owner() || roles.isEmpty()) return allowed;
-        allowed.removeAll(em.createQuery("""
-                select g.role.id from AccountRole g where g.account.id = :id and g.role in :roles
-                and (g.validTo is null or g.validTo > :time)
-                """, Long.class).setParameter("id", actor.accountId()).setParameter("roles", roles)
-                .setParameter("time", Instant.now()).getResultList());
-        em.createQuery("""
-                select rp.role.id, p.code from RolePermission rp join rp.permission p where rp.role in :roles
-                """, Object[].class).setParameter("roles", roles).getResultList().stream()
-                .filter(link -> !actor.hasOrganization((String) link[1])).forEach(link -> allowed.remove((Long) link[0]));
-        return allowed;
+        return roleQuery.delegatableRoleIds(actor, roles);
     }
 
     private List<AccountRole> accountGrants(UserAccount target) {
@@ -362,8 +364,8 @@ public class RoleAdministrationService {
     }
 
     private Map<String, String> roleSnapshot(RoleEntry role) {
-        return Map.of("name", role.name(), "scope", role.scope().name(), "active", Boolean.toString(role.active()),
-                "permissions", String.join(",", role.permissions()));
+        return Map.of("code",role.code(),"name", role.name(),"description",role.description()==null?"":role.description(), "scope", role.scope().name(), "active", Boolean.toString(role.active()),
+                "version",role.version().toString(),"permissions", String.join(",", role.permissions()));
     }
 
     private UserAccount actor(Access access) {
