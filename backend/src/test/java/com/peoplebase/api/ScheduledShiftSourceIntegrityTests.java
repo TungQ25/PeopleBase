@@ -33,7 +33,7 @@ class ScheduledShiftSourceIntegrityTests {
         assertThat(string(db, "show server_version")).startsWith("18.4");
         var flyway = flyway(URL);
         assertThat(flyway.info().applied()).isEmpty();
-        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(18);
+        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(19);
         flyway.validate();
         assertThat(flyway.migrate().migrationsExecuted).isZero();
         sources = sources(db);
@@ -182,6 +182,27 @@ class ScheduledShiftSourceIntegrityTests {
         } finally { executor.shutdownNow(); }
     }
 
+    @Test void upgradesAccountResetBaselineWithSeparateSchedulePermission() throws Exception {
+        String database = "peoplebase_schedule_source_upgrade_account";
+        update(db, "create database " + database);
+        String url = URL.substring(0, URL.lastIndexOf('/') + 1) + database;
+        var legacy = Flyway.configure().dataSource(url, USER, "").cleanDisabled(true).target("12").load();
+        assertThat(legacy.migrate().migrationsExecuted).isEqualTo(12);
+        try (Connection old = connect(url)) {
+            assertThat(number(old, "select count(*) from permissions where code='account.reset_password' and active")).isEqualTo(1);
+            assertThat(number(old, "select count(*) from permissions where code='attendance.manage_schedule'")).isZero();
+            var current = flyway(url);
+            assertThat(current.migrate().migrationsExecuted).isEqualTo(7);
+            current.validate();
+            assertThat(current.migrate().migrationsExecuted).isZero();
+            assertThat(string(old, "select script from flyway_schema_history where version='12'")).isEqualTo("V12__account_reset_password_permission.sql");
+            assertThat(string(old, "select script from flyway_schema_history where version='19'")).isEqualTo("V19__schedule_catalog_permission.sql");
+            assertThat(number(old, "select count(*) from permissions where code in ('account.reset_password','attendance.manage_schedule') and active")).isEqualTo(2);
+            assertThat(number(old, "select count(*) from role_permissions r join permissions p on p.id=r.permission_id where p.code in ('account.reset_password','attendance.manage_schedule')")).isZero();
+            assertThat(number(old, "select count(*) from management_level_permissions r join permissions p on p.id=r.permission_id where p.code in ('account.reset_password','attendance.manage_schedule')")).isZero();
+        }
+    }
+
     @Test void upgradesValidStoredHistoryWithoutRewritingIt() throws Exception { upgrade(false); }
     @Test void preflightRejectsLegacyGapWithIdsAndLeavesBaselineIntact() throws Exception { upgrade(true); }
     private void upgrade(boolean invalid) throws Exception {
@@ -201,7 +222,7 @@ class ScheduledShiftSourceIntegrityTests {
                 assertThat(number(old, "select count(*) from information_schema.columns where table_name='organization_settings' and column_name='effective_period'")).isZero();
                 assertThat(current.info().applied()).hasSize(17);
             } else {
-                assertThat(current.migrate().migrationsExecuted).isEqualTo(1);
+                assertThat(current.migrate().migrationsExecuted).isEqualTo(2);
                 current.validate(); assertThat(current.migrate().migrationsExecuted).isZero();
                 assertIntegrity(old);
                 reject("23503", "fk_scheduled_shift_settings_period", () -> closeAt(old, oldFixture, oldFixture.day()));
