@@ -99,6 +99,7 @@ public class ScheduleSourceHistoryService {
                                                     i.getId(),
                                                     i.getResultId(),
                                                     i.getMatchId(),
+                                                    i.getReconciliationRunId(),
                                                     i.getIssueId(),
                                                     i.getIssueState(),
                                                     i.getBlocking()))

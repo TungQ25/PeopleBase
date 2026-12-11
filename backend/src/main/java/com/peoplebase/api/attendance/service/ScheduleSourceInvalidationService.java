@@ -2,12 +2,16 @@ package com.peoplebase.api.attendance.service;
 
 import com.peoplebase.api.attendance.entity.AttendanceIssue;
 import com.peoplebase.api.attendance.repository.AssignmentIssueRepository;
+
 import jakarta.persistence.EntityManager;
-import java.time.*;
-import java.util.List;
+
 import lombok.RequiredArgsConstructor;
+
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.*;
+
+import java.time.*;
+import java.util.List;
 
 /**
  * Source invalidation only. Matching/calculation must append new consumer versions and resolve
@@ -20,9 +24,9 @@ public class ScheduleSourceInvalidationService {
     private final EntityManager em;
     private final AssignmentIssueRepository issues;
 
-    public record Impact(List<Long> resultIds, List<Long> matchIds) {
+    public record Impact(List<Long> resultIds, List<Long> matchIds, List<Long> runIds) {
         boolean empty() {
-            return resultIds.isEmpty() && matchIds.isEmpty();
+            return resultIds.isEmpty() && matchIds.isEmpty() && runIds.isEmpty();
         }
     }
 
@@ -55,7 +59,16 @@ order by m.id
                         .setParameter("start", date.atStartOfDay(zone).toInstant())
                         .setParameter("end", date.plusDays(1).atStartOfDay(zone).toInstant())
                         .getResultList();
-        return new Impact(List.copyOf(results), List.copyOf(matches));
+        List<Long> runs =
+                em.createNativeQuery(
+                                "select id from schedule_source_reconciliations where"
+                                    + " employee_id=:employee and work_date=:date order by"
+                                    + " correction_id desc,revision_no desc limit 1",
+                                Long.class)
+                        .setParameter("employee", employee)
+                        .setParameter("date", date)
+                        .getResultList();
+        return new Impact(List.copyOf(results), List.copyOf(matches), List.copyOf(runs));
     }
 
     public List<Long> record(
@@ -82,21 +95,31 @@ order by m.id
                         + " quả/chứng cứ cũ. Result count="
                         + impact.resultIds().size()
                         + ", Match count="
-                        + impact.matchIds().size());
+                        + impact.matchIds().size()
+                        + ", Reconciliation count="
+                        + impact.runIds().size());
         issues.save(issue);
         for (Long result : impact.resultIds())
-            insert(correction, employee, date, issue.getId(), result, null);
+            insert(correction, employee, date, issue.getId(), result, null, null);
         for (Long match : impact.matchIds())
-            insert(correction, employee, date, issue.getId(), null, match);
+            insert(correction, employee, date, issue.getId(), null, match, null);
+        for (Long run : impact.runIds())
+            insert(correction, employee, date, issue.getId(), null, null, run);
         return List.of(issue.getId());
     }
 
     private void insert(
-            Long correction, Long employee, LocalDate date, Long issue, Long result, Long match) {
+            Long correction,
+            Long employee,
+            LocalDate date,
+            Long issue,
+            Long result,
+            Long match,
+            Long run) {
         em.createNativeQuery(
                         """
-insert into schedule_source_invalidations(correction_id,employee_id,work_date,issue_id,result_id,match_id)
-values (:correction,:employee,:date,:issue,:result,:match)
+insert into schedule_source_invalidations(correction_id,employee_id,work_date,issue_id,result_id,match_id,reconciliation_run_id)
+values (:correction,:employee,:date,:issue,:result,:match,:run)
 """)
                 .setParameter("correction", correction)
                 .setParameter("employee", employee)
@@ -104,6 +127,7 @@ values (:correction,:employee,:date,:issue,:result,:match)
                 .setParameter("issue", issue)
                 .setParameter("result", result)
                 .setParameter("match", match)
+                .setParameter("run", run)
                 .executeUpdate();
     }
 }

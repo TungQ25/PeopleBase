@@ -293,7 +293,7 @@ values (:id,:revision,:active,:type,:name,:reason,:actor)
         if (day.diagnostics().stream()
                 .anyMatch(
                         d ->
-                                !Set.of("STORED_SOURCE_DIFFERS", "PENDING_SOURCE_RECONCILIATION")
+                                !Set.of("STORED_SOURCE_DIFFERS", "PENDING_SOURCE_RECONCILIATION", "STALE_SOURCE_RECONCILIATION")
                                                 .contains(d.code())
                                         && !(retainedAfterLwd
                                                 && "RESIGNATION_NOT_APPLIED".equals(d.code()))))
@@ -320,6 +320,7 @@ values (:id,:revision,:active,:type,:name,:reason,:actor)
 
     private List<Candidate> replacement(Long schedule, LocalDate date) {
         WorkSchedule source = em.find(WorkSchedule.class, schedule);
+        if (source == null) throw new ResourceNotFoundException("Không tìm thấy Work Schedule thay thế.");
         em.refresh(source);
         if (source.getAvailableFrom() != null && date.isBefore(source.getAvailableFrom()))
             throw new ConflictException(
@@ -443,7 +444,7 @@ values (:id,:schedule,:date,:slot,:shift,:revision)
             throw AuthorizationService.denied();
     }
 
-    private void lockEmployeeSources(List<Long> employees) {
+    void lockEmployeeSources(List<Long> employees) {
         for (String table :
                 List.of("employee_assignments", "manager_assignments", "employee_status_periods"))
             em.createNativeQuery(
@@ -484,7 +485,7 @@ union select schedule_id from current_schedule_source_corrections where work_dat
                 .getResultList();
     }
 
-    private ScheduleSourceInvalidationService.Impact guardConsumers(
+    ScheduleSourceInvalidationService.Impact guardConsumers(
             Long employee, LocalDate date, String timezone) {
         boolean used =
                 (Boolean)

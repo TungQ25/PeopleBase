@@ -1,22 +1,28 @@
 package com.peoplebase.api;
 
+import static com.peoplebase.api.attendance.enums.AttendanceSlot.*;
+import static com.peoplebase.api.attendance.enums.CalendarDayType.*;
+
+import static org.assertj.core.api.Assertions.*;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
 import com.peoplebase.api.attendance.dto.AttendanceCycleDtos.*;
 import com.peoplebase.api.attendance.dto.CycleConfigurationRepairDtos.*;
+import com.peoplebase.api.attendance.dto.CycleCoverageDtos.*;
 import com.peoplebase.api.attendance.dto.ScheduleAssignmentDtos.*;
 import com.peoplebase.api.attendance.dto.ScheduleCatalogDtos.*;
-import com.peoplebase.api.attendance.dto.ScheduleGenerationDtos.*;
 import com.peoplebase.api.attendance.dto.ScheduleChangeDtos.*;
 import com.peoplebase.api.attendance.dto.ScheduleCorrectionDtos.*;
+import com.peoplebase.api.attendance.dto.ScheduleGenerationDtos.*;
+import com.peoplebase.api.attendance.dto.ScheduleReconciliationDtos.*;
 import com.peoplebase.api.attendance.dto.ScheduledShiftPreviewDtos.PreviewRequest;
 import com.peoplebase.api.attendance.dto.WorkCalendarDtos.*;
-import com.peoplebase.api.attendance.dto.CycleCoverageDtos.*;
 import com.peoplebase.api.attendance.service.*;
 import com.peoplebase.api.common.exception.*;
 import com.peoplebase.api.employee.service.EmployeeService;
-import java.time.*;
-import java.util.*;
-import java.util.concurrent.*;
-import java.util.concurrent.atomic.*;
+
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
@@ -31,14 +37,13 @@ import org.springframework.test.context.*;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.*;
 import org.springframework.transaction.support.TransactionTemplate;
+
 import tools.jackson.databind.ObjectMapper;
 
-import static com.peoplebase.api.attendance.enums.AttendanceSlot.*;
-import static com.peoplebase.api.attendance.enums.CalendarDayType.*;
-import static org.assertj.core.api.Assertions.*;
-import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+import java.time.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
 
 /** Only the named disposable database. Lifecycle facts beyond confirmJoin remain fixtures. */
 @EnabledIfSystemProperty(
@@ -115,6 +120,7 @@ class ScheduleModuleIntegrationTests {
     @Autowired ScheduleSourceCorrectionService sourceCorrections;
     @Autowired ScheduledShiftPreviewService previews;
     @Autowired ScheduleSourceHistoryService sourceHistory;
+    @Autowired ScheduleSourceReconciliationService reconciliation;
     @Autowired ScheduleAssignmentService assignments;
     @Autowired AttendanceCycleService cycles;
     @Autowired CycleConfigurationRepairService repairs;
@@ -153,7 +159,11 @@ class ScheduleModuleIntegrationTests {
                         ScheduledShiftPreviewService.VIEW_SOURCE,
                         ScheduledShiftPreviewService.VIEW_SOURCE_PROTECTED,
                         CycleCoverageService.CONFIGURE,
-                        CycleCoverageService.PROTECTED)) {
+                        CycleCoverageService.PROTECTED,
+                        ScheduleSourceReconciliationService.RECONCILE,
+                        ScheduleSourceReconciliationService.PROTECTED,
+                        ScheduleSourceReconciliationService.VIEW,
+                        ScheduleSourceReconciliationService.VIEW_PROTECTED)) {
             assertThat(
                             count(
                                     "select count(*) from permissions where code=? and active",
@@ -1546,6 +1556,24 @@ class ScheduleModuleIntegrationTests {
                                 f.employee(),
                                 date))
                 .isEqualTo(1);
+        ensurePolicy();
+        clock.set(date.plusDays(1).atStartOfDay(ZoneId.of("Asia/Ho_Chi_Minh")).toInstant());
+        var correctionSource=corrected.corrections().stream().filter(c->c.employeeId().equals(f.employee())).findFirst().orElseThrow();
+        var recalculated =
+                reconciliation.reconcile(
+                        f.employee(),
+                        date,
+                        new ReconcileRequest(
+                                correctionSource.id(), "Reconcile retained trace after LWD"),
+                        OWNER);
+        assertThat(recalculated.results())
+                .singleElement()
+                .satisfies(
+                        r -> {
+                            assertThat(r.requirement()).isEqualTo("NOT_REQUIRED");
+                            assertThat(r.coveringReason()).isEqualTo("AFTER_APPROVED_LWD");
+                            assertThat(r.normalWorkingSeconds()).isZero();
+                        });
     }
 
     @Test
@@ -2284,6 +2312,883 @@ from scheduled_shifts where id=? returning id
                 .isInstanceOf(AccessDeniedException.class);
         grant(actor, "ORGANIZATION", ScheduledShiftPreviewService.VIEW_SOURCE_PROTECTED);
         assertThat(sourceHistory.history(f.employee(), range, actor)).isEmpty();
+    }
+
+    @Test
+    void correctedShiftIsReallyRematchedAndCalculatedBeforeSourceIssuesResolve() throws Exception {
+        Fixture f = fixture(true);
+        var generated = generation.generate(f.employee(), request(f), OWNER);
+        long base = generated.shifts().getFirst().id();
+        long oldMatch = matchedFixture(f.employee(), base, f.from());
+        long oldResult = attendanceResultFixture(base, 1, oldMatch);
+        long oldIncomplete =
+                id(
+                        "insert into"
+                            + " attendance_issues(employee_id,scheduled_shift_id,result_id,code,blocking,details,created_by_id)"
+                            + " values (?,?,?,'INCOMPLETE',true,'Old calculated exception',?)"
+                            + " returning id",
+                        f.employee(),
+                        base,
+                        oldResult,
+                        ownerId);
+        long log =
+                jdbc.queryForObject(
+                        "select log_id from attendance_log_matches where id=?",
+                        Long.class,
+                        oldMatch);
+        jdbc.update(
+                "insert into"
+                    + " attendance_log_revisions(log_id,revision_no,event_at,is_voided,actor_id,reason)"
+                    + " values (?,1,?,false,?,'Corrected input')",
+                log,
+                at(f.from(), 8, 20, 30),
+                ownerId);
+        raw(f.employee(), f.from(), "CHECK_IN", 8, 25, 0);
+        raw(f.employee(), f.from(), "CHECK_OUT", 12, 0, 0);
+        long lastOut = raw(f.employee(), f.from(), "CHECK_OUT", 12, 10, 0);
+        var shift =
+                catalogs.createShift(
+                        new ShiftCreateRequest(
+                                code(),
+                                "Corrected historical shift",
+                                MORNING_SHIFT,
+                                LocalDate.of(2020, 1, 1),
+                                null,
+                                LocalTime.of(8, 15),
+                                LocalTime.of(12, 15),
+                                LocalTime.of(7, 30),
+                                LocalTime.of(9, 0),
+                                LocalTime.of(11, 30),
+                                LocalTime.of(13, 0),
+                                (short) 5,
+                                (short) 5,
+                                "Historical correction"),
+                        OWNER);
+        long replacement = schedule(shift.id());
+        addCycle(replacement, f.from(), f.to());
+        var correction =
+                sourceCorrections.correct(
+                        f.employee(),
+                        new CorrectSourceRequest(
+                                f.from(), 0, List.of(base), replacement, "Correct applied shift"),
+                        OWNER);
+        assertThat(correction.pendingCorrectionIssueIds()).hasSize(1);
+        clock.set(f.from().plusDays(1).atStartOfDay(ZoneId.of("Asia/Ho_Chi_Minh")).toInstant());
+        var run =
+                reconciliation.reconcile(
+                        f.employee(),
+                        f.from(),
+                        new ReconcileRequest(correction.id(), "Recalculate corrected sources"),
+                        OWNER);
+        assertThat(run.current()).isTrue();
+        assertThat(run.resolvedSourceIssueIds())
+                .containsAll(correction.pendingCorrectionIssueIds())
+                .contains(oldIncomplete);
+        assertThat(run.blockingIssueIds()).isEmpty();
+        assertThat(run.results()).hasSize(1);
+        var result = run.results().getFirst();
+        assertThat(result.presence()).isEqualTo("ATTENDED");
+        assertThat(result.inLogId()).isEqualTo(log);
+        assertThat(result.outLogId()).isEqualTo(lastOut);
+        assertThat(result.lateSeconds()).isEqualByComparingTo("330");
+        assertThat(result.earlyLeaveSeconds()).isEqualByComparingTo("300");
+        assertThat(result.lateViolation()).isTrue();
+        assertThat(result.earlyLeaveViolation()).isFalse();
+        assertThat(result.normalWorkingSeconds()).isEqualByComparingTo("13770");
+        assertThat(count("select count(*) from attendance_results where id=?", oldResult))
+                .isEqualTo(1);
+        assertThat(count("select count(*) from attendance_log_matches where id=?", oldMatch))
+                .isEqualTo(1);
+        assertThat(
+                        count(
+                                "select count(*) from pending_schedule_source_reconciliation where"
+                                        + " employee_id=? and work_date=?",
+                                f.employee(),
+                                f.from()))
+                .isZero();
+        assertThat(
+                        reconciliation
+                                .reconcile(
+                                        f.employee(),
+                                        f.from(),
+                                        new ReconcileRequest(correction.id(), "Retry"),
+                                        OWNER)
+                                .id())
+                .isEqualTo(run.id());
+        assertThat(
+                        count(
+                                "select count(*) from audit_logs where"
+                                        + " action='SCHEDULE_SOURCE_RECONCILED' and entity_id=?",
+                                run.id()))
+                .isEqualTo(1);
+        mvc.perform(
+                        get("/api/attendance/employees/"
+                                        + f.employee()
+                                        + "/scheduled-shifts/corrections/reconciliation")
+                                .param("workDate", f.from().toString())
+                                .with(user(OWNER)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.current").value(true));
+    }
+
+    @Test
+    void reconciliationReplacesIncompleteIssuesAndNeverReusesAStaleOrVoidedInput() {
+        Fixture f = fixture(true);
+        var generated = generation.generate(f.employee(), request(f), OWNER);
+        long base = generated.shifts().getFirst().id();
+        long replacement = schedule(shiftId);
+        addCycle(replacement, f.from(), f.to());
+        var correction =
+                sourceCorrections.correct(
+                        f.employee(),
+                        new CorrectSourceRequest(
+                                f.from(),
+                                0,
+                                List.of(base),
+                                replacement,
+                                "Change materialized schedule"),
+                        OWNER);
+        long in = raw(f.employee(), f.from(), "CHECK_IN", 8, 0, 0);
+        ensurePolicy();
+        clock.set(f.from().plusDays(1).atStartOfDay(ZoneId.of("Asia/Ho_Chi_Minh")).toInstant());
+        var input = new ReconcileRequest(correction.id(), "Reconcile");
+        var first = reconciliation.reconcile(f.employee(), f.from(), input, OWNER);
+        assertThat(first.results().getFirst().presence()).isEqualTo("INCOMPLETE");
+        assertThat(first.blockingIssueIds()).hasSize(1);
+        raw(f.employee(), f.from(), "CHECK_OUT", 12, 0, 0);
+        assertThatThrownBy(() -> reconciliation.current(f.employee(), f.from(), OWNER))
+                .isInstanceOf(ConflictException.class);
+        var second = reconciliation.reconcile(f.employee(), f.from(), input, OWNER);
+        assertThat(second.id()).isNotEqualTo(first.id());
+        assertThat(second.results().getFirst().presence()).isEqualTo("ATTENDED");
+        assertThat(second.blockingIssueIds()).isEmpty();
+        assertThat(second.resolvedSourceIssueIds())
+                .containsExactlyElementsOf(first.blockingIssueIds());
+        jdbc.update(
+                "insert into"
+                    + " attendance_log_revisions(log_id,revision_no,event_at,is_voided,actor_id,reason)"
+                    + " values (?,1,?,true,?,'Void evidence')",
+                in,
+                at(f.from(), 8, 0, 0),
+                ownerId);
+        assertThatThrownBy(() -> reconciliation.current(f.employee(), f.from(), OWNER))
+                .isInstanceOf(ConflictException.class);
+        var third = reconciliation.reconcile(f.employee(), f.from(), input, OWNER);
+        assertThat(third.matches())
+                .anySatisfy(
+                        m -> {
+                            assertThat(m.logId()).isEqualTo(in);
+                            assertThat(m.status()).isEqualTo("VOIDED");
+                        });
+        assertThat(third.results().getFirst().inLogId()).isNull();
+        assertThat(third.results().getFirst().presence()).isEqualTo("INCOMPLETE");
+        assertThat(third.results().getFirst().normalWorkingSeconds()).isZero();
+        assertThat(third.blockingIssueIds()).hasSize(1);
+    }
+
+    @Test
+    void correctedOffDayKeepsLogsAsUnscheduledInsteadOfNormalWork() {
+        Fixture f = fixture(true);
+        var generated = generation.generate(f.employee(), request(f), OWNER);
+        long base = generated.shifts().getFirst().id();
+        long off =
+                catalogs.createSchedule(
+                                new WorkScheduleCreateRequest(
+                                        code(),
+                                        "Off day",
+                                        List.of(),
+                                        "Historical pattern correction"),
+                                OWNER)
+                        .id();
+        addCycle(off, f.from(), f.to());
+        var correction =
+                sourceCorrections.correct(
+                        f.employee(),
+                        new CorrectSourceRequest(
+                                f.from(), 0, List.of(base), off, "Correct to off day"),
+                        OWNER);
+        long log = raw(f.employee(), f.from(), "CHECK_IN", 8, 0, 0);
+        ensurePolicy();
+        clock.set(f.from().plusDays(1).atStartOfDay(ZoneId.of("Asia/Ho_Chi_Minh")).toInstant());
+        var run =
+                reconciliation.reconcile(
+                        f.employee(),
+                        f.from(),
+                        new ReconcileRequest(correction.id(), "Reconcile off day"),
+                        OWNER);
+        assertThat(run.results()).isEmpty();
+        assertThat(run.matches())
+                .singleElement()
+                .satisfies(
+                        m -> {
+                            assertThat(m.logId()).isEqualTo(log);
+                            assertThat(m.status()).isEqualTo("UNSCHEDULED_ATTENDANCE");
+                        });
+        assertThat(run.blockingIssueIds()).hasSize(1);
+        assertThatThrownBy(() -> attendanceResultFixture(base, 1, null))
+                .hasStackTraceContaining("SCHEDULE_SUPERSESSION_CONSUMER_INTEGRATION_HOLD");
+    }
+
+    @Test
+    void reconciliationAuditFailureRollsBackRunResultsAndSourceIssueResolution() {
+        Fixture f = fixture(true);
+        long base = generation.generate(f.employee(), request(f), OWNER).shifts().getFirst().id();
+        matchedFixture(f.employee(), base, f.from());
+        long replacement = schedule(shiftId);
+        addCycle(replacement, f.from(), f.to());
+        var correction =
+                sourceCorrections.correct(
+                        f.employee(),
+                        new CorrectSourceRequest(
+                                f.from(), 0, List.of(base), replacement, "Correction"),
+                        OWNER);
+        ensurePolicy();
+        clock.set(f.from().plusDays(1).atStartOfDay(ZoneId.of("Asia/Ho_Chi_Minh")).toInstant());
+        jdbc.execute(
+                "create function test_reconciliation_audit_failure() returns trigger language"
+                    + " plpgsql as $$ begin if NEW.action='SCHEDULE_SOURCE_RECONCILED' then raise"
+                    + " exception 'Synthetic reconciliation rollback'; end if; return NEW; end $$");
+        jdbc.execute(
+                "create constraint trigger test_reconciliation_audit_failure after insert on"
+                        + " audit_logs deferrable initially deferred for each row execute function"
+                        + " test_reconciliation_audit_failure()");
+        try {
+            assertThatThrownBy(
+                            () ->
+                                    reconciliation.reconcile(
+                                            f.employee(),
+                                            f.from(),
+                                            new ReconcileRequest(correction.id(), "Must roll back"),
+                                            OWNER))
+                    .hasStackTraceContaining("Synthetic reconciliation rollback");
+            assertThat(
+                            count(
+                                    "select count(*) from schedule_source_reconciliations where"
+                                            + " correction_id=?",
+                                    correction.id()))
+                    .isZero();
+            assertThat(
+                            count(
+                                    "select count(*) from pending_schedule_source_reconciliation"
+                                            + " where correction_id=?",
+                                    correction.id()))
+                    .isEqualTo(1);
+            assertThat(
+                            count(
+                                    "select count(*) from"
+                                            + " schedule_source_reconciliation_resolutions where"
+                                            + " issue_id=?",
+                                    correction.pendingCorrectionIssueIds().getFirst()))
+                    .isZero();
+        } finally {
+            jdbc.execute("drop trigger test_reconciliation_audit_failure on audit_logs");
+            jdbc.execute("drop function test_reconciliation_audit_failure()");
+        }
+    }
+
+    @Test
+    void reconciliationRejectsFutureSourceStaleRequestsAndUnrelatedGrants() throws Exception {
+        Fixture f = fixture(true);
+        long base = generation.generate(f.employee(), request(f), OWNER).shifts().getFirst().id();
+        long replacement = schedule(shiftId);
+        addCycle(replacement, f.from(), f.to());
+        var correction =
+                sourceCorrections.correct(
+                        f.employee(),
+                        new CorrectSourceRequest(
+                                f.from(), 0, List.of(base), replacement, "Correction"),
+                        OWNER);
+        ensurePolicy();
+        var input = new ReconcileRequest(correction.id(), "Reconcile");
+        assertThatThrownBy(() -> reconciliation.reconcile(f.employee(), f.from(), input, OWNER))
+                .isInstanceOf(ConflictException.class);
+        clock.set(f.from().plusDays(1).atStartOfDay(ZoneId.of("Asia/Ho_Chi_Minh")).toInstant());
+        assertThatThrownBy(
+                        () ->
+                                reconciliation.reconcile(
+                                        f.employee(),
+                                        f.from(),
+                                        new ReconcileRequest(correction.id() + 100000, "Stale"),
+                                        OWNER))
+                .isInstanceOf(ConflictException.class);
+        String actor = member();
+        grant(actor, "ORGANIZATION", ScheduleSourceCorrectionService.CORRECT);
+        assertThatThrownBy(() -> reconciliation.reconcile(f.employee(), f.from(), input, actor))
+                .isInstanceOf(AccessDeniedException.class);
+        String path =
+                "/api/attendance/employees/"
+                        + f.employee()
+                        + "/scheduled-shifts/corrections/reconcile";
+        mvc.perform(
+                        post(path)
+                                .param("workDate", f.from().toString())
+                                .with(user(OWNER))
+                                .contentType("application/json")
+                                .content(
+                                        "{\"expectedCorrectionId\":"
+                                                + correction.id()
+                                                + ",\"reason\":\" \"}"))
+                .andExpect(status().isBadRequest());
+        assertThat(
+                        count(
+                                "select count(*) from schedule_source_reconciliations where"
+                                        + " correction_id=?",
+                                correction.id()))
+                .isZero();
+    }
+
+    private java.sql.Timestamp at(LocalDate date, int hour, int minute, int second) {
+        return java.sql.Timestamp.from(
+                date.atTime(hour, minute, second)
+                        .atZone(ZoneId.of("Asia/Ho_Chi_Minh"))
+                        .toInstant());
+    }
+
+    @Test
+    void reconciliationCapturesRawEvidenceCommittedDuringObservedAuthorityWait() throws Exception {
+        Fixture f = fixture(true);
+        long base = generation.generate(f.employee(), request(f), OWNER).shifts().getFirst().id();
+        long replacement = schedule(shiftId);
+        addCycle(replacement, f.from(), f.to());
+        var correction =
+                sourceCorrections.correct(
+                        f.employee(),
+                        new CorrectSourceRequest(
+                                f.from(), 0, List.of(base), replacement, "Correction"),
+                        OWNER);
+        ensurePolicy();
+        clock.set(f.from().plusDays(1).atStartOfDay(ZoneId.of("Asia/Ho_Chi_Minh")).toInstant());
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch ready = new CountDownLatch(1), release = new CountDownLatch(1);
+        AtomicInteger pid = new AtomicInteger();
+        try {
+            var writer =
+                    pool.submit(
+                            () ->
+                                    tx().execute(
+                                                    s -> {
+                                                        pid.set(
+                                                                jdbc.queryForObject(
+                                                                        "select pg_backend_pid()",
+                                                                        Integer.class));
+                                                        long log =
+                                                                raw(
+                                                                        f.employee(),
+                                                                        f.from(),
+                                                                        "CHECK_IN",
+                                                                        8,
+                                                                        0,
+                                                                        0);
+                                                        ready.countDown();
+                                                        awaitRelease(release);
+                                                        return log;
+                                                    }));
+            assertThat(ready.await(15, TimeUnit.SECONDS)).isTrue();
+            var calculating =
+                    pool.submit(
+                            () ->
+                                    reconciliation.reconcile(
+                                            f.employee(),
+                                            f.from(),
+                                            new ReconcileRequest(
+                                                    correction.id(), "Observed input wait"),
+                                            OWNER));
+            assertBlockedBy(pid.get());
+            release.countDown();
+            long log = writer.get(15, TimeUnit.SECONDS);
+            assertThat(calculating.get(15, TimeUnit.SECONDS).results().getFirst().inLogId())
+                    .isEqualTo(log);
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void rawEvidenceAfterCommittedReconciliationInvalidatesCurrentAndHistoryIsRetained()
+            throws Exception {
+        Fixture f = fixture(true);
+        long base = generation.generate(f.employee(), request(f), OWNER).shifts().getFirst().id();
+        long replacement = schedule(shiftId);
+        addCycle(replacement, f.from(), f.to());
+        var correction =
+                sourceCorrections.correct(
+                        f.employee(),
+                        new CorrectSourceRequest(
+                                f.from(), 0, List.of(base), replacement, "Correction"),
+                        OWNER);
+        ensurePolicy();
+        raw(f.employee(), f.from(), "CHECK_IN", 8, 0, 0);
+        clock.set(f.from().plusDays(1).atStartOfDay(ZoneId.of("Asia/Ho_Chi_Minh")).toInstant());
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch ready = new CountDownLatch(1), release = new CountDownLatch(1);
+        AtomicInteger pid = new AtomicInteger();
+        var input = new ReconcileRequest(correction.id(), "Observed calculation wait");
+        try {
+            var calculating =
+                    pool.submit(
+                            () ->
+                                    tx().execute(
+                                                    s -> {
+                                                        pid.set(
+                                                                jdbc.queryForObject(
+                                                                        "select pg_backend_pid()",
+                                                                        Integer.class));
+                                                        var run =
+                                                                reconciliation.reconcile(
+                                                                        f.employee(),
+                                                                        f.from(),
+                                                                        input,
+                                                                        OWNER);
+                                                        ready.countDown();
+                                                        awaitRelease(release);
+                                                        return run;
+                                                    }));
+            assertThat(ready.await(15, TimeUnit.SECONDS)).isTrue();
+            var writer = pool.submit(() -> raw(f.employee(), f.from(), "CHECK_OUT", 12, 0, 0));
+            assertBlockedBy(pid.get());
+            release.countDown();
+            var first = calculating.get(15, TimeUnit.SECONDS);
+            writer.get(15, TimeUnit.SECONDS);
+            assertThatThrownBy(() -> reconciliation.current(f.employee(), f.from(), OWNER))
+                    .isInstanceOf(ConflictException.class);
+            var second = reconciliation.reconcile(f.employee(), f.from(), input, OWNER);
+            assertThat(second.results().getFirst().presence()).isEqualTo("ATTENDED");
+            var history =
+                    reconciliation.history(f.employee(), f.from(), f.from().plusDays(1), OWNER);
+            assertThat(history).hasSize(2);
+            assertThat(history.getFirst().id()).isEqualTo(first.id());
+            assertThat(history.getFirst().current()).isFalse();
+            assertThat(history.getLast().id()).isEqualTo(second.id());
+            assertThat(history.getLast().current()).isTrue();
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void incompleteReconciliationCannotCommitOrBeExtendedAfterCommit() {
+        Fixture f = fixture(true);
+        long base = generation.generate(f.employee(), request(f), OWNER).shifts().getFirst().id();
+        long replacement = schedule(shiftId);
+        addCycle(replacement, f.from(), f.to());
+        var correction =
+                sourceCorrections.correct(
+                        f.employee(),
+                        new CorrectSourceRequest(
+                                f.from(), 0, List.of(base), replacement, "Correction"),
+                        OWNER);
+        ensurePolicy();
+        Long policy =
+                jdbc.queryForObject(
+                        "select id from attendance_policy_versions order by id limit 1",
+                        Long.class);
+        assertThatThrownBy(
+                        () ->
+                                tx().execute(
+                                                s -> {
+                                                    jdbc.update(
+                                                            "insert into"
+                                                                + " schedule_source_reconciliations(correction_id,employee_id,work_date,revision_no,policy_id,input_key,match_count,result_count,reason,actor_id)"
+                                                                + " values"
+                                                                + " (?,?,?,1,?,schedule_reconciliation_input_key(?),0,1,'Incomplete"
+                                                                + " snapshot',?)",
+                                                            correction.id(),
+                                                            f.employee(),
+                                                            f.from(),
+                                                            policy,
+                                                            correction.id(),
+                                                            ownerId);
+                                                    return null;
+                                                }))
+                .hasStackTraceContaining("SCHEDULE_RECONCILIATION_INCOMPLETE_OR_STALE");
+        assertThat(
+                        count(
+                                "select count(*) from schedule_source_reconciliations where"
+                                        + " correction_id=?",
+                                correction.id()))
+                .isZero();
+        clock.set(f.from().plusDays(1).atStartOfDay(ZoneId.of("Asia/Ho_Chi_Minh")).toInstant());
+        var run =
+                reconciliation.reconcile(
+                        f.employee(),
+                        f.from(),
+                        new ReconcileRequest(correction.id(), "Complete snapshot"),
+                        OWNER);
+        assertThatThrownBy(
+                        () ->
+                                jdbc.update(
+                                        "update schedule_source_reconciliation_results set"
+                                                + " late_seconds=1 where run_id=?",
+                                        run.id()))
+                .isInstanceOf(RuntimeException.class);
+        assertThatThrownBy(
+                        () ->
+                                jdbc.update(
+                                        "delete from schedule_source_reconciliations where id=?",
+                                        run.id()))
+                .isInstanceOf(RuntimeException.class);
+    }
+
+    private long raw(long employee, LocalDate date, String type, int hour, int minute, int second) {
+        return id(
+                "insert into"
+                    + " attendance_logs(employee_id,source,event_type,event_at,actor_id,reason,idempotency_key)"
+                    + " values (?,'MANUAL',?,?,?,'Synthetic raw evidence',?) returning id",
+                employee,
+                type,
+                at(date, hour, minute, second),
+                ownerId,
+                code());
+    }
+
+    private void ensurePolicy() {
+        if (count("select count(*) from attendance_policy_versions") == 0)
+            id(
+                    "insert into"
+                        + " attendance_policy_versions(revision_no,missing_cutoff_days,effective_from,approved_by_id,approved_at)"
+                        + " values (1,3,DATE '2020-01-01',?,CURRENT_TIMESTAMP) returning id",
+                    ownerId);
+    }
+
+    @Test
+    void correctedDayCanAddAnAfternoonSlotWithoutRewritingTheMorningBase() {
+        Fixture f = fixture(true);
+        long base = generation.generate(f.employee(), request(f), OWNER).shifts().getFirst().id();
+        var afternoon =
+                catalogs.createShift(
+                        new ShiftCreateRequest(
+                                code(),
+                                "Afternoon correction",
+                                AFTERNOON_SHIFT,
+                                LocalDate.of(2020, 1, 1),
+                                null,
+                                LocalTime.of(13, 0),
+                                LocalTime.of(17, 0),
+                                LocalTime.of(12, 30),
+                                LocalTime.of(13, 30),
+                                LocalTime.of(16, 30),
+                                LocalTime.of(17, 30),
+                                (short) 0,
+                                (short) 0,
+                                "Add slot"),
+                        OWNER);
+        List<WorkScheduleDayRequest> days = new ArrayList<>();
+        for (short d = 1; d <= 6; d++) {
+            days.add(new WorkScheduleDayRequest(d, MORNING_SHIFT, shiftId));
+            days.add(new WorkScheduleDayRequest(d, AFTERNOON_SHIFT, afternoon.id()));
+        }
+        long replacement =
+                catalogs.createSchedule(
+                                new WorkScheduleCreateRequest(
+                                        code(), "Two slots", days, "Correct pattern"),
+                                OWNER)
+                        .id();
+        addCycle(replacement, f.from(), f.to());
+        var correction =
+                sourceCorrections.correct(
+                        f.employee(),
+                        new CorrectSourceRequest(
+                                f.from(), 0, List.of(base), replacement, "Correct to two slots"),
+                        OWNER);
+        ensurePolicy();
+        raw(f.employee(), f.from(), "CHECK_IN", 8, 0, 0);
+        raw(f.employee(), f.from(), "CHECK_OUT", 12, 0, 0);
+        raw(f.employee(), f.from(), "CHECK_IN", 13, 0, 0);
+        raw(f.employee(), f.from(), "CHECK_OUT", 17, 0, 0);
+        clock.set(f.from().plusDays(1).atStartOfDay(ZoneId.of("Asia/Ho_Chi_Minh")).toInstant());
+        var run =
+                reconciliation.reconcile(
+                        f.employee(),
+                        f.from(),
+                        new ReconcileRequest(correction.id(), "Calculate each effective slot"),
+                        OWNER);
+        assertThat(run.results())
+                .hasSize(2)
+                .allSatisfy(
+                        r -> {
+                            assertThat(r.presence()).isEqualTo("ATTENDED");
+                            assertThat(r.normalWorkingSeconds()).isEqualByComparingTo("14400");
+                        });
+        assertThat(run.matches())
+                .hasSize(4)
+                .allSatisfy(m -> assertThat(m.status()).isEqualTo("MATCHED"));
+        assertThat(
+                        count(
+                                "select count(*) from scheduled_shifts where employee_id=? and"
+                                    + " work_date=?",
+                                f.employee(),
+                                f.from()))
+                .isEqualTo(1);
+        assertThat(run.blockingIssueIds()).isEmpty();
+    }
+
+    @Test
+    void reconciliationPermissionCannotBorrowOrganizationScopeOrProtectedAuthority() {
+        Fixture f = fixture(true);
+        long base = generation.generate(f.employee(), request(f), OWNER).shifts().getFirst().id();
+        long replacement = schedule(shiftId);
+        addCycle(replacement, f.from(), f.to());
+        var correction =
+                sourceCorrections.correct(
+                        f.employee(),
+                        new CorrectSourceRequest(
+                                f.from(), 0, List.of(base), replacement, "Correction"),
+                        OWNER);
+        ensurePolicy();
+        String actor = member();
+        grant(actor, "SELF", ScheduleSourceReconciliationService.RECONCILE);
+        grant(actor, "ORGANIZATION", ScheduleSourceCorrectionService.CORRECT);
+        clock.set(f.from().plusDays(1).atStartOfDay(ZoneId.of("Asia/Ho_Chi_Minh")).toInstant());
+        var request = new ReconcileRequest(correction.id(), "Authorized reconciliation");
+        assertThatThrownBy(() -> reconciliation.reconcile(f.employee(), f.from(), request, actor))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(actor, "ORGANIZATION", ScheduleSourceReconciliationService.RECONCILE);
+        jdbc.update(
+                "update employee_assignments set effective_to=? where employee_id=?",
+                f.from(),
+                f.employee());
+        placement(f.employee(), "CEO", null, null, f.from(), f.from().plusDays(1));
+        placement(f.employee(), "EMPLOYEE", departmentId, teamId, f.from().plusDays(1), null);
+        assertThatThrownBy(() -> reconciliation.reconcile(f.employee(), f.from(), request, actor))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(actor, "ORGANIZATION", ScheduleSourceReconciliationService.PROTECTED);
+        assertThat(reconciliation.reconcile(f.employee(), f.from(), request, actor).current())
+                .isTrue();
+        grant(actor, "ORGANIZATION", ScheduledShiftPreviewService.VIEW_SOURCE);
+        grant(actor, "ORGANIZATION", ScheduledShiftPreviewService.VIEW_SOURCE_PROTECTED);
+        assertThatThrownBy(() -> reconciliation.current(f.employee(), f.from(), actor))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(actor, "ORGANIZATION", ScheduleSourceReconciliationService.VIEW);
+        assertThatThrownBy(() -> reconciliation.current(f.employee(), f.from(), actor))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(actor, "ORGANIZATION", ScheduleSourceReconciliationService.VIEW_PROTECTED);
+        assertThat(reconciliation.current(f.employee(), f.from(), actor).current()).isTrue();
+    }
+
+    @Test
+    void overlappingNormalIntervalsCannotBeCountedTwiceDuringReconciliation() {
+        Fixture f = fixture(true);
+        long base = generation.generate(f.employee(), request(f), OWNER).shifts().getFirst().id();
+        var overlap =
+                catalogs.createShift(
+                        new ShiftCreateRequest(
+                                code(),
+                                "Overlapping normal interval",
+                                AFTERNOON_SHIFT,
+                                LocalDate.of(2020, 1, 1),
+                                null,
+                                LocalTime.of(11, 0),
+                                LocalTime.of(15, 0),
+                                LocalTime.of(10, 30),
+                                LocalTime.of(11, 30),
+                                LocalTime.of(14, 30),
+                                LocalTime.of(15, 30),
+                                (short) 0,
+                                (short) 0,
+                                "Source fixture"),
+                        OWNER);
+        List<WorkScheduleDayRequest> days =
+                List.of(
+                        new WorkScheduleDayRequest((short) 1, MORNING_SHIFT, shiftId),
+                        new WorkScheduleDayRequest((short) 1, AFTERNOON_SHIFT, overlap.id()));
+        long replacement =
+                catalogs.createSchedule(
+                                new WorkScheduleCreateRequest(
+                                        code(), "Overlapping intervals", days, "Source fixture"),
+                                OWNER)
+                        .id();
+        addCycle(replacement, f.from(), f.to());
+        var correction =
+                sourceCorrections.correct(
+                        f.employee(),
+                        new CorrectSourceRequest(
+                                f.from(), 0, List.of(base), replacement, "Correction"),
+                        OWNER);
+        ensurePolicy();
+        clock.set(f.from().plusDays(1).atStartOfDay(ZoneId.of("Asia/Ho_Chi_Minh")).toInstant());
+        assertThatThrownBy(
+                        () ->
+                                reconciliation.reconcile(
+                                        f.employee(),
+                                        f.from(),
+                                        new ReconcileRequest(
+                                                correction.id(), "Must not double count"),
+                                        OWNER))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("chồng lấn");
+        assertThat(
+                        count(
+                                "select count(*) from schedule_source_reconciliations where"
+                                    + " correction_id=?",
+                                correction.id()))
+                .isZero();
+    }
+
+    @Test
+    void laterCorrectionInvalidatesThePreviousCalculatedSourceVersion() {
+        Fixture f = fixture(true);
+        long base = generation.generate(f.employee(), request(f), OWNER).shifts().getFirst().id();
+        long replacement = schedule(shiftId);
+        addCycle(replacement, f.from(), f.to());
+        long off =
+                catalogs.createSchedule(
+                                new WorkScheduleCreateRequest(
+                                        code(), "Off-day revision", List.of(), "Source fixture"),
+                                OWNER)
+                        .id();
+        addCycle(off, f.from(), f.to());
+        var correction =
+                sourceCorrections.correct(
+                        f.employee(),
+                        new CorrectSourceRequest(
+                                f.from(), 0, List.of(base), replacement, "First correction"),
+                        OWNER);
+        ensurePolicy();
+        raw(f.employee(), f.from(), "CHECK_IN", 8, 0, 0);
+        raw(f.employee(), f.from(), "CHECK_OUT", 12, 0, 0);
+        clock.set(f.from().plusDays(1).atStartOfDay(ZoneId.of("Asia/Ho_Chi_Minh")).toInstant());
+        var first =
+                reconciliation.reconcile(
+                        f.employee(),
+                        f.from(),
+                        new ReconcileRequest(correction.id(), "First calculation"),
+                        OWNER);
+        var next =
+                sourceCorrections.correct(
+                        f.employee(),
+                        new CorrectSourceRequest(
+                                f.from(), 1, List.of(base), off, "Correct again after calculation"),
+                        OWNER);
+        assertThat(next.pendingCorrectionIssueIds()).hasSize(1);
+        assertThat(
+                        count(
+                                "select count(*) from schedule_source_invalidations where"
+                                    + " correction_id=? and reconciliation_run_id=?",
+                                next.id(),
+                                first.id()))
+                .isEqualTo(1);
+        assertThatThrownBy(() -> reconciliation.current(f.employee(), f.from(), OWNER))
+                .isInstanceOf(ConflictException.class);
+        assertThatThrownBy(
+                        () ->
+                                reconciliation.reconcile(
+                                        f.employee(),
+                                        f.from(),
+                                        new ReconcileRequest(correction.id(), "Stale source"),
+                                        OWNER))
+                .isInstanceOf(ConflictException.class);
+        var second =
+                reconciliation.reconcile(
+                        f.employee(),
+                        f.from(),
+                        new ReconcileRequest(next.id(), "Calculate latest correction"),
+                        OWNER);
+        assertThat(second.results()).isEmpty();
+        assertThat(second.resolvedSourceIssueIds())
+                .containsExactlyElementsOf(next.pendingCorrectionIssueIds());
+        assertThat(second.blockingIssueIds()).hasSize(2);
+        assertThat(
+                        sourceHistory
+                                .history(
+                                        f.employee(),
+                                        new PreviewRequest(f.from(), f.from().plusDays(1)),
+                                        OWNER)
+                                .getLast()
+                                .invalidations())
+                .singleElement()
+                .satisfies(i -> assertThat(i.reconciliationRunId()).isEqualTo(first.id()));
+    }
+
+    @Test
+    void movingAnInputToAnotherDateRetainsItsOutOfDayLineage() {
+        Fixture f = fixture(true);
+        long base = generation.generate(f.employee(), request(f), OWNER).shifts().getFirst().id();
+        long replacement = schedule(shiftId);
+        addCycle(replacement, f.from(), f.to());
+        var correction =
+                sourceCorrections.correct(
+                        f.employee(),
+                        new CorrectSourceRequest(
+                                f.from(), 0, List.of(base), replacement, "Correction"),
+                        OWNER);
+        ensurePolicy();
+        long in = raw(f.employee(), f.from(), "CHECK_IN", 8, 0, 0);
+        raw(f.employee(), f.from(), "CHECK_OUT", 12, 0, 0);
+        clock.set(f.from().plusDays(3).atStartOfDay(ZoneId.of("Asia/Ho_Chi_Minh")).toInstant());
+        var request = new ReconcileRequest(correction.id(), "Recalculate current inputs");
+        reconciliation.reconcile(f.employee(), f.from(), request, OWNER);
+        jdbc.update(
+                "insert into"
+                    + " attendance_log_revisions(log_id,revision_no,event_at,is_voided,actor_id,reason)"
+                    + " values (?,1,?,false,?,'Correct input date')",
+                in,
+                at(f.from().plusDays(2), 8, 0, 0),
+                ownerId);
+        assertThatThrownBy(() -> reconciliation.current(f.employee(), f.from(), OWNER))
+                .isInstanceOf(ConflictException.class);
+        assertThat(
+                        previews.effective(
+                                        f.employee(),
+                                        new PreviewRequest(f.from(), f.from().plusDays(1)),
+                                        OWNER)
+                                .days()
+                                .getFirst()
+                                .diagnostics())
+                .anySatisfy(d -> assertThat(d.code()).isEqualTo("STALE_SOURCE_RECONCILIATION"));
+        var run = reconciliation.reconcile(f.employee(), f.from(), request, OWNER);
+        assertThat(run.matches())
+                .anySatisfy(
+                        m -> {
+                            assertThat(m.logId()).isEqualTo(in);
+                            assertThat(m.status()).isEqualTo("OUT_OF_DAY");
+                        });
+        assertThat(run.results().getFirst().presence()).isEqualTo("INCOMPLETE");
+        assertThat(run.results().getFirst().normalWorkingSeconds()).isZero();
+    }
+
+    @Test
+    void lateHolidayReconciliationDoesNotConvertItsLogsIntoNormalWork() {
+        Fixture f = fixture(true);
+        generation.generate(f.employee(), request(f), OWNER);
+        raw(f.employee(), f.from(), "CHECK_IN", 8, 0, 0);
+        raw(f.employee(), f.from(), "CHECK_OUT", 12, 0, 0);
+        var corrected =
+                sourceCorrections.correctCalendar(
+                        new CorrectCalendarRequest(
+                                f.from(),
+                                -1,
+                                true,
+                                PUBLIC_HOLIDAY,
+                                "Late holiday",
+                                "Correct calendar classification"),
+                        OWNER);
+        var source =
+                corrected.corrections().stream()
+                        .filter(c -> c.employeeId().equals(f.employee()))
+                        .findFirst()
+                        .orElseThrow();
+        ensurePolicy();
+        clock.set(f.from().plusDays(1).atStartOfDay(ZoneId.of("Asia/Ho_Chi_Minh")).toInstant());
+        var run =
+                reconciliation.reconcile(
+                        f.employee(),
+                        f.from(),
+                        new ReconcileRequest(source.id(), "Reconcile holiday"),
+                        OWNER);
+        assertThat(run.results())
+                .singleElement()
+                .satisfies(
+                        r -> {
+                            assertThat(r.presence()).isEqualTo("NOT_REQUIRED");
+                            assertThat(r.coveringReason()).isEqualTo("HOLIDAY");
+                            assertThat(r.normalWorkingSeconds()).isZero();
+                        });
+        assertThat(run.matches())
+                .hasSize(2)
+                .allSatisfy(m -> assertThat(m.status()).isEqualTo("UNSCHEDULED_ATTENDANCE"));
+        assertThat(run.blockingIssueIds()).hasSize(2);
     }
 
     private record Fixture(

@@ -55,6 +55,7 @@ public final class ScheduleCorrectionDtos {
             Long id,
             Long resultId,
             Long matchId,
+            Long reconciliationRunId,
             Long issueId,
             String issueState,
             boolean blocking) {}

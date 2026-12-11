@@ -72,6 +72,7 @@ public class ScheduledShiftPreviewService {
         var assignments = sources.assignments(employeeId, request.from(), request.to());
         var corrected = corrections.current(employeeId,request.from(),request.to());
         var pendingCorrections = corrections.pending(employeeId,request.from(),request.to());
+        var staleReconciliations = corrections.staleReconciliations(employeeId,request.from(),request.to());
         var scheduleIds = java.util.stream.Stream.concat(assignments.stream().map(EmployeeScheduleAssignment::getScheduleId),
                 corrected.stream().map(ScheduleCorrectionRepository.CorrectionSource::getScheduleId)).distinct().toList();
         var days = scheduleIds.isEmpty() ? List.<WorkScheduleDay>of() : patterns.findDays(scheduleIds);
@@ -146,6 +147,7 @@ public class ScheduledShiftPreviewService {
                 if (issue.blocking() && "OPEN".equals(issue.state())) add(diagnostics, "OPEN_CONFIGURATION_ISSUE", null, issue.id());
             var pendingIssueIds = pendingCorrections.stream().filter(i -> i.getWorkDate().equals(day)).map(ScheduleCorrectionRepository.PendingIssue::getIssueId).toList();
             for (var issueId : pendingIssueIds) add(diagnostics, "PENDING_SOURCE_RECONCILIATION", null, issueId);
+            if (staleReconciliations.contains(day)) add(diagnostics, "STALE_SOURCE_RECONCILIATION", null, correction.getId());
             final var selectedSettings=setting; final var selectedCalendar=calendarSource;
             List<StoredShift> storedSources = stored.stream().filter(s -> s.getWorkDate().equals(day)).map(s -> {
                 Boolean matches = matches(s, assignment, selectedSettings, selectedCalendar, candidates);
