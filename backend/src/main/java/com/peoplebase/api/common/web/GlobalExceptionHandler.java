@@ -4,6 +4,7 @@ import com.peoplebase.api.common.exception.BusinessRuleException;
 import com.peoplebase.api.common.exception.ConflictException;
 import com.peoplebase.api.common.exception.ResourceNotFoundException;
 import com.peoplebase.api.common.exception.UnauthorizedException;
+import com.peoplebase.api.auth.security.AuthenticationThrottleException;
 import jakarta.validation.ConstraintViolationException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
@@ -21,6 +22,13 @@ import java.util.Map;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+    @ExceptionHandler(AuthenticationThrottleException.class)
+    public ResponseEntity<ApiError> handleThrottle(AuthenticationThrottleException exception, HttpServletRequest request) {
+        HttpStatus status = exception.isUnavailable() ? HttpStatus.SERVICE_UNAVAILABLE : HttpStatus.TOO_MANY_REQUESTS;
+        var response = ResponseEntity.status(status);
+        if (!exception.isUnavailable()) response.header("Retry-After", Long.toString(exception.retryAfterSeconds()));
+        return response.body(new ApiError(LocalDateTime.now(), status.value(), status.name(), exception.getMessage(), request.getRequestURI(), Map.of()));
+    }
 
     @ExceptionHandler(ResourceNotFoundException.class)
     public ResponseEntity<ApiError> handleNotFound(ResourceNotFoundException exception, HttpServletRequest request) {

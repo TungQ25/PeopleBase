@@ -7,6 +7,8 @@ import com.peoplebase.api.auth.enums.AccountStatus;
 import com.peoplebase.api.auth.repository.UserAccountRepository;
 import com.peoplebase.api.common.exception.BusinessRuleException;
 import com.peoplebase.api.common.util.TextNormalizer;
+import com.peoplebase.api.auth.security.AuthenticationRateLimiter;
+import com.peoplebase.api.auth.security.AuthenticationThrottleException;
 import jakarta.persistence.EntityManager;
 import lombok.RequiredArgsConstructor;
 import jakarta.mail.Message;
@@ -31,6 +33,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.Map;
+import java.util.LinkedHashMap;
 import java.util.Properties;
 
 @Service
@@ -43,6 +46,7 @@ public class AccountProvisioningService {
     private final EntityManager em;
     private final AuthAudit audit;
     private final PlatformTransactionManager transactionManager;
+    private final AuthenticationRateLimiter rateLimiter;
     private final SecureRandom random = new SecureRandom();
 
     @Value("${app.auth.activation-ttl:PT24H}")
@@ -61,7 +65,8 @@ public class AccountProvisioningService {
     public enum Delivery { SENT, UNSENT, NOT_NEEDED }
 
     public Delivery initialActivation(Long accountId, String actorUsername) {
-        return deliver(accountId, Purpose.ACTIVATION, actorUsername, false);
+        try { return deliver(accountId, Purpose.ACTIVATION, actorUsername, false); }
+        catch (AuthenticationThrottleException suppressed) { return Delivery.UNSENT; }
     }
 
     public Delivery resendActivation(Long accountId, String actorUsername) {
@@ -149,15 +154,23 @@ public class AccountProvisioningService {
 
     private Issued issue(Long accountId, Purpose purpose, String username, boolean manual, String reason) {
         UserAccount account = accountService.lockAccount(accountId);
+        var budgets = new LinkedHashMap<AuthenticationRateLimiter.Rule, String>();
         if (manual) {
-            accountService.authorizeMemberAction(authorization.access(username),
+            var actor = authorization.access(username);
+            accountService.authorizeMemberAction(actor,
                     purpose == Purpose.ACTIVATION ? "account.resend_activation" : "account.reset_password", account);
+            budgets.put(purpose == Purpose.ACTIVATION ? AuthenticationRateLimiter.Rule.RESEND_ACTOR
+                    : AuthenticationRateLimiter.Rule.ADMIN_RESET_ACTOR, actor.accountId().toString());
         }
         boolean adminReset = manual && purpose == Purpose.PASSWORD_RESET;
         if (!accepts(account, purpose)) {
             if (adminReset) throw new BusinessRuleException("Tài khoản không đủ điều kiện đặt lại mật khẩu.");
             return null;
         }
+        // Shared across Forgot/Admin Reset and automatic/manual activation. Authorization/eligibility precede charging.
+        budgets.put(purpose == Purpose.ACTIVATION ? AuthenticationRateLimiter.Rule.ACTIVATION_TARGET
+                : AuthenticationRateLimiter.Rule.PASSWORD_RESET_TARGET, accountId.toString());
+        rateLimiter.admitAll(budgets);
         Instant time = now();
         Duration ttl = purpose == Purpose.ACTIVATION ? activationTtl : resetTtl;
         if (ttl.isNegative() || ttl.isZero() || cooldown.isNegative()) {
