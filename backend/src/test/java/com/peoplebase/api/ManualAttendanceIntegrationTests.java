@@ -59,6 +59,7 @@ import java.util.concurrent.atomic.AtomicReference;
 @SpringBootTest(
         properties = {
             "spring.docker.compose.enabled=false",
+            "app.leave.activation.enabled=false",
             "spring.jpa.hibernate.ddl-auto=validate",
             "spring.jpa.show-sql=false",
             "logging.level.org.hibernate.SQL=WARN",
@@ -139,7 +140,7 @@ class ManualAttendanceIntegrationTests {
         Flyway.configure().dataSource(jdbc.getDataSource()).cleanDisabled(false).load().clean();
         flyway.migrate();
         flyway.validate();
-        assertThat(flyway.info().applied()).hasSize(32);
+        assertThat(flyway.info().applied()).hasSize(MigrationBaseline.COUNT);
         assertThat(flyway.migrate().migrationsExecuted).isZero();
         clock.time.set(NOW);
         ownerId =

@@ -487,12 +487,26 @@ union select schedule_id from current_schedule_source_corrections where work_dat
 
     ScheduleSourceInvalidationService.Impact guardConsumers(
             Long employee, LocalDate date, String timezone) {
+        return guardConsumers(employee,date,timezone,false);
+    }
+
+    // A BASE punch is input to an approved OT detail. Revisions and schedule
+    // corrections still use the strict guard, as do days with any confirmed history.
+    void guardBaseEvidence(Long employee, LocalDate date, String timezone) {
+        guardConsumers(employee,date,timezone,true);
+    }
+
+    private ScheduleSourceInvalidationService.Impact guardConsumers(
+            Long employee, LocalDate date, String timezone, boolean baseEvidence) {
         boolean used =
                 (Boolean)
                         em.createNativeQuery(
                                         """
-select exists(select 1 from leave_request_days where employee_id=:employee and work_date=:date)
-    or exists(select 1 from overtime_request_details where employee_id=:employee and work_date=:date)
+select exists(select 1 from leave_schedule_dependencies where employee_id=:employee and work_date=:date)
+    or exists(select 1 from overtime_request_details d join workflow_requests w on w.id=d.request_id
+        where d.employee_id=:employee and d.work_date=:date
+          and (not :baseEvidence or w.status<>'APPROVED' or d.approved_span is null
+               or d.last_confirmation_no<>0 or exists(select from overtime_postings p where p.detail_id=d.id)))
     or exists(select 1 from payroll_work_credit_results where employee_id=:employee and work_date=:date)
     or exists(select 1 from missing_attendance_requests m join workflow_requests w on w.id=m.request_id
         join scheduled_shifts s on s.id=m.scheduled_shift_id
@@ -501,6 +515,7 @@ select exists(select 1 from leave_request_days where employee_id=:employee and w
                                         Boolean.class)
                                 .setParameter("employee", employee)
                                 .setParameter("date", date)
+                                .setParameter("baseEvidence", baseEvidence)
                                 .getSingleResult();
         if (used)
             throw new ConflictException(

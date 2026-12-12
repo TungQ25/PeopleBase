@@ -87,7 +87,8 @@ public class AttendanceCalculationService {
             throw stale();
         guardSources(day);
         businessTime.lockSettingsAt(date, clock);
-        corrections.guardConsumers(employee, date, day.settings().timezone());
+        if (day.sourceCorrectionId()==null) corrections.guardBaseEvidence(employee,date,day.settings().timezone());
+        else corrections.guardConsumers(employee,date,day.settings().timezone());
         var policies =
                 jdbc.queryForList(
                         "select id from attendance_policy_versions where effective_period @> cast(?"

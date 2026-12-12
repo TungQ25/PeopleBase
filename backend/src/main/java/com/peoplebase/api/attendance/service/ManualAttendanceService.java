@@ -117,7 +117,8 @@ public class ManualAttendanceService {
             throw new BusinessRuleException(
                     "Attendance Time không thuộc workDate theo Business Timezone.");
         requireEmployment(employee, day, request.evidenceAssetId());
-        corrections.guardConsumers(employee, date, zone.getId());
+        if (day.sourceCorrectionId()==null) corrections.guardBaseEvidence(employee,date,zone.getId());
+        else corrections.guardConsumers(employee,date,zone.getId());
         if (request.evidenceAssetId() != null) requireEvidence(request.evidenceAssetId(), actor);
         actor = access(employee, date, username);
         var beforeWrite = businessTime.lockBusinessDate(clock);

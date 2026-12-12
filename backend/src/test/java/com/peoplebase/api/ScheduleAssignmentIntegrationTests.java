@@ -87,7 +87,7 @@ class ScheduleAssignmentIntegrationTests {
     @BeforeAll void fixtures() {
         assertThat(jdbc.queryForObject("select current_database()", String.class)).isEqualTo("peoplebase_assignment_test");
         assertThat(jdbc.queryForObject("show server_version", String.class)).startsWith("18.4");
-        flyway.validate(); assertThat(flyway.info().applied()).hasSize(32);
+        flyway.validate(); assertThat(flyway.info().applied()).hasSize(MigrationBaseline.COUNT);
         assertThat(flyway.migrate().migrationsExecuted).isZero();
         for (String permission : List.of(MANAGE, PROTECTED)) {
             assertThat(count("select count(*) from permissions where code=? and active", permission)).isEqualTo(1);

@@ -37,7 +37,7 @@ public interface AssignmentSourceRepository extends Repository<EmployeeScheduleA
             select exists(select 1 from scheduled_shifts where employee_id=:employee and work_date >= :date)
                 or exists(select 1 from schedule_source_corrections where employee_id=:employee and work_date>=:date)
                 or exists(select 1 from attendance_results where employee_id=:employee and work_date >= :date)
-                or exists(select 1 from leave_request_days where employee_id=:employee and work_date >= :date)
+                or exists(select 1 from leave_schedule_dependencies where employee_id=:employee and work_date >= :date)
                 or exists(select 1 from overtime_request_details where employee_id=:employee and work_date >= :date)
                 or exists(select 1 from payroll_work_credit_results where employee_id=:employee and work_date >= :date)
                 or exists(select 1 from attendance_logs where employee_id=:employee and event_at >= :eventFrom)
