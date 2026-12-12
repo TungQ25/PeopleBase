@@ -209,24 +209,6 @@ where r.employee_id=:employee and r.id=:id
                 Long.class);
     }
 
-    public List<Map<String, Object>> openIssues(Long employee, LocalDate date, String timezone) {
-        return sql.queryForList(
-                """
-select i.id,i.code,i.blocking,i.state,i.log_id,i.details from attendance_issues i where i.employee_id=:employee and i.state='OPEN' and i.blocking and (
-    exists(select 1 from attendance_calculation_runs r where r.id=i.calculation_run_id and r.work_date=:date)
-    or exists(select 1 from schedule_source_reconciliations r where r.id=i.source_reconciliation_run_id and r.work_date=:date)
-    or exists(select 1 from scheduled_shifts s where s.id=i.scheduled_shift_id and s.work_date=:date)
-    or exists(select 1 from attendance_results r where r.id=i.result_id and r.work_date=:date)
-    or exists(select 1 from attendance_day_inputs(:employee,cast(:date as date),:zone) l where l.log_id=i.log_id)
-    or exists(select 1 from schedule_source_invalidations v where v.issue_id=i.id and v.work_date=:date)
-    or exists(select 1 from employee_schedule_assignments a where a.id=i.schedule_assignment_id and a.effective_period @> cast(:date as date))
-    or exists(select 1 from attendance_periods p where p.id=i.period_id and p.period_span @> cast(:date as date))
-    or exists(select 1 from missing_attendance_requests m join scheduled_shifts s on s.id=m.scheduled_shift_id where m.request_id=i.missing_request_id and s.work_date=:date)
-    or manual_pending_issue_for_day(i.id,:employee,cast(:date as date))) order by i.id
-""",
-                Map.of("employee", employee, "date", date, "zone", timezone));
-    }
-
     public Map<String, Object> lastAttempt(Long employee, LocalDate date) {
         var rows =
                 sql.queryForList(

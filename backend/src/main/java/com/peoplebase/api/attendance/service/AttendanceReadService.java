@@ -1,6 +1,11 @@
 package com.peoplebase.api.attendance.service;
 
 import com.peoplebase.api.attendance.dto.AttendanceReadDtos.*;
+import com.peoplebase.api.attendance.dto.AttendanceExceptionDtos.*;
+import com.peoplebase.api.attendance.entity.AttendanceIssue.Code;
+import com.peoplebase.api.attendance.entity.AttendanceIssue.Resolution;
+import com.peoplebase.api.attendance.entity.AttendanceIssue.State;
+import com.peoplebase.api.attendance.repository.AttendanceExceptionReadRepository;
 import com.peoplebase.api.attendance.dto.ScheduleReconciliationDtos.Match;
 import com.peoplebase.api.attendance.dto.ScheduleReconciliationDtos.Result;
 import com.peoplebase.api.attendance.repository.AttendanceReadRepository;
@@ -27,11 +32,103 @@ import java.util.*;
 public class AttendanceReadService {
     public static final String VIEW = "attendance.view", PROTECTED = "attendance.view_protected";
     private final AttendanceReadRepository repository;
+    private final AttendanceExceptionReadRepository exceptions;
+    private final ScheduleSourceCorrectionService corrections;
     private final AuthorizationService authorization;
     private final EmployeeRepository employees;
     private final AttendanceCalculationService calculations;
     private final ScheduleSourceReconciliationService reconciliations;
     private final Clock clock;
+
+    public ExceptionSearch exceptions(Long employee, LocalDate from, LocalDate to, Code code, State state,
+                                      int page, int size, String username) {
+        paging(page, size);
+        var ctx = context(employee, username);
+        ctx.allow(ctx.access.date());
+        var params = new HashMap<>(range(ctx, from, to, page, size, false));
+        params.put("code", code == null ? null : code.name());
+        params.put("state", state == null ? null : state.name());
+        var items = exceptions.search(params).stream().map(this::summary).toList();
+        return new ExceptionSearch(employee, from, to, ctx.observedAt,
+                new Page<>(page, size, exceptions.count(params), items));
+    }
+
+    private ExceptionSummary summary(Map<String,Object> row) {
+        var base = number(row.get("calculation_run_id"));
+        var corrected = number(row.get("source_reconciliation_run_id"));
+        var source = base != null ? SourceType.BASE : corrected != null ? SourceType.CORRECTED : null;
+        var result = number(row.get(source == SourceType.BASE ? "calculation_result_id"
+                : source == SourceType.CORRECTED ? "source_reconciliation_result_id" : "result_id"));
+        var state = State.valueOf((String) row.get("state"));
+        var resolution = (String) row.get("resolution");
+        return new ExceptionSummary(number(row.get("id")), date(row.get("anchor")),
+                Code.valueOf((String) row.get("code")), state, state == State.OPEN && Boolean.TRUE.equals(row.get("blocking")),
+                source, base != null ? base : corrected, result, number(row.get("log_id")),
+                number(row.get("scheduled_shift_id")), instant(row.get("created_at")),
+                resolution == null ? null : Resolution.valueOf(resolution), instant(row.get("resolved_at")));
+    }
+
+    public ExceptionHistory exceptionHistory(Long employee, long issue, LocalDate day, String username) {
+        var ctx = context(employee, username);
+        ctx.allow(ctx.access.date());
+        var params = new HashMap<String,Object>();
+        params.put("employee", employee);
+        params.put("issue", issue);
+        params.put("day", day);
+        params.put("now", Timestamp.from(ctx.observedAt));
+        var row = exceptions.history(params);
+        if (row == null) throw new ResourceNotFoundException("Không tìm thấy ngoại lệ của nhân viên.");
+        ctx.allow(date(row.get("anchor")));
+        Long base = number(row.get("resolved_base")), corrected = number(row.get("resolved_corrected"));
+        return new ExceptionHistory(employee, summary(row), number(row.get("created_by_id")),
+                number(row.get("resolved_by_id")), (String) row.get("resolution_reason"),
+                number(row.get("review_period")), number(row.get("schedule_assignment_id")),
+                number(row.get("missing_request_id")), number(row.get("leave_request_id")),
+                number(row.get("leave_revision")), number(row.get("overtime_match_id")),
+                base != null ? SourceType.BASE : corrected != null ? SourceType.CORRECTED : null,
+                base != null ? base : corrected);
+    }
+
+    public FinalizationReadiness readiness(Long employee, long period, String username) {
+        var ctx = context(employee, username);
+        ctx.allow(ctx.access.date());
+        var header = exceptions.period(period);
+        if (header == null) throw new ResourceNotFoundException("Không tìm thấy kỳ công.");
+        var start = date(header.get("start_date"));
+        var end = date(header.get("end_date"));
+        var state = (String) header.get("state");
+        var params = new HashMap<>(range(ctx, start, end.plusDays(1), 0, 1, true));
+        params.put("period", period);
+        params.put("cycle", header.get("cycle_id"));
+        var days = exceptions.days(params);
+        if (days.isEmpty()) throw new ResourceNotFoundException("Nhân viên không thuộc kỳ công.");
+        var reasons = new LinkedHashSet<String>();
+        if (!"REVIEWING".equals(state)) reasons.add("NOT_REVIEWING");
+        if (!end.isBefore(ctx.observedAt.atZone(zone(ctx.setting(end).timezone())).toLocalDate()))
+            reasons.add("PERIOD_NOT_ENDED");
+        var blocked = new ArrayList<DayBlockers>();
+        for (var day : days) {
+            var date = date(day.get("work_date"));
+            var flags = new ArrayList<String>();
+            if (!Objects.equals(header.get("cycle_id"), day.get("cycle_id"))) flags.add("CYCLE_NOT_COVERED");
+            if (corrections.locked(date, period)) flags.add("LOCKED_SOURCE");
+            if (Boolean.TRUE.equals(day.get("ot_blocked"))) flags.add("OVERTIME_BLOCKED");
+            if (Boolean.TRUE.equals(day.get("leave_conflict"))) flags.add("LEAVE_ATTENDANCE_CONFLICT");
+            var ids = (String) day.get("issue_ids");
+            var issues = ids == null ? List.<Long>of() : Arrays.stream(ids.split(",")).map(Long::valueOf).toList();
+            if (!issues.isEmpty()) flags.add("OPEN_ISSUES");
+            int current = integer(day.get("current_count"));
+            if (current > 1) flags.add("AMBIGUOUS_SOURCE");
+            if (current == 0) {
+                if (Boolean.TRUE.equals(day.get("has_history"))) flags.add("STALE");
+                else if (Boolean.TRUE.equals(day.get("expected"))
+                        || exceptions.hasEvidence(employee, date, ctx.setting(date).timezone())) flags.add("NOT_CALCULATED");
+            }
+            if (!flags.isEmpty()) blocked.add(new DayBlockers(date, issues, List.copyOf(flags)));
+        }
+        return new FinalizationReadiness(employee, period, state, start, end, ctx.observedAt,
+                reasons.isEmpty() && blocked.isEmpty(), List.copyOf(reasons), List.copyOf(blocked));
+    }
 
     public LogSearch logs(
             Long employee, LocalDate from, LocalDate to, int page, int size, String username) {
@@ -126,10 +223,14 @@ public class AttendanceReadService {
 
     public CurrentResults current(Long employee, LocalDate from, LocalDate to, String username) {
         var ctx = context(employee, username);
-        range(ctx, from, to, 0, 1, true);
+        var params = range(ctx, from, to, 0, 1, true);
+        var open = exceptions.openIssues(params);
         var output = new ArrayList<DayResult>();
         for (var date = from; date.isBefore(to); date = date.plusDays(1)) {
             var setting = ctx.setting(date);
+            var workDate = date;
+            var blockers = open.stream().filter(i -> !workDate.isBefore(date(i.get("first_day")))
+                    && workDate.isBefore(date(i.get("until_day")))).toList();
             var current = repository.current(employee, date);
             if (current.size() > 1)
                 throw new ConflictException(
@@ -141,7 +242,7 @@ public class AttendanceReadService {
                                     ctx,
                                     SourceType.valueOf(
                                             (String) current.getFirst().get("source_type")),
-                                    number(current.getFirst().get("id")));
+                                    number(current.getFirst().get("id")), true);
             String status =
                     calculation != null
                             ? "CALCULATED"
@@ -167,7 +268,7 @@ public class AttendanceReadService {
                             repository.currentCorrection(employee, date),
                             calculation,
                             attempt,
-                            issues(repository.openIssues(employee, date, setting.timezone()))));
+                            issues(blockers)));
         }
         return new CurrentResults(employee, from, to, ctx.observedAt, List.copyOf(output));
     }
@@ -202,6 +303,10 @@ public class AttendanceReadService {
     }
 
     private CalculationVersion read(Context ctx, SourceType source, Long id) {
+        return read(ctx, source, id, false);
+    }
+
+    private CalculationVersion read(Context ctx, SourceType source, Long id, boolean effectiveLeave) {
         var metadata = repository.run(ctx.employee, source, id);
         if (metadata == null)
             throw new ResourceNotFoundException(
@@ -213,7 +318,7 @@ public class AttendanceReadService {
         List<Result> results;
         boolean current;
         if (source == SourceType.BASE) {
-            var run = calculations.read(id);
+            var run = calculations.read(id, effectiveLeave);
             matches = run.matches();
             results = run.results();
             current = run.current();

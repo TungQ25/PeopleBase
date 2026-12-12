@@ -56,6 +56,11 @@ public class AttendanceCalculationService {
         return calculateForCommand(employee, request, username, CALCULATE, PROTECTED);
     }
 
+    Long correctionSchedule(Long employee, LocalDate date, String username) {
+        return project(employee, date, username, AttendanceExceptionFoundation.RESOLVE,
+                AttendanceExceptionFoundation.PROTECTED).scheduleId();
+    }
+
     // Internal callers supply their own fixed command permission; it is never a request field.
     Calculation calculateForCommand(
             Long employee,
@@ -63,15 +68,20 @@ public class AttendanceCalculationService {
             String username,
             String permission,
             String protectedPermission) {
-        return calculateForCommand(employee, request, username, permission, protectedPermission, null);
+        return calculateForCommand(employee, request, username, permission, protectedPermission, null, null);
     }
 
     Calculation calculateForMissing(Long employee, CalculateRequest request, String username, long period) {
-        return calculateForCommand(employee, request, username, MissingAttendanceService.APPROVE, null, period);
+        return calculateForCommand(employee, request, username, MissingAttendanceService.APPROVE, null, period, null);
+    }
+
+    Calculation calculateForCorrection(Long employee, CalculateRequest request, String username, long period) {
+        return calculateForCommand(employee, request, username, AttendanceExceptionFoundation.RESOLVE,
+                AttendanceExceptionFoundation.PROTECTED, null, period);
     }
 
     private Calculation calculateForCommand(Long employee, CalculateRequest request, String username,
-            String permission, String protectedPermission, Long missingPeriod) {
+            String permission, String protectedPermission, Long missingPeriod, Long correctionPeriod) {
         LocalDate date = request.workDate();
         if (date.getYear() < 1 || date.getYear() > 9999)
             throw new BusinessRuleException("Ngày chấm công phải hữu hạn.");
@@ -96,7 +106,9 @@ public class AttendanceCalculationService {
             throw stale();
         guardSources(day);
         businessTime.lockSettingsAt(date, clock);
-        if (missingPeriod != null) {
+        if (correctionPeriod != null) {
+            corrections.guardExceptionCorrection(employee, date, day.settings().timezone(), correctionPeriod);
+        } else if (missingPeriod != null) {
             if (day.sourceCorrectionId() != null || !corrections.canApplyMissing(employee, date, missingPeriod))
                 throw stale();
         } else if (day.sourceCorrectionId()==null) corrections.guardBaseEvidence(employee,date,day.settings().timezone());
@@ -184,7 +196,7 @@ public class AttendanceCalculationService {
                             new ReconcileRequest(day.sourceCorrectionId(), request.reason()),
                             username,
                             permission,
-                            protectedPermission);
+                            protectedPermission, correctionPeriod);
             return new Calculation(
                     "CORRECTED",
                     result.id(),
@@ -223,7 +235,11 @@ public class AttendanceCalculationService {
                         employee,
                         date,
                         key);
-        if (!existing.isEmpty()) return read(existing.getFirst());
+        if (!existing.isEmpty()) {
+            // An approval may postdate the run, including runs predating conflict tracking.
+            trackLeave(existing.getFirst(), access.accountId());
+            return read(existing.getFirst(), true);
+        }
         int revision =
                 jdbc.queryForObject(
                         "select coalesce(max(revision_no),0)+1 from attendance_calculation_runs"
@@ -252,6 +268,7 @@ insert into attendance_calculation_runs(employee_id,work_date,revision_no,schedu
                         stamp(evaluated),
                         access.accountId(),
                         request.reason().strip());
+        var tracker = new AttendanceExceptionTracker(jdbc, employee, access.accountId(), run, null);
         for (int i = 0; i < inputs.size(); i++) {
             var input = inputs.get(i);
             var match = matches.get(i);
@@ -271,8 +288,7 @@ values (?,?,?,?,?,?,?,?,?,?,?)
                     match.status(),
                     match.slot(),
                     match.slot() == null ? null : stored.get(match.slot()).id());
-            if (Set.of("UNMATCHED", "UNSCHEDULED_ATTENDANCE").contains(match.status()))
-                issue(employee, run, null, input.id(), match.status(), access.accountId());
+            tracker.match(input.id(), match.status());
         }
         for (var result : results) {
             var shift = stored.get(result.slot());
@@ -305,9 +321,9 @@ insert into attendance_calculation_results(run_id,employee_id,work_date,slot,shi
                             result.lateViolation(),
                             result.earlyLeaveViolation(),
                             result.normalWorkingSeconds());
-            if ("INCOMPLETE".equals(result.presence()))
-                issue(employee, run, id, null, "INCOMPLETE", access.accountId());
+            tracker.result(id, result.presence(), shift.id());
         }
+        trackLeave(run, access.accountId());
         var oldIssues =
                 jdbc.queryForList(
                         """
@@ -315,7 +331,7 @@ select i.id from attendance_issues i where i.employee_id=? and i.state='OPEN' an
     exists(select 1 from attendance_calculation_runs old where old.id=i.calculation_run_id and old.work_date=? and old.id<>?)
     or manual_pending_issue_for_day(i.id,i.employee_id,cast(? as date))
     or (i.code='INCOMPLETE' and exists(select 1 from attendance_results old join attendance_calculation_results n on n.scheduled_shift_id=old.scheduled_shift_id where old.id=i.result_id and n.run_id=?))
-    or (i.calculation_run_id is null and i.code in ('UNMATCHED','UNSCHEDULED_ATTENDANCE') and exists(select 1 from attendance_calculation_matches m where m.run_id=? and m.log_id=i.log_id))) order by i.id
+    or (i.calculation_run_id is null and i.source_reconciliation_run_id is null and i.code in ('UNMATCHED','UNSCHEDULED_ATTENDANCE') and exists(select 1 from attendance_calculation_matches m where m.run_id=? and m.log_id=i.log_id))) order by i.id
 """,
                         Long.class,
                         employee,
@@ -362,7 +378,7 @@ select i.id from attendance_issues i where i.employee_id=? and i.state='OPEN' an
         audit.setOccurredAt(LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
         em.persist(audit);
         em.flush();
-        return read(run);
+        return read(run, true);
     }
 
     private DayPreview project(
@@ -421,21 +437,11 @@ select i.id from attendance_issues i where i.employee_id=? and i.state='OPEN' an
         return access;
     }
 
-    private void issue(Long employee, Long run, Long result, Long log, String code, Long actor) {
-        jdbc.update(
-                "insert into"
-                    + " attendance_issues(employee_id,calculation_run_id,calculation_result_id,log_id,code,blocking,details,created_by_id)"
-                    + " values (?,?,?,?,?,true,?,?)",
-                employee,
-                run,
-                result,
-                log,
-                code,
-                "Attendance calculation=" + run,
-                actor);
+    private void trackLeave(long run, long actor) {
+        jdbc.queryForObject("select record_leave_conflicts(?,null,?)", Integer.class, run, actor);
     }
 
-    Calculation read(Long run) {
+    Calculation read(Long run, boolean effectiveLeave) {
         var r =
                 jdbc.queryForMap(
                         "select r.*,exists(select 1 from current_attendance_calculations c where"
@@ -457,15 +463,21 @@ select i.id from attendance_issues i where i.employee_id=? and i.state='OPEN' an
                         run);
         var results =
                 jdbc.query(
-                        "select * from attendance_calculation_results where run_id=? order by slot",
+                        """
+                        select v.*,coalesce(l.presence,v.presence) as effective_presence,
+                               coalesce(l.covering_reason,v.covering_reason) as effective_cover
+                        from attendance_calculation_results v
+                        left join current_attendance_leave_results l on l.result_id=v.id and ?
+                        where v.run_id=? order by v.slot
+                        """,
                         (rs, n) ->
                                 new Result(
                                         rs.getString("slot"),
                                         rs.getLong("shift_revision_id"),
                                         rs.getString("requirement"),
                                         rs.getString("completion"),
-                                        rs.getString("presence"),
-                                        rs.getString("covering_reason"),
+                                        rs.getString("effective_presence"),
+                                        rs.getString("effective_cover"),
                                         rs.getObject("in_log_id", Long.class),
                                         rs.getObject("out_log_id", Long.class),
                                         instant(rs.getTimestamp("effective_check_in")),
@@ -475,7 +487,7 @@ select i.id from attendance_issues i where i.employee_id=? and i.state='OPEN' an
                                         rs.getBoolean("late_violation"),
                                         rs.getBoolean("early_leave_violation"),
                                         rs.getBigDecimal("normal_working_seconds")),
-                        run);
+                        effectiveLeave, run);
         var issues =
                 jdbc.queryForList(
                         "select id from attendance_issues where calculation_run_id=? and"

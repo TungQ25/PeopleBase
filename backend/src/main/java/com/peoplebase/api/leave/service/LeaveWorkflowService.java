@@ -177,7 +177,7 @@ public class LeaveWorkflowService {
                   or exists(select from payroll_source_references where leave_request_id=?)
                   or exists(select from kpi_evidence where leave_request_id=?)
                   or exists(select from overtime_issues where leave_request_id=?)
-                  or exists(select from attendance_issues where leave_request_id=?)
+                  or exists(select from attendance_issues where leave_request_id=? and leave_revision is null)
                   or exists(select from leave_current_days d join scheduled_shifts s on s.id=d.scheduled_shift_id
                      join attendance_cycle_schedules cs on cs.schedule_id=s.schedule_id and cs.effective_period @> d.work_date
                      join attendance_periods p on p.cycle_id=cs.cycle_id and p.period_span @> d.work_date
@@ -282,9 +282,19 @@ public class LeaveWorkflowService {
                     values (?,?,?,?,?,?)
                     """,a.id(),a.employee(),a.state().type(),decision,a.at(),cancellation ? original : null);
             if (cancellation) cancel(original,a);
+            reconcileAttendance(original, a.actorId(), a.input().reason());
         }
         if (!cancellation || approve)
             settlements.settle(original,a.employee(),a.actorId(),a.input(),cancellation ? Kind.REFUND : approve ? Kind.CONSUME : Kind.RELEASE);
+    }
+
+    void reconcileAttendance(long request, long actor, String reason) {
+        jdbc.update("""
+                update attendance_issues i set state='RESOLVED',resolution='SOURCE_RESOLVED',
+                    resolution_reason=?,resolved_by_id=?,resolved_at=clock_timestamp()
+                where i.leave_request_id=? and i.state='OPEN' and leave_conflict_removed(i,?)
+                """, reason.strip(), actor, request, actor);
+        jdbc.queryForObject("select record_leave_conflicts(null,?,?)", Integer.class, request, actor);
     }
 
     private long writeDecision(Action a, Task task, Evidence evidence, boolean approve) {
