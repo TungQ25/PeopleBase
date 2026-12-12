@@ -3,6 +3,7 @@ package com.peoplebase.api;
 import com.peoplebase.api.common.exception.*;
 import com.peoplebase.api.leave.dto.LeavePolicyDtos.*;
 import com.peoplebase.api.leave.dto.LeaveBalanceDtos.*;
+import com.peoplebase.api.leave.dto.LeaveRequestDtos.*;
 import com.peoplebase.api.leave.entity.LeaveType;
 import com.peoplebase.api.leave.service.*;
 import java.math.BigDecimal;
@@ -41,7 +42,8 @@ class LeavePolicyIntegrationTests {
     private static final LocalDate TODAY = LocalDate.of(2030, 1, 2);
     static class TestClock extends Clock {
         volatile LocalDate day = TODAY;
-        public Instant instant() { return day.atStartOfDay(ZoneId.of("Asia/Ho_Chi_Minh")).toInstant(); }
+        volatile LocalTime time = LocalTime.MIDNIGHT;
+        public Instant instant() { return day.atTime(time).atZone(ZoneId.of("Asia/Ho_Chi_Minh")).toInstant(); }
         public ZoneId getZone() { return ZoneOffset.UTC; }
         public Clock withZone(ZoneId zone) { return Clock.fixed(instant(), zone); }
     }
@@ -50,6 +52,7 @@ class LeavePolicyIntegrationTests {
 
     @Autowired LeavePolicyService policies;
     @Autowired LeaveBalanceService balances;
+    @Autowired LeaveRequestService requests;
     @Autowired LeaveAssignmentService assignments;
     @Autowired TestClock clock;
     @Autowired Flyway flyway;
@@ -79,7 +82,7 @@ class LeavePolicyIntegrationTests {
         jdbc.update("insert into manager_assignments(manager_id,department_id,effective_from,management_level) values (?,?,DATE '2020-01-01','DEPARTMENT_MANAGER')", hrHead, hr);
     }
 
-    @AfterEach void reset() { clock.day = TODAY; }
+    @AfterEach void reset() { clock.day = TODAY; clock.time = LocalTime.MIDNIGHT; }
 
     @Test void apiAndDerivedTerms() throws Exception {
         mvc.perform(get("/api/leave/types")).andExpect(status().isUnauthorized());
@@ -152,6 +155,7 @@ class LeavePolicyIntegrationTests {
         policies.changeType("UNPAID_LEAVE", input, OWNER);
         policies.changeType("UNPAID_LEAVE", input, OWNER);
         assertThat(id("select count(*) from audit_logs where action='LEAVE_TYPE_UPDATED'")).isOne();
+        policies.changeType("UNPAID_LEAVE",new TypeChange("Unpaid Leave",null,LeaveType.Status.ACTIVE,"restore"),OWNER);
     }
 
     @Test void replacementAtBusinessMidnight() {
@@ -393,6 +397,229 @@ class LeavePolicyIntegrationTests {
             assertThat(List.of(a.get(10,TimeUnit.SECONDS),b.get(10,TimeUnit.SECONDS))).containsExactlyInAnyOrder(true,false);
         }
         assertThat(balances.balance(employee,YEAR,OWNER).available()).isZero();
+    }
+
+    private void shifts(long employee, boolean afternoon, LocalDate... days) {
+        long department = id("insert into departments(code,name) values (?,?) returning id",code(),code());
+        long team = id("insert into teams(code,name,department_id) values (?,?,?) returning id",code(),code(),department);
+        placement(employee,"EMPLOYEE",department,team,LocalDate.of(2020,1,1),null);
+        long schedule = id("insert into work_schedules(code,revision_no,name,created_by_id) values (?,1,'annual',?) returning id",code(),ownerId);
+        long settings = id("select id from organization_settings where revision=1");
+        long assignment = id("insert into employee_schedule_assignments(employee_id,schedule_id,effective_from,created_by_id,reason) values (?,?,DATE '2020-01-01',?,'test') returning id",employee,schedule,ownerId);
+        for (var unit : afternoon ? List.of(Unit.MORNING_SHIFT,Unit.AFTERNOON_SHIFT) : List.of(Unit.MORNING_SHIFT)) {
+            long shift = id("insert into shifts(code,name,slot) values (?,'test',?) returning id",code(),unit.name());
+            var start = unit==Unit.MORNING_SHIFT ? LocalTime.of(8,0) : LocalTime.of(13,30);
+            var end = start.plusHours(4);
+            long revision = id("""
+                    insert into shift_revisions(shift_id,revision_no,effective_from,start_time,end_time,checkin_from,
+                        checkin_to,checkout_from,checkout_to,late_grace_minutes,early_grace_minutes,created_by_id)
+                    values (?,1,DATE '2020-01-01',?,?,?,?,?,?,0,0,?) returning id
+                    """,shift,start,end,start.minusMinutes(30),start.plusMinutes(30),end.minusMinutes(30),end.plusMinutes(30),ownerId);
+            jdbc.update("insert into work_schedule_days(schedule_id,weekday,slot,shift_id) select ?,d,?,? from generate_series(1,6) d",
+                    schedule,unit.name(),shift);
+            for (var day : days) {
+                jdbc.update("""
+                        insert into scheduled_shifts(employee_id,work_date,slot,revision_no,schedule_assignment_id,schedule_id,
+                            shift_id,shift_revision_id,organization_settings_id,business_timezone,created_by_id)
+                        values (?,?,?,1,?,?,?,?,?,'Asia/Ho_Chi_Minh',?)
+                        """,employee,day,unit.name(),assignment,schedule,shift,revision,settings,ownerId);
+            }
+        }
+    }
+
+    private Draft draft(Type type, Detail... days) {
+        return new Draft(UUID.randomUUID(),null,type,"leave",List.of(days));
+    }
+
+    private RequestView submit(RequestView draft) {
+        return requests.submit(draft.employeeId(),draft.id(),new Submit(UUID.randomUUID(),draft.version()),OWNER);
+    }
+
+    @Test void draftEditRetryAndUnpaidRouting() {
+        long employee = employee(true);
+        shifts(employee,true,TODAY);
+        var create = draft(Type.UNPAID_LEAVE,new Detail(TODAY,Unit.DAY));
+        var first = requests.save(employee,null,create,OWNER);
+        assertThat(first.requestedDays()).isEqualByComparingTo("1");
+        assertThat(requests.save(employee,null,create,OWNER).id()).isEqualTo(first.id());
+        var edit = new Draft(UUID.randomUUID(),first.version(),Type.UNPAID_LEAVE,"edit",List.of(new Detail(TODAY,Unit.AFTERNOON_SHIFT)));
+        var current = requests.save(employee,first.id(),edit,OWNER);
+        assertThat(current.requestedDays()).isEqualByComparingTo("0.5");
+        assertThatThrownBy(() -> submit(first)).isInstanceOf(ConflictException.class);
+        var action = new Submit(UUID.randomUUID(),current.version());
+        var sent = requests.submit(employee,first.id(),action,OWNER);
+        assertThat(sent.status()).isEqualTo("PENDING_HR_APPROVAL");
+        assertThat(sent.warnings()).contains("LEAVE_HR_UNAVAILABLE");
+        assertThat(requests.submit(employee,first.id(),action,OWNER).version()).isEqualTo(sent.version());
+        assertThat(id("select count(*) from workflow_issues where request_id=? and blocking",first.id())).isOne();
+        assertThat(id("select count(*) from leave_balance_transactions where employee_id=?",employee)).isZero();
+        assertThatThrownBy(() -> requests.save(employee,first.id(),new Draft(UUID.randomUUID(),sent.version(),Type.UNPAID_LEAVE,
+                "illegal",edit.details()),OWNER)).isInstanceOf(ConflictException.class);
+    }
+
+    @Test void validateSlotsWindowAndSubmitCutoff() {
+        long employee = employee(true);
+        shifts(employee,false,TODAY);
+        var morning = new Detail(TODAY,Unit.MORNING_SHIFT);
+        for (var invalid : List.of(draft(Type.UNPAID_LEAVE,new Detail(TODAY,Unit.DAY)),
+                draft(Type.UNPAID_LEAVE,morning,morning),draft(Type.UNPAID_LEAVE,new Detail(TODAY.minusDays(1),Unit.MORNING_SHIFT)),
+                draft(Type.UNPAID_LEAVE,new Detail(TODAY.plusMonths(2),Unit.MORNING_SHIFT))))
+            assertThatThrownBy(() -> requests.save(employee,null,invalid,OWNER)).isInstanceOf(BusinessRuleException.class);
+        clock.time = LocalTime.of(12,0,59);
+        var first = requests.save(employee,null,draft(Type.UNPAID_LEAVE,morning),OWNER);
+        clock.time = LocalTime.of(12,1);
+        assertThatThrownBy(() -> submit(first)).isInstanceOf(BusinessRuleException.class);
+    }
+
+    @Test void annualFundingAndConflict() {
+        long employee = newFund();
+        shifts(employee,true,TODAY);
+        var policy = policy();
+        assignments.assign(employee,new Assign(policy.id(),null,TODAY,"initial"),OWNER);
+        recordBalance(employee,new Adjust(UUID.randomUUID(),TODAY,BigDecimal.TWO,evidence(),"test"));
+        var first = requests.save(employee,null,draft(Type.ANNUAL_LEAVE,new Detail(TODAY,Unit.DAY)),OWNER);
+        var second = requests.save(employee,null,draft(Type.UNPAID_LEAVE,new Detail(TODAY,Unit.MORNING_SHIFT)),OWNER);
+        assertThat(balances.balance(employee,YEAR,OWNER).pending()).isZero();
+        submit(first);
+        assertThatThrownBy(() -> submit(second)).isInstanceOf(ConflictException.class);
+        assertThat(id("select policy_id from leave_requests where request_id=?",first.id())).isEqualTo(policy.id());
+        var balance = balances.balance(employee,YEAR,OWNER);
+        assertThat(balance.available()).isEqualByComparingTo("1");
+        assertThat(balance.pending()).isEqualByComparingTo("1");
+        assertThat(id("select count(*) from leave_request_days where request_id=? and blocks_overlap",first.id())).isEqualTo(2);
+    }
+
+    @Test void crossYearFundingFailureLeavesDraftAndAllBalancesUntouched() {
+        long employee = newFund();
+        var next = YEAR.plusYears(1);
+        var last = next.minusDays(1);
+        shifts(employee,false,last,next);
+        assignments.assign(employee,new Assign(policy().id(),null,TODAY,"initial"),OWNER);
+        recordBalance(employee,new Adjust(UUID.randomUUID(),TODAY,BigDecimal.ONE,evidence(),"test"));
+        clock.day = last;
+        var draft = requests.save(employee,null,draft(Type.ANNUAL_LEAVE,new Detail(last,Unit.MORNING_SHIFT),
+                new Detail(next,Unit.MORNING_SHIFT)),OWNER);
+        assertThatThrownBy(() -> submit(draft)).isInstanceOf(ConflictException.class);
+        balances.execute(employee,next,new Open(UUID.randomUUID(),"new year"),OWNER);
+        assertThatThrownBy(() -> submit(draft)).isInstanceOf(ConflictException.class);
+        assertThat(balances.balance(employee,YEAR,OWNER).pending()).isZero();
+        assertThat(id("select count(*) from workflow_requests where id=? and status='DRAFT'",draft.id())).isOne();
+        assertThat(id("select count(*) from leave_balance_transactions where related_leave_request_id=?",draft.id())).isZero();
+    }
+
+    @Test void selfAndDelegatedPermissions() throws Exception {
+        String self = member();
+        long employee = id("select employee_id from user_accounts where username=?",self);
+        shifts(employee,false,TODAY);
+        grant(self,"SELF","leave.create");
+        String path = "/api/leave/employees/"+employee+"/requests";
+        String body = """
+                {"requestKey":"%s","leaveType":"UNPAID_LEAVE","reason":"test",
+                 "details":[{"date":"2030-01-02","unit":"MORNING_SHIFT"}]}
+                """.formatted(UUID.randomUUID());
+        mvc.perform(post(path).with(user(member())).contentType("application/json").content(body)).andExpect(status().isForbidden());
+        mvc.perform(post(path).with(user(self)).contentType("application/json").content(body.replace("\"reason\"","\"requestedDays\":3,\"reason\"")))
+                .andExpect(status().isBadRequest());
+        mvc.perform(post(path).with(user(self)).contentType("application/json").content(body))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.requestedDays").value(0.5));
+    }
+
+    @Test void pendingAcrossTwoFundedYearsUsesSeparateReservesAndFrozenCap() {
+        long employee = newFund();
+        var next = YEAR.plusYears(1);
+        var last = next.minusDays(1);
+        shifts(employee,false,last,next);
+        var p = policies.create(new PolicyCreate(code(),"source",TODAY,BigDecimal.ONE,BigDecimal.TWO,"cap"),OWNER);
+        assignments.assign(employee,new Assign(p.id(),null,TODAY,"initial"),OWNER);
+        recordBalance(employee,new Adjust(UUID.randomUUID(),TODAY,BigDecimal.ONE,evidence(),"source credit"));
+        long target = balances.execute(employee,next,new Open(UUID.randomUUID(),"next"),OWNER).entitlementId();
+        // Existing confirmed target credit is a fixture. Submission must not create or forecast it.
+        jdbc.update("""
+                insert into leave_balance_transactions(entitlement_id,entry_no,employee_id,transaction_kind,days,
+                    available_before,business_date,actor_id,reason,evidence_asset_id,idempotency_key)
+                values (?,1,?,'ADJUSTMENT',1,0,?,?,'confirmed fixture',?,?)
+                """,target,employee,next,ownerId,evidence(),code());
+        clock.day = last;
+        var request = requests.save(employee,null,draft(Type.ANNUAL_LEAVE,new Detail(last,Unit.MORNING_SHIFT),
+                new Detail(next,Unit.MORNING_SHIFT)),OWNER);
+        submit(request);
+        for (var start : List.of(YEAR,next)) {
+            var balance = balances.balance(employee,start,OWNER);
+            assertThat(balance.pending()).isEqualByComparingTo("0.5");
+            assertThat(balance.available()).isEqualByComparingTo("0.5");
+        }
+        clock.day = next;
+        balances.execute(employee,next,new Carry(UUID.randomUUID(),"carry"),OWNER);
+        var closed = balances.balance(employee,YEAR,OWNER);
+        assertThat(closed.priorYearPendingReserve()).isEqualByComparingTo("0.5");
+        assertThat(closed.pending()).isZero();
+        assertThat(balances.balance(employee,next,OWNER).carryForward()).isEqualByComparingTo("0.5");
+        assertThat(id("select count(*) from leave_balance_transactions where related_leave_request_id=?",request.id())).isEqualTo(2);
+    }
+
+    @Test void simultaneousSubmissionsOccupyOneSlotAndChargeOnce() throws Exception {
+        long employee = newFund();
+        shifts(employee,false,TODAY);
+        assignments.assign(employee,new Assign(policy().id(),null,TODAY,"start"),OWNER);
+        recordBalance(employee,new Adjust(UUID.randomUUID(),TODAY,BigDecimal.TWO,evidence(),"credit"));
+        var morning = new Detail(TODAY,Unit.MORNING_SHIFT);
+        var first = requests.save(employee,null,draft(Type.ANNUAL_LEAVE,morning),OWNER);
+        var second = requests.save(employee,null,draft(Type.ANNUAL_LEAVE,morning),OWNER);
+        var start = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var attempts = List.of(first,second).stream().map(view -> pool.submit(() -> {
+                start.await();
+                try { submit(view); return true; }
+                catch (ConflictException expected) { return false; }
+            })).toList();
+            start.countDown();
+            assertThat(List.of(attempts.getFirst().get(10,TimeUnit.SECONDS),attempts.getLast().get(10,TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(true,false);
+        }
+        assertThat(balances.balance(employee,YEAR,OWNER).pending()).isEqualByComparingTo("0.5");
+        assertThat(id("select count(*) from leave_request_days where employee_id=? and blocks_overlap",employee)).isOne();
+    }
+
+    @Test void failedSubmissionCommitRestoresDraftAndFunds() {
+        long employee = newFund();
+        shifts(employee,false,TODAY);
+        assignments.assign(employee,new Assign(policy().id(),null,TODAY,"start"),OWNER);
+        recordBalance(employee,new Adjust(UUID.randomUUID(),TODAY,BigDecimal.ONE,evidence(),"credit"));
+        var draft = new Draft(UUID.randomUUID(),null,Type.ANNUAL_LEAVE,"SUBMIT_FAIL",
+                List.of(new Detail(TODAY,Unit.MORNING_SHIFT)));
+        var view = requests.save(employee,null,draft,OWNER);
+        jdbc.execute("""
+                create function test_leave_submit_commit() returns trigger language plpgsql as $$
+                begin if NEW.action='LEAVE_REQUEST_SUBMIT' and NEW.reason='SUBMIT_FAIL'
+                    then raise exception 'ROLLBACK_SUBMIT'; end if;
+                return NEW; end $$
+                """);
+        jdbc.execute("create constraint trigger test_submit_commit after insert on audit_logs deferrable initially deferred for each row execute function test_leave_submit_commit()");
+        assertThatThrownBy(() -> submit(view)).hasStackTraceContaining("ROLLBACK_SUBMIT");
+        assertThat(id("select count(*) from workflow_requests where id=? and status='DRAFT' and version=?",view.id(),view.version())).isOne();
+        assertThat(id("select count(*) from approval_tasks where request_id=?",view.id())).isZero();
+        assertThat(id("select count(*) from leave_request_commands where request_id=? and operation='SUBMIT'",view.id())).isZero();
+        assertThat(balances.balance(employee,YEAR,OWNER).pending()).isZero();
+    }
+
+    @Test void unavailableM1FallsBackToAuthorizedM2() {
+        long employee = employee(true);
+        shifts(employee,false,TODAY);
+        long department = id("select department_id from employee_assignments where employee_id=?",employee);
+        long team = id("select team_id from employee_assignments where employee_id=?",employee);
+        long m1 = employee(true);
+        placement(m1,"TEAM_MANAGER",department,team,LocalDate.of(2020,1,1),null);
+        jdbc.update("insert into manager_assignments(manager_id,team_id,effective_from,management_level) values (?,?,DATE '2020-01-01','TEAM_MANAGER')",m1,team);
+        var username = member();
+        long m2 = id("select employee_id from user_accounts where username=?",username);
+        placement(m2,"DEPARTMENT_MANAGER",department,team,LocalDate.of(2020,1,1),null);
+        jdbc.update("insert into manager_assignments(manager_id,department_id,effective_from,management_level) values (?,?,DATE '2020-01-01','DEPARTMENT_MANAGER')",m2,department);
+        grant(username,"DEPARTMENT","leave.approve_manager");
+        var sent = submit(requests.save(employee,null,draft(Type.UNPAID_LEAVE,new Detail(TODAY,Unit.MORNING_SHIFT)),OWNER));
+        assertThat(sent.status()).isEqualTo("PENDING_MANAGER_APPROVAL");
+        assertThat(id("select assigned_to_id from approval_tasks where request_id=? and step_no=1",sent.id()))
+                .isEqualTo(id("select id from user_accounts where employee_id=?",m2));
+        assertThat(id("select count(*) from approval_tasks where request_id=? and status='WAITING'",sent.id())).isOne();
     }
 
     private void activate() {

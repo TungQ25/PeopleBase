@@ -57,13 +57,14 @@ public class LeaveBalanceService {
         var actor = guard.access(username, ADMIN);
         if (!auth.canEmployee(actor, ADMIN, PROTECTED, employee, start)) throw AuthorizationService.denied();
         var account = load(employee, start, false);
-        BigDecimal earned = ZERO, carried = ZERO, adjusted = ZERO;
+        BigDecimal earned = ZERO, carried = ZERO, adjusted = ZERO, pending = ZERO;
         for (var row : account.rows()) {
             if (!auth.canEmployee(actor, ADMIN, PROTECTED, employee, row.getBusinessDate())) throw AuthorizationService.denied();
             switch (row.getTransactionKind()) {
                 case ACCRUAL -> earned = earned.add(row.getDays());
                 case CARRY_FORWARD -> carried = carried.add(row.getDays());
                 case ADJUSTMENT -> adjusted = adjusted.add(row.getDays());
+                case RESERVE -> pending = pending.subtract(row.getDays());
                 case REVERSAL -> {
                     if (row.getReversesKind() == ACCRUAL) earned = earned.add(row.getDays());
                     else adjusted = adjusted.add(row.getDays());
@@ -75,8 +76,9 @@ public class LeaveBalanceService {
         for (var issue : issues) {
             if (!auth.canEmployee(actor, ADMIN, PROTECTED, employee, issue.basisDate())) throw AuthorizationService.denied();
         }
+        boolean closed = journal.closed(account.id());
         return new Balance(account.id(), start, account.year().getNextYearStart(), earned, carried, adjusted,
-                account.available(), journal.closed(account.id()), issues);
+                closed ? ZERO : pending, closed ? pending : ZERO, account.available(), closed, issues);
     }
 
     public Decision execute(Long employee, LocalDate start, @NotNull @Valid Command input, String username) {
