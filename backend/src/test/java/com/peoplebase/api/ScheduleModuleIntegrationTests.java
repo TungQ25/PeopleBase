@@ -49,7 +49,7 @@ import java.util.concurrent.atomic.*;
 @EnabledIfSystemProperty(
         named = "schedule.module.test.url",
         matches =
-                "jdbc:postgresql://(localhost:55439|peoplebase-schedule-module-test:5432)/peoplebase_schedule_module_test")
+                "jdbc:postgresql://(localhost:55439|localhost:55441|peoplebase-schedule-module-test:5432)/peoplebase_schedule_module_test")
 @SpringBootTest(
         properties = {
             "spring.docker.compose.enabled=false",
@@ -106,6 +106,7 @@ class ScheduleModuleIntegrationTests {
         String url = System.getProperty("schedule.module.test.url", "");
         if (!Set.of(
                         "jdbc:postgresql://localhost:55439/peoplebase_schedule_module_test",
+                        "jdbc:postgresql://localhost:55441/peoplebase_schedule_module_test",
                         "jdbc:postgresql://peoplebase-schedule-module-test:5432/peoplebase_schedule_module_test")
                 .contains(url))
             throw new IllegalStateException("Requires disposable schedule module database");
@@ -121,6 +122,7 @@ class ScheduleModuleIntegrationTests {
     @Autowired ScheduledShiftPreviewService previews;
     @Autowired ScheduleSourceHistoryService sourceHistory;
     @Autowired ScheduleSourceReconciliationService reconciliation;
+    @Autowired AttendancePolicyService attendancePolicies;
     @Autowired ScheduleAssignmentService assignments;
     @Autowired AttendanceCycleService cycles;
     @Autowired CycleConfigurationRepairService repairs;
@@ -2841,6 +2843,34 @@ from scheduled_shifts where id=? returning id
                 at(date, hour, minute, second),
                 ownerId,
                 code());
+    }
+
+    @Test
+    void prospectivePolicyRevisionPreservesCurrentHistoricalReconciliation() {
+        Fixture f = fixture(true);
+        long base = generation.generate(f.employee(), request(f), OWNER).shifts().getFirst().id();
+        long replacement = schedule(shiftId);
+        addCycle(replacement, f.from(), f.to());
+        var correction = sourceCorrections.correct(f.employee(),
+                new CorrectSourceRequest(f.from(), 0, List.of(base), replacement, "Policy source regression"), OWNER);
+        ensurePolicy();
+        clock.set(f.from().plusDays(1).atStartOfDay(ZoneId.of("Asia/Ho_Chi_Minh")).toInstant());
+        var result = reconciliation.reconcile(f.employee(), f.from(), new ReconcileRequest(correction.id(), "Policy source regression"), OWNER);
+        long policy = id("select policy_id from schedule_source_reconciliations where id=?", result.id());
+        String inputKey = jdbc.queryForObject("select input_key from schedule_source_reconciliations where id=?", String.class, result.id());
+
+        clock.set(f.from().minusDays(1).atStartOfDay(ZoneId.of("Asia/Ho_Chi_Minh")).toInstant());
+        assertThatThrownBy(() -> attendancePolicies.revise(policy,
+                new com.peoplebase.api.attendance.dto.AttendancePolicyDtos.PolicyWriteRequest((short) 5, f.from(), null, "Consumed date"), OWNER))
+                .isInstanceOf(ConflictException.class);
+        assertThat(jdbc.queryForObject("select effective_to from attendance_policy_versions where id=?", LocalDate.class, policy)).isNull();
+
+        var next = attendancePolicies.revise(policy,
+                new com.peoplebase.api.attendance.dto.AttendancePolicyDtos.PolicyWriteRequest((short) 5, LocalDate.of(9000, 1, 1), null, "Prospective policy"), OWNER);
+        assertThat(next.revisionNo()).isEqualTo(2);
+        assertThat(jdbc.queryForObject("select schedule_reconciliation_input_key(?)", String.class, correction.id())).isEqualTo(inputKey);
+        assertThat(reconciliation.current(f.employee(), f.from(), OWNER).id()).isEqualTo(result.id());
+        assertThat(reconciliation.history(f.employee(), f.from(), f.from().plusDays(1), OWNER)).anyMatch(r -> r.id().equals(result.id()));
     }
 
     private void ensurePolicy() {
