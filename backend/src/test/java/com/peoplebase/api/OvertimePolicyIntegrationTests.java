@@ -1082,6 +1082,16 @@ class OvertimePolicyIntegrationTests {
                 left.detailId(),right.detailId())).isZero();
         assertThat(count("select count(*) from overtime_period_blockers where detail_id in (?,?)",
                 left.detailId(),right.detailId())).isEqualTo(2);
+        long period = count("""
+                select p.id from attendance_periods p join attendance_cycle_schedules cs on cs.cycle_id=p.cycle_id
+                where cs.schedule_id=? and p.period_span @> cast(? as date)
+                """, t.schedule(),date);
+        mvc.perform(get("/api/attendance/employees/{employee}/periods/{period}/finalization-readiness",
+                t.id(),period).with(user(OWNER)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.employeeReady").value(false))
+                .andExpect(jsonPath("$.days[0].workDate").value(date.toString()))
+                .andExpect(jsonPath("$.days[0].reasons[0]").value("OVERTIME_BLOCKED"))
+                .andExpect(jsonPath("$.days[0].issueIds.length()").value(0));
     }
 
     @Test void benefitsRequireStableSourcesAndWholeRequestCorrection() throws Exception {

@@ -478,6 +478,7 @@ class ManualAttendanceIntegrationTests {
     void exceptionLeaveProjectionAndVoidKeepMatchedEvidenceUntilLastConflictIsGone() {
         var f = fixture(true, true, false);
         long request = approveMorningLeave(f);
+        long period = missingPeriod(f);
         var day = new CalculateRequest(DAY, "Check approved coverage");
         var empty = calculations.calculate(f.employee(), day, OWNER);
         assertThat(empty.results().getFirst().presence()).isEqualTo("EXCUSED_LEAVE");
@@ -488,14 +489,136 @@ class ManualAttendanceIntegrationTests {
         String conflicts = "select count(*) from attendance_issues where leave_request_id=? and state='OPEN'";
         assertThat(calculations.calculate(f.employee(), day, OWNER).blockingIssueIds()).hasSize(2);
         assertThat(count(conflicts, request)).isEqualTo(2);
+        var blocked = reader.readiness(f.employee(), period, OWNER).days().getFirst();
+        assertThat(blocked.workDate()).isEqualTo(DAY);
+        assertThat(blocked.reasons()).contains("LEAVE_ATTENDANCE_CONFLICT", "OPEN_ISSUES");
+        assertThat(blocked.issueIds()).hasSize(2);
         revisions.voidLog(f.employee(), in.id(), voidRequest(0, DAY), OWNER);
         assertThat(count(conflicts, request)).isOne();
         revisions.voidLog(f.employee(), out.id(), voidRequest(0, DAY), OWNER);
         assertThat(count(conflicts, request)).isZero();
+        assertThat(reader.readiness(f.employee(), period, OWNER).days())
+                .noneMatch(d -> d.workDate().equals(DAY));
         var result = reader.current(f.employee(), DAY, DAY.plusDays(1), OWNER)
                 .days().getFirst().calculation().results().getFirst();
         assertThat(result.presence()).isEqualTo("EXCUSED_LEAVE");
         assertThat(result.normalWorkingSeconds()).isZero();
+    }
+
+    @Test
+    void exceptionQueryReportsOnlyScopedHistoryAndStablePages() throws Exception {
+        var f = fixture(true, true, false);
+        var first = manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        long issue = id("select id from attendance_issues where calculation_run_id=?", first.calculation().runId());
+        var second = manual.create(f.employee(), input(CHECK_IN, 10, 0, 0), OWNER);
+        String url = "/api/attendance/employees/" + f.employee() + "/exceptions";
+        String range = "?from=" + DAY + "&to=" + DAY.plusDays(1);
+        String actor = member();
+        mvc.perform(get(url + range)).andExpect(status().isUnauthorized());
+        mvc.perform(get(url + range).with(user(actor))).andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", AttendanceReadService.VIEW);
+        var before = readerCounts();
+        mvc.perform(get(url + range + "&size=1&page=1&state=OPEN").with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.issues.total").value(2)).andExpect(jsonPath("$.issues.items.length()").value(1))
+                .andExpect(jsonPath("$.issues.items[0].runId").value(second.calculation().runId()));
+        mvc.perform(get(url + range + "&state=RESOLVED&code=INCOMPLETE").with(user(actor)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.issues.total").value(1))
+                .andExpect(jsonPath("$.issues.items[0].blocking").value(false));
+        var response = mvc.perform(get(url + "/" + issue + "/history").with(user(actor)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.issue.resolution").value("SOURCE_RESOLVED"))
+                .andExpect(jsonPath("$.issue.sourceType").value("BASE"))
+                .andExpect(jsonPath("$.issue.runId").value(first.calculation().runId()))
+                .andExpect(jsonPath("$.resolvingRunId").value(second.calculation().runId())).andReturn();
+        assertThat(response.getResponse().getContentAsString()).doesNotContain("grant", "storageKey", "authority");
+        mvc.perform(get(url + "/" + issue + "/history?workDate=" + DAY.plusDays(1)).with(user(actor)))
+                .andExpect(status().isNotFound());
+        mvc.perform(get(url + range + "&size=101").with(user(actor))).andExpect(status().isBadRequest());
+        mvc.perform(get(url + "?from=" + DAY + "&to=" + DAY).with(user(actor))).andExpect(status().isBadRequest());
+        assertThat(readerCounts()).isEqualTo(before);
+    }
+
+    @Test
+    void exceptionQueryReadinessRequiresReviewAndNoRemainingBlocker() throws Exception {
+        var f = fixture(true, true, false);
+        long period = id("""
+                insert into attendance_periods(cycle_id,start_date,end_date,created_by_id)
+                select cycle_id,?,?,? from attendance_cycle_schedules where schedule_id=? returning id
+                """, DAY, DAY, ownerId, f.schedule());
+        String url = "/api/attendance/employees/" + f.employee() + "/periods/" + period + "/finalization-readiness";
+        mvc.perform(get(url).with(user(member()))).andExpect(status().isForbidden());
+        mvc.perform(get(url).with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.employeeReady").value(false))
+                .andExpect(jsonPath("$.reasons[0]").value("NOT_REVIEWING"))
+                .andExpect(jsonPath("$.days[0].reasons[0]").value("NOT_CALCULATED"));
+        manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        long issue = id("select id from attendance_issues where employee_id=? and state='OPEN'", f.employee());
+        jdbc.update("update attendance_periods set state='REVIEWING',version=version+1 where id=?", period);
+        mvc.perform(get(url).with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.employeeReady").value(false))
+                .andExpect(jsonPath("$.days[0].issueIds[0]").value(issue));
+        review(f, issue, OWNER, "ACCEPT_AS_INCOMPLETE", "Evidence unavailable").andExpect(status().isOk());
+        var before = readerCounts();
+        var resolved = reader.exceptionHistory(f.employee(), issue, null, OWNER);
+        assertThat(resolved.periodId()).isEqualTo(period);
+        assertThat(resolved.resolutionReason()).isEqualTo("Evidence unavailable");
+        mvc.perform(get(url).with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.employeeReady").value(true)).andExpect(jsonPath("$.days.length()").value(0));
+        assertThat(readerCounts()).isEqualTo(before);
+        assertThat(count("select count(*) from attendance_periods where id=? and state='REVIEWING'",period)).isOne();
+    }
+
+    @Test
+    void exceptionQueryMissingRequestStaysOnItsShiftEvenWithWeekLongPeriod() {
+        var f = fixture(true, true, false);
+        long period = missingPeriod(f);
+        var self = account(f.employee());
+        grant(self, "SELF", MissingAttendanceService.CREATE);
+        var request = missing.submitSelf(missingInput(f, 8), self);
+        var page = reader.exceptions(f.employee(), DAY, DAY.plusDays(7), null, null, 0, 50, OWNER);
+        assertThat(page.issues().total()).isOne();
+        var issue = page.issues().items().getFirst();
+        assertThat(issue.workDate()).isEqualTo(DAY);
+        assertThat(reader.exceptionHistory(f.employee(), issue.issueId(), null, OWNER).missingRequestId())
+                .isEqualTo(request.requestId());
+        var report = reader.readiness(f.employee(), period, OWNER);
+        assertThat(report.reasons()).contains("PERIOD_NOT_ENDED");
+        assertThat(report.days().stream().filter(d -> d.issueIds().contains(issue.issueId()))
+                .map(d -> d.workDate())).containsExactly(DAY);
+        assertThat(reader.current(f.employee(), DAY.plusDays(1), DAY.plusDays(2), OWNER)
+                .days().getFirst().openBlockingIssues()).isEmpty();
+        missingWorkflow.act(request.requestId(), workflowCommand(request, Operation.WITHDRAW), self);
+        assertThat(reader.exceptionHistory(f.employee(), issue.issueId(), null, OWNER).issue().blocking()).isFalse();
+    }
+
+    @Test
+    void exceptionQuerySeparatesCorrectedHistoryFromStaleBaseAndRequiresProtectedView() {
+        var f = fixture(true, true, false);
+        var raw = manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        long original = id("select id from attendance_issues where calculation_run_id=?", raw.calculation().runId());
+        var correction = readerCorrection(f);
+        long period = id("""
+                insert into attendance_periods(cycle_id,start_date,end_date,created_by_id)
+                select cs.cycle_id,?,?,? from attendance_cycle_schedules cs
+                join schedule_source_corrections c on c.schedule_id=cs.schedule_id where c.id=? returning id
+                """, DAY, DAY, ownerId, correction.id());
+        assertThat(reader.readiness(f.employee(), period, OWNER).days().getFirst().reasons())
+                .contains("STALE", "OPEN_ISSUES");
+        var corrected = calculations.calculate(f.employee(), new CalculateRequest(DAY, "Reconcile"), OWNER);
+        var history = reader.exceptionHistory(f.employee(), original, null, OWNER);
+        assertThat(history.issue().sourceType()).isEqualTo(SourceType.BASE);
+        assertThat(history.resolvingSource()).isEqualTo(SourceType.CORRECTED);
+        assertThat(history.resolvingRunId()).isEqualTo(corrected.id());
+        assertThat(reader.exceptionHistory(f.employee(), corrected.blockingIssueIds().getFirst(), null, OWNER)
+                .issue().sourceType()).isEqualTo(SourceType.CORRECTED);
+        var actor = member();
+        grant(actor, "ORGANIZATION", AttendanceReadService.VIEW);
+        jdbc.update("""
+                update employee_assignments set management_level='CEO',department_id=null,team_id=null where employee_id=?
+                """, f.employee());
+        assertThatThrownBy(() -> reader.exceptionHistory(f.employee(), original, null, actor))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> reader.readiness(f.employee(), period, actor))
+                .isInstanceOf(AccessDeniedException.class);
     }
 
     @ParameterizedTest
