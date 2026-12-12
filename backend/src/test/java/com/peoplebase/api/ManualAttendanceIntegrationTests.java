@@ -19,6 +19,7 @@ import com.peoplebase.api.attendance.dto.ScheduleCorrectionDtos.*;
 import com.peoplebase.api.attendance.dto.ScheduleGenerationDtos.*;
 import com.peoplebase.api.attendance.enums.AttendanceEventType;
 import com.peoplebase.api.attendance.repository.AttendanceReadRepository;
+import com.peoplebase.api.attendance.repository.MissingAttendanceRequestRepository;
 import com.peoplebase.api.attendance.service.*;
 import com.peoplebase.api.common.exception.*;
 import com.peoplebase.api.employee.service.EmployeeService;
@@ -111,6 +112,7 @@ class ManualAttendanceIntegrationTests {
     }
 
     @Autowired ManualAttendanceService manual;
+    @Autowired MissingAttendanceRequestRepository missingRequests;
     @Autowired ManualAttendanceRevisionService revisions;
     @Autowired AttendanceReadService reader;
     @MockitoSpyBean AttendanceReadRepository readRepository;
@@ -666,6 +668,46 @@ class ManualAttendanceIntegrationTests {
         assertThatThrownBy(() -> manual.create(f.employee(), after, OWNER))
                 .isInstanceOf(ConflictException.class);
         assertThat(count("select count(*) from attendance_logs")).isEqualTo(1);
+    }
+
+    @Test
+    void missingDraftSharesWorkflowIdentityAndRollsBackOnWrongShift() {
+        Fixture f = fixture(true, true, false);
+        Instant proposed = at(DAY, 8, 0, 0);
+        Instant received = proposed.plusSeconds(3600);
+        Long request = tx().execute(status -> {
+            long id = missingDraft(f.employee());
+            assertThat(missingRequests.insertDraftPayload(
+                    id, f.base(), "CHECK_IN", proposed, "SELF_SERVICE", received)).isOne();
+            return id;
+        });
+        var payload = missingRequests.findWithWorkflow(request).orElseThrow();
+        assertThat(payload.getTargetEmployeeId()).isEqualTo(f.employee());
+        assertThat(payload.getScheduledShiftId()).isEqualTo(f.base());
+        assertThat(payload.getEventType()).isEqualTo(CHECK_IN);
+        assertThat(payload.getProposedEventAt()).isEqualTo(proposed);
+        assertThat(payload.getReceivedAt()).isEqualTo(received);
+        assertThat(payload.getIntakeSource().name()).isEqualTo("SELF_SERVICE");
+        var workflow = payload.getWorkflowRequest();
+        assertThat(workflow.getId()).isEqualTo(request);
+        assertThat(workflow.getRequestType()).isEqualTo(payload.getRequestType());
+        assertThat(workflow.getVersion()).isOne();
+        assertThat(workflow.getStatus().name()).isEqualTo("DRAFT");
+
+        assertThatThrownBy(() -> tx().executeWithoutResult(status ->
+                missingRequests.insertDraftPayload(missingDraft(f.employee()), -1L,
+                        "CHECK_IN", proposed, "HR_ON_BEHALF", received)))
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class)
+                .hasStackTraceContaining("fk_missing_attendance_shift");
+        assertThat(count("select count(*) from workflow_requests")).isOne();
+        assertThat(count("select count(*) from attendance_logs")).isZero();
+    }
+
+    private long missingDraft(long employee) {
+        return id("""
+                insert into workflow_requests(request_code,request_type,requester_id,target_employee_id,reason)
+                values (?,'MISSING_ATTENDANCE',?,?,'Missing fixture') returning id
+                """, code(), ownerId, employee);
     }
 
     @Test
