@@ -620,3 +620,7 @@ CREATE CONSTRAINT TRIGGER payroll_effective_leave AFTER INSERT ON payroll_source
     EXECUTE FUNCTION check_effective_leave_source();
 ALTER TABLE payroll_work_credit_results ADD CONSTRAINT ck_leave_unpaid_zero_credit
     CHECK (reason_code<>'UNPAID_LEAVE' OR payable_normal_minutes=0) NOT VALID;
+
+INSERT INTO permissions(code,name,module,active) VALUES
+    ('leave.view_protected','Tra cứu đơn nghỉ của đối tượng được bảo vệ','leave',true);
+CREATE INDEX idx_leave_employee_history ON leave_requests(employee_id,request_id DESC);

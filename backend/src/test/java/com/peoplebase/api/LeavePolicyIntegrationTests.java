@@ -1127,6 +1127,68 @@ class LeavePolicyIntegrationTests {
         }
     }
 
+    @Test void requestQueryFiltersActualDatesAndPaginatesWithoutSplittingRequests() throws Exception {
+        long employee = employee(true);
+        shifts(employee,true,TODAY,TODAY.plusDays(1),TODAY.plusDays(2));
+        var first = submit(requests.save(employee,null,draft(Type.UNPAID_LEAVE,
+                new Detail(TODAY,Unit.DAY),new Detail(TODAY.plusDays(2),Unit.MORNING_SHIFT)),OWNER));
+        var second = requests.save(employee,null,draft(Type.UNPAID_LEAVE,new Detail(TODAY.plusDays(1),Unit.DAY)),OWNER);
+        var reader = authorized("leave.view");
+        String url = "/api/leave/employees/"+employee+"/requests";
+        mvc.perform(get(url).with(user(reader)).param("limit","1")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[0].id").value(second.id()))
+                .andExpect(jsonPath("$.nextBeforeId").value(second.id()));
+        mvc.perform(get(url).with(user(reader)).param("beforeId",Long.toString(second.id()))
+                        .param("status","PENDING").param("leaveType","UNPAID_LEAVE").param("to",TODAY.toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].id").value(first.id()))
+                .andExpect(jsonPath("$.items[0].requestedDays").value(1.5))
+                .andExpect(jsonPath("$.items[0].status").value(first.status()));
+        String gap = TODAY.plusDays(1).toString();
+        mvc.perform(get(url).with(user(reader)).param("from",gap).param("to",gap).param("status","PENDING"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty());
+        mvc.perform(get(url).with(user(reader)).param("limit","101")).andExpect(status().isBadRequest());
+        mvc.perform(get(url).with(user(reader)).param("from",gap).param("to",TODAY.toString()))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test void requestHistoryRequiresScopeAndProtectedPermission() throws Exception {
+        var pending = annual(TODAY);
+        String url = "/api/leave/employees/"+pending.employeeId()+"/requests/"+pending.id();
+        mvc.perform(get(url)).andExpect(status().isUnauthorized());
+        mvc.perform(get(url).with(user(authorized("leave.create")))).andExpect(status().isForbidden());
+        String self = member();
+        grant(self,"SELF","leave.view");
+        mvc.perform(get(url).with(user(self))).andExpect(status().isForbidden());
+        var reader = authorized("leave.view");
+        mvc.perform(get("/api/leave/employees/"+employee(true)+"/requests/"+pending.id()).with(user(reader)))
+                .andExpect(status().isNotFound());
+        String protectedUrl = "/api/leave/employees/"+hrHead+"/requests";
+        mvc.perform(get(protectedUrl).with(user(reader))).andExpect(status().isForbidden());
+        grant(reader,"ORGANIZATION","leave.view_protected");
+        mvc.perform(get(protectedUrl).with(user(reader))).andExpect(status().isOk());
+    }
+
+    @Test void requestHistoryLinksCancellationAndExcludesPrivateCommandData() throws Exception {
+        var pending = annual(TODAY.plusDays(1));
+        var reviewer = authorized("leave.approve_hr");
+        var ready = route(pending,reviewer);
+        long employee = pending.employeeId();
+        var approved = workflow.act(employee,pending.id(),action(ready.version(),Operation.APPROVE),reviewer);
+        var cancel = workflow.act(employee,pending.id(),action(approved.version(),Operation.REQUEST_CANCEL),OWNER);
+        workflow.act(employee,cancel.workflowId(),action(cancel.version(),Operation.APPROVE),authorized("leave.cancel_approve"));
+        mvc.perform(get("/api/leave/employees/"+employee+"/requests/"+pending.id()).with(user(authorized("leave.view"))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.request.status").value("CANCELLED"))
+                .andExpect(jsonPath("$.shifts[0].unit").value("MORNING_SHIFT"))
+                .andExpect(jsonPath("$.shifts[1].unit").value("AFTERNOON_SHIFT"))
+                .andExpect(jsonPath("$.cancellations[0].status").value("APPROVED"))
+                .andExpect(jsonPath("$.events.length()").value(6))
+                .andExpect(jsonPath("$.events[4].operation").value("REQUEST_CANCEL"))
+                .andExpect(jsonPath("$.events[4].workflowId").value(cancel.workflowId()))
+                .andExpect(jsonPath("$.events[5].status").value("APPROVED"))
+                .andExpect(jsonPath("$.events[0].payload").doesNotExist())
+                .andExpect(jsonPath("$.events[0].requestKey").doesNotExist());
+    }
+
     private void activate() {
         job.activate();
     }
