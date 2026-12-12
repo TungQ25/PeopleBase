@@ -2,6 +2,9 @@ package com.peoplebase.api;
 
 import com.peoplebase.api.overtime.dto.OvertimeRequestDtos.*;
 import com.peoplebase.api.overtime.service.OvertimeRequestService;
+import com.peoplebase.api.overtime.service.OvertimeWorkflowService;
+import com.peoplebase.api.overtime.dto.OvertimeWorkflowDtos.*;
+import static com.peoplebase.api.overtime.dto.OvertimeWorkflowDtos.Operation.*;
 
 import com.peoplebase.api.overtime.dto.OvertimePolicyDtos.*;
 import com.peoplebase.api.overtime.enums.*;
@@ -64,6 +67,7 @@ class OvertimePolicyIntegrationTests {
 
     @Autowired OvertimePolicyService policies;
     @Autowired OvertimeRequestService requests;
+    @Autowired OvertimeWorkflowService workflow;
     @Autowired JdbcTemplate jdbc;
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
@@ -510,9 +514,179 @@ class OvertimePolicyIntegrationTests {
         var day = draft(hours(today,6,7));
         var view = requests.save(t.id(),null,day,OWNER);
         assertThat(submit(view).status()).isEqualTo("PENDING_APPROVAL");
-        submit(requests.save(t.id(),null,draft(hours(today.minusDays(2),6,7)),OWNER));
+        var past = submit(requests.save(t.id(),null,draft(hours(today.minusDays(2),6,7)),OWNER));
+        var approved = workflow.act(t.id(),past.id(),action(past.version(),APPROVE),reviewer());
+        assertThat(approved.status()).isEqualTo("APPROVED");
+        assertThatThrownBy(() -> workflow.act(t.id(),past.id(),action(approved.version(),CANCEL),OWNER))
+                .isInstanceOf(ConflictException.class);
         assertThatThrownBy(() -> requests.save(t.id(),null,draft(hours(today.minusDays(3),6,7)),OWNER))
                 .isInstanceOf(BusinessRuleException.class);
+    }
+
+    private Command action(long version,Operation operation) {
+        return new Command(UUID.randomUUID(),version,operation,"reviewed");
+    }
+
+    private String reviewer() {
+        String user = member();
+        grant(user,"ORGANIZATION","overtime.approve");
+        return user;
+    }
+
+    private RequestView pending(Target t) {
+        return submit(requests.save(t.id(),null,draft(hours(START,18,20)),OWNER));
+    }
+
+    @Test void approvalPinsAuthorityAndBoundsAndFutureCancellationKeepsEvidence() {
+        var t = target(true);
+        var pending = pending(t);
+        String reviewer = reviewer();
+        var input = action(pending.version(),APPROVE);
+        assertThatThrownBy(() -> workflow.act(t.id(),pending.id(),input,OWNER)).isInstanceOf(AccessDeniedException.class);
+        grant(t.username(),"ORGANIZATION","overtime.approve");
+        assertThatThrownBy(() -> workflow.act(t.id(),pending.id(),input,t.username())).isInstanceOf(AccessDeniedException.class);
+        var approved = workflow.act(t.id(),pending.id(),input,reviewer);
+        assertThat(approved.status()).isEqualTo("APPROVED");
+        assertThat(workflow.act(t.id(),pending.id(),input,reviewer)).isEqualTo(approved);
+        assertThat(count("""
+                select count(*) from approval_decisions where id=? and authority_source='ROLE'
+                and role_grant_id is not null and authority_scope='ORGANIZATION'
+                """,approved.decisionId())).isOne();
+        assertThat(count("select count(*) from overtime_request_details where request_id=? and approved_span=requested_span and last_confirmation_no=0",
+                pending.id())).isOne();
+        assertThatThrownBy(() -> workflow.act(t.id(),pending.id(),action(approved.version(),CANCEL),reviewer))
+                .isInstanceOf(AccessDeniedException.class);
+        var cancel = action(approved.version(),CANCEL);
+        var result = workflow.act(t.id(),pending.id(),cancel,OWNER);
+        assertThat(result.status()).isEqualTo("CANCELLED");
+        assertThat(workflow.act(t.id(),pending.id(),cancel,OWNER)).isEqualTo(result);
+        assertThat(count("select count(*) from overtime_approvals where request_id=?",pending.id())).isOne();
+        assertThat(count("select count(*) from overtime_request_details where request_id=? and blocks_overlap",pending.id())).isZero();
+    }
+
+    @Test void withdrawalArchivesRoundThenEmployeeChangesChoiceAndResubmits() {
+        var t = target(true);
+        var pending = pending(t);
+        var withdraw = action(pending.version(),WITHDRAW);
+        var delegate = member();
+        grant(delegate,"ORGANIZATION","overtime.create_for_others");
+        assertThatThrownBy(() -> workflow.act(t.id(),pending.id(),withdraw,delegate)).isInstanceOf(AccessDeniedException.class);
+        grant(t.username(),"SELF","overtime.create");
+        var draft = workflow.act(t.id(),pending.id(),withdraw,t.username());
+        assertThat(draft.status()).isEqualTo("DRAFT");
+        assertThat(count("""
+                select count(*) from overtime_workflow_commands where request_id=? and operation='WITHDRAW'
+                    and prior_state->'task'->>'status'='PENDING' and prior_state->'workflow'->>'submitted_at' is not null
+                    and prior_state->'request'->>'compensation_type'='PAID'
+                """,pending.id())).isOne();
+        var changed = requests.save(t.id(),pending.id(),new Draft(UUID.randomUUID(),draft.version(),COMPENSATORY_LEAVE,
+                "new choice",List.of(hours(START,18,19))),t.username());
+        var next = requests.submit(t.id(),pending.id(),new Submit(UUID.randomUUID(),changed.version()),t.username());
+        assertThat(workflow.act(t.id(),pending.id(),withdraw,t.username())).isEqualTo(draft);
+        var approver = reviewer();
+        assertThatThrownBy(() -> workflow.act(t.id(),pending.id(),action(pending.version(),APPROVE),approver))
+                .isInstanceOf(ConflictException.class);
+        var approved = workflow.act(t.id(),next.id(),action(next.version(),APPROVE),approver);
+        assertThat(approved.status()).isEqualTo("APPROVED");
+        assertThat(count("select count(*) from approval_tasks where request_id=?",pending.id())).isOne();
+        assertThat(count("select count(*) from overtime_request_details where request_id=? and compensation_type='COMPENSATORY_LEAVE'",pending.id())).isOne();
+        assertThatThrownBy(() -> workflow.act(t.id(),pending.id(),action(approved.version(),WITHDRAW),OWNER))
+                .isInstanceOf(ConflictException.class);
+    }
+
+    @Test void rejectionViaHttpEndsWorkflowWithoutApprovalAndReleasesInterval() throws Exception {
+        var t = target(true);
+        var pending = pending(t);
+        var url = "/api/overtime/employees/"+t.id()+"/requests/"+pending.id()+"/actions";
+        var input = json.writeValueAsString(action(pending.version(),REJECT));
+        var reviewer = reviewer();
+        mvc.perform(post(url).contentType("application/json").content(input)).andExpect(status().isUnauthorized());
+        mvc.perform(post(url).with(user(reviewer)).contentType("application/json").content(input.replace("reviewed"," ")))
+                .andExpect(status().isBadRequest());
+        mvc.perform(post(url).with(user(reviewer)).contentType("application/json").content(input))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("REJECTED"));
+        assertThat(count("select count(*) from overtime_approvals where request_id=?",pending.id())).isZero();
+        assertThat(pending(t).status()).isEqualTo("PENDING_APPROVAL");
+    }
+
+    @Test void draftAndPendingCanCancelButCannotBypassWithdrawalEvidence() {
+        var t = target(true);
+        var first = requests.save(t.id(),null,draft(hours(START,18,20)),OWNER);
+        assertThat(workflow.act(t.id(),first.id(),action(first.version(),CANCEL),OWNER).status()).isEqualTo("CANCELLED");
+        var pending = pending(t);
+        assertThatThrownBy(() -> jdbc.update("""
+                update workflow_requests set status='DRAFT',submitted_at=null,current_step_no=null,routing_snapshot=null,
+                    version=version+1 where id=?
+                """,pending.id())).hasStackTraceContaining("Unproven overtime withdrawal");
+        assertThat(workflow.act(t.id(),pending.id(),action(pending.version(),CANCEL),OWNER).status()).isEqualTo("CANCELLED");
+        assertThat(count("select count(*) from approval_tasks where request_id=? and status='CANCELLED'",pending.id())).isOne();
+    }
+
+    @Test void approvedResignationBlocksApprovalAndCreatesOneAuditedIssue() {
+        var t = target(true);
+        var pending = pending(t);
+        var last = START.minusDays(1);
+        new org.springframework.transaction.support.TransactionTemplate(transactionManager).executeWithoutResult(tx -> {
+            long id = count("""
+                    insert into workflow_requests(request_code,request_type,requester_id,target_employee_id,reason)
+                    values (?,'RESIGNATION',?,?,'fixture') returning id
+                    """,code(),ownerId,t.id());
+            jdbc.update("insert into resignation_requests(request_id,target_employee_id,proposed_last_working_date,approved_last_working_date) values (?,?,?,?)",
+                    id,t.id(),last,last);
+            jdbc.update("""
+                    update workflow_requests set status='APPROVED',submitted_at=current_timestamp-interval '1 hour',
+                        routing_snapshot='{}',decided_at=current_timestamp,effective_date=? where id=?
+                    """,START,id);
+        });
+        var reviewer = reviewer();
+        var blocked = workflow.act(t.id(),pending.id(),action(pending.version(),APPROVE),reviewer);
+        assertThat(blocked.issueId()).isNotNull();
+        assertThat(blocked.status()).isEqualTo("PENDING_APPROVAL");
+        assertThat(workflow.act(t.id(),pending.id(),action(pending.version(),APPROVE),reviewer)).isEqualTo(blocked);
+        assertThat(count("select count(*) from approval_decisions where request_id=?",pending.id())).isZero();
+        workflow.act(t.id(),pending.id(),action(pending.version(),WITHDRAW),OWNER);
+        assertThat(count("select count(*) from workflow_issues where request_id=? and state='RESOLVED'",pending.id())).isOne();
+    }
+
+    @Autowired org.springframework.transaction.PlatformTransactionManager transactionManager;
+
+    @Test void simultaneousDecisionsHaveOneWinner() throws Exception {
+        var t = target(true);
+        var pending = pending(t);
+        var reviewer = reviewer();
+        var latch = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var attempts = List.of(APPROVE,REJECT).stream().map(op -> pool.submit(() -> {
+                latch.await();
+                try { workflow.act(t.id(),pending.id(),action(pending.version(),op),reviewer); return true; }
+                catch (ConflictException expected) { return false; }
+            })).toList();
+            latch.countDown();
+            assertThat(List.of(attempts.getFirst().get(10,TimeUnit.SECONDS),attempts.getLast().get(10,TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(true,false);
+        }
+        assertThat(count("select count(*) from approval_decisions where request_id=?",pending.id())).isOne();
+    }
+
+    @Test void failedApprovalCommitLeavesNoDecisionOrApprovedTime() {
+        var t = target(true);
+        var pending = pending(t);
+        var reviewer = reviewer();
+        var input = action(pending.version(),APPROVE);
+        jdbc.execute("""
+                create function fail_ot_decision() returns trigger language plpgsql as $$
+                begin if NEW.action='OVERTIME_APPROVE' then raise exception 'OT_DECISION_ROLLBACK'; end if;
+                return NEW; end $$
+                """);
+        jdbc.execute("create constraint trigger fail_decision after insert on audit_logs deferrable initially deferred for each row execute function fail_ot_decision()");
+        try {
+            assertThatThrownBy(() -> workflow.act(t.id(),pending.id(),input,reviewer)).hasStackTraceContaining("OT_DECISION_ROLLBACK");
+        } finally {
+            jdbc.execute("drop trigger fail_decision on audit_logs");
+        }
+        assertThat(count("select count(*) from approval_decisions where request_id=?",pending.id())).isZero();
+        assertThat(count("select count(*) from overtime_request_details where request_id=? and approved_span is not null",pending.id())).isZero();
+        assertThat(workflow.act(t.id(),pending.id(),input,reviewer).status()).isEqualTo("APPROVED");
     }
 
     private String member() {

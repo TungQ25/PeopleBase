@@ -26,6 +26,9 @@ import static com.peoplebase.api.overtime.enums.OvertimeDayContext.*;
 @Component
 @RequiredArgsConstructor
 class OvertimeRequestSources {
+    static final class Ineligible extends ConflictException {
+        Ineligible(String reason) { super(reason); }
+    }
     private final JdbcTemplate jdbc;
     private final EntityManager em;
     private final Clock clock;
@@ -48,12 +51,22 @@ class OvertimeRequestSources {
 
     Resolved resolve(Long employee, Long request, OvertimeCompensationType type, List<Detail> details,
                      BusinessDateContext now, boolean submitting) {
+        return resolve(employee,request,type,details,now,submitting,false);
+    }
+
+    Resolved review(Long employee, Long request, OvertimeCompensationType type, List<Detail> details,
+                    BusinessDateContext now) {
+        return resolve(employee,request,type,details,now,true,true);
+    }
+
+    private Resolved resolve(Long employee, Long request, OvertimeCompensationType type, List<Detail> details,
+                             BusinessDateContext now, boolean submitting, boolean reviewing) {
         var target = em.find(Employee.class,employee);
         em.refresh(target);
         if (target.getStatus()!=EmployeeStatus.ACTIVE || target.getActualJoinDate()==null
                 || target.getActualJoinDate().isAfter(now.date()) || target.getOnboardingClosedAt()!=null
                 || "CONTRACTOR".equals(target.getEmployeeType().getCode()))
-            throw new ConflictException("Nhân viên chưa đủ điều kiện đăng ký làm thêm.");
+            throw new Ineligible("Nhân viên chưa đủ điều kiện đăng ký làm thêm.");
         placement(employee,now.date());
         var last = lifecycle.approvedLastWorkingDates(employee);
         var assignments = new TreeMap<LocalDate,Assignment>();
@@ -71,7 +84,7 @@ class OvertimeRequestSources {
             if (date.isBefore(target.getActualJoinDate()) || last.size()>1
                     || last.stream().anyMatch(x -> x.getLastWorkingDate()==null || date.isAfter(x.getLastWorkingDate()))
                     || lifecycle.hasUnpublishedPlan(employee,date))
-                throw new ConflictException("Ngày OT nằm ngoài thời gian làm việc hợp lệ hoặc còn biến động nhân sự.");
+                throw new Ineligible("Ngày OT nằm ngoài thời gian làm việc hợp lệ hoặc còn biến động nhân sự.");
             placement(employee,date);
             days.put(date,day(employee,date,assignments.get(date)));
         }
@@ -96,7 +109,7 @@ class OvertimeRequestSources {
             if (matches.size()!=1 || policy!=null && policy.id()!=matches.getFirst())
                 throw new ConflictException("Mọi chi tiết phải thuộc cùng một phiên bản chính sách OT hợp lệ.");
             if (policy==null) policy = policies.find(matches.getFirst());
-            if (details.size()>policy.maxDetails() || d.workDate().isBefore(now.date().minusDays(policy.backdateDays()))
+            if (details.size()>policy.maxDetails() || (!reviewing && d.workDate().isBefore(now.date().minusDays(policy.backdateDays())))
                     || policy.minDetailMinutes()!=null && Duration.between(d.startTime(),d.endTime()).toMinutes()<policy.minDetailMinutes())
                 throw new BusinessRuleException("Vượt số chi tiết, thời hạn hồi tố hoặc chưa đủ thời lượng OT.");
             var selected = policy.windows().stream().filter(v -> {
@@ -113,7 +126,7 @@ class OvertimeRequestSources {
                     select id from compensatory_policies where id=? and effective_period @> cast(? as date)
                         and approved_at<=? for share
                     """,Long.class,source.conversion(),d.workDate(),java.sql.Timestamp.from(now.checkedAt())).isEmpty())
-                throw new ConflictException("Thiếu căn cứ quy đổi nghỉ bù tại ngày OT.");
+                throw new Ineligible("Thiếu căn cứ quy đổi nghỉ bù tại ngày OT.");
             conflicts(employee,request,source,submitting,warnings);
             lines.add(source);
         }
@@ -124,7 +137,7 @@ class OvertimeRequestSources {
     private void placement(long employee, LocalDate date) {
         var placement = organization.effectiveAssignment(employee,date);
         if (placement==null || placement.getManagementLevel()==ManagementLevel.CEO)
-            throw new ConflictException("Thiếu phân công hợp lệ hoặc nhân viên là CEO.");
+            throw new Ineligible("Thiếu phân công hợp lệ hoặc nhân viên là CEO.");
     }
 
     private Assignment assignment(long employee, LocalDate date) {
@@ -141,7 +154,7 @@ class OvertimeRequestSources {
                 select id from contracts where employee_id=? and effective_period @> cast(? as date)
                     and finalized_at<=? for share
                 """,Long.class,employee,date,java.sql.Timestamp.from(clock.instant())).size()!=1)
-            throw new ConflictException("Thiếu hợp đồng đã chốt bao phủ ngày OT.");
+            throw new Ineligible("Thiếu hợp đồng đã chốt bao phủ ngày OT.");
         if (Boolean.TRUE.equals(jdbc.queryForObject("""
                 select exists(select from employee_status_periods where employee_id=? and status<>'ACTIVE'
                     and daterange(effective_from,effective_to,'[)') @> cast(? as date))
@@ -150,7 +163,7 @@ class OvertimeRequestSources {
                       and ? between r.start_date and coalesce(r.actual_end_date,r.end_date))
                 or exists(select from schedule_source_corrections where employee_id=? and work_date=?)
                 """,Boolean.class,employee,date,employee,date,employee,date)))
-            throw new ConflictException("Ngày OT vướng thời gian tạm nghỉ hoặc nguồn lịch đã hiệu chỉnh.");
+            throw new Ineligible("Ngày OT vướng thời gian tạm nghỉ hoặc nguồn lịch đã hiệu chỉnh.");
         Long holiday = jdbc.queryForList("select id from work_calendar_days where calendar_date=?",Long.class,date)
                 .stream().findFirst().orElse(null);
         var shifts = jdbc.query("""

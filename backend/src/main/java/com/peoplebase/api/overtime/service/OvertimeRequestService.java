@@ -43,9 +43,9 @@ public class OvertimeRequestService {
     private final OvertimeRequestSources sources;
 
     private record Action(long employee, Long id, String username, Access actor, UUID key, String operation, Input input) {}
-    private record Header(String code, String reason, OvertimeCompensationType type, long policy, long requester,
+    record Header(String code, String reason, OvertimeCompensationType type, long policy, long requester,
                           long version, String status) {}
-    private record Stored(long id, Source source) {}
+    record Stored(long id, Source source) {}
 
     public RequestView save(Long employee, Long id, @NotNull @Valid Draft draft, String username) {
         if ((id==null)!=(draft.expectedVersion()==null))
@@ -113,10 +113,19 @@ public class OvertimeRequestService {
                 Long.class).stream().findFirst().orElseThrow(() -> new ConflictException("Thiếu quyền duyệt OT đang hoạt động."));
         var route = new RoutingSnapshot(1,List.of(new ApprovalStep(1,"OT",permission,null,"PERMISSION_QUEUE")),
                 false,null,null,null,null,"OVERTIME");
-        jdbc.update("""
+        int queued = jdbc.update("""
                 insert into approval_tasks(request_id,step_no,step_code,required_permission_id,routing_business_date,status)
                 values (?,1,'OT',?,?,'PENDING')
-                """,id,permission,now.date());
+                on conflict(request_id,step_no) do update set status='PENDING',
+                    required_permission_id=excluded.required_permission_id,routing_business_date=excluded.routing_business_date,
+                    assigned_to_id=null,assigned_at=null,completed_at=null,updated_at=current_timestamp,
+                    updated_by_id=?,version=approval_tasks.version+1
+                where approval_tasks.status='CANCELLED' and approval_tasks.step_code='OT'
+                  and exists(select from overtime_workflow_commands c where c.request_id=excluded.request_id
+                    and c.operation='WITHDRAW')
+                  and not exists(select from approval_decisions d where d.request_id=excluded.request_id)
+                """,id,permission,now.date(),a.actor().accountId());
+        if (queued!=1) throw new ConflictException("Bước duyệt OT đã thay đổi.");
         jdbc.update("""
                 update workflow_requests set status='PENDING',submitted_at=?,routing_snapshot=cast(? as jsonb),
                     current_step_no=1,updated_at=current_timestamp,updated_by_id=?,version=version+1 where id=?
@@ -164,7 +173,7 @@ public class OvertimeRequestService {
                 .stream().findFirst().orElse(null);
     }
 
-    private Header header(long id, long employee) {
+    Header header(long id, long employee) {
         return jdbc.query("""
                 select w.request_code,w.reason,o.compensation_type,o.policy_id,w.requester_id,w.version,w.status
                 from workflow_requests w join overtime_requests o on o.request_id=w.id
@@ -182,7 +191,7 @@ public class OvertimeRequestService {
         return h;
     }
 
-    private List<Stored> read(long id) {
+    List<Stored> read(long id) {
         return jdbc.query("""
                 select * from overtime_request_details where request_id=? order by detail_no
                 """,(r,n) -> new Stored(r.getLong("id"),new Source(

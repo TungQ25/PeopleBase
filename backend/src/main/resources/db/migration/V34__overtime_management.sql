@@ -89,3 +89,104 @@ BEGIN
         WHERE w.status IN ('DRAFT','PENDING','APPROVED');
     END IF;
 END $$;
+
+INSERT INTO permissions(code,name,module,active) VALUES
+    ('overtime.approve_protected','Duyệt đơn OT cho đối tượng được bảo vệ','overtime',true),
+    ('overtime.cancel','Hủy đơn làm thêm giờ','overtime',true),
+    ('overtime.cancel_protected','Hủy đơn OT cho đối tượng được bảo vệ','overtime',true);
+
+CREATE TABLE overtime_workflow_commands (
+    request_key uuid PRIMARY KEY,
+    request_id bigint NOT NULL REFERENCES overtime_requests(request_id),
+    actor_id bigint NOT NULL REFERENCES user_accounts(id),
+    operation varchar(12) NOT NULL CHECK (operation IN ('APPROVE','REJECT','WITHDRAW','CANCEL')),
+    from_version bigint NOT NULL,
+    payload jsonb NOT NULL,
+    prior_state jsonb NOT NULL,
+    result jsonb NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX uk_ot_return_revision ON overtime_workflow_commands(request_id,from_version)
+    WHERE operation='WITHDRAW';
+CREATE TRIGGER ot_workflow_command_history BEFORE UPDATE OR DELETE ON overtime_workflow_commands
+    FOR EACH ROW EXECUTE FUNCTION employee_history_immutable();
+CREATE TRIGGER ot_workflow_command_no_truncate BEFORE TRUNCATE ON overtime_workflow_commands
+    FOR EACH STATEMENT EXECUTE FUNCTION employee_history_immutable();
+
+-- Preserve V9 guards for all transitions except a proven, undecided return to draft (S07 A.1).
+CREATE OR REPLACE FUNCTION protect_ot_workflow_history() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.request_type = 'OVERTIME' AND NEW.status <> 'DRAFT' THEN
+            RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'Overtime Workflow must be assembled as a draft';
+        END IF;
+        RETURN NEW;
+    END IF;
+    IF TG_OP = 'DELETE' THEN
+        IF OLD.request_type = 'OVERTIME' AND OLD.status <> 'DRAFT' THEN
+            RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'Submitted Overtime workflow history cannot be deleted';
+        END IF;
+        RETURN OLD;
+    END IF;
+    IF OLD.request_type <> 'OVERTIME' AND NEW.request_type <> 'OVERTIME' THEN RETURN NEW; END IF;
+    IF OLD.request_type='OVERTIME' AND OLD.status='PENDING' AND NEW.status='DRAFT' THEN
+        IF ROW(NEW.id,NEW.request_code,NEW.request_type,NEW.requester_id,NEW.target_employee_id,NEW.reason,
+               NEW.evidence_asset_id,NEW.effective_date,NEW.created_at)
+           IS DISTINCT FROM ROW(OLD.id,OLD.request_code,OLD.request_type,OLD.requester_id,OLD.target_employee_id,OLD.reason,
+               OLD.evidence_asset_id,OLD.effective_date,OLD.created_at)
+           OR NEW.version<>OLD.version+1 OR EXISTS (SELECT FROM approval_decisions WHERE request_id=OLD.id)
+           OR EXISTS (SELECT FROM overtime_request_details WHERE request_id=OLD.id AND approved_span IS NOT NULL)
+           OR NOT EXISTS (SELECT FROM approval_tasks WHERE request_id=OLD.id AND step_no=1 AND status='CANCELLED')
+           OR NOT EXISTS (SELECT FROM overtime_workflow_commands c WHERE c.request_id=OLD.id
+              AND c.actor_id=NEW.updated_by_id AND c.operation='WITHDRAW' AND c.from_version=OLD.version
+              AND c.prior_state->'workflow'=to_jsonb(OLD) AND c.prior_state->'task'->>'status'='PENDING'
+              AND c.result->>'status'='DRAFT')
+        THEN RAISE EXCEPTION 'Unproven overtime withdrawal' USING ERRCODE='23514'; END IF;
+        RETURN NEW;
+    END IF;
+    IF OLD.request_type <> NEW.request_type OR (OLD.status <> 'DRAFT' AND (
+        ROW(NEW.id, NEW.request_code, NEW.requester_id, NEW.target_employee_id, NEW.submitted_at, NEW.reason, NEW.evidence_asset_id)
+        IS DISTINCT FROM
+        ROW(OLD.id, OLD.request_code, OLD.requester_id, OLD.target_employee_id, OLD.submitted_at, OLD.reason, OLD.evidence_asset_id)
+        OR NEW.status = 'DRAFT'
+    )) THEN
+        RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'Submitted Overtime workflow evidence cannot be rewritten';
+    END IF;
+    IF OLD.status IN ('APPROVED', 'COMPLETED', 'REJECTED', 'CANCELLED') AND (
+        NEW.routing_snapshot IS DISTINCT FROM OLD.routing_snapshot
+        OR (NEW.status <> 'CANCELLED' AND NEW.decided_at IS DISTINCT FROM OLD.decided_at)
+        OR (OLD.status = 'CANCELLED' AND ROW(NEW.cancelled_at, NEW.cancellation_reason)
+            IS DISTINCT FROM ROW(OLD.cancelled_at, OLD.cancellation_reason))
+        OR (OLD.status IN ('REJECTED', 'CANCELLED') AND NEW.status <> OLD.status)
+        OR (OLD.status IN ('APPROVED', 'COMPLETED') AND NEW.status NOT IN ('APPROVED', 'COMPLETED', 'CANCELLED'))
+    ) THEN
+        RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'Final Overtime workflow evidence cannot be rewritten';
+    END IF;
+    IF NEW.status = OLD.status THEN RETURN NEW; END IF;
+    IF NEW.status = 'PENDING' AND (NEW.reason IS NULL OR NOT EXISTS (
+        SELECT FROM overtime_request_details WHERE request_id = NEW.id AND detail_no = 1
+    )) THEN
+        RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'Overtime submission requires a reason and at least one detail';
+    END IF;
+    IF NEW.status = 'APPROVED' AND OLD.status <> 'COMPLETED' AND (
+        OLD.status <> 'PENDING' OR EXISTS (
+            SELECT FROM overtime_request_details WHERE request_id = NEW.id AND approved_span IS NULL
+        )
+    ) THEN
+        RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'Overtime approval requires submitted details with approved bounds';
+    END IF;
+    IF NEW.status = 'COMPLETED' AND (OLD.status <> 'APPROVED' OR EXISTS (
+        SELECT FROM overtime_request_details WHERE request_id = NEW.id AND current_confirmation_no IS NULL
+    )) THEN
+        RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'Only an approved request with stable detail outcomes can be completed';
+    END IF;
+    IF NEW.status = 'CANCELLED' AND OLD.status IN ('APPROVED', 'COMPLETED') AND EXISTS (
+        SELECT FROM overtime_request_details d WHERE d.request_id = OLD.id AND (
+            NEW.cancelled_at >= lower(d.approved_span) OR d.last_confirmation_no > 0
+            OR EXISTS (SELECT FROM attendance_log_matches m WHERE m.overtime_detail_id = d.id)
+        )
+    ) THEN
+        RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'Started or evidenced Overtime requires correction, not direct cancellation';
+    END IF;
+    RETURN NEW;
+END $$;
