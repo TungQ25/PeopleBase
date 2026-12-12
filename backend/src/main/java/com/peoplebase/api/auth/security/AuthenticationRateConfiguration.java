@@ -34,9 +34,13 @@ public class AuthenticationRateConfiguration implements ApplicationListener<Appl
             @Value("${APP_EMPLOYEE_PII_KEY:}") String pii,
             JwtProperties jwt, MeterRegistry metrics) {
         byte[] key = decode(encoded);
-        if (key.length < 32 || MessageDigest.isEqual(key, decode(jwt.secret()))
-                || (!pii.isBlank() && MessageDigest.isEqual(key, decode(pii))))
-            throw new IllegalStateException("Configure an independent limiter secret of at least 32 random bytes.");
+        if (key.length < 32)
+            throw new IllegalStateException("Authentication limiter secret decodes to " + key.length
+                    + " bytes; configure app.auth.rate-limit.secret / APP_AUTH_RATE_LIMIT_SECRET with at least 32 random bytes encoded as Base64.");
+        if (MessageDigest.isEqual(key, decode(jwt.secret())))
+            throw new IllegalStateException("Authentication limiter secret must differ from app.security.jwt.secret / APP_JWT_SECRET.");
+        if (!pii.isBlank() && MessageDigest.isEqual(key, decode(pii)))
+            throw new IllegalStateException("Authentication limiter secret must differ from APP_EMPLOYEE_PII_KEY.");
         return new AuthenticationRateLimiter(key, metrics);
     }
     private byte[] decode(String encoded) {

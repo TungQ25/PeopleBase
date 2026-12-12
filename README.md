@@ -47,7 +47,9 @@ $generator.Dispose()
 Profile này kết nối `jdbc:postgresql://localhost:${DB_PORT}/peoplebase`, user `peoplebase`, password lấy từ `POSTGRES_PASSWORD`. Mặc định `DB_PORT=15432`, `BACKEND_PORT=8080`, `DEV_FRONTEND_PORT=5173`, `DEV_FRONTEND_URL=http://localhost:5173`.
 Cập nhật `DEV_FRONTEND_URL` theo cổng frontend để link email/CORS đúng. Vite đọc hai cổng ứng dụng từ `.env` gốc, proxy `/api` sang backend local; `frontend/.env` đặt `VITE_API_BASE_URL=/`. Secret ở gốc không được đưa vào bundle frontend.
 
-SYSTEM_OWNER bootstrap giữ nguyên quy tắc hiện tại: điền cả `APP_SYSTEM_OWNER_USERNAME` và `APP_SYSTEM_OWNER_PASSWORD` để tạo khi chưa có SYSTEM_OWNER; để trống cả hai để bỏ qua. Chỉ điền một biến làm startup thất bại. Không có tài khoản mặc định do Docker cung cấp và không reset password của owner đã tồn tại.
+Profile `local` để trống cả hai thuộc tính `app.bootstrap.admin.username/password`, kể cả khi `.env` còn biến bootstrap cũ. Docker development đã có Owner nên restart không bootstrap. Initial system setup trên database mới cần được cấp phép và cấu hình rõ cả hai thuộc tính này qua private runtime configuration; thiếu một thuộc tính làm startup thất bại. Default profile vẫn hỗ trợ `APP_SYSTEM_OWNER_USERNAME/PASSWORD`. Không có credential mặc định và bootstrap không reset Owner đã tồn tại.
+
+Employee operations có CCCD cần `APP_EMPLOYEE_PII_KEY`: Base64 của **đúng 32 byte** ngẫu nhiên, riêng cho Docker và độc lập JWT/limiter. Nếu chưa có, provision qua private runtime configuration/secret manager trước khi tạo Employee, lưu bản sao phục hồi an toàn và giữ ổn định khi database còn ciphertext. Không lấy key từ Native5432, không tự thay key của dữ liệu đã mã hóa. Startup/health thành công không chứng minh prerequisite PII đã đủ.
 
 ## Chuyển từ Development containers cũ
 
