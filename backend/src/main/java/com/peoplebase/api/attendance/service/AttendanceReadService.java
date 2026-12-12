@@ -1,0 +1,408 @@
+package com.peoplebase.api.attendance.service;
+
+import com.peoplebase.api.attendance.dto.AttendanceReadDtos.*;
+import com.peoplebase.api.attendance.dto.ScheduleReconciliationDtos.Match;
+import com.peoplebase.api.attendance.dto.ScheduleReconciliationDtos.Result;
+import com.peoplebase.api.attendance.repository.AttendanceReadRepository;
+import com.peoplebase.api.auth.service.AuthorizationService;
+import com.peoplebase.api.common.exception.*;
+import com.peoplebase.api.employee.repository.EmployeeRepository;
+
+import lombok.RequiredArgsConstructor;
+
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.*;
+
+import java.sql.Timestamp;
+import java.time.*;
+import java.util.*;
+
+/** One consistent read snapshot. Never calculates, resolves an issue or writes an audit. */
+@Service
+@RequiredArgsConstructor
+@Transactional(
+        readOnly = true,
+        isolation = Isolation.REPEATABLE_READ,
+        propagation = Propagation.REQUIRES_NEW)
+public class AttendanceReadService {
+    public static final String VIEW = "attendance.view", PROTECTED = "attendance.view_protected";
+    private final AttendanceReadRepository repository;
+    private final AuthorizationService authorization;
+    private final EmployeeRepository employees;
+    private final AttendanceCalculationService calculations;
+    private final ScheduleSourceReconciliationService reconciliations;
+    private final Clock clock;
+
+    public LogSearch logs(
+            Long employee, LocalDate from, LocalDate to, int page, int size, String username) {
+        paging(page, size);
+        var ctx = context(employee, username);
+        var args = range(ctx, from, to, page, size, true);
+        for (var date : repository.logDates(args)) ctx.allow(date);
+        var rows = repository.logs(args);
+        var output = new ArrayList<LogEntry>();
+        for (var row : rows) {
+            var date = date(row.get("work_date"));
+            var version =
+                    version(
+                            ctx,
+                            row,
+                            number(row.get("log_revision_id")),
+                            integer(row.get("revision_no")));
+            var timezone = (String) row.get("business_timezone");
+            ctx.allow(version.eventAt().atZone(zone(timezone)).toLocalDate());
+            String status =
+                    Boolean.TRUE.equals(row.get("voided"))
+                            ? "VOIDED"
+                            : Boolean.TRUE.equals(row.get("excluded"))
+                                    ? "EXCLUDED"
+                                    : !version.eventAt()
+                                                    .atZone(zone(timezone))
+                                                    .toLocalDate()
+                                                    .equals(date)
+                                            ? "OUT_OF_DAY"
+                                            : "ACTIVE";
+            output.add(
+                    new LogEntry(
+                            date,
+                            number(row.get("settings_id")),
+                            timezone,
+                            number(row.get("log_id")),
+                            (String) row.get("source"),
+                            (String) row.get("event_type"),
+                            status,
+                            version));
+        }
+        return new LogSearch(
+                employee,
+                from,
+                to,
+                ctx.observedAt,
+                new Page<>(page, size, repository.logCount(args), List.copyOf(output)));
+    }
+
+    public LogHistory log(Long employee, Long log, int page, int size, String username) {
+        paging(page, size);
+        var ctx = context(employee, username);
+        var rawRow = repository.raw(employee, log);
+        if (rawRow == null) throw new ResourceNotFoundException("Không tìm thấy Attendance Log.");
+        var raw = version(ctx, rawRow, null, 0);
+        var related = new TreeSet<>(repository.logHistoryDates(log, ctx.observedAt));
+        related.add(raw.workDate());
+        for (var date : related) ctx.allow(date);
+        var latest = repository.latestRevision(log);
+        var effective =
+                latest == null
+                        ? raw
+                        : version(
+                                ctx,
+                                latest,
+                                number(latest.get("id")),
+                                integer(latest.get("revision_no")));
+        related.add(effective.workDate());
+        var revisions =
+                repository.revisions(log, size, (long) page * size).stream()
+                        .map(
+                                row ->
+                                        version(
+                                                ctx,
+                                                row,
+                                                number(row.get("id")),
+                                                integer(row.get("revision_no"))))
+                        .toList();
+        return new LogHistory(
+                employee,
+                log,
+                (String) rawRow.get("source"),
+                (String) rawRow.get("event_type"),
+                number(rawRow.get("missing_request_id")),
+                ctx.observedAt,
+                raw,
+                effective,
+                Boolean.TRUE.equals(rawRow.get("excluded")),
+                new Page<>(page, size, repository.revisionCount(log), revisions),
+                List.copyOf(related));
+    }
+
+    public CurrentResults current(Long employee, LocalDate from, LocalDate to, String username) {
+        var ctx = context(employee, username);
+        range(ctx, from, to, 0, 1, true);
+        var output = new ArrayList<DayResult>();
+        for (var date = from; date.isBefore(to); date = date.plusDays(1)) {
+            var setting = ctx.setting(date);
+            var current = repository.current(employee, date);
+            if (current.size() > 1)
+                throw new ConflictException(
+                        "Nguồn Attendance có nhiều run current; cần đối soát nguồn.");
+            CalculationVersion calculation =
+                    current.isEmpty()
+                            ? null
+                            : read(
+                                    ctx,
+                                    SourceType.valueOf(
+                                            (String) current.getFirst().get("source_type")),
+                                    number(current.getFirst().get("id")));
+            String status =
+                    calculation != null
+                            ? "CALCULATED"
+                            : repository.runCount(args(ctx, date, date.plusDays(1), 0, 1)) > 0
+                                    ? "STALE"
+                                    : "NOT_CALCULATED";
+            var last = repository.lastAttempt(employee, date);
+            LastAttempt attempt =
+                    last == null
+                            ? null
+                            : new LastAttempt(
+                                    number(last.get("log_id")),
+                                    number(last.get("revision_id")),
+                                    (String) last.get("status"),
+                                    (String) last.get("pending_code"),
+                                    instant(last.get("recorded_at")));
+            output.add(
+                    new DayResult(
+                            date,
+                            setting.id(),
+                            setting.timezone(),
+                            status,
+                            repository.currentCorrection(employee, date),
+                            calculation,
+                            attempt,
+                            issues(repository.openIssues(employee, date, setting.timezone()))));
+        }
+        return new CurrentResults(employee, from, to, ctx.observedAt, List.copyOf(output));
+    }
+
+    public CalculationHistory history(
+            Long employee, LocalDate from, LocalDate to, int page, int size, String username) {
+        paging(page, size);
+        var ctx = context(employee, username);
+        var args = range(ctx, from, to, page, size, false);
+        var items =
+                repository.runs(args).stream()
+                        .map(
+                                row ->
+                                        read(
+                                                ctx,
+                                                SourceType.valueOf((String) row.get("source_type")),
+                                                number(row.get("id"))))
+                        .toList();
+        return new CalculationHistory(
+                employee,
+                from,
+                to,
+                ctx.observedAt,
+                new Page<>(page, size, repository.runCount(args), items));
+    }
+
+    public CalculationVersion calculation(
+            Long employee, SourceType source, Long id, String username) {
+        if (source == null || id == null || id <= 0)
+            throw new BusinessRuleException("Source type và run ID không hợp lệ.");
+        return read(context(employee, username), source, id);
+    }
+
+    private CalculationVersion read(Context ctx, SourceType source, Long id) {
+        var metadata = repository.run(ctx.employee, source, id);
+        if (metadata == null)
+            throw new ResourceNotFoundException(
+                    "Không tìm thấy Attendance run trong Employee/source type này.");
+        var date = date(metadata.get("work_date"));
+        ctx.allow(date);
+        var timezone = (String) metadata.get("business_timezone");
+        List<Match> matches;
+        List<Result> results;
+        boolean current;
+        if (source == SourceType.BASE) {
+            var run = calculations.read(id);
+            matches = run.matches();
+            results = run.results();
+            current = run.current();
+        } else {
+            var run = reconciliations.read(id);
+            matches = run.matches();
+            results = run.results();
+            current = run.current();
+        }
+        for (var match : matches) ctx.allow(match.eventAt().atZone(zone(timezone)).toLocalDate());
+        return new CalculationVersion(
+                source,
+                id,
+                number(metadata.get("correction_id")),
+                integer(metadata.get("source_revision_no")),
+                ctx.employee,
+                date,
+                integer(metadata.get("revision_no")),
+                number(metadata.get("organization_settings_id")),
+                timezone,
+                number(metadata.get("schedule_id")),
+                number(metadata.get("policy_id")),
+                number(metadata.get("actor_id")),
+                (String) metadata.get("reason"),
+                instant(metadata.get("created_at")),
+                instant(metadata.get("evaluated_at")),
+                current,
+                matches,
+                results,
+                issues(repository.runIssues(source, id)),
+                repository.resolutions(source, id));
+    }
+
+    private List<Issue> issues(List<Map<String, Object>> rows) {
+        return rows.stream()
+                .map(
+                        r ->
+                                new Issue(
+                                        number(r.get("id")),
+                                        (String) r.get("code"),
+                                        (Boolean) r.get("blocking"),
+                                        (String) r.get("state"),
+                                        number(r.get("log_id")),
+                                        (String) r.get("details")))
+                .toList();
+    }
+
+    private LogVersion version(
+            Context ctx, Map<String, Object> row, Long revision, int revisionNo) {
+        var at = instant(row.get("event_at"));
+        var pin = date(row.get("pin_date"));
+        Setting setting;
+        String source;
+        if (pin != null) {
+            ctx.allow(pin);
+            setting =
+                    new Setting(
+                            number(row.get("pin_settings_id")), (String) row.get("pin_timezone"));
+            source = "PINNED";
+        } else {
+            var dates = repository.datesFor(at, ctx.observedAt);
+            for (var date : dates) ctx.allow(date);
+            if (dates.size() != 1)
+                throw new ConflictException(
+                        "Không xác định duy nhất ngày/timezone của legacy log; cần đối soát"
+                                + " nguồn.");
+            pin = dates.getFirst();
+            setting = ctx.setting(pin);
+            source = "AS_OF_SETTINGS";
+        }
+        if (setting.id() == null || setting.timezone() == null)
+            throw new ConflictException("Thiếu Settings đã pin của log.");
+        ctx.allow(at.atZone(zone(setting.timezone())).toLocalDate());
+        return new LogVersion(
+                revision,
+                revisionNo,
+                at,
+                Boolean.TRUE.equals(row.get("is_voided")) || Boolean.TRUE.equals(row.get("voided")),
+                number(row.get("actor_id")),
+                instant(row.get("recorded_at")),
+                (String) row.get("reason"),
+                number(row.get("evidence_asset_id")),
+                pin,
+                setting.id(),
+                setting.timezone(),
+                source);
+    }
+
+    private Map<String, Object> range(
+            Context ctx, LocalDate from, LocalDate to, int page, int size, boolean settings) {
+        if (from == null || to == null) throw new BusinessRuleException("Cần from và to.");
+        ScheduleGenerationService.validateRange(from, to);
+        for (var date = from; date.isBefore(to); date = date.plusDays(1)) {
+            ctx.allow(date);
+            if (settings) ctx.setting(date);
+        }
+        return args(ctx, from, to, page, size);
+    }
+
+    private Map<String, Object> args(
+            Context ctx, LocalDate from, LocalDate to, int page, int size) {
+        return Map.of(
+                "employee",
+                ctx.employee,
+                "from",
+                from,
+                "to",
+                to,
+                "now",
+                Timestamp.from(ctx.observedAt),
+                "limit",
+                size,
+                "offset",
+                (long) page * size);
+    }
+
+    private Context context(Long employee, String username) {
+        var access = authorization.access(username);
+        if (!access.has(VIEW)) throw AuthorizationService.denied();
+        if (!employees.existsById(employee))
+            throw new ResourceNotFoundException("Không tìm thấy Employee.");
+        return new Context(employee, access, clock.instant());
+    }
+
+    private void paging(int page, int size) {
+        if (page < 0 || size < 1 || size > 100)
+            throw new BusinessRuleException("page phải không âm; size từ 1 đến 100.");
+    }
+
+    private ZoneId zone(String timezone) {
+        try {
+            return ZoneId.of(timezone);
+        } catch (DateTimeException invalid) {
+            throw new ConflictException("Business Timezone của nguồn không khả dụng.");
+        }
+    }
+
+    private Long number(Object value) {
+        return value == null ? null : ((Number) value).longValue();
+    }
+
+    private int integer(Object value) {
+        return ((Number) value).intValue();
+    }
+
+    private Instant instant(Object value) {
+        return value == null ? null : ((Timestamp) value).toInstant();
+    }
+
+    private LocalDate date(Object value) {
+        return value == null
+                ? null
+                : value instanceof LocalDate d ? d : ((java.sql.Date) value).toLocalDate();
+    }
+
+    private record Setting(Long id, String timezone) {}
+
+    private final class Context {
+        final Long employee;
+        final AuthorizationService.Access access;
+        final Instant observedAt;
+        final Set<LocalDate> checked = new HashSet<>();
+        final Map<LocalDate, Setting> settings = new HashMap<>();
+
+        Context(Long employee, AuthorizationService.Access access, Instant observedAt) {
+            this.employee = employee;
+            this.access = access;
+            this.observedAt = observedAt;
+        }
+
+        void allow(LocalDate date) {
+            if (checked.contains(date)) return;
+            if (!authorization.canEmployee(access, VIEW, PROTECTED, employee, date))
+                throw AuthorizationService.denied();
+            checked.add(date);
+        }
+
+        Setting setting(LocalDate date) {
+            return settings.computeIfAbsent(
+                    date,
+                    d -> {
+                        var rows = repository.settings(d, observedAt);
+                        if (rows.size() != 1)
+                            throw new ConflictException(
+                                    "Cần đúng một Settings đã duyệt cover ngày tra cứu.");
+                        return new Setting(
+                                number(rows.getFirst().get("id")),
+                                (String) rows.getFirst().get("business_timezone"));
+                    });
+        }
+    }
+}

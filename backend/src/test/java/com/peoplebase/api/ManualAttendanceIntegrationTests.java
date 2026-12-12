@@ -11,12 +11,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.peoplebase.api.attendance.dto.AttendanceCalculationDtos.*;
 import com.peoplebase.api.attendance.dto.AttendanceCycleDtos.*;
 import com.peoplebase.api.attendance.dto.AttendancePolicyDtos.*;
+import com.peoplebase.api.attendance.dto.AttendanceReadDtos.*;
 import com.peoplebase.api.attendance.dto.ManualAttendanceDtos.*;
 import com.peoplebase.api.attendance.dto.ScheduleAssignmentDtos.*;
 import com.peoplebase.api.attendance.dto.ScheduleCatalogDtos.*;
 import com.peoplebase.api.attendance.dto.ScheduleCorrectionDtos.*;
 import com.peoplebase.api.attendance.dto.ScheduleGenerationDtos.*;
 import com.peoplebase.api.attendance.enums.AttendanceEventType;
+import com.peoplebase.api.attendance.repository.AttendanceReadRepository;
 import com.peoplebase.api.attendance.service.*;
 import com.peoplebase.api.common.exception.*;
 import com.peoplebase.api.employee.service.EmployeeService;
@@ -24,6 +26,8 @@ import com.peoplebase.api.employee.service.EmployeeService;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.*;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -32,6 +36,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.test.context.*;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -106,6 +111,8 @@ class ManualAttendanceIntegrationTests {
 
     @Autowired ManualAttendanceService manual;
     @Autowired ManualAttendanceRevisionService revisions;
+    @Autowired AttendanceReadService reader;
+    @MockitoSpyBean AttendanceReadRepository readRepository;
     @Autowired com.peoplebase.api.auth.service.AuthorizationService authorization;
     @Autowired AttendanceCalculationService calculations;
     @Autowired AttendancePolicyService policies;
@@ -132,7 +139,7 @@ class ManualAttendanceIntegrationTests {
         Flyway.configure().dataSource(jdbc.getDataSource()).cleanDisabled(false).load().clean();
         flyway.migrate();
         flyway.validate();
-        assertThat(flyway.info().applied()).hasSize(37);
+        assertThat(flyway.info().applied()).hasSize(38);
         assertThat(flyway.migrate().migrationsExecuted).isZero();
         clock.time.set(NOW);
         ownerId =
@@ -167,11 +174,13 @@ class ManualAttendanceIntegrationTests {
     void permissionMigrationDoesNotGrantEntryToExistingRolesOrLevels() {
         for (String permission :
                 List.of(
-                        ManualAttendanceService.ENTRY, ManualAttendanceService.PROTECTED,
+                        ManualAttendanceService.ENTRY,
+                        ManualAttendanceService.PROTECTED,
                         ManualAttendanceRevisionService.EDIT,
-                                ManualAttendanceRevisionService.EDIT_PROTECTED,
+                        ManualAttendanceRevisionService.EDIT_PROTECTED,
                         ManualAttendanceRevisionService.VOID,
-                                ManualAttendanceRevisionService.VOID_PROTECTED)) {
+                        ManualAttendanceRevisionService.VOID_PROTECTED,
+                        AttendanceReadService.PROTECTED)) {
             assertThat(
                             count(
                                     "select count(*) from permissions where code=? and active",
@@ -1925,6 +1934,889 @@ from attendance_manual_revision_days where revision_id=?
 
     private VoidManualLogRequest voidRequest(int expected, LocalDate date) {
         return new VoidManualLogRequest(expected, date, "Manual void", code(), null);
+    }
+
+    @Test
+    void readerApiReturnsRealEvidenceAndCurrentCalculationWithViewGrantOnly() throws Exception {
+        Fixture f = fixture(true, true, false);
+        var in = manual.create(f.employee(), input(CHECK_IN, 8, 5, 30), OWNER);
+        var out = manual.create(f.employee(), input(CHECK_OUT, 12, 0, 0), OWNER);
+        String actor = member();
+        grant(actor, "ORGANIZATION", AttendanceReadService.VIEW);
+        var counts = readerCounts();
+        String prefix = "/api/attendance/employees/" + f.employee();
+        var logs =
+                mvc.perform(
+                                get(prefix + "/logs")
+                                        .with(user(actor))
+                                        .param("from", DAY.toString())
+                                        .param("to", DAY.plusDays(1).toString()))
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.logs.total").value(2))
+                        .andExpect(jsonPath("$.logs.items[0].logId").value(in.id()))
+                        .andExpect(jsonPath("$.logs.items[0].effective.revisionNo").value(0))
+                        .andReturn();
+        assertThat(logs.getResponse().getContentAsString())
+                .doesNotContain("idempotencyKey", "storageKey", "deviceKey", "passwordHash");
+        mvc.perform(get(prefix + "/logs/" + in.id()).with(user(actor)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.raw.eventAt").value(in.eventAt().toString()))
+                .andExpect(jsonPath("$.revisions.total").value(0));
+        mvc.perform(
+                        get(prefix + "/results")
+                                .with(user(actor))
+                                .param("from", DAY.toString())
+                                .param("to", DAY.plusDays(1).toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.days[0].status").value("CALCULATED"))
+                .andExpect(jsonPath("$.days[0].calculation.current").value(true))
+                .andExpect(
+                        jsonPath("$.days[0].calculation.results[0].normalWorkingSeconds")
+                                .value(14070));
+        mvc.perform(
+                        get(prefix + "/results/history")
+                                .with(user(actor))
+                                .param("from", DAY.toString())
+                                .param("to", DAY.plusDays(1).toString())
+                                .param("size", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.calculations.total").value(2))
+                .andExpect(jsonPath("$.calculations.items[0].id").value(out.calculation().runId()));
+        mvc.perform(
+                        get(prefix + "/results/runs/BASE/" + out.calculation().runId())
+                                .with(user(actor)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.sourceType").value("BASE"));
+        assertThatThrownBy(
+                        () ->
+                                calculations.calculate(
+                                        f.employee(),
+                                        new CalculateRequest(DAY, "Reader has no command grant"),
+                                        actor))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThat(readerCounts()).isEqualTo(counts);
+    }
+
+    @Test
+    void readerSelfScopeCanReadOwnAttendanceAndCannotReadCoworker() {
+        Fixture f = fixture(true, true, false);
+        var raw = manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        String actor = account(f.employee());
+        grant(actor, "SELF", AttendanceReadService.VIEW);
+        assertThat(reader.logs(f.employee(), DAY, DAY.plusDays(1), 0, 50, actor).logs().total())
+                .isEqualTo(1);
+        assertThat(reader.log(f.employee(), raw.id(), 0, 50, actor).logId()).isEqualTo(raw.id());
+        assertThat(
+                        reader.current(f.employee(), DAY, DAY.plusDays(1), actor)
+                                .days()
+                                .getFirst()
+                                .calculation()
+                                .current())
+                .isTrue();
+        assertThat(
+                        reader.history(f.employee(), DAY, DAY.plusDays(1), 0, 50, actor)
+                                .calculations()
+                                .total())
+                .isEqualTo(1);
+        assertThat(
+                        reader.calculation(
+                                        f.employee(),
+                                        SourceType.BASE,
+                                        raw.calculation().runId(),
+                                        actor)
+                                .employeeId())
+                .isEqualTo(f.employee());
+        long other = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        assertThatThrownBy(() -> reader.logs(other, DAY, DAY.plusDays(1), 0, 50, actor))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> reader.current(other, DAY, DAY.plusDays(1), actor))
+                .isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test
+    void readerCannotBorrowOrganizationScopeOrUseWriterAndLegacyReaderGrants() {
+        Fixture f = fixture(true, true, false);
+        var raw = manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        String actor = member();
+        grant(actor, "SELF", AttendanceReadService.VIEW);
+        grant(actor, "ORGANIZATION", AttendanceCalculationService.CALCULATE);
+        assertThatThrownBy(() -> reader.logs(f.employee(), DAY, DAY.plusDays(1), 0, 50, actor))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> reader.log(f.employee(), raw.id(), 0, 50, actor))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(
+                        () ->
+                                reader.calculation(
+                                        f.employee(),
+                                        SourceType.BASE,
+                                        raw.calculation().runId(),
+                                        actor))
+                .isInstanceOf(AccessDeniedException.class);
+        String writer = member();
+        grant(writer, "ORGANIZATION", ManualAttendanceRevisionService.EDIT);
+        grant(writer, "ORGANIZATION", ScheduleSourceReconciliationService.VIEW);
+        assertThatThrownBy(() -> reader.history(f.employee(), DAY, DAY.plusDays(1), 0, 50, writer))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> reader.current(f.employee(), DAY, DAY.plusDays(1), writer))
+                .isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test
+    void readerRequiresProtectedPermissionAtResourceDate() {
+        Fixture f = fixture(true, true, false);
+        var raw = manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        jdbc.update(
+                "update employee_assignments set effective_to=? where employee_id=?",
+                DAY,
+                f.employee());
+        placement(f.employee(), "CEO", null, null, DAY, DAY.plusDays(1));
+        placement(f.employee(), "EMPLOYEE", departmentId, teamId, DAY.plusDays(1), null);
+        String actor = member();
+        grant(actor, "ORGANIZATION", AttendanceReadService.VIEW);
+        assertThatThrownBy(() -> reader.current(f.employee(), DAY, DAY.plusDays(1), actor))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> reader.log(f.employee(), raw.id(), 0, 50, actor))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(actor, "ORGANIZATION", AttendanceReadService.PROTECTED);
+        assertThat(reader.current(f.employee(), DAY, DAY.plusDays(1), actor).days()).hasSize(1);
+    }
+
+    @Test
+    void readerChecksCurrentProtectedTargetEvenWhenHistoricalDayIsOrdinary() {
+        Fixture f = fixture(true, true, false);
+        var raw = manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        jdbc.update(
+                "update employee_assignments set"
+                    + " management_level='CEO',department_id=null,team_id=null,effective_to=? where"
+                    + " employee_id=?",
+                DAY,
+                f.employee());
+        placement(f.employee(), "EMPLOYEE", departmentId, teamId, DAY, null);
+        String actor = member();
+        grant(actor, "ORGANIZATION", AttendanceReadService.VIEW);
+        assertThatThrownBy(() -> reader.history(f.employee(), DAY, DAY.plusDays(1), 0, 50, actor))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(
+                        () ->
+                                reader.calculation(
+                                        f.employee(),
+                                        SourceType.BASE,
+                                        raw.calculation().runId(),
+                                        actor))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(actor, "ORGANIZATION", AttendanceReadService.PROTECTED);
+        assertThat(reader.log(f.employee(), raw.id(), 0, 50, actor).effective().revisionNo())
+                .isZero();
+    }
+
+    @Test
+    void readerChecksEveryRequestedDayEvenOnEmptyHistoryPage() {
+        Fixture f = fixture(true, true, false);
+        jdbc.update(
+                "update employee_assignments set effective_to=? where employee_id=?",
+                DAY.plusDays(1),
+                f.employee());
+        placement(f.employee(), "CEO", null, null, DAY.plusDays(1), DAY.plusDays(2));
+        placement(f.employee(), "EMPLOYEE", departmentId, teamId, DAY.plusDays(2), null);
+        String actor = member();
+        grant(actor, "ORGANIZATION", AttendanceReadService.VIEW);
+        assertThatThrownBy(() -> reader.history(f.employee(), DAY, DAY.plusDays(3), 10, 1, actor))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> reader.logs(f.employee(), DAY, DAY.plusDays(3), 10, 1, actor))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(actor, "ORGANIZATION", AttendanceReadService.PROTECTED);
+        assertThat(
+                        reader.history(f.employee(), DAY, DAY.plusDays(3), 10, 1, actor)
+                                .calculations()
+                                .items())
+                .isEmpty();
+    }
+
+    @Test
+    void readerDepartmentScopeRequiresActualManagementAppointment() {
+        Fixture f = fixture(true, true, false);
+        manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        String actor = member();
+        long manager = id("select employee_id from user_accounts where username=?", actor);
+        grant(actor, "DEPARTMENT", AttendanceReadService.VIEW);
+        assertThatThrownBy(() -> reader.logs(f.employee(), DAY, DAY.plusDays(1), 0, 50, actor))
+                .isInstanceOf(AccessDeniedException.class);
+        jdbc.update(
+                "update employee_assignments set effective_to=DATE '2020-01-02' where"
+                        + " employee_id=?",
+                manager);
+        placement(
+                manager,
+                "DEPARTMENT_MANAGER",
+                departmentId,
+                teamId,
+                LocalDate.of(2020, 1, 2),
+                null);
+        jdbc.update(
+                "insert into"
+                    + " manager_assignments(manager_id,department_id,management_level,effective_from)"
+                    + " values (?,?,'DEPARTMENT_MANAGER',DATE '2020-01-02')",
+                manager,
+                departmentId);
+        assertThat(reader.logs(f.employee(), DAY, DAY.plusDays(1), 0, 50, actor).logs().total())
+                .isEqualTo(1);
+        long dept =
+                id("insert into departments(code,name) values (?,?) returning id", code(), code());
+        long team =
+                id(
+                        "insert into teams(code,name,department_id) values (?,?,?) returning id",
+                        code(),
+                        code(),
+                        dept);
+        long other = joined(LocalDate.of(2020, 1, 1), dept, team);
+        assertThatThrownBy(() -> reader.current(other, DAY, DAY.plusDays(1), actor))
+                .isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test
+    void readerTeamScopeDoesNotCoverAnotherTeam() {
+        Fixture f = fixture(true, true, false);
+        manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        String actor = member();
+        long manager = id("select employee_id from user_accounts where username=?", actor);
+        jdbc.update(
+                "update employee_assignments set effective_to=DATE '2020-01-02' where"
+                        + " employee_id=?",
+                manager);
+        placement(manager, "TEAM_MANAGER", departmentId, teamId, LocalDate.of(2020, 1, 2), null);
+        jdbc.update(
+                "insert into"
+                        + " manager_assignments(manager_id,team_id,management_level,effective_from)"
+                        + " values (?,?,'TEAM_MANAGER',DATE '2020-01-02')",
+                manager,
+                teamId);
+        grant(actor, "TEAM", AttendanceReadService.VIEW);
+        assertThat(
+                        reader.current(f.employee(), DAY, DAY.plusDays(1), actor)
+                                .days()
+                                .getFirst()
+                                .calculation()
+                                .current())
+                .isTrue();
+        long team =
+                id(
+                        "insert into teams(code,name,department_id) values (?,?,?) returning id",
+                        code(),
+                        code(),
+                        departmentId);
+        long other = joined(LocalDate.of(2020, 1, 1), departmentId, team);
+        assertThatThrownBy(() -> reader.logs(other, DAY, DAY.plusDays(1), 0, 50, actor))
+                .isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test
+    void readerLogHistoryKeepsRawAndEveryRevisionWithPagedHistoryAndTerminalVoid() {
+        Fixture f = fixture(true, true, false);
+        var raw = manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        revisions.edit(f.employee(), raw.id(), edit(0, DAY, DAY, 8, 1, 0), OWNER);
+        clock.time.set(at(DAY.plusDays(2), 0, 0, 0));
+        revisions.edit(f.employee(), raw.id(), edit(1, DAY, DAY.plusDays(1), 8, 2, 0), OWNER);
+        var last =
+                revisions.voidLog(f.employee(), raw.id(), voidRequest(2, DAY.plusDays(1)), OWNER);
+        var counts = readerCounts();
+        var history = reader.log(f.employee(), raw.id(), 0, 2, OWNER);
+        assertThat(history.raw().eventAt()).isEqualTo(raw.eventAt());
+        assertThat(history.raw().revisionNo()).isZero();
+        assertThat(history.effective().revisionId()).isEqualTo(last.id());
+        assertThat(history.effective().voided()).isTrue();
+        assertThat(history.effective().eventAt()).isEqualTo(at(DAY.plusDays(1), 8, 2, 0));
+        assertThat(history.revisions().total()).isEqualTo(3);
+        assertThat(history.revisions().items())
+                .extracting(LogVersion::revisionNo)
+                .containsExactly(1, 2);
+        assertThat(reader.log(f.employee(), raw.id(), 1, 2, OWNER).revisions().items())
+                .extracting(LogVersion::revisionNo)
+                .containsExactly(3);
+        assertThat(history.relatedWorkDates()).containsExactly(DAY, DAY.plusDays(1));
+        assertThat(reader.logs(f.employee(), DAY, DAY.plusDays(2), 0, 50, OWNER).logs().items())
+                .allMatch(e -> e.status().equals("VOIDED") && e.effective().revisionNo() == 3);
+        assertThat(readerCounts()).isEqualTo(counts);
+    }
+
+    @Test
+    void readerMovedEvidenceHasExplicitOldDayMembershipAndNewEffectiveDay() {
+        Fixture f = fixture(true, true, false);
+        var raw = manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        clock.time.set(at(DAY.plusDays(2), 0, 0, 0));
+        revisions.edit(f.employee(), raw.id(), edit(0, DAY, DAY.plusDays(1), 8, 0, 0), OWNER);
+        var old =
+                reader.logs(f.employee(), DAY, DAY.plusDays(1), 0, 50, OWNER)
+                        .logs()
+                        .items()
+                        .getFirst();
+        var next =
+                reader.logs(f.employee(), DAY.plusDays(1), DAY.plusDays(2), 0, 50, OWNER)
+                        .logs()
+                        .items()
+                        .getFirst();
+        assertThat(old.status()).isEqualTo("OUT_OF_DAY");
+        assertThat(old.workDate()).isEqualTo(DAY);
+        assertThat(old.effective().workDate()).isEqualTo(DAY.plusDays(1));
+        assertThat(next.status()).isEqualTo("ACTIVE");
+        assertThat(old.logId()).isEqualTo(next.logId());
+    }
+
+    @Test
+    void readerLogPaginationHasStableTimestampAndIdOrdering() {
+        Fixture f = fixture(true, true, false);
+        var a = manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        var b = manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        var c = manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        var first = reader.logs(f.employee(), DAY, DAY.plusDays(1), 0, 1, OWNER);
+        assertThat(first.logs().total()).isEqualTo(3);
+        assertThat(first.logs().items().getFirst().logId()).isEqualTo(a.id());
+        assertThat(
+                        reader.logs(f.employee(), DAY, DAY.plusDays(1), 1, 1, OWNER)
+                                .logs()
+                                .items()
+                                .getFirst()
+                                .logId())
+                .isEqualTo(b.id());
+        assertThat(
+                        reader.logs(f.employee(), DAY, DAY.plusDays(1), 2, 1, OWNER)
+                                .logs()
+                                .items()
+                                .getFirst()
+                                .logId())
+                .isEqualTo(c.id());
+    }
+
+    @Test
+    void readerCalculationHistoryKeepsBaseAndCorrectedIdsIndependentAndRetainsOldSnapshots() {
+        Fixture f = fixture(true, true, false);
+        var in = manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        var out = manual.create(f.employee(), input(CHECK_OUT, 12, 0, 0), OWNER);
+        var correction = readerCorrection(f);
+        var corrected =
+                calculations.calculate(
+                        f.employee(), new CalculateRequest(DAY, "Reader corrected fixture"), OWNER);
+        assertThat(corrected.id()).isEqualTo(in.calculation().runId());
+        var base =
+                reader.calculation(f.employee(), SourceType.BASE, in.calculation().runId(), OWNER);
+        var actual = reader.calculation(f.employee(), SourceType.CORRECTED, corrected.id(), OWNER);
+        assertThat(base.current()).isFalse();
+        assertThat(base.sourceCorrectionId()).isNull();
+        assertThat(actual.current()).isTrue();
+        assertThat(actual.sourceCorrectionId()).isEqualTo(correction.id());
+        var history = reader.history(f.employee(), DAY, DAY.plusDays(1), 0, 1, OWNER);
+        assertThat(history.calculations().total()).isEqualTo(3);
+        assertThat(history.calculations().items().getFirst().sourceType())
+                .isEqualTo(SourceType.CORRECTED);
+        assertThat(
+                        reader.history(f.employee(), DAY, DAY.plusDays(1), 1, 1, OWNER)
+                                .calculations()
+                                .items()
+                                .getFirst()
+                                .id())
+                .isEqualTo(out.calculation().runId());
+        assertThat(
+                        reader.current(f.employee(), DAY, DAY.plusDays(1), OWNER)
+                                .days()
+                                .getFirst()
+                                .calculation()
+                                .sourceType())
+                .isEqualTo(SourceType.CORRECTED);
+    }
+
+    @Test
+    void readerStaleInputNeverFallsBackToOldCalculationOrPublishesAbsence() {
+        Fixture f = fixture(true, true, true);
+        var first = manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        manual.create(f.employee(), input(CHECK_OUT, 7, 45, 0), OWNER);
+        var counts = readerCounts();
+        var day = reader.current(f.employee(), DAY, DAY.plusDays(1), OWNER).days().getFirst();
+        assertThat(day.status()).isEqualTo("STALE");
+        assertThat(day.calculation()).isNull();
+        assertThat(day.lastAttempt().status()).isEqualTo("PENDING_SOURCE");
+        assertThat(day.lastAttempt().pendingCode()).isEqualTo("CALCULATION_INPUT_CONFLICT");
+        assertThat(day.openBlockingIssues())
+                .anyMatch(i -> i.code().equals("ATTENDANCE_CALCULATION_PENDING"));
+        assertThat(
+                        reader.calculation(
+                                        f.employee(),
+                                        SourceType.BASE,
+                                        first.calculation().runId(),
+                                        OWNER)
+                                .current())
+                .isFalse();
+        assertThat(readerCounts()).isEqualTo(counts);
+    }
+
+    @Test
+    void readerUnreconciledCorrectionIsStaleAndPreservesItsBlockingIssue() {
+        Fixture f = fixture(true, true, false);
+        manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        var correction = readerCorrection(f);
+        var counts = readerCounts();
+        var day = reader.current(f.employee(), DAY, DAY.plusDays(1), OWNER).days().getFirst();
+        assertThat(day.status()).isEqualTo("STALE");
+        assertThat(day.calculation()).isNull();
+        assertThat(day.sourceCorrectionId()).isEqualTo(correction.id());
+        assertThat(day.openBlockingIssues()).anyMatch(i -> i.code().equals("PENDING_CORRECTION"));
+        assertThat(readerCounts()).isEqualTo(counts);
+    }
+
+    @Test
+    void readerDoesNotCalculateOrResolvePendingWhenMissingPolicyBecomesAvailable() {
+        Fixture f = fixture(true, false, false);
+        manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        var day = reader.current(f.employee(), DAY, DAY.plusDays(1), OWNER).days().getFirst();
+        assertThat(day.status()).isEqualTo("NOT_CALCULATED");
+        assertThat(day.lastAttempt().pendingCode()).isEqualTo("POLICY_NOT_READY");
+        assertThat(day.calculation()).isNull();
+        policy();
+        var counts = readerCounts();
+        assertThat(
+                        reader.current(f.employee(), DAY, DAY.plusDays(1), OWNER)
+                                .days()
+                                .getFirst()
+                                .status())
+                .isEqualTo("NOT_CALCULATED");
+        assertThat(readerCounts()).isEqualTo(counts);
+    }
+
+    @Test
+    void readerLastPendingShiftAttemptRemainsHistoricalAfterTheShiftHasEnded() {
+        Fixture f = fixture(true, true, false);
+        clock.time.set(at(DAY, 9, 0, 0));
+        manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        endDay();
+        var counts = readerCounts();
+        var day = reader.current(f.employee(), DAY, DAY.plusDays(1), OWNER).days().getFirst();
+        assertThat(day.status()).isEqualTo("NOT_CALCULATED");
+        assertThat(day.calculation()).isNull();
+        assertThat(day.lastAttempt().status()).isEqualTo("PENDING_SHIFT_END");
+        assertThat(readerCounts()).isEqualTo(counts);
+    }
+
+    @Test
+    void readerLogHistoryProtectsOriginalDateOutsideTheRequestedEffectiveDay() {
+        Fixture f = fixture(true, true, false);
+        var raw = manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        jdbc.update(
+                "update employee_assignments set effective_to=? where employee_id=?",
+                DAY,
+                f.employee());
+        placement(f.employee(), "CEO", null, null, DAY, DAY.plusDays(1));
+        placement(f.employee(), "EMPLOYEE", departmentId, teamId, DAY.plusDays(1), null);
+        clock.time.set(at(DAY.plusDays(2), 0, 0, 0));
+        revisions.edit(f.employee(), raw.id(), edit(0, DAY, DAY.plusDays(1), 8, 0, 0), OWNER);
+        String actor = member();
+        grant(actor, "ORGANIZATION", AttendanceReadService.VIEW);
+        assertThat(
+                        reader.logs(f.employee(), DAY.plusDays(1), DAY.plusDays(2), 0, 50, actor)
+                                .logs()
+                                .items())
+                .hasSize(1);
+        assertThatThrownBy(() -> reader.log(f.employee(), raw.id(), 0, 50, actor))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(actor, "ORGANIZATION", AttendanceReadService.PROTECTED);
+        assertThat(reader.log(f.employee(), raw.id(), 0, 50, actor).raw().workDate())
+                .isEqualTo(DAY);
+    }
+
+    @Test
+    void readerReturnedOutOfDayMatchRequiresProtectedPermissionBeyondRange() {
+        Fixture f = fixture(true, true, false);
+        var raw = manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        jdbc.update(
+                "update employee_assignments set effective_to=? where employee_id=?",
+                DAY.plusDays(1),
+                f.employee());
+        placement(f.employee(), "CEO", null, null, DAY.plusDays(1), DAY.plusDays(2));
+        placement(f.employee(), "EMPLOYEE", departmentId, teamId, DAY.plusDays(2), null);
+        clock.time.set(at(DAY.plusDays(3), 0, 0, 0));
+        var move =
+                revisions.edit(
+                        f.employee(), raw.id(), edit(0, DAY, DAY.plusDays(1), 8, 0, 0), OWNER);
+        String actor = member();
+        grant(actor, "ORGANIZATION", AttendanceReadService.VIEW);
+        assertThatThrownBy(() -> reader.current(f.employee(), DAY, DAY.plusDays(1), actor))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> reader.logs(f.employee(), DAY, DAY.plusDays(1), 0, 50, actor))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(
+                        () ->
+                                reader.calculation(
+                                        f.employee(),
+                                        SourceType.BASE,
+                                        move.calculations().getFirst().calculation().runId(),
+                                        actor))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThat(
+                        reader.calculation(
+                                        f.employee(),
+                                        SourceType.BASE,
+                                        raw.calculation().runId(),
+                                        actor)
+                                .matches())
+                .hasSize(1);
+        grant(actor, "ORGANIZATION", AttendanceReadService.PROTECTED);
+        assertThat(
+                        reader.current(f.employee(), DAY, DAY.plusDays(1), actor)
+                                .days()
+                                .getFirst()
+                                .calculation()
+                                .current())
+                .isTrue();
+    }
+
+    @Test
+    void readerUsesReadOnlyRepeatableReadTransactionEvenInsideAmbientWriter() {
+        Fixture f = fixture(true, true, false);
+        org.mockito.Mockito.doAnswer(
+                        call -> {
+                            assertThat(
+                                            jdbc.queryForObject(
+                                                    "show transaction_read_only", String.class))
+                                    .isEqualTo("on");
+                            assertThat(
+                                            jdbc.queryForObject(
+                                                    "show transaction_isolation", String.class))
+                                    .isEqualTo("repeatable read");
+                            return call.callRealMethod();
+                        })
+                .when(readRepository)
+                .logs(org.mockito.ArgumentMatchers.anyMap());
+        tx().executeWithoutResult(
+                        status -> {
+                            manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+                            assertThat(
+                                            reader.logs(
+                                                            f.employee(),
+                                                            DAY,
+                                                            DAY.plusDays(1),
+                                                            0,
+                                                            50,
+                                                            OWNER)
+                                                    .logs()
+                                                    .total())
+                                    .isZero();
+                            status.setRollbackOnly();
+                        });
+        assertThat(count("select count(*) from attendance_logs")).isZero();
+    }
+
+    @Test
+    void readerSnapshotIsNotTornWhenARealRevisionCommitsBetweenQueries() throws Exception {
+        Fixture f = fixture(true, true, false);
+        var raw = manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        var paused = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        org.mockito.Mockito.doAnswer(
+                        call -> {
+                            paused.countDown();
+                            if (!resume.await(10, TimeUnit.SECONDS))
+                                throw new IllegalStateException("Reader resume timeout");
+                            return call.callRealMethod();
+                        })
+                .when(readRepository)
+                .logs(org.mockito.ArgumentMatchers.anyMap());
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var result =
+                    pool.submit(
+                            () -> reader.logs(f.employee(), DAY, DAY.plusDays(1), 0, 50, OWNER));
+            try {
+                assertThat(paused.await(10, TimeUnit.SECONDS)).isTrue();
+                revisions.edit(f.employee(), raw.id(), edit(0, DAY, DAY, 8, 2, 0), OWNER);
+                resume.countDown();
+                var observed = result.get(15, TimeUnit.SECONDS);
+                assertThat(observed.logs().items().getFirst().effective().revisionNo()).isZero();
+                assertThat(observed.logs().items().getFirst().effective().eventAt())
+                        .isEqualTo(raw.eventAt());
+            } finally {
+                resume.countDown();
+            }
+        }
+        assertThat(
+                        reader.logs(f.employee(), DAY, DAY.plusDays(1), 0, 50, OWNER)
+                                .logs()
+                                .items()
+                                .getFirst()
+                                .effective()
+                                .revisionNo())
+                .isEqualTo(1);
+    }
+
+    @Test
+    void readerDoesNotTakeCommandOwnerLock() throws Exception {
+        Fixture f = fixture(true, true, false);
+        manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        try (var connection = jdbc.getDataSource().getConnection();
+                var pool = Executors.newSingleThreadExecutor()) {
+            connection.setAutoCommit(false);
+            try (var s = connection.createStatement()) {
+                s.executeQuery(
+                                "select id from user_accounts where account_type='SYSTEM_OWNER' for"
+                                        + " update")
+                        .close();
+            }
+            try {
+                assertThat(
+                                pool.submit(
+                                                () ->
+                                                        reader.current(
+                                                                f.employee(),
+                                                                DAY,
+                                                                DAY.plusDays(1),
+                                                                OWNER))
+                                        .get(5, TimeUnit.SECONDS)
+                                        .days()
+                                        .getFirst()
+                                        .calculation()
+                                        .current())
+                        .isTrue();
+            } finally {
+                connection.rollback();
+            }
+        }
+    }
+
+    @Test
+    void readerRevokedViewGrantIsNotCachedAcrossRequests() {
+        Fixture f = fixture(true, true, false);
+        manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        String actor = member();
+        long role = grant(actor, "ORGANIZATION", AttendanceReadService.VIEW);
+        assertThat(reader.logs(f.employee(), DAY, DAY.plusDays(1), 0, 50, actor).logs().total())
+                .isEqualTo(1);
+        jdbc.update(
+                "update account_roles set valid_to=CURRENT_TIMESTAMP,revoked_by_id=? where"
+                        + " role_id=?",
+                ownerId,
+                role);
+        assertThatThrownBy(() -> reader.logs(f.employee(), DAY, DAY.plusDays(1), 0, 50, actor))
+                .isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test
+    void readerPinnedTimezoneAndLegacyResolutionUseLocalDateRatherThanUtcDate() {
+        Fixture f = fixture(true, true, false);
+        var request =
+                new CreateManualLogRequest(
+                        DAY, CHECK_IN, at(DAY, 0, 15, 0), "Local midnight", code(), null);
+        var raw = manual.create(f.employee(), request, OWNER);
+        var version = reader.log(f.employee(), raw.id(), 0, 50, OWNER).effective();
+        assertThat(version.workDate()).isEqualTo(DAY);
+        assertThat(version.timezone()).isEqualTo("Asia/Ho_Chi_Minh");
+        assertThat(version.dateSource()).isEqualTo("PINNED");
+        assertThat(reader.logs(f.employee(), DAY.minusDays(1), DAY, 0, 50, OWNER).logs().total())
+                .isZero();
+        long legacy =
+                id(
+                        "insert into"
+                            + " attendance_logs(employee_id,source,event_type,event_at,actor_id,reason,idempotency_key)"
+                            + " values (?,'MANUAL','CHECK_IN',?,?,'Legacy local fixture',?)"
+                            + " returning id",
+                        f.employee(),
+                        Timestamp.from(at(DAY, 0, 30, 0)),
+                        ownerId,
+                        code());
+        var old = reader.log(f.employee(), legacy, 0, 50, OWNER);
+        assertThat(old.raw().dateSource()).isEqualTo("AS_OF_SETTINGS");
+        assertThat(old.raw().workDate()).isEqualTo(DAY);
+    }
+
+    @Test
+    void readerMissingSettingsDoesNotInventADefaultTimezoneOrAbsence() {
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        LocalDate before = LocalDate.of(2019, 1, 1);
+        assertThatThrownBy(() -> reader.logs(employee, before, before.plusDays(1), 0, 50, OWNER))
+                .isInstanceOf(ConflictException.class);
+        assertThatThrownBy(() -> reader.current(employee, before, before.plusDays(1), OWNER))
+                .isInstanceOf(ConflictException.class);
+        assertThat(count("select count(*) from attendance_calculation_runs")).isZero();
+    }
+
+    @Test
+    void readerHistoricalResignedEmployeeDoesNotNeedAccountReactivation() {
+        Fixture f = fixture(true, true, false);
+        var raw = manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        String account = account(f.employee());
+        resign(f.employee(), DAY.plusDays(1));
+        jdbc.update("update user_accounts set status='DISABLED' where username=?", account);
+        assertThat(reader.log(f.employee(), raw.id(), 0, 50, OWNER).raw().eventAt())
+                .isEqualTo(raw.eventAt());
+        assertThat(
+                        reader.history(f.employee(), DAY, DAY.plusDays(1), 0, 50, OWNER)
+                                .calculations()
+                                .total())
+                .isEqualTo(1);
+        assertThat(
+                        jdbc.queryForObject(
+                                "select status from user_accounts where username=?",
+                                String.class,
+                                account))
+                .isEqualTo("DISABLED");
+    }
+
+    @Test
+    void readerOffDayKeepsUnscheduledEvidenceWithoutNormalWorkOrOtClaim() {
+        Fixture f = fixture(true, true, false);
+        LocalDate sunday = DAY.plusDays(6);
+        clock.time.set(at(sunday.plusDays(1), 0, 0, 0));
+        manual.create(
+                f.employee(),
+                new CreateManualLogRequest(
+                        sunday, CHECK_IN, at(sunday, 8, 0, 0), "Off day evidence", code(), null),
+                OWNER);
+        var day = reader.current(f.employee(), sunday, sunday.plusDays(1), OWNER).days().getFirst();
+        assertThat(day.status()).isEqualTo("CALCULATED");
+        assertThat(day.calculation().results()).isEmpty();
+        assertThat(day.calculation().matches().getFirst().status())
+                .isEqualTo("UNSCHEDULED_ATTENDANCE");
+        assertThat(day.openBlockingIssues())
+                .anyMatch(i -> i.code().equals("UNSCHEDULED_ATTENDANCE"));
+    }
+
+    @Test
+    void readerApiRejectsMissingInvalidRangePagingSourceAndAnonymousRequests() throws Exception {
+        Fixture f = fixture(true, true, false);
+        var raw = manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        String prefix = "/api/attendance/employees/" + f.employee();
+        for (String path :
+                List.of(
+                        "/logs",
+                        "/logs/" + raw.id(),
+                        "/results",
+                        "/results/history",
+                        "/results/runs/BASE/" + raw.calculation().runId()))
+            mvc.perform(get(prefix + path)).andExpect(status().isUnauthorized());
+        mvc.perform(get(prefix + "/logs").with(user(OWNER))).andExpect(status().isBadRequest());
+        for (String path : List.of("/logs", "/results", "/results/history")) {
+            mvc.perform(
+                            get(prefix + path)
+                                    .with(user(OWNER))
+                                    .param("from", DAY.toString())
+                                    .param("to", DAY.toString()))
+                    .andExpect(status().isBadRequest());
+            mvc.perform(
+                            get(prefix + path)
+                                    .with(user(OWNER))
+                                    .param("from", DAY.toString())
+                                    .param("to", DAY.plusDays(367).toString()))
+                    .andExpect(status().isBadRequest());
+        }
+        for (String path : List.of("/logs", "/results/history"))
+            for (String size : List.of("0", "101"))
+                mvc.perform(
+                                get(prefix + path)
+                                        .with(user(OWNER))
+                                        .param("from", DAY.toString())
+                                        .param("to", DAY.plusDays(1).toString())
+                                        .param("size", size))
+                        .andExpect(status().isBadRequest());
+        mvc.perform(get(prefix + "/logs/" + raw.id()).with(user(OWNER)).param("page", "-1"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get(prefix + "/results/runs/FAKE/1").with(user(OWNER)))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get(prefix + "/results/runs/BASE/-1").with(user(OWNER)))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get(prefix + "/results/runs/CORRECTED/999999").with(user(OWNER)))
+                .andExpect(status().isNotFound());
+        mvc.perform(get(prefix + "/logs/999999").with(user(OWNER)))
+                .andExpect(status().isNotFound());
+        long other = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        assertThatThrownBy(() -> reader.log(other, raw.id(), 0, 50, OWNER))
+                .isInstanceOf(ResourceNotFoundException.class);
+        assertThatThrownBy(
+                        () ->
+                                reader.calculation(
+                                        other, SourceType.BASE, raw.calculation().runId(), OWNER))
+                .isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @ParameterizedTest
+    @EnumSource(SourceType.class)
+    void readerHistoryOrdersBusinessRevisionsWhenTransactionStartTimesAreReversed(SourceType source)
+            throws Exception {
+        Fixture f = fixture(true, true, false);
+        if (source == SourceType.CORRECTED) readerCorrection(f);
+        var olderStarted = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var later =
+                    pool.submit(
+                            () ->
+                                    tx().execute(
+                                                    status -> {
+                                                        jdbc.queryForObject(
+                                                                "select current_timestamp",
+                                                                Timestamp.class);
+                                                        olderStarted.countDown();
+                                                        try {
+                                                            if (!resume.await(10, TimeUnit.SECONDS))
+                                                                throw new IllegalStateException(
+                                                                        "Writer resume timeout");
+                                                        } catch (InterruptedException e) {
+                                                            Thread.currentThread().interrupt();
+                                                            throw new IllegalStateException(e);
+                                                        }
+                                                        return manual.create(
+                                                                f.employee(),
+                                                                input(CHECK_OUT, 12, 0, 0),
+                                                                OWNER);
+                                                    }));
+            try {
+                assertThat(olderStarted.await(10, TimeUnit.SECONDS)).isTrue();
+                var first = manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+                resume.countDown();
+                var second = later.get(15, TimeUnit.SECONDS);
+                var history =
+                        reader.history(f.employee(), DAY, DAY.plusDays(1), 0, 50, OWNER)
+                                .calculations()
+                                .items();
+                assertThat(history)
+                        .extracting(CalculationVersion::revisionNo)
+                        .containsExactly(2, 1);
+                assertThat(history).allMatch(version -> version.sourceType() == source);
+                assertThat(history.getFirst().id()).isEqualTo(second.calculation().runId());
+                assertThat(history.getLast().id()).isEqualTo(first.calculation().runId());
+                assertThat(history.getFirst().calculatedAt())
+                        .isBefore(history.getLast().calculatedAt());
+            } finally {
+                resume.countDown();
+            }
+        }
+    }
+
+    private SourceCorrectionResponse readerCorrection(Fixture f) {
+        clock.time.set(NOW);
+        long replacement = schedule(f.shift());
+        cycle(replacement);
+        endDay();
+        return corrections.correct(
+                f.employee(),
+                new CorrectSourceRequest(
+                        DAY, 0, List.of(f.base()), replacement, "Reader source correction"),
+                OWNER);
+    }
+
+    private Map<String, Long> readerCounts() {
+        var counts = new TreeMap<String, Long>();
+        for (String table :
+                List.of(
+                        "attendance_logs",
+                        "attendance_log_revisions",
+                        "attendance_calculation_runs",
+                        "attendance_calculation_matches",
+                        "attendance_calculation_results",
+                        "attendance_calculation_resolutions",
+                        "schedule_source_reconciliations",
+                        "schedule_source_reconciliation_matches",
+                        "schedule_source_reconciliation_results",
+                        "schedule_source_reconciliation_resolutions",
+                        "attendance_issues",
+                        "attendance_manual_log_receipts",
+                        "attendance_manual_revision_commands",
+                        "attendance_manual_revision_days",
+                        "audit_logs")) counts.put(table, count("select count(*) from " + table));
+        return counts;
     }
 
     private record Fixture(long employee, long schedule, long shift, Long base) {}

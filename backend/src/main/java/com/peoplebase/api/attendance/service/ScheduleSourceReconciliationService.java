@@ -323,7 +323,7 @@ and i.source_reconciliation_run_id is null and (
                     run);
             jdbc.update(
                     "update attendance_issues set"
-                        + " state='RESOLVED',resolution='SOURCE_RESOLVED',resolution_reason=?,resolved_by_id=?,resolved_at=CURRENT_TIMESTAMP"
+                        + " state='RESOLVED',resolution='SOURCE_RESOLVED',resolution_reason=?,resolved_by_id=?,resolved_at=clock_timestamp()"
                         + " where id=? and state='OPEN'",
                     request.reason().strip(),
                     access.accountId(),
@@ -479,7 +479,7 @@ values (?,?,?,?,?,?,true,?,?)
                 actor);
     }
 
-    private Reconciliation read(Long run) {
+    Reconciliation read(Long run) {
         var row =
                 jdbc.queryForMap(
                         "select r.*,exists(select 1 from current_schedule_source_reconciliations c"

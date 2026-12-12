@@ -107,7 +107,7 @@ class AttendancePolicyIntegrationTests {
         Flyway.configure().dataSource(jdbc.getDataSource()).cleanDisabled(false).load().clean();
         flyway.migrate();
         flyway.validate();
-        assertThat(flyway.info().applied()).hasSize(37);
+        assertThat(flyway.info().applied()).hasSize(38);
         assertThat(flyway.migrate().migrationsExecuted).isZero();
         clock.time.set(NOW);
         seedConfiguration();
@@ -153,7 +153,7 @@ values (1,3,DATE '2020-01-01',DATE '2040-01-01',?,TIMESTAMPTZ '2020-01-01 00:00Z
                         "select to_jsonb(p)::text from attendance_policy_versions p where id=?",
                         String.class,
                         policy);
-        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(6);
+        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(7);
         flyway.validate();
         assertThat(flyway.migrate().migrationsExecuted).isZero();
         assertThat(

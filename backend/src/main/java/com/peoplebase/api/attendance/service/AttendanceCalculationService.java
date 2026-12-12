@@ -318,7 +318,7 @@ select i.id from attendance_issues i where i.employee_id=? and i.state='OPEN' an
                     run);
             jdbc.update(
                     "update attendance_issues set"
-                        + " state='RESOLVED',resolution='SOURCE_RESOLVED',resolution_reason=?,resolved_by_id=?,resolved_at=CURRENT_TIMESTAMP"
+                        + " state='RESOLVED',resolution='SOURCE_RESOLVED',resolution_reason=?,resolved_by_id=?,resolved_at=clock_timestamp()"
                         + " where id=? and state='OPEN'",
                     request.reason().strip(),
                     access.accountId(),
@@ -422,7 +422,7 @@ select i.id from attendance_issues i where i.employee_id=? and i.state='OPEN' an
                 actor);
     }
 
-    private Calculation read(Long run) {
+    Calculation read(Long run) {
         var r =
                 jdbc.queryForMap(
                         "select r.*,exists(select 1 from current_attendance_calculations c where"
