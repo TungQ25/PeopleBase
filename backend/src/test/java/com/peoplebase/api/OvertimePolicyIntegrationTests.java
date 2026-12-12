@@ -1,5 +1,8 @@
 package com.peoplebase.api;
 
+import com.peoplebase.api.overtime.dto.OvertimeCompensationDtos;
+import static com.peoplebase.api.overtime.dto.OvertimeCompensationDtos.Operation.*;
+
 import com.peoplebase.api.overtime.dto.OvertimeConfirmationDtos;
 import static com.peoplebase.api.overtime.dto.OvertimeConfirmationDtos.Operation.*;
 
@@ -604,6 +607,15 @@ class OvertimePolicyIntegrationTests {
                 insert into overtime_windows(policy_id,schedule_id,day_context,compensation_type,start_time,end_time,paid_multiplier)
                 values (?,?,'SCHEDULED_DAY_OFF','PAID','06:00','22:00',2)
                 """,prior,t.schedule());
+        long conversion = count("""
+                insert into compensatory_policies(code,revision_no,day_context,effective_from,effective_to,
+                    credit_minutes_per_ot_minute,approved_by_id,approved_at,evidence_asset_id)
+                values (?,1,'SCHEDULED_DAY_OFF',?,?,1.5,?,current_timestamp-interval '10 days',?) returning id
+                """,code(),today.minusDays(10),today,ownerId,asset());
+        jdbc.update("""
+                insert into overtime_windows(policy_id,schedule_id,day_context,compensation_type,start_time,end_time,compensatory_policy_id)
+                values (?,?,'SCHEDULED_DAY_OFF','COMPENSATORY_LEAVE','06:00','22:00',?)
+                """,prior,t.schedule(),conversion);
         return t;
     }
 
@@ -853,6 +865,16 @@ class OvertimePolicyIntegrationTests {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.version").value(2))
                 .andExpect(jsonPath("$.limitIssueId").isNumber());
         assertThat(count("select confirmed_seconds from overtime_confirmation_versions where detail_id=? and version_no=2",detail)).isEqualTo(28801);
+        var blocked = compensation.read(t.id(),past.id(),OWNER).benefits().getFirst();
+        assertThat(blocked.blocked()).isTrue();
+        assertThat(count("select count(*) from overtime_period_blockers where detail_id=?",detail)).isOne();
+        long issue = count("select id from overtime_issues where detail_id=? and code='POLICY_LIMIT'",detail);
+        var ack = new OvertimeCompensationDtos.Command(UUID.randomUUID(),ACKNOWLEDGE_LIMIT,
+                List.of(blocked.confirmationId()),null,issue,"reviewed excess");
+        assertThatThrownBy(() -> compensation.act(t.id(),past.id(),ack,actor)).isInstanceOf(AccessDeniedException.class);
+        grant(actor,"ORGANIZATION","overtime.resolve_exception");
+        assertThat(compensation.act(t.id(),past.id(),ack,actor).benefits().getFirst().blocked()).isFalse();
+        assertThat(count("select count(*) from overtime_period_blockers where detail_id=?",detail)).isZero();
         assertThat(count("select count(*) from overtime_confirmation_versions where detail_id=?",detail)).isEqualTo(2);
         assertThat(count("select count(*) from overtime_unconfirmation_events where detail_id=?",detail)).isOne();
         assertThat(count("select count(*) from overtime_request_details where id=? and approved_start=time '18:00' and approved_end=time '20:00'",detail)).isOne();
@@ -919,6 +941,84 @@ class OvertimePolicyIntegrationTests {
                 insert into attendance_policy_versions(revision_no,effective_from,approved_by_id,approved_at)
                 values (1,date '2020-01-01',?,timestamp '2020-01-01') on conflict do nothing
                 """,ownerId);
+    }
+
+    @Autowired com.peoplebase.api.overtime.service.OvertimeCompensationService compensation;
+
+    @Test void benefitsRequireStableSourcesAndWholeRequestCorrection() throws Exception {
+        var today = LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"));
+        var date = today.minusDays(1);
+        var t = historical(today);
+        var past = submit(requests.save(t.id(),null,draft(hours(date,18,19),hours(date,19,20)),OWNER));
+        var actor = reviewer();
+        workflow.act(t.id(),past.id(),action(past.version(),APPROVE),actor);
+        var invalid = new OvertimeCompensationDtos.Command(UUID.randomUUID(),POST_PAID,List.of(1L),null,null,"post");
+        assertThatThrownBy(() -> compensation.act(t.id(),past.id(),invalid,actor)).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> compensation.act(t.id(),past.id(),invalid,OWNER)).isInstanceOf(AccessDeniedException.class);
+        grant(actor,"ORGANIZATION","overtime.post_paid");
+        assertThatThrownBy(() -> compensation.act(t.id(),past.id(),invalid,actor)).isInstanceOf(ConflictException.class);
+        assertThat(compensation.read(t.id(),past.id(),OWNER).benefits()).isEmpty();
+        if (!jdbc.queryForObject("select to_regclass('current_attendance_calculations') is not null",Boolean.class)) return;
+        grant(actor,"ORGANIZATION","overtime.confirm");
+        grant(actor,"ORGANIZATION","overtime.correct_compensation");
+        attendancePolicy();
+        period(t,date);
+        var start = date.atTime(18,7,1).atZone(java.time.ZoneId.of("Asia/Ho_Chi_Minh")).toInstant();
+        punch(t.id(),"CHECK_IN",start);
+        punch(t.id(),"CHECK_OUT",start.plusSeconds(6500));
+        var details = jdbc.queryForList("select id from overtime_request_details where request_id=? order by detail_no",Long.class,past.id());
+        base(details.getFirst(),1);
+        for (long detail : details) {
+            long calc = calculations.calculate(t.id(),past.id(),detail,OWNER).calculationId();
+            confirmations.act(t.id(),past.id(),detail,new OvertimeConfirmationDtos.Command(
+                    UUID.randomUUID(),CONFIRM,0,calc,null,null,null,"review"),actor);
+        }
+        var ids = compensation.read(t.id(),past.id(),OWNER).benefits().stream()
+                .map(OvertimeCompensationDtos.Benefit::confirmationId).toList();
+        var post = new OvertimeCompensationDtos.Command(UUID.randomUUID(),POST_PAID,List.of(ids.getFirst()),null,null,"post");
+        jdbc.execute("""
+                create function fail_ot_paid() returns trigger language plpgsql as $$
+                begin if NEW.action='OVERTIME_POST_PAID' then raise exception 'POST_ROLLBACK'; end if;
+                return new; end $$;
+                """);
+        jdbc.execute("create constraint trigger fail_paid after insert on audit_logs deferrable initially deferred for each row execute function fail_ot_paid()");
+        try {
+            assertThatThrownBy(() -> compensation.act(t.id(),past.id(),post,actor)).hasStackTraceContaining("POST_ROLLBACK");
+            assertThat(count("select count(*) from overtime_postings where confirmation_id=?",ids.getFirst())).isZero();
+        } finally {
+            jdbc.execute("drop trigger fail_paid on audit_logs");
+            jdbc.execute("drop function fail_ot_paid()");
+        }
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var a = executor.submit(() -> compensation.act(t.id(),past.id(),post,actor));
+            var b = executor.submit(() -> compensation.act(t.id(),past.id(),post,actor));
+            assertThat(a.get(10,TimeUnit.SECONDS).benefits().getFirst().postingId())
+                    .isEqualTo(b.get(10,TimeUnit.SECONDS).benefits().getFirst().postingId());
+        }
+        var result = compensation.act(t.id(),past.id(),post,actor);
+        assertThat(result.benefits().getFirst().paidMultiplier()).isEqualByComparingTo("2");
+        assertThat(compensation.act(t.id(),past.id(),post,actor).benefits().getFirst().postingId())
+                .isEqualTo(result.benefits().getFirst().postingId());
+        assertThat(count("select confirmed_seconds from overtime_payroll_sources where request_id=?",past.id())).isEqualTo(3179);
+        var change = new OvertimeCompensationDtos.Command(UUID.randomUUID(),CORRECT_TYPE,ids,COMPENSATORY_LEAVE,null,"correct");
+        assertThatThrownBy(() -> compensation.act(t.id(),past.id(),change,actor)).isInstanceOf(ConflictException.class);
+        var reverse = new OvertimeCompensationDtos.Command(UUID.randomUUID(),REVERSE_PAID,List.of(ids.getFirst()),null,null,"reverse");
+        compensation.act(t.id(),past.id(),reverse,actor);
+        assertThat(count("select count(*) from overtime_payroll_sources where request_id=?",past.id())).isZero();
+        var partial = new OvertimeCompensationDtos.Command(UUID.randomUUID(),CORRECT_TYPE,List.of(ids.getFirst()),COMPENSATORY_LEAVE,null,"partial");
+        assertThatThrownBy(() -> compensation.act(t.id(),past.id(),partial,actor)).isInstanceOf(ConflictException.class);
+        var corrected = compensation.act(t.id(),past.id(),change,actor);
+        assertThat(corrected.benefits()).hasSize(2).allSatisfy(b -> {
+            assertThat(b.type()).isEqualTo(COMPENSATORY_LEAVE);
+            assertThat(b.version()).isEqualTo(2);
+            assertThat(b.creditDeltaSeconds()).isEqualByComparingTo(b.creditSeconds());
+        });
+        assertThat(corrected.benefits().getFirst().creditSeconds()).isEqualByComparingTo("4768.5");
+        assertThat(count("select count(*) from overtime_leave_proposals where request_id=?",past.id())).isEqualTo(2);
+        assertThat(count("select count(*) from compensatory_leave_ledger where employee_id=?",t.id())).isZero();
+        assertThat(count("select count(*) from overtime_request_details where request_id=? and compensation_type='PAID'",past.id())).isEqualTo(2);
+        mvc.perform(get("/api/overtime/employees/{employee}/requests/{request}/compensation",t.id(),past.id())
+                .with(user(OWNER))).andExpect(status().isOk()).andExpect(jsonPath("$.benefits[0].version").value(2));
     }
 
     private String member() {

@@ -43,6 +43,12 @@ class OvertimeApprovalAuthority {
         return require(actor,employee,dates,permission,extra);
     }
 
+    Authority compensation(Access actor,long employee,Header header,List<LocalDate> dates,String permission) {
+        if (!permission.equals("overtime.view") && (Objects.equals(actor.employeeId(),employee)
+                || actor.accountId()==header.requester())) throw AuthorizationService.denied();
+        return require(actor,employee,dates,permission,permission+"_protected");
+    }
+
     Authority confirm(Access actor,long employee,Header header,LocalDate date,boolean reopen) {
         if (Objects.equals(actor.employeeId(),employee) || actor.accountId()==header.requester())
             throw AuthorizationService.denied();

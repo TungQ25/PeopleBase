@@ -330,3 +330,178 @@ CREATE TRIGGER overtime_issue_source_history BEFORE INSERT OR DELETE ON overtime
     FOR EACH ROW EXECUTE FUNCTION protect_ot_issue_sources();
 CREATE TRIGGER overtime_issue_resolution_history AFTER UPDATE ON overtime_issues
     FOR EACH ROW EXECUTE FUNCTION protect_ot_issue_sources();
+
+INSERT INTO permissions(code,name,module,active) VALUES
+    ('overtime.post_paid','Ghi nhận và đảo nguồn OT trả lương','overtime',true),
+    ('overtime.correct_compensation','Hiệu chỉnh hình thức hưởng OT toàn đơn','overtime',true),
+    ('overtime.resolve_exception','Đối soát ngoại lệ hạn mức OT','overtime',true),
+    ('overtime.post_paid_protected','Ghi nhận nguồn OT trả lương cho đối tượng được bảo vệ','overtime',true),
+    ('overtime.correct_compensation_protected','Hiệu chỉnh hình thức hưởng OT cho đối tượng được bảo vệ','overtime',true),
+    ('overtime.resolve_exception_protected','Đối soát ngoại lệ OT cho đối tượng được bảo vệ','overtime',true),
+    ('overtime.view_protected','Xem OT cho đối tượng được bảo vệ','overtime',true);
+
+CREATE TABLE overtime_compensation_commands (
+    request_key UUID PRIMARY KEY,
+    request_id BIGINT NOT NULL REFERENCES overtime_requests(request_id),
+    actor_id BIGINT NOT NULL REFERENCES user_accounts(id),
+    payload JSONB NOT NULL, result JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+CREATE TRIGGER immutable BEFORE UPDATE OR DELETE ON overtime_compensation_commands
+    FOR EACH ROW EXECUTE FUNCTION employee_history_immutable();
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON overtime_compensation_commands
+    FOR EACH STATEMENT EXECUTE FUNCTION employee_history_immutable();
+
+-- Keep the approval FK on the original context even when a subsequent version changes benefit.
+ALTER TABLE overtime_confirmation_versions
+    ADD COLUMN correction_key UUID REFERENCES overtime_compensation_commands(request_key) DEFERRABLE INITIALLY DEFERRED,
+    ADD COLUMN original_window_id BIGINT,
+    ADD COLUMN original_type VARCHAR(20),
+    ADD COLUMN approval_window_id BIGINT GENERATED ALWAYS AS (coalesce(original_window_id,window_id)) STORED,
+    ADD COLUMN approval_type VARCHAR(20) GENERATED ALWAYS AS (coalesce(original_type,compensation_outcome)) STORED,
+    ADD CHECK (num_nonnulls(correction_key,original_window_id,original_type) IN (0,3)),
+    ADD CONSTRAINT fk_ot_approval_context FOREIGN KEY
+        (detail_id,employee_id,work_date,schedule_id,approval_window_id,approval_type,day_context,approved_period)
+        REFERENCES overtime_request_details(id,employee_id,work_date,schedule_id,window_id,compensation_type,day_context,approved_span),
+    ADD FOREIGN KEY(window_id) REFERENCES overtime_windows(id);
+ALTER TABLE overtime_confirmation_versions DROP CONSTRAINT fk_ot_confirmation_detail;
+
+CREATE FUNCTION overtime_effective_window() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+DECLARE
+    d overtime_request_details%ROWTYPE;
+    prior overtime_confirmation_versions%ROWTYPE;
+BEGIN
+    SELECT * INTO d FROM overtime_request_details WHERE id=NEW.detail_id;
+    SELECT * INTO prior FROM overtime_confirmation_versions WHERE detail_id=d.id AND version_no=d.last_confirmation_no;
+    IF NEW.correction_key IS NULL AND prior.correction_key IS NOT NULL THEN
+        NEW.correction_key:=prior.correction_key;
+        NEW.window_id:=prior.window_id;
+        NEW.compensation_outcome:=prior.compensation_outcome;
+    END IF;
+    IF NEW.correction_key IS NOT NULL THEN
+        NEW.original_window_id:=d.window_id;
+        NEW.original_type:=d.compensation_type;
+        IF NOT EXISTS(SELECT FROM overtime_windows w LEFT JOIN compensatory_policies p ON p.id=w.compensatory_policy_id
+            WHERE w.id=NEW.window_id AND w.policy_id=d.policy_id AND w.schedule_id=d.schedule_id
+              AND w.day_context=d.day_context AND w.compensation_type=NEW.compensation_outcome
+              AND d.approved_start>=w.start_time AND d.approved_end<=w.end_time
+              AND (w.compensation_type='PAID' OR (p.effective_period @> d.work_date AND p.approved_at<=NEW.confirmed_at)))
+        THEN RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Invalid corrected OT window'; END IF;
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER overtime_effective_window BEFORE INSERT ON overtime_confirmation_versions
+    FOR EACH ROW EXECUTE FUNCTION overtime_effective_window();
+
+CREATE FUNCTION check_ot_compensation_request() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+    IF EXISTS(SELECT FROM overtime_request_details d JOIN overtime_confirmation_versions v
+            ON v.detail_id=d.id AND v.version_no=d.last_confirmation_no
+            JOIN overtime_request_details target ON target.request_id=d.request_id
+            WHERE target.id=NEW.detail_id AND (v.compensation_outcome<>NEW.compensation_outcome
+                OR v.correction_key IS DISTINCT FROM NEW.correction_key))
+        OR (NEW.correction_key IS NOT NULL AND NOT EXISTS (
+            SELECT FROM overtime_compensation_commands c JOIN overtime_request_details d ON c.request_id=d.request_id
+            WHERE d.id=NEW.detail_id AND c.request_key=NEW.correction_key AND c.payload->>'operation'='CORRECT_TYPE'
+                AND c.payload->>'targetType'=NEW.compensation_outcome))
+    THEN RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='Inconsistent OT request benefit'; END IF;
+    RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER check_ot_compensation_request AFTER INSERT ON overtime_confirmation_versions
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_ot_compensation_request();
+
+CREATE VIEW overtime_benefit_sources AS
+SELECT d.request_id,d.id AS detail_id,d.employee_id,d.work_date,d.policy_id,d.day_context,
+    v.id AS confirmation_id,v.version_no,v.calculation_id,v.confirmed_seconds,v.compensation_outcome,
+    v.confirmed_period,v.window_id,v.period_id,v.adjustment_asset_id,v.effective_in_match_id,v.effective_out_match_id,
+    w.paid_multiplier,w.compensatory_policy_id,p.credit_minutes_per_ot_minute,
+    v.confirmed_seconds*p.credit_minutes_per_ot_minute AS credit_seconds,
+    g.id AS posting_id,r.id AS reversal_id,
+    EXISTS(SELECT FROM overtime_issues i WHERE i.detail_id=d.id AND i.blocking AND i.resolved_at IS NULL)
+        OR EXISTS(SELECT FROM workflow_issues i WHERE i.request_id=d.request_id AND i.blocking AND i.state='OPEN') AS blocked
+FROM overtime_request_details d JOIN workflow_requests h ON h.id=d.request_id AND h.status IN ('APPROVED','COMPLETED')
+JOIN overtime_confirmation_versions v ON v.detail_id=d.id AND v.version_no=d.current_confirmation_no
+JOIN overtime_windows w ON w.id=v.window_id
+LEFT JOIN compensatory_policies p ON p.id=w.compensatory_policy_id AND p.effective_period @> d.work_date
+LEFT JOIN overtime_postings g ON g.confirmation_id=v.id AND g.posting_kind='GRANT'
+LEFT JOIN overtime_postings r ON r.reverses_posting_id=g.id;
+
+CREATE FUNCTION overtime_live_calculation(source BIGINT) RETURNS BOOLEAN LANGUAGE plpgsql STABLE AS $$
+BEGIN
+    IF to_regclass('current_attendance_calculations') IS NULL THEN RETURN false; END IF;
+    RETURN EXISTS(SELECT FROM overtime_calculations c JOIN current_attendance_calculations a
+        ON a.id=c.attendance_run_id WHERE c.id=source);
+END $$;
+
+CREATE VIEW overtime_payroll_sources AS
+    SELECT b.*,'OVERTIME_PAY'::text AS component_code FROM overtime_benefit_sources b
+    WHERE compensation_outcome='PAID' AND confirmed_seconds>0 AND posting_id IS NOT NULL
+      AND reversal_id IS NULL AND NOT blocked AND overtime_live_calculation(calculation_id);
+
+CREATE FUNCTION guard_ot_benefit() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.posting_kind='GRANT' AND NOT EXISTS (
+        SELECT FROM overtime_benefit_sources b WHERE b.confirmation_id=NEW.confirmation_id
+            AND NOT b.blocked AND overtime_live_calculation(b.calculation_id)
+    ) THEN RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Stale or blocked OT source'; END IF;
+    IF NEW.posting_kind='REVERSAL' AND EXISTS (
+        SELECT FROM payroll_source_references WHERE ot_posting_id=NEW.reverses_posting_id
+    ) THEN RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='Reconcile payroll before reversal'; END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER validate_benefit BEFORE INSERT ON overtime_postings FOR EACH ROW EXECUTE FUNCTION guard_ot_benefit();
+
+CREATE VIEW overtime_period_blockers AS
+    SELECT p.id AS period_id,d.id AS detail_id FROM overtime_request_details d JOIN workflow_requests h ON h.id=d.request_id
+        JOIN attendance_cycle_schedules s ON s.schedule_id=d.schedule_id AND s.effective_period @> d.work_date
+        JOIN attendance_periods p ON p.cycle_id=s.cycle_id AND p.period_span @> d.work_date
+        LEFT JOIN overtime_benefit_sources b ON b.detail_id=d.id
+        LEFT JOIN overtime_calculations c ON c.id=b.calculation_id
+        WHERE h.status IN ('APPROVED','COMPLETED')
+        AND (b.confirmation_id IS NULL OR b.period_id<>p.id OR b.blocked OR NOT overtime_live_calculation(b.calculation_id)
+            OR EXISTS(SELECT FROM attendance_issues i WHERE i.employee_id=d.employee_id AND i.state='OPEN'
+                AND i.code IN ('UNMATCHED','UNSCHEDULED_ATTENDANCE') AND (i.period_id=p.id
+                    OR (to_jsonb(i)->>'calculation_run_id')::bigint=c.attendance_run_id OR EXISTS(
+                    SELECT FROM attendance_log_matches m WHERE m.log_id=i.log_id AND m.overtime_detail_id=d.id))));
+
+CREATE FUNCTION guard_ot_finalization() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+    IF EXISTS(SELECT FROM overtime_period_blockers WHERE period_id=NEW.id)
+    THEN RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Unresolved OT in attendance period'; END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER overtime_finalization AFTER UPDATE OF state ON attendance_periods
+    FOR EACH ROW WHEN (NEW.state='FINALIZED') EXECUTE FUNCTION guard_ot_finalization();
+
+CREATE FUNCTION check_paid_ot_capture() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM overtime_payroll_sources WHERE posting_id=NEW.ot_posting_id
+        AND confirmation_id=NEW.ot_confirmation_id) THEN
+        RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='Payroll requires live paid OT evidence';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER check_paid_ot_capture BEFORE INSERT ON payroll_source_references
+    FOR EACH ROW WHEN (NEW.source_kind='PAID_OT') EXECUTE FUNCTION check_paid_ot_capture();
+
+-- V33 stores fractional minutes as exact seconds and links adjustments to the credited entry.
+CREATE FUNCTION overtime_credit_net(target BIGINT) RETURNS NUMERIC LANGUAGE plpgsql STABLE AS $$
+BEGIN
+    IF EXISTS(SELECT FROM pg_attribute WHERE attrelid='compensatory_leave_ledger'::regclass
+        AND attname='adjustment_source_no' AND NOT attisdropped) THEN
+        RETURN (WITH RECURSIVE entries AS (
+            SELECT l.employee_id,l.entry_no,l.delta_seconds FROM compensatory_leave_ledger l
+                JOIN overtime_postings p ON p.id=l.posting_id WHERE p.detail_id=target
+            UNION
+            SELECT a.employee_id,a.entry_no,a.delta_seconds FROM compensatory_leave_ledger a
+                JOIN entries e ON a.employee_id=e.employee_id AND a.adjustment_source_no=e.entry_no
+        ) SELECT coalesce(sum(delta_seconds),0) FROM entries);
+    END IF;
+    RETURN (SELECT coalesce(sum(l.minutes::numeric*60),0) FROM compensatory_leave_ledger l
+        JOIN overtime_postings p ON p.id=l.posting_id WHERE p.detail_id=target);
+END $$;
+
+CREATE VIEW overtime_leave_proposals AS
+    SELECT b.*,credit_seconds-overtime_credit_net(detail_id) AS delta_seconds
+    FROM overtime_benefit_sources b WHERE compensation_outcome='COMPENSATORY_LEAVE'
+        AND NOT blocked AND overtime_live_calculation(calculation_id) AND credit_seconds IS NOT NULL;

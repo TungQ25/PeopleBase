@@ -5,6 +5,8 @@ import com.peoplebase.api.overtime.service.OvertimeWorkflowService;
 import com.peoplebase.api.overtime.service.OvertimeCalculationService;
 import com.peoplebase.api.overtime.dto.OvertimeConfirmationDtos;
 import com.peoplebase.api.overtime.service.OvertimeConfirmationService;
+import com.peoplebase.api.overtime.dto.OvertimeCompensationDtos;
+import com.peoplebase.api.overtime.service.OvertimeCompensationService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.Authentication;
@@ -17,6 +19,19 @@ public class OvertimeWorkflowController {
     private final OvertimeWorkflowService workflow;
     private final OvertimeCalculationService calculations;
     private final OvertimeConfirmationService confirmations;
+    private final OvertimeCompensationService compensation;
+
+    @GetMapping("/compensation")
+    public OvertimeCompensationDtos.Result benefits(@PathVariable long employeeId, @PathVariable long id,
+            Authentication actor) {
+        return compensation.read(employeeId,id,actor.getName());
+    }
+
+    @PostMapping("/compensation")
+    public OvertimeCompensationDtos.Result apply(@PathVariable long employeeId, @PathVariable long id,
+            @Valid @RequestBody OvertimeCompensationDtos.Command input, Authentication actor) {
+        return compensation.act(employeeId,id,input,actor.getName());
+    }
 
     @PostMapping("/details/{detailId}/confirmations")
     public OvertimeConfirmationDtos.Result confirm(@PathVariable long employeeId, @PathVariable long id,
