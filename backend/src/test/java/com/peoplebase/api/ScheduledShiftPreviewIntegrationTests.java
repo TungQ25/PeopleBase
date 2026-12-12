@@ -89,7 +89,7 @@ class ScheduledShiftPreviewIntegrationTests {
     @BeforeAll void fixtures() {
         assertThat(jdbc.queryForObject("select current_database()", String.class)).isEqualTo("peoplebase_schedule_preview_test");
         assertThat(jdbc.queryForObject("show server_version", String.class)).startsWith("18.4");
-        flyway.validate(); assertThat(flyway.info().applied()).hasSize(31); assertThat(flyway.migrate().migrationsExecuted).isZero();
+        flyway.validate(); assertThat(flyway.info().applied()).hasSize(OvertimeMigrationBaseline.COUNT); assertThat(flyway.migrate().migrationsExecuted).isZero();
         for (String permission : List.of(ScheduledShiftPreviewService.PREVIEW, ScheduledShiftPreviewService.PREVIEW_PROTECTED)) {
             assertThat(count("select count(*) from permissions where code=? and active", permission)).isEqualTo(1);
             assertThat(count("select count(*) from role_permissions r join permissions p on p.id=r.permission_id where p.code=?", permission)).isZero();
