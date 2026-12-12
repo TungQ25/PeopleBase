@@ -37,4 +37,9 @@ public class AttendancePeriodController {
                                     Authentication actor) {
         return periods.finalizePeriod(id, request, actor.getName());
     }
+
+    @PostMapping("/{id}/reopen")
+    public Reopened reopen(@PathVariable long id, @Valid @RequestBody ReopenRequest request, Authentication actor) {
+        return periods.reopen(id, request, actor.getName());
+    }
 }

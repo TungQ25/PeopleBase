@@ -142,6 +142,36 @@ public class AttendancePeriodService {
                 scope.employeeCount(), scope.days().size());
     }
 
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Reopened reopen(long id, @Valid @NotNull ReopenRequest request, String username) {
+        if (id <= 0) throw new BusinessRuleException("ID kỳ công phải lớn hơn 0.");
+        long actor = foundation.lockActor(username, Action.REOPEN);
+        var initial = periods.findById(id).orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy kỳ công."));
+        var scope = lockCoverage(initial.getCycleId(), initial.getStartDate(), initial.getEndDate(),
+                id, username, actor, Action.REOPEN);
+        var row = scope.header();
+        AttendancePeriodFoundation.requireVersion(row, request.expectedVersion());
+        var number = row.getCurrentFinalizedVersionNo();
+        if (row.getState() != AttendancePeriod.State.FINALIZED || number == null)
+            throw new ConflictException("Chỉ có thể mở lại kỳ đã chốt.");
+        var at = scope.business().checkedAt().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+        var sealed = periods.findVersion(id, number)
+                .filter(v -> v.getSealed() && !v.getFinalizedAt().isAfter(at))
+                .orElseThrow(() -> new ConflictException("Không xác minh được phiên bản đã chốt."));
+        if (coverage.reopenBlocked(id, sealed.getId()))
+            throw new ConflictException("Cần đối soát nguồn đã chốt và dữ liệu phụ thuộc trước khi mở lại kỳ.");
+        var period = periods.findById(id).orElseThrow();
+        var reason = TextNormalizer.required(request.reason());
+        coverage.recordReopen(id, number, actor, at, reason);
+        period.setState(AttendancePeriod.State.REOPENED);
+        em.flush();
+        audit(period, scope, "ATTENDANCE_PERIOD_REOPENED", reason, Map.of(
+                "previousState", row.getState().name(), "previousVersion", Long.toString(row.getVersion()),
+                "version", period.getVersion().toString(), "versionNo", number.toString(),
+                "periodVersionId", sealed.getId().toString(), "reopenedAt", at.toString()));
+        return new Reopened(id, period.getState(), period.getVersion(), sealed.getId(), number, actor, at);
+    }
+
     private record Scope(AttendanceCycle cycle, List<Day> days, int employeeCount,
                          Authority auth, BusinessDateContext business, AttendancePeriodRepository.LockedPeriod header) {}
 
@@ -158,6 +188,7 @@ public class AttendancePeriodService {
         coverage.lockCycle(id);
         var header = periodId == null ? null : periods.lockHeader(periodId)
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy kỳ công."));
+        if (action == Action.REOPEN) coverage.lockReopenSources(periodId);
         if (action == Action.FINALIZE) {
             coverage.lockPublicationSources(periodId);
             start.datesUntil(end.plusDays(1)).forEach(date -> businessTime.lockSettingsAt(date, clock));

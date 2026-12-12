@@ -44,6 +44,17 @@ public final class AttendancePeriodDtos {
                             int currentFinalizedVersionNo, long finalizedById, Instant finalizedAt,
                             int employeeCount, int employeeDayCount) {}
 
+    public record ReopenRequest(@NotNull @PositiveOrZero Long expectedVersion,
+                                @NotBlank @Size(max = 2000) String reason) {
+        @JsonAnySetter
+        public void rejectUnknown(String field, Object value) {
+            throw new IllegalArgumentException("Trường không được hỗ trợ: " + field);
+        }
+    }
+
+    public record Reopened(long id, State state, long version, long periodVersionId,
+                           int currentFinalizedVersionNo, long reopenedById, Instant reopenedAt) {}
+
     public record EmployeeBlockers(long employeeId, List<AttendanceExceptionDtos.DayBlockers> days) {}
 
     public record Readiness(long periodId, State state, long version, LocalDate startDate, LocalDate endDate,

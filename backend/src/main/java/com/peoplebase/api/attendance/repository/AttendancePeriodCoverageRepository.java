@@ -1,6 +1,8 @@
 package com.peoplebase.api.attendance.repository;
 
 import java.time.LocalDate;
+import java.time.Instant;
+import java.sql.Timestamp;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -81,6 +83,42 @@ public class AttendancePeriodCoverageRepository {
                 select ?,p.id,p.cycle_id,s.* from attendance_periods p
                 cross join lateral attendance_publication_sources(p.id) s where p.id=?
                 """, version, period);
+    }
+
+    public void lockReopenSources(long period) {
+        jdbc.queryForList("""
+                select v.id from attendance_period_versions v join attendance_periods p on p.id=v.period_id
+                where p.id=? and v.version_no=p.current_finalized_version_no for update of v
+                """, Long.class, period);
+        jdbc.queryForList("""
+                select w.id from payroll_periods w join attendance_periods p on w.period_span && p.period_span
+                where p.id=? order by w.id for update of w
+                """, Long.class, period);
+        jdbc.queryForList("""
+                select s.id from payroll_source_snapshots s join payroll_periods w on w.id=s.period_id
+                join attendance_periods p on w.period_span && p.period_span
+                where p.id=? order by s.id for update of s
+                """, Long.class, period);
+    }
+
+    public boolean reopenBlocked(long period, long version) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                select not exists(select from attendance_finalized_days where period_version_id=?)
+                    or exists(select from payroll_source_references where attendance_version_id=?)
+                    or exists(select from kpi_evidence where attendance_version_id=?)
+                    or exists(select from overtime_benefit_sources where period_id=?
+                              and posting_id is not null and reversal_id is null)
+                    or exists(select from payroll_periods w join attendance_periods p on w.period_span && p.period_span
+                              where p.id=? and (w.status<>'OPEN' or exists(
+                                  select from payroll_source_snapshots s where s.period_id=w.id and s.sealed)))
+                """, Boolean.class, version, version, version, period, period));
+    }
+
+    public void recordReopen(long period, int number, long actor, Instant at, String reason) {
+        jdbc.update("""
+                insert into attendance_period_reopens(period_id,version_no,reopened_by_id,reopened_at,reason)
+                values (?,?,?,?,?)
+                """, period, number, actor, Timestamp.from(at), reason);
     }
 
     public record OvertimeBlocker(long employeeId, LocalDate date) {}

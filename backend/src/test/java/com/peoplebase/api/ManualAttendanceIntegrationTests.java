@@ -15,6 +15,7 @@ import com.peoplebase.api.attendance.dto.AttendanceCycleDtos.*;
 import com.peoplebase.api.attendance.dto.AttendancePeriodDtos.CreateRequest;
 import com.peoplebase.api.attendance.dto.AttendancePeriodDtos.StartReview;
 import com.peoplebase.api.attendance.dto.AttendancePeriodDtos.FinalizeRequest;
+import com.peoplebase.api.attendance.dto.AttendancePeriodDtos.ReopenRequest;
 import com.peoplebase.api.attendance.dto.AttendancePolicyDtos.*;
 import com.peoplebase.api.attendance.dto.AttendanceReadDtos.*;
 import com.peoplebase.api.attendance.dto.ManualAttendanceDtos.*;
@@ -597,6 +598,9 @@ class ManualAttendanceIntegrationTests {
         assertThat(count("select count(*) from attendance_finalized_days")).isZero();
         assertThat(periodReadiness.read(period, OWNER).blockedEmployees().getFirst().days().getFirst().reasons())
                 .contains("LOCKED_SOURCE");
+        assertThatThrownBy(() -> periodService.reopen(period, new ReopenRequest(2L, "Legacy"), OWNER))
+                .isInstanceOf(ConflictException.class).hasMessageContaining("đối soát");
+        assertThat(count("select count(*) from attendance_period_reopens")).isZero();
     }
 
     @Test
@@ -727,22 +731,129 @@ class ManualAttendanceIntegrationTests {
     }
 
     @Test
+    void periodReopenPreservesCorrectedSourceAndRejectsClockBeforeSeal() {
+        var f = fixture(true, true, false);
+        var correction = readerCorrection(f);
+        long schedule = id("select schedule_id from schedule_source_corrections where id=?", correction.id());
+        long period = reviewOneDay(schedule);
+        var request = new ReopenRequest(2L, "New evidence");
+        assertThatThrownBy(() -> periodService.reopen(period, new ReopenRequest(1L, "Premature"), OWNER))
+                .isInstanceOf(ConflictException.class);
+        manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        var out = manual.create(f.employee(), input(CHECK_OUT, 12, 0, 0), OWNER);
+        periodService.finalizePeriod(period, new FinalizeRequest(1L, "Publish"), OWNER);
+        clock.time.set(at(DAY, 23, 59, 59));
+        assertThatThrownBy(() -> periodService.reopen(period, request, OWNER)).isInstanceOf(ConflictException.class);
+        endDay();
+        periodService.reopen(period, request, OWNER);
+        assertThat(id("select corrected_run_id from attendance_finalized_days where period_id=?", period))
+                .isEqualTo(out.calculation().runId());
+        assertThat(count("select count(*) from attendance_period_versions where sealed")).isOne();
+    }
+
+    @Test
+    void periodReopenRequiresSpecialGrantAndRecordsImmutableEvidence() throws Exception {
+        var f = fixture(true, true, false);
+        jdbc.update("update employee_assignments set management_level='CEO',department_id=null,team_id=null where employee_id=?",
+                f.employee());
+        long period = reviewOneDay(f.schedule());
+        calculations.calculate(f.employee(), new CalculateRequest(DAY, "Absent"), OWNER);
+        var published = periodService.finalizePeriod(period, new FinalizeRequest(1L, "Publish"), OWNER);
+        var source = jdbc.queryForMap("select * from attendance_finalized_days where period_id=?", period);
+        String actor = member();
+        String path = "/api/attendance/periods/" + period + "/reopen";
+        var body = json.writeValueAsString(new ReopenRequest(2L, "  Late evidence  "));
+        grant(actor, "ORGANIZATION", Action.FINALIZE.permission);
+        grant(actor, "SELF", Action.REOPEN.permission);
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", Action.REOPEN.permission);
+        grant(actor, "ORGANIZATION", Action.FINALIZE.protectedPermission);
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", Action.REOPEN.protectedPermission);
+        for (String invalid : List.of("{}", "{\"expectedVersion\":2,\"reason\":\" \"}",
+                "{\"expectedVersion\":2,\"reason\":\"late\",\"reopenedById\":1}"))
+            mvc.perform(post(path).with(user(actor)).contentType("application/json").content(invalid))
+                    .andExpect(status().isBadRequest());
+        assertThatThrownBy(() -> periodService.reopen(period, new ReopenRequest(1L, "Stale"), actor))
+                .isInstanceOf(ConflictException.class);
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.state").value("REOPENED"))
+                .andExpect(jsonPath("$.version").value(3)).andExpect(jsonPath("$.currentFinalizedVersionNo").value(1))
+                .andExpect(jsonPath("$.periodVersionId").value(published.periodVersionId()));
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isConflict());
+        assertThatThrownBy(() -> periodService.reopen(period, new ReopenRequest(3L, "Duplicate"), actor))
+                .isInstanceOf(ConflictException.class);
+        assertThat(count("""
+                select count(*) from attendance_period_reopens r join audit_logs a on a.entity_id=r.period_id
+                join user_accounts u on u.id=r.reopened_by_id where r.period_id=? and r.version_no=1
+                and a.action='ATTENDANCE_PERIOD_REOPENED' and a.actor_id=r.reopened_by_id and u.username=?
+                and a.reason=r.reason and r.reason='Late evidence' and r.reopened_at=a.occurred_at at time zone 'UTC'
+                """, period, actor)).isOne();
+        assertThat(jdbc.queryForMap("select * from attendance_finalized_days where period_id=?", period)).isEqualTo(source);
+        assertThatThrownBy(() -> jdbc.update("delete from attendance_period_reopens where period_id=?", period))
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+    }
+
+    @Test
+    void periodReopenRollsBackEvidenceAndRejectsPayrollLock() {
+        var f = fixture(true, true, false);
+        long period = reviewOneDay(f.schedule());
+        calculations.calculate(f.employee(), new CalculateRequest(DAY, "Absent"), OWNER);
+        periodService.finalizePeriod(period, new FinalizeRequest(1L, "Publish"), OWNER);
+        var request = new ReopenRequest(2L, "Recheck");
+        tx().executeWithoutResult(s -> {
+            periodService.reopen(period, request, OWNER);
+            s.setRollbackOnly();
+        });
+        lockPayroll();
+        assertThatThrownBy(() -> periodService.reopen(period, request, OWNER))
+                .isInstanceOf(ConflictException.class).hasMessageContaining("đối soát");
+        assertThat(count("select count(*) from attendance_periods where state='FINALIZED' and version=2")).isOne();
+        assertThat(count("select count(*) from attendance_period_reopens")).isZero();
+        assertThat(count("select count(*) from audit_logs where action='ATTENDANCE_PERIOD_REOPENED'")).isZero();
+    }
+
+    @Test
+    void periodReopenSerializesCompetingCommands() throws Exception {
+        var f = fixture(true, true, false);
+        long period = reviewOneDay(f.schedule());
+        calculations.calculate(f.employee(), new CalculateRequest(DAY, "Absent"), OWNER);
+        periodService.finalizePeriod(period, new FinalizeRequest(1L, "Publish"), OWNER);
+        var request = new ReopenRequest(2L, "Recheck");
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var retry = tx().execute(s -> {
+                periodService.reopen(period, request, OWNER);
+                int pid = jdbc.queryForObject("select pg_backend_pid()", Integer.class);
+                var waiting = pool.submit(() -> catchThrowable(() -> periodService.reopen(period, request, OWNER)));
+                try {
+                    awaitBlocked(pid);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
+                }
+                return waiting;
+            });
+            assertThat(retry.get(10, TimeUnit.SECONDS)).isInstanceOf(ConflictException.class);
+        }
+        assertThat(count("select count(*) from attendance_period_reopens")).isOne();
+        assertThat(count("select count(*) from audit_logs where action='ATTENDANCE_PERIOD_REOPENED'")).isOne();
+    }
+
+    @Test
     void periodReviewOfReopenedPeriodPreservesPublishedVersion() {
         var f = fixture(true, true, false);
         long period = reviewOneDay(f.schedule());
         calculations.calculate(f.employee(), new CalculateRequest(DAY, "No punches"), OWNER);
         periodService.finalizePeriod(period, new FinalizeRequest(1L, "Publish"), OWNER);
-        // Reopening alone remains a SQL fixture.
         assertThatThrownBy(() -> periodService.review(period, new StartReview(2L, "Skip reopen"), OWNER))
                 .isInstanceOf(ConflictException.class);
         var sealed = jdbc.queryForMap("select * from attendance_period_versions where period_id=?", period);
-        tx().executeWithoutResult(s -> {
-            jdbc.update("""
-                    insert into attendance_period_reopens(period_id,version_no,reopened_by_id,reopened_at,reason)
-                    select period_id,version_no,?,finalized_at,'Fixture' from attendance_period_versions where period_id=?
-                    """, ownerId, period);
-            jdbc.update("update attendance_periods set state='REOPENED',version=3 where id=?", period);
-        });
+        periodService.reopen(period, new ReopenRequest(2L, "New evidence"), OWNER);
+        assertThatThrownBy(() -> periodService.finalizePeriod(period, new FinalizeRequest(3L, "Skip review"), OWNER))
+                .isInstanceOf(ConflictException.class);
         var result = periodService.review(period, new StartReview(3L, "Second"), OWNER);
         assertThat(result.version()).isEqualTo(4);
         assertThat(result.currentFinalizedVersionNo()).isOne();
@@ -2015,20 +2126,9 @@ class ManualAttendanceIntegrationTests {
     @Test
     void missingApplicationRespectsSealAndRequiresExplicitRetryAfterAuthorizedReopen() {
         Fixture f = fixture(true, true, false);
-        long period = missingPeriod(f);
-        tx().executeWithoutResult(status -> {
-            jdbc.update("update attendance_periods set state='REVIEWING', version=version+1 where id=?", period);
-            long version = id("""
-                    insert into attendance_period_versions(period_id,version_no,reviewed_by_id,reviewed_at,created_by_id)
-                    values (?,1,?,CURRENT_TIMESTAMP,?) returning id
-                    """, period, ownerId, ownerId);
-            jdbc.update("update attendance_period_versions set finalized_by_id=?,finalized_at=CURRENT_TIMESTAMP where id=?",
-                    ownerId, version);
-            jdbc.update("""
-                    update attendance_periods set state='FINALIZED',current_finalized_version_no=1,version=version+1
-                    where id=?
-                    """, period);
-        });
+        long period = reviewOneDay(f.schedule());
+        calculations.calculate(f.employee(), new CalculateRequest(DAY, "No punches"), OWNER);
+        periodService.finalizePeriod(period, new FinalizeRequest(1L, "Before cutoff"), OWNER);
         String sender = account(f.employee());
         grant(sender, "SELF", MissingAttendanceService.CREATE);
         var r = missing.submitSelf(missingInput(f, 8), sender);
@@ -2042,15 +2142,8 @@ class ManualAttendanceIntegrationTests {
         assertThatThrownBy(() -> missingWorkflow.act(r.requestId(), apply, OWNER))
                 .isInstanceOf(ConflictException.class);
         assertThat(count("select count(*) from attendance_logs")).isZero();
-        assertThat(count("select count(*) from attendance_calculation_runs")).isZero();
-        // Fixture represents the separate period owner's authorized action.
-        tx().executeWithoutResult(status -> {
-            jdbc.update("""
-                    insert into attendance_period_reopens(period_id,version_no,reopened_by_id,reopened_at,reason)
-                    values (?,1,?,CURRENT_TIMESTAMP,'Reopen fixture')
-                    """, period, ownerId);
-            jdbc.update("update attendance_periods set state='REOPENED',version=version+1 where id=?", period);
-        });
+        assertThat(count("select count(*) from attendance_calculation_runs")).isOne();
+        periodService.reopen(period, new ReopenRequest(2L, "Apply approved request"), OWNER);
         assertThatThrownBy(() -> missingWorkflow.act(r.requestId(), apply, sender))
                 .isInstanceOf(AccessDeniedException.class);
         var result = missingWorkflow.act(r.requestId(), apply, OWNER);
@@ -2111,6 +2204,19 @@ class ManualAttendanceIntegrationTests {
         String sender = account(f.employee());
         grant(sender, "SELF", MissingAttendanceService.CREATE);
         var r = missing.submitSelf(missingInput(f, 8), sender);
+        lockPayroll();
+        assertThat(periodReadiness.read(attendancePeriod, OWNER).blockedEmployees().getFirst().days().getFirst().reasons())
+                .contains("LOCKED_SOURCE");
+        var approved = missingWorkflow.act(r.requestId(), workflowCommand(r, Operation.APPROVE), OWNER);
+        assertThat(approved.status()).isEqualTo("APPROVED");
+        assertThatThrownBy(() -> missingWorkflow.act(r.requestId(), new WorkflowCommand(
+                UUID.randomUUID(), approved.version(), Operation.APPLY, "Locked"), OWNER))
+                .isInstanceOf(ConflictException.class).hasMessageContaining("đối soát");
+        assertThat(count("select count(*) from attendance_logs")).isZero();
+        assertThat(count("select count(*) from attendance_calculation_runs")).isZero();
+    }
+
+    private void lockPayroll() {
         long evidence = asset(ownerId);
         long work = id("""
                 insert into work_credit_policies(version_no,effective_period,decision_asset_id,approved_by_id,approved_at)
@@ -2140,15 +2246,6 @@ class ManualAttendanceIntegrationTests {
                     ownerId, snapshot);
             jdbc.update("update payroll_periods set status='INPUT_LOCKED',input_snapshot_id=? where id=?", snapshot, period);
         });
-        assertThat(periodReadiness.read(attendancePeriod, OWNER).blockedEmployees().getFirst().days().getFirst().reasons())
-                .contains("LOCKED_SOURCE");
-        var approved = missingWorkflow.act(r.requestId(), workflowCommand(r, Operation.APPROVE), OWNER);
-        assertThat(approved.status()).isEqualTo("APPROVED");
-        assertThatThrownBy(() -> missingWorkflow.act(r.requestId(), new WorkflowCommand(
-                UUID.randomUUID(), approved.version(), Operation.APPLY, "Locked"), OWNER))
-                .isInstanceOf(ConflictException.class).hasMessageContaining("đối soát");
-        assertThat(count("select count(*) from attendance_logs")).isZero();
-        assertThat(count("select count(*) from attendance_calculation_runs")).isZero();
     }
 
     @Test
