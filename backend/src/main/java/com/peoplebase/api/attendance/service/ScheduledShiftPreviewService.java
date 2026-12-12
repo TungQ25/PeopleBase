@@ -56,9 +56,14 @@ public class ScheduledShiftPreviewService {
     /** Recompute inside a command's transaction after its locks; never consume an advisory preview. */
     SchedulePreview project(Long employeeId, PreviewRequest request, String username,
                             String permission, String protectedPermission, boolean futureOnly) {
+        return project(employeeId, request, username, permission, protectedPermission, futureOnly, true);
+    }
+
+    SchedulePreview project(Long employeeId, PreviewRequest request, String username,
+                            String permission, String protectedPermission, boolean futureOnly, boolean organizationOnly) {
         validate(request);
         var access = authorization.access(username);
-        authorization.requireOrganization(access, permission);
+        if (organizationOnly) authorization.requireOrganization(access, permission);
         SortedSet<LocalDate> dates = new TreeSet<>(sources.authorityDates(employeeId, request.from(), request.to()));
         dates.add(request.from()); dates.add(request.to().minusDays(1));
         for (var date : dates)

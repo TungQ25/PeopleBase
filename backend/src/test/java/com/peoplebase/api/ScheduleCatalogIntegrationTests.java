@@ -32,12 +32,12 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 /** Guarded disposable PostgreSQL only. No test transaction: service/API writes must really COMMIT. */
-@EnabledIfSystemProperty(named = "schedule.test.url", matches =
-        "jdbc:postgresql://peoplebase-dev2-schedule-test:5432/peoplebase_schedule_test")
+@EnabledIfSystemProperty(named = "schedule.test.url", matches = "jdbc:postgresql://(localhost:55444|peoplebase-dev2-schedule-test:5432)/peoplebase_schedule_test")
 @SpringBootTest(properties = {
         "spring.docker.compose.enabled=false", "spring.jpa.hibernate.ddl-auto=validate",
         "spring.jpa.show-sql=false", "logging.level.org.hibernate.SQL=WARN",
         "app.security.jwt.secret=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "app.auth.rate-limit.secret=AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
         "app.bootstrap.admin.username=", "app.bootstrap.admin.password="
 })
 @AutoConfigureMockMvc
@@ -50,7 +50,7 @@ class ScheduleCatalogIntegrationTests {
     @DynamicPropertySource
     static void database(DynamicPropertyRegistry properties) {
         String url = System.getProperty("schedule.test.url", "");
-        if (!url.equals("jdbc:postgresql://peoplebase-dev2-schedule-test:5432/peoplebase_schedule_test"))
+        if (!java.util.Set.of("jdbc:postgresql://peoplebase-dev2-schedule-test:5432/peoplebase_schedule_test", "jdbc:postgresql://localhost:55444/peoplebase_schedule_test").contains(url))
             throw new IllegalStateException("Requires the dedicated disposable schedule test database");
         properties.add("spring.datasource.url", () -> url);
         properties.add("spring.datasource.username", () -> "schedule_test");

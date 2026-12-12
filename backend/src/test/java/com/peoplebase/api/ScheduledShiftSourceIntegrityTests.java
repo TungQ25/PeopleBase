@@ -15,7 +15,7 @@ import static org.assertj.core.api.Assertions.*;
 
 /** Disposable PostgreSQL only. SQL source fixtures are not a materialization/Lifecycle engine. */
 @EnabledIfSystemProperty(named = "schedule.source.test.url",
-        matches = "jdbc:postgresql://peoplebase-schedule-source-test:5432/peoplebase_schedule_source_test")
+        matches = "jdbc:postgresql://(localhost:55444|peoplebase-schedule-source-test:5432)/peoplebase_schedule_source_test")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class ScheduledShiftSourceIntegrityTests {
     private static final String URL = System.getProperty("schedule.source.test.url");

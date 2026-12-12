@@ -24,9 +24,16 @@ public class ScheduleSourceInvalidationService {
     private final EntityManager em;
     private final AssignmentIssueRepository issues;
 
-    public record Impact(List<Long> resultIds, List<Long> matchIds, List<Long> runIds) {
+    public record Impact(
+            List<Long> resultIds,
+            List<Long> matchIds,
+            List<Long> runIds,
+            List<Long> calculationRunIds) {
         boolean empty() {
-            return resultIds.isEmpty() && matchIds.isEmpty() && runIds.isEmpty();
+            return resultIds.isEmpty()
+                    && matchIds.isEmpty()
+                    && runIds.isEmpty()
+                    && calculationRunIds.isEmpty();
         }
     }
 
@@ -62,13 +69,26 @@ order by m.id
         List<Long> runs =
                 em.createNativeQuery(
                                 "select id from schedule_source_reconciliations where"
-                                    + " employee_id=:employee and work_date=:date order by"
-                                    + " correction_id desc,revision_no desc limit 1",
+                                        + " employee_id=:employee and work_date=:date order by"
+                                        + " correction_id desc,revision_no desc limit 1",
                                 Long.class)
                         .setParameter("employee", employee)
                         .setParameter("date", date)
                         .getResultList();
-        return new Impact(List.copyOf(results), List.copyOf(matches), List.copyOf(runs));
+        List<Long> calculations =
+                em.createNativeQuery(
+                                "select id from attendance_calculation_runs where"
+                                    + " employee_id=:employee and work_date=:date order by"
+                                    + " revision_no desc limit 1",
+                                Long.class)
+                        .setParameter("employee", employee)
+                        .setParameter("date", date)
+                        .getResultList();
+        return new Impact(
+                List.copyOf(results),
+                List.copyOf(matches),
+                List.copyOf(runs),
+                List.copyOf(calculations));
     }
 
     public List<Long> record(
@@ -105,6 +125,17 @@ order by m.id
             insert(correction, employee, date, issue.getId(), null, match, null);
         for (Long run : impact.runIds())
             insert(correction, employee, date, issue.getId(), null, null, run);
+        for (Long run : impact.calculationRunIds())
+            em.createNativeQuery(
+                            "insert into"
+                                + " schedule_source_invalidations(correction_id,employee_id,work_date,issue_id,calculation_run_id)"
+                                + " values (:correction,:employee,:date,:issue,:run)")
+                    .setParameter("correction", correction)
+                    .setParameter("employee", employee)
+                    .setParameter("date", date)
+                    .setParameter("issue", issue.getId())
+                    .setParameter("run", run)
+                    .executeUpdate();
         return List.of(issue.getId());
     }
 

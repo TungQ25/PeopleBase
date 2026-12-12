@@ -1,0 +1,68 @@
+package com.peoplebase.api.attendance.controller;
+
+import com.peoplebase.api.attendance.dto.AttendanceReadDtos.*;
+import com.peoplebase.api.attendance.service.AttendanceReadService;
+
+import lombok.RequiredArgsConstructor;
+
+import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.annotation.*;
+
+import java.time.LocalDate;
+
+@RestController
+@RequestMapping("/api/attendance/employees/{employeeId}")
+@RequiredArgsConstructor
+public class AttendanceReadController {
+    private final AttendanceReadService reader;
+
+    @GetMapping("/logs")
+    public LogSearch logs(
+            @PathVariable Long employeeId,
+            @RequestParam LocalDate from,
+            @RequestParam LocalDate to,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "50") int size,
+            Authentication actor) {
+        return reader.logs(employeeId, from, to, page, size, actor.getName());
+    }
+
+    @GetMapping("/logs/{logId}")
+    public LogHistory log(
+            @PathVariable Long employeeId,
+            @PathVariable Long logId,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "50") int size,
+            Authentication actor) {
+        return reader.log(employeeId, logId, page, size, actor.getName());
+    }
+
+    @GetMapping("/results")
+    public CurrentResults current(
+            @PathVariable Long employeeId,
+            @RequestParam LocalDate from,
+            @RequestParam LocalDate to,
+            Authentication actor) {
+        return reader.current(employeeId, from, to, actor.getName());
+    }
+
+    @GetMapping("/results/history")
+    public CalculationHistory history(
+            @PathVariable Long employeeId,
+            @RequestParam LocalDate from,
+            @RequestParam LocalDate to,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "50") int size,
+            Authentication actor) {
+        return reader.history(employeeId, from, to, page, size, actor.getName());
+    }
+
+    @GetMapping("/results/runs/{sourceType}/{runId}")
+    public CalculationVersion calculation(
+            @PathVariable Long employeeId,
+            @PathVariable SourceType sourceType,
+            @PathVariable Long runId,
+            Authentication actor) {
+        return reader.calculation(employeeId, sourceType, runId, actor.getName());
+    }
+}

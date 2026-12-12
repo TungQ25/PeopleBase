@@ -33,11 +33,12 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 /** Dedicated disposable DB only; valid source fixtures do not represent consumer engines. */
-@EnabledIfSystemProperty(named = "cycle.test.url", matches = "jdbc:postgresql://peoplebase-cycle-test:5432/peoplebase_cycle_test")
+@EnabledIfSystemProperty(named = "cycle.test.url", matches = "jdbc:postgresql://(localhost:55444|peoplebase-cycle-test:5432)/peoplebase_cycle_test")
 @SpringBootTest(properties = {
         "spring.docker.compose.enabled=false", "spring.jpa.hibernate.ddl-auto=validate",
         "spring.jpa.show-sql=false", "logging.level.org.hibernate.SQL=WARN",
         "app.security.jwt.secret=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "app.auth.rate-limit.secret=AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
         "app.bootstrap.admin.username=", "app.bootstrap.admin.password="
 })
 @AutoConfigureMockMvc
@@ -61,7 +62,7 @@ class AttendanceCycleIntegrationTests {
     @DynamicPropertySource
     static void database(DynamicPropertyRegistry properties) {
         String url = System.getProperty("cycle.test.url", "");
-        if (!url.equals("jdbc:postgresql://peoplebase-cycle-test:5432/peoplebase_cycle_test"))
+        if (!java.util.Set.of("jdbc:postgresql://peoplebase-cycle-test:5432/peoplebase_cycle_test", "jdbc:postgresql://localhost:55444/peoplebase_cycle_test").contains(url))
             throw new IllegalStateException("Requires the disposable Cycle test database");
         properties.add("spring.datasource.url", () -> url);
         properties.add("spring.datasource.username", () -> "cycle_test");

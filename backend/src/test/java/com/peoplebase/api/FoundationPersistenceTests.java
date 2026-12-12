@@ -38,7 +38,7 @@ import static org.assertj.core.api.Assertions.*;
 
 /** Uses an explicitly provisioned disposable PostgreSQL cluster, without application startup. */
 @EnabledIfSystemProperty(named = "er01.test.url",
-        matches = "jdbc:postgresql://(127\\.0\\.0\\.1:55463|peoplebase-schedule-regression-test:5432)/peoplebase_er01_[a-f0-9]{12}")
+        matches = "jdbc:postgresql://(127\\.0\\.0\\.1:(?:55463|55444)|peoplebase-schedule-regression-test:5432)/peoplebase_er01_[a-f0-9]{12}")
 class FoundationPersistenceTests {
     private static final String URL = System.getProperty("er01.test.url");
     private static final String USER = "er01_test";
