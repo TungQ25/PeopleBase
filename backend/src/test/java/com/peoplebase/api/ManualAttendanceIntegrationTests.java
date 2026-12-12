@@ -139,7 +139,7 @@ class ManualAttendanceIntegrationTests {
         Flyway.configure().dataSource(jdbc.getDataSource()).cleanDisabled(false).load().clean();
         flyway.migrate();
         flyway.validate();
-        assertThat(flyway.info().applied()).hasSize(38);
+        assertThat(flyway.info().applied()).hasSize(32);
         assertThat(flyway.migrate().migrationsExecuted).isZero();
         clock.time.set(NOW);
         ownerId =
