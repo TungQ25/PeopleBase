@@ -5,6 +5,7 @@ import com.peoplebase.api.attendance.entity.AttendancePeriod.State;
 import jakarta.validation.constraints.*;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.List;
 
 public final class AttendancePeriodDtos {
     private AttendancePeriodDtos() {}
@@ -30,4 +31,10 @@ public final class AttendancePeriodDtos {
 
     public record Reviewed(long id, State state, long version, int reviewVersionNo,
                            Integer currentFinalizedVersionNo, long reviewedById, Instant reviewedAt) {}
+
+    public record EmployeeBlockers(long employeeId, List<AttendanceExceptionDtos.DayBlockers> days) {}
+
+    public record Readiness(long periodId, State state, long version, LocalDate startDate, LocalDate endDate,
+                            Instant observedAt, boolean ready, int employeeCount, List<String> reasons,
+                            List<EmployeeBlockers> blockedEmployees) {}
 }

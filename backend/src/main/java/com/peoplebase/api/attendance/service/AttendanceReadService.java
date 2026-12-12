@@ -33,7 +33,7 @@ public class AttendanceReadService {
     public static final String VIEW = "attendance.view", PROTECTED = "attendance.view_protected";
     private final AttendanceReadRepository repository;
     private final AttendanceExceptionReadRepository exceptions;
-    private final ScheduleSourceCorrectionService corrections;
+    private final AttendanceReadinessChecks checks;
     private final AuthorizationService authorization;
     private final EmployeeRepository employees;
     private final AttendanceCalculationService calculations;
@@ -106,26 +106,8 @@ public class AttendanceReadService {
         if (!"REVIEWING".equals(state)) reasons.add("NOT_REVIEWING");
         if (!end.isBefore(ctx.observedAt.atZone(zone(ctx.setting(end).timezone())).toLocalDate()))
             reasons.add("PERIOD_NOT_ENDED");
-        var blocked = new ArrayList<DayBlockers>();
-        for (var day : days) {
-            var date = date(day.get("work_date"));
-            var flags = new ArrayList<String>();
-            if (!Objects.equals(header.get("cycle_id"), day.get("cycle_id"))) flags.add("CYCLE_NOT_COVERED");
-            if (corrections.locked(date, period)) flags.add("LOCKED_SOURCE");
-            if (Boolean.TRUE.equals(day.get("ot_blocked"))) flags.add("OVERTIME_BLOCKED");
-            if (Boolean.TRUE.equals(day.get("leave_conflict"))) flags.add("LEAVE_ATTENDANCE_CONFLICT");
-            var ids = (String) day.get("issue_ids");
-            var issues = ids == null ? List.<Long>of() : Arrays.stream(ids.split(",")).map(Long::valueOf).toList();
-            if (!issues.isEmpty()) flags.add("OPEN_ISSUES");
-            int current = integer(day.get("current_count"));
-            if (current > 1) flags.add("AMBIGUOUS_SOURCE");
-            if (current == 0) {
-                if (Boolean.TRUE.equals(day.get("has_history"))) flags.add("STALE");
-                else if (Boolean.TRUE.equals(day.get("expected"))
-                        || exceptions.hasEvidence(employee, date, ctx.setting(date).timezone())) flags.add("NOT_CALCULATED");
-            }
-            if (!flags.isEmpty()) blocked.add(new DayBlockers(date, issues, List.copyOf(flags)));
-        }
+        var blocked = checks.blockers(employee, period, number(header.get("cycle_id")), days,
+                date -> ctx.setting(date).timezone(), new HashMap<>());
         return new FinalizationReadiness(employee, period, state, start, end, ctx.observedAt,
                 reasons.isEmpty() && blocked.isEmpty(), List.copyOf(reasons), List.copyOf(blocked));
     }

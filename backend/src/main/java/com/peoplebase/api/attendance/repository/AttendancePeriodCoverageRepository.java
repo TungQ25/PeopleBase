@@ -60,4 +60,20 @@ public class AttendancePeriodCoverageRepository {
                 order by employee_id
                 """, Long.class, period, period);
     }
+
+    public record OvertimeBlocker(long employeeId, LocalDate date) {}
+
+    public List<OvertimeBlocker> overtimeBlockers(long period) {
+        return jdbc.query("""
+                select distinct d.employee_id, d.work_date from overtime_period_blockers b
+                join overtime_request_details d on d.id=b.detail_id
+                where b.period_id=? order by d.employee_id,d.work_date
+                """, (rs, n) -> new OvertimeBlocker(rs.getLong(1), rs.getObject(2, LocalDate.class)), period);
+    }
+
+    public List<Long> blockingIssueIds(long period) {
+        return jdbc.queryForList("""
+                select id from attendance_issues where period_id=? and state='OPEN' and blocking order by id
+                """, Long.class, period);
+    }
 }

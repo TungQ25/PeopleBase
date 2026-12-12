@@ -132,6 +132,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired AttendanceExceptionFoundation exceptions;
     @Autowired AttendancePeriodFoundation periods;
     @Autowired AttendancePeriodService periodService;
+    @Autowired AttendancePeriodReadinessService periodReadiness;
     @Autowired AttendancePeriodCoverageRepository periodCoverage;
     @Autowired ScheduleChangeService scheduleChanges;
     @Autowired AttendanceExceptionService reviews;
@@ -773,7 +774,7 @@ class ManualAttendanceIntegrationTests {
     void exceptionLeaveConflictRequiresSourceCorrection() throws Exception {
         var f = fixture(true, true, false);
         long request = approveMorningLeave(f);
-        missingPeriod(f);
+        long period = missingPeriod(f);
         var raw = manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
         calculations.calculate(f.employee(), new CalculateRequest(DAY, "Replay after approval"), OWNER);
         assertThat(count("select count(*) from attendance_issues where leave_request_id=?", request)).isOne();
@@ -781,6 +782,8 @@ class ManualAttendanceIntegrationTests {
                 select id from attendance_issues where leave_request_id=? and scheduled_shift_id=? and log_id=?
                     and state='OPEN' and blocking and code='LEAVE_ATTENDANCE_CONFLICT' and leave_revision=0
                 """, request, f.base(), raw.id());
+        assertThat(periodReadiness.read(period, OWNER).blockedEmployees().getFirst().days().getFirst().reasons())
+                .contains("LEAVE_ATTENDANCE_CONFLICT");
         review(f, issue, OWNER, "ACKNOWLEDGED_NO_ACTION", "Cannot waive leave").andExpect(status().isBadRequest());
         review(f, issue, OWNER, "ACCEPT_AS_INCOMPLETE", "Cannot waive leave").andExpect(status().isBadRequest());
         review(f, issue, OWNER, "ATTENDANCE_CORRECTION", "Invalid punch").andExpect(status().isOk());
@@ -880,6 +883,54 @@ class ManualAttendanceIntegrationTests {
     }
 
     @Test
+    void periodReadinessAllowsCalculatedAbsenceAndReportsLateBlockingIssue() {
+        var f = fixture(true, true, false);
+        long period = id("""
+                insert into attendance_periods(cycle_id,start_date,end_date,created_by_id)
+                select cycle_id,?,?,? from attendance_cycle_schedules where schedule_id=? returning id
+                """, DAY, DAY, ownerId, f.schedule());
+        calculations.calculate(f.employee(), new CalculateRequest(DAY, "No attendance"), OWNER);
+        periodService.review(period, new StartReview(0L, "Check absence"), OWNER);
+        var before = readerCounts();
+        assertThat(periodReadiness.read(period, OWNER).ready()).isTrue();
+        assertThat(readerCounts()).isEqualTo(before);
+        long issue = id("""
+                insert into attendance_issues(period_id,employee_id,code,blocking,details,created_by_id)
+                values (?,?,'PENDING_CORRECTION',true,'Late evidence',?) returning id
+                """, period, f.employee(), ownerId);
+        var report = periodReadiness.read(period, OWNER);
+        assertThat(report.ready()).isFalse();
+        assertThat(report.reasons()).contains("OPEN_ISSUES");
+        assertThat(report.blockedEmployees().getFirst().days().getFirst().issueIds()).containsExactly(issue);
+    }
+
+    @Test
+    void periodReadinessNeverFiltersOutASecondEmployeeOrAnUnreviewedPeriod() throws Exception {
+        var f = fixture(false, false, false);
+        long period = openPeriod(f);
+        var actor = member();
+        grant(actor, "SELF", AttendanceReadService.VIEW);
+        grant(actor, "ORGANIZATION", Action.MANAGE.permission);
+        long other = id("select employee_id from user_accounts where username=?", actor);
+        assignments.create(other, new AssignmentCreateRequest(f.schedule(), LocalDate.of(2031, 2, 5), "Additional"), OWNER);
+        String url = "/api/attendance/periods/" + period + "/finalization-readiness";
+        mvc.perform(get(url).with(user(actor))).andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", AttendanceReadService.VIEW);
+        mvc.perform(get(url).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.employeeCount").value(2))
+                .andExpect(jsonPath("$.blockedEmployees.length()").value(2))
+                .andExpect(jsonPath("$.blockedEmployees[1].days[0].workDate").value("2031-02-05"))
+                .andExpect(jsonPath("$.ready").value(false));
+        jdbc.update("update attendance_periods set state='REVIEWING',version=version+1 where id=?", period);
+        assertThat(periodReadiness.read(period, actor).reasons()).contains("MISSING_REVIEW", "PERIOD_NOT_ENDED");
+        jdbc.update("update employee_assignments set management_level='CEO',department_id=null,team_id=null where employee_id=?",
+                f.employee());
+        mvc.perform(get(url).with(user(actor))).andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", AttendanceReadService.PROTECTED);
+        mvc.perform(get(url).with(user(actor))).andExpect(status().isOk());
+    }
+
+    @Test
     void exceptionQueryReadinessRequiresReviewAndNoRemainingBlocker() throws Exception {
         var f = fixture(true, true, false);
         long period = id("""
@@ -887,6 +938,10 @@ class ManualAttendanceIntegrationTests {
                 select cycle_id,?,?,? from attendance_cycle_schedules where schedule_id=? returning id
                 """, DAY, DAY, ownerId, f.schedule());
         String url = "/api/attendance/employees/" + f.employee() + "/periods/" + period + "/finalization-readiness";
+        String whole = "/api/attendance/periods/" + period + "/finalization-readiness";
+        mvc.perform(get(whole).with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.reasons[0]").value("NOT_REVIEWING"))
+                .andExpect(jsonPath("$.blockedEmployees[0].days[0].reasons[0]").value("NOT_CALCULATED"));
         mvc.perform(get(url).with(user(member()))).andExpect(status().isForbidden());
         mvc.perform(get(url).with(user(OWNER))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.employeeReady").value(false))
@@ -894,7 +949,10 @@ class ManualAttendanceIntegrationTests {
                 .andExpect(jsonPath("$.days[0].reasons[0]").value("NOT_CALCULATED"));
         manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
         long issue = id("select id from attendance_issues where employee_id=? and state='OPEN'", f.employee());
-        jdbc.update("update attendance_periods set state='REVIEWING',version=version+1 where id=?", period);
+        periodService.review(period, new StartReview(0L, "Review unresolved attendance"), OWNER);
+        mvc.perform(get(whole).with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.ready").value(false))
+                .andExpect(jsonPath("$.blockedEmployees[0].days[0].issueIds[0]").value(issue));
         mvc.perform(get(url).with(user(OWNER))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.employeeReady").value(false))
                 .andExpect(jsonPath("$.days[0].issueIds[0]").value(issue));
@@ -905,6 +963,9 @@ class ManualAttendanceIntegrationTests {
         assertThat(resolved.resolutionReason()).isEqualTo("Evidence unavailable");
         mvc.perform(get(url).with(user(OWNER))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.employeeReady").value(true)).andExpect(jsonPath("$.days.length()").value(0));
+        mvc.perform(get(whole).with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.ready").value(true)).andExpect(jsonPath("$.version").value(1))
+                .andExpect(jsonPath("$.blockedEmployees.length()").value(0));
         assertThat(readerCounts()).isEqualTo(before);
         assertThat(count("select count(*) from attendance_periods where id=? and state='REVIEWING'",period)).isOne();
     }
@@ -924,6 +985,7 @@ class ManualAttendanceIntegrationTests {
                 .isEqualTo(request.requestId());
         var report = reader.readiness(f.employee(), period, OWNER);
         assertThat(report.reasons()).contains("PERIOD_NOT_ENDED");
+        assertThat(periodReadiness.read(period, OWNER).blockedEmployees().getFirst().days()).isEqualTo(report.days());
         assertThat(report.days().stream().filter(d -> d.issueIds().contains(issue.issueId()))
                 .map(d -> d.workDate())).containsExactly(DAY);
         assertThat(reader.current(f.employee(), DAY.plusDays(1), DAY.plusDays(2), OWNER)
@@ -1834,7 +1896,7 @@ class ManualAttendanceIntegrationTests {
     @Test
     void missingApplicationHoldsLockedPayrollEvenWithoutIndividualCreditRows() {
         Fixture f = fixture(true, true, false);
-        missingPeriod(f);
+        long attendancePeriod = missingPeriod(f);
         String sender = account(f.employee());
         grant(sender, "SELF", MissingAttendanceService.CREATE);
         var r = missing.submitSelf(missingInput(f, 8), sender);
@@ -1867,6 +1929,8 @@ class ManualAttendanceIntegrationTests {
                     ownerId, snapshot);
             jdbc.update("update payroll_periods set status='INPUT_LOCKED',input_snapshot_id=? where id=?", snapshot, period);
         });
+        assertThat(periodReadiness.read(attendancePeriod, OWNER).blockedEmployees().getFirst().days().getFirst().reasons())
+                .contains("LOCKED_SOURCE");
         var approved = missingWorkflow.act(r.requestId(), workflowCommand(r, Operation.APPROVE), OWNER);
         assertThat(approved.status()).isEqualTo("APPROVED");
         assertThatThrownBy(() -> missingWorkflow.act(r.requestId(), new WorkflowCommand(
@@ -3968,6 +4032,9 @@ from attendance_manual_revision_days where revision_id=?
         Fixture f = fixture(true, true, true);
         var first = manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
         manual.create(f.employee(), input(CHECK_OUT, 7, 45, 0), OWNER);
+        long period = missingPeriod(f);
+        assertThat(periodReadiness.read(period, OWNER).blockedEmployees().getFirst().days().getFirst().reasons())
+                .contains("STALE");
         var counts = readerCounts();
         var day = reader.current(f.employee(), DAY, DAY.plusDays(1), OWNER).days().getFirst();
         assertThat(day.status()).isEqualTo("STALE");
@@ -3992,6 +4059,13 @@ from attendance_manual_revision_days where revision_id=?
         Fixture f = fixture(true, true, false);
         manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
         var correction = readerCorrection(f);
+        long period = id("""
+                insert into attendance_periods(cycle_id,start_date,end_date,created_by_id)
+                select cs.cycle_id,?,?,? from current_schedule_source_corrections c
+                join attendance_cycle_schedules cs on cs.id=c.cycle_inclusion_id where c.id=? returning id
+                """, DAY, DAY, ownerId, correction.id());
+        assertThat(periodReadiness.read(period, OWNER).blockedEmployees().getFirst().days().getFirst().reasons())
+                .contains("STALE", "OPEN_ISSUES");
         var counts = readerCounts();
         var day = reader.current(f.employee(), DAY, DAY.plusDays(1), OWNER).days().getFirst();
         assertThat(day.status()).isEqualTo("STALE");

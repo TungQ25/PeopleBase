@@ -22,6 +22,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Transactional(propagation = Propagation.MANDATORY)
 public class AttendancePeriodFoundation {
     public enum Action {
+        VIEW(AttendanceReadService.VIEW),
         MANAGE("attendance.manage_period"),
         FINALIZE("attendance.finalize_period"),
         REOPEN("attendance.reopen_period");

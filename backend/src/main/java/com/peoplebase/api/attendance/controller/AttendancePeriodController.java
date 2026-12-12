@@ -2,6 +2,7 @@ package com.peoplebase.api.attendance.controller;
 
 import com.peoplebase.api.attendance.dto.AttendancePeriodDtos.*;
 import com.peoplebase.api.attendance.service.AttendancePeriodService;
+import com.peoplebase.api.attendance.service.AttendancePeriodReadinessService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -13,6 +14,12 @@ import org.springframework.web.bind.annotation.*;
 @RequiredArgsConstructor
 public class AttendancePeriodController {
     private final AttendancePeriodService periods;
+    private final AttendancePeriodReadinessService readiness;
+
+    @GetMapping("/{id}/finalization-readiness")
+    public Readiness readiness(@PathVariable long id, Authentication actor) {
+        return readiness.read(id, actor.getName());
+    }
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
