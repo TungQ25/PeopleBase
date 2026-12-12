@@ -1,3 +1,4 @@
+import { formatNumber } from "../utils/format";
 import { Link } from "react-router-dom";
 import { PageHeader } from "../components/Common";
 import { Icon } from "../components/Icon";
@@ -13,34 +14,34 @@ export function DashboardPage({
   const { account } = useAuth();
   const { summary, attention, actions } = selectDashboardWidgets(authorizedResults);
   const firstName = account?.fullName?.trim().split(/\s+/)[0];
-  const today = new Intl.DateTimeFormat("en-GB", {
+  const today = new Intl.DateTimeFormat("vi-VN", {
     weekday: "long",
     day: "2-digit",
     month: "long",
   }).format(new Date());
   const panels = [
-    { id: "dashboard-attention", title: "Needs attention", items: attention },
-    { id: "dashboard-actions", title: "Quick actions", items: actions },
+    { id: "dashboard-attention", title: "Cần chú ý", items: attention },
+    { id: "dashboard-actions", title: "Thao tác nhanh", items: actions },
   ].filter(({ items }) => items.length > 0);
 
   return (
     <div className="page dashboard-page">
       <PageHeader
         eyebrow={today}
-        title={firstName ? `Good to see you, ${firstName}.` : "Good to see you."}
+        title={firstName ? `Xin chào, ${firstName}.` : "Xin chào."}
         description={
           summary.length || panels.length
-            ? "Here’s what’s happening across your PeopleBase workspace."
-            : "There’s nothing to show in your overview yet."
+            ? "Tổng quan công việc của bạn trên PeopleBase."
+            : "Chưa có dữ liệu tổng quan để hiển thị."
         }
       />
 
       {summary.length > 0 && (
-        <section className="dashboard-summary" aria-label="Summary">
+        <section className="dashboard-summary" aria-label="Tổng quan">
           {summary.map(({ key, label, to, scopeLabel, detail, value }) => (
             <Link className="panel dashboard-metric" to={to} key={key}>
               <span className="dashboard-metric-label">{label}</span>
-              <strong>{typeof value === "number" ? value.toLocaleString() : value}</strong>
+              <strong>{typeof value === "number" ? formatNumber(value) : value}</strong>
               <small>{scopeLabel}{detail && ` · ${detail}`}</small>
             </Link>
           ))}

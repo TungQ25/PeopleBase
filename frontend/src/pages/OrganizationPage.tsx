@@ -1,3 +1,5 @@
+import { formatNumber } from "../utils/format";
+import { vi } from "../locale/vi.ts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -40,7 +42,7 @@ export function OrganizationPage({ kind }: { kind: Kind }) {
   const [submitting, setSubmitting] = useState(false);
   const canCreate = can(kind + ".create", organizationScope);
   const canUpdatePosition = can("position.update", organizationScope);
-  const label = kind === "department" ? "Department" : "Position";
+  const label = kind === "department" ? vi.people.departments : vi.people.positions;
   const api = kind === "department" ? departmentApi : positionApi;
   const canUpdate = (item: OrganizationItem) => "hrDepartment" in item ? item.canUpdate && can("department.update") : canUpdatePosition;
 
@@ -118,60 +120,60 @@ export function OrganizationPage({ kind }: { kind: Kind }) {
         if (editing === "new") await positionApi.create(value);
         else if (editing) await positionApi.update(editing.id, value, editing.revision);
       }
-      setSuccess(label + (editing === "new" ? " created." : " updated."));
+      setSuccess(label + (editing === "new" ? " đã được tạo." : " đã được cập nhật."));
       setEditing(null); await load();
     } catch (requestError) {
       setFormError(errorMessage(requestError));
-      if (requestError instanceof ApiRequestError) setFieldErrors(requestError.fieldErrors);
+      if (requestError instanceof ApiRequestError) setFieldErrors(requestError.fieldMessages);
     } finally {setSubmitting(false);}
   }
   const clear = () => {setSearch(""); setStatusFilter("all"); setManagerFilter("all"); setPage(0);};
   return (<div className="page">
-    <PageHeader eyebrow="Organization" title={label + "s"} description={kind === "department" ? "Manage departments and organizational structure within your authorized scope." : "Manage job titles and professional responsibilities."}
-      action={canCreate && <button className="button button-primary" onClick={() => openForm("new")}><Icon name="plus" />Add {label.toLowerCase()}</button>} />
+    <PageHeader eyebrow={vi.people.organization} title={label} description={kind === "department" ? "Quản lý phòng ban và cơ cấu tổ chức trong phạm vi được cấp quyền." : "Quản lý chức danh và trách nhiệm chuyên môn."}
+      action={canCreate && <button className="button button-primary" onClick={() => openForm("new")}><Icon name="plus" />{vi.common.create} {label.toLowerCase()}</button>} />
     {error && <Alert>{error}</Alert>}
     {success && <Alert type="success" onClose={() => setSuccess("")}>{success}</Alert>}
     {kind === "position" && !loading && !error && <div className="org-summary">
-      <div className="panel">Total Positions<strong>{items.length}</strong></div>
-      <div className="panel">Active Positions<strong>{items.filter(item => item.active).length}</strong></div>
-      <div className="panel">Inactive Positions<strong>{items.filter(item => !item.active).length}</strong></div>
+      <div className="panel">Tổng số chức danh<strong>{formatNumber(items.length)}</strong></div>
+      <div className="panel">Chức danh đang hoạt động<strong>{formatNumber(items.filter(item => item.active).length)}</strong></div>
+      <div className="panel">Chức danh ngừng hoạt động<strong>{formatNumber(items.filter(item => !item.active).length)}</strong></div>
     </div>}
-    <Alert type="info">{kind === "department" ? "Manager and employee information requires separate access. Employee counts include visible records with a current assignment, not deactivation dependencies." : "Positions describe work. Management Levels, Roles and access rights are managed separately."}</Alert>
+    <Alert type="info">{kind === "department" ? "Thông tin quản lý và nhân viên cần quyền riêng. Số nhân viên chỉ tính những hồ sơ có phân công hiện tại mà bạn được xem. Khi ngừng hoạt động, hệ thống kiểm tra tất cả ràng buộc." : "Chức danh mô tả công việc. Cấp quản lý, vai trò và quyền truy cập được quản lý riêng."}</Alert>
     <section className="panel list-panel">
       <div className="list-toolbar">
-        <div className="search-box"><Icon name="search" /><input aria-label={"Search " + label.toLowerCase() + "s"} placeholder={"Search " + label.toLowerCase() + " name or code"} value={search} onChange={event => {setSearch(event.target.value); setPage(0);}} /></div>
-        <select aria-label="Status" value={statusFilter} onChange={event => {setStatusFilter(event.target.value); setPage(0);}}><option value="all">All statuses</option><option value="true">Active</option><option value="false">Inactive</option></select>
-        {kind === "department" && organizationView && <select aria-label="Manager" value={managerFilter} onChange={event => {setManagerFilter(event.target.value); setPage(0);}}>
-          <option value="all">All managers</option><option value="ASSIGNED">Assigned</option><option value="UNASSIGNED">Unassigned</option><option value="NOT_AUTHORIZED">Not available</option>
+        <div className="search-box"><Icon name="search" /><input aria-label={"Tìm kiếm " + label.toLowerCase()} placeholder={"Tìm theo tên hoặc mã " + label.toLowerCase()} value={search} onChange={event => {setSearch(event.target.value); setPage(0);}} /></div>
+        <select aria-label={vi.common.status} value={statusFilter} onChange={event => {setStatusFilter(event.target.value); setPage(0);}}><option value="all">{vi.common.allStatuses}</option><option value="true">{vi.common.active}</option><option value="false">{vi.common.inactive}</option></select>
+        {kind === "department" && organizationView && <select aria-label={vi.people.manager} value={managerFilter} onChange={event => {setManagerFilter(event.target.value); setPage(0);}}>
+          <option value="all">{vi.people.allManagers}</option><option value="ASSIGNED">{vi.people.assigned}</option><option value="UNASSIGNED">{vi.people.unassigned}</option><option value="NOT_AUTHORIZED">{vi.people.notAvailable}</option>
         </select>}
-        <button className="button button-secondary" onClick={clear}>Clear Filters</button>
+        <button className="button button-secondary" onClick={clear}>{vi.common.clearFilters}</button>
       </div>
-      {loading ? <LoadingState /> : error ? <button className="button button-secondary" onClick={() => {setLoading(true); void load();}}>Retry</button> : filtered.length === 0 ?
-        <EmptyState icon={kind === "department" ? "building" : "briefcase"} title={"No " + label.toLowerCase() + "s found"} description="No matching records are available in your scope. Try changing the filters." /> :
-        <div className="table-wrap"><table><thead><tr><th>{label}</th><th>Code</th>
-          {kind === "department" && <><th>Department Manager</th><th>Employees</th><th>Teams</th></>}
-          {kind === "position" && <th>Employees</th>}<th>Status</th><th className="align-right">Actions</th>
+      {loading ? <LoadingState /> : error ? <button className="button button-secondary" onClick={() => {setLoading(true); void load();}}>{vi.common.retry}</button> : filtered.length === 0 ?
+        <EmptyState icon={kind === "department" ? "building" : "briefcase"} title={"Không tìm thấy " + label.toLowerCase()} description="Không có bản ghi phù hợp trong phạm vi của bạn. Hãy thử thay đổi bộ lọc." /> :
+        <div className="table-wrap"><table><thead><tr><th>{label}</th><th>Mã</th>
+          {kind === "department" && <><th>{vi.access.departmentManager}</th><th>{vi.people.employees}</th><th>{vi.people.teams}</th></>}
+          {kind === "position" && <th>{vi.people.employees}</th>}<th>{vi.common.status}</th><th className="align-right">{vi.common.action}</th>
         </tr></thead><tbody>{filtered.slice(visiblePage * 10, visiblePage * 10 + 10).map(item => {
           const entry = directory.find(value => value.department.id === item.id);
           return <tr key={item.id}><td><strong>{item.name}</strong></td><td><span className="code-chip">{item.code}</span></td>
             {kind === "department" && <><td><ManagerLabel manager={entry?.manager} /></td><td>{entry?.employeeCount ?? "—"}</td><td>{entry?.teamCount ?? "—"}</td></>}
-            {kind === "position" && <td title="Employee count definition pending approval">—</td>}
+            {kind === "position" && <td title="Cách tính số nhân viên đang chờ phê duyệt">—</td>}
             <td><StatusBadge value={item.active ? "ACTIVE" : "INACTIVE"} /></td>
-            <td><div className="row-actions">{(kind === "position" || organizationView) && <Link className="button button-ghost button-small" to={"/" + kind + "s/" + item.id}>View</Link>}
-              {canUpdate(item) && <><button className="button button-ghost button-small" onClick={() => openForm(item)}>Edit</button>
-                {item.active && <button className="button button-secondary button-small" onClick={()=>setDeactivating(item)}>Deactivate</button>}</>}
+            <td><div className="row-actions">{(kind === "position" || organizationView) && <Link className="button button-ghost button-small" to={"/" + kind + "s/" + item.id}>{vi.common.view}</Link>}
+              {canUpdate(item) && <><button className="button button-ghost button-small" onClick={() => openForm(item)}>{vi.common.edit}</button>
+                {item.active && <button className="button button-secondary button-small" onClick={()=>setDeactivating(item)}>{vi.common.deactivate}</button>}</>}
             </div></td></tr>;
         })}</tbody></table></div>}
     </section>
     {!loading && !error && filtered.length > 0 && <OrganizationPagination page={visiblePage} total={filtered.length} onPage={setPage} />}
-      {deactivating&&<DeactivationDialog path={"/"+kind+"s/"+deactivating.id} onClose={()=>setDeactivating(null)} onSuccess={()=>{setDeactivating(null);setSuccess(label+" deactivated.");void load();}}/>}
+      {deactivating&&<DeactivationDialog path={"/"+kind+"s/"+deactivating.id} onClose={()=>setDeactivating(null)} onSuccess={()=>{setDeactivating(null);setSuccess(label+" đã ngừng hoạt động.");void load();}}/>}
       {editing && (editing === "new" ? canCreate : canUpdate(editing)) && (
         <Modal
-          title={`${editing === "new" ? "Add" : "Edit"} ${label.toLowerCase()}`}
+          title={`${editing === "new" ? vi.common.create : vi.common.edit} ${label.toLowerCase()}`}
           description={
             editing === "new"
-              ? `Create a new ${label.toLowerCase()} in PeopleBase.`
-              : `Update ${editing.name}.`
+              ? `Thêm mới ${label.toLowerCase()} trong PeopleBase.`
+              : `Cập nhật ${editing.name}.`
           }
           onClose={() => !submitting && setEditing(null)}
         >
@@ -179,7 +181,7 @@ export function OrganizationPage({ kind }: { kind: Kind }) {
             <div className="form-grid">
               <label>
                 <span>
-                  Code <b>*</b>
+                  Mã <b>*</b>
                 </span>
                 <input
                   value={form.code}
@@ -197,7 +199,7 @@ export function OrganizationPage({ kind }: { kind: Kind }) {
               </label>
               <label>
                 <span>
-                  Name <b>*</b>
+                  Tên <b>*</b>
                 </span>
                 <input
                   value={form.name}
@@ -213,7 +215,7 @@ export function OrganizationPage({ kind }: { kind: Kind }) {
               </label>
               {kind === "position" && (
                 <label>
-                  <span>Responsibilities</span>
+                  <span>Trách nhiệm</span>
                   <textarea
                     value={form.responsibilities}
                     onChange={(event) =>
@@ -227,7 +229,7 @@ export function OrganizationPage({ kind }: { kind: Kind }) {
                 </label>
               )}
               <label className="field-full">
-                <span>Description</span>
+                <span>{vi.common.description}</span>
                 <textarea
                   rows={4}
                   maxLength={500}
@@ -235,7 +237,7 @@ export function OrganizationPage({ kind }: { kind: Kind }) {
                   onChange={(event) =>
                     setForm({ ...form, description: event.target.value })
                   }
-                  placeholder={`What does this ${label.toLowerCase()} cover?`}
+                  placeholder={`Mô tả ${label.toLowerCase()}`}
                 />
                 {fieldErrors.description && (
                   <small className="field-error">
@@ -244,7 +246,7 @@ export function OrganizationPage({ kind }: { kind: Kind }) {
                 )}
               </label>
             </div>
-            {formError && <Alert>{formError} <button type="button" className="button button-secondary" disabled={submitting} onClick={() => {setEditing(null); void load();}}>Reload records</button></Alert>}
+            {formError && <Alert>{formError} <button type="button" className="button button-secondary" disabled={submitting} onClick={() => {setEditing(null); void load();}}>Tải lại danh sách</button></Alert>}
             <div className="modal-footer">
               <button
                 type="button"
@@ -252,16 +254,16 @@ export function OrganizationPage({ kind }: { kind: Kind }) {
                 onClick={() => setEditing(null)}
                 disabled={submitting}
               >
-                Cancel
+                {vi.common.cancel}
               </button>
               <button className="button button-primary" disabled={submitting}>
                 {submitting ? (
                   <>
                     <span className="spinner spinner-light" />
-                    Saving…
+                    {vi.common.saving}
                   </>
                 ) : (
-                  `Save ${label.toLowerCase()}`
+                  `Lưu ${label.toLowerCase()}`
                 )}
               </button>
             </div>

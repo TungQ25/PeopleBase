@@ -1,3 +1,4 @@
+import { fieldMessages, translatedDetail } from "../locale/errors.ts";
 import type { ApiErrorBody } from "../types";
 import { readSession } from "./session.ts";
 
@@ -15,6 +16,8 @@ export class ApiRequestError extends Error {
   status: number;
   fieldErrors: Record<string, string>;
 
+  get fieldMessages() { return fieldMessages(this.fieldErrors); }
+
   readonly retryAfterSeconds?: number;
   constructor(status: number, body?: ApiErrorBody, retryAfterSeconds?: number) {
     super(body?.message || defaultMessage(status));
@@ -26,15 +29,15 @@ export class ApiRequestError extends Error {
 }
 
 function defaultMessage(status: number) {
-  if (status === 400) return "The submitted data is not valid.";
-  if (status === 401) return "Your session is invalid or has expired.";
+  if (status === 400) return "Dữ liệu gửi lên chưa hợp lệ.";
+  if (status === 401) return "Phiên đăng nhập không hợp lệ hoặc đã hết hạn.";
   if (status === 403)
-    return "You do not have permission to perform this action.";
-  if (status === 404) return "The requested resource was not found.";
-  if (status === 409) return "This data conflicts with an existing record.";
-  if (status === 429) return "Too many requests. Try again later.";
-  if (status === 503) return "The service is temporarily unavailable. Try again later.";
-  return "The server could not complete the request.";
+    return "Bạn không có quyền thực hiện thao tác này.";
+  if (status === 404) return "Không tìm thấy dữ liệu yêu cầu.";
+  if (status === 409) return "Dữ liệu xung đột với bản ghi hiện có.";
+  if (status === 429) return "Bạn đã gửi quá nhiều yêu cầu.";
+  if (status === 503) return "Dịch vụ tạm thời không khả dụng. Vui lòng thử lại sau.";
+  return "Máy chủ không thể xử lý yêu cầu.";
 }
 
 export async function request<T>(
@@ -51,7 +54,7 @@ export async function request<T>(
     response = await fetch(`${API_BASE_URL}${path}`, { ...options, headers });
   } catch {
     throw new ApiRequestError(0, {
-      message: `Cannot connect to the PeopleBase API at ${API_BASE_URL}.`,
+      message: `Không thể kết nối với API PeopleBase tại ${API_BASE_URL}.`,
     });
   }
 
@@ -73,9 +76,13 @@ export async function request<T>(
 }
 
 export function errorMessage(error: unknown) {
-  if (error instanceof ApiRequestError && error.status === 429 && error.retryAfterSeconds !== undefined)
-    return `${error.message} Retry after ${error.retryAfterSeconds} seconds.`;
+  if (error instanceof ApiRequestError && error.status === 429) {
+    const retry = error.retryAfterSeconds === undefined
+      ? "Vui lòng thử lại sau."
+      : `Thử lại sau ${error.retryAfterSeconds} giây.`;
+    return `${translatedDetail(error.message)} ${retry}`;
+  }
   return error instanceof Error
-    ? error.message
-    : "An unexpected error occurred.";
+    ? translatedDetail(error.message)
+    : "Đã xảy ra lỗi ngoài dự kiến.";
 }

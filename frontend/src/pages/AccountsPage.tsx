@@ -1,3 +1,5 @@
+import { roleLabel } from "../locale/labels.ts";
+import { vi } from "../locale/vi.ts";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { accountApi } from "../api/peoplebase";
@@ -10,7 +12,7 @@ import { AdminResetPasswordDialog } from "../components/AdminResetPasswordDialog
 import { AccountLifecycleDialog } from "../components/AccountLifecycleDialog";
 import { accountOperations } from "../utils/accountLifecycle";
 import type { Account, AccountDirectory, AccountDirectoryQuery, AccountLifecycleAction } from "../types";
-import { titleCase } from "../utils/format";
+import { formatNumber, titleCase } from "../utils/format";
 import "./AccountsPage.css";
 
 export function AccountsPage() {
@@ -49,52 +51,52 @@ export function AccountsPage() {
 
   return (
     <div className="page accounts-page">
-      <PageHeader title="Accounts" description="Review employee accounts and access." />
-      {directory?.summary && <div className="account-summary" aria-label="Account summary">
-        {([['Total Accounts', 'total'], ['Active', 'active'], ['Pending Activation', 'pendingActivation'], ['Locked', 'locked'], ['Disabled', 'disabled']] as const)
-          .map(([label, field]) => <section className="panel" key={field}><span>{label}</span><strong>{directory.summary[field]}</strong></section>)}
+      <PageHeader title={vi.access.accounts} description="Xem tài khoản nhân viên và quyền truy cập." />
+      {directory?.summary && <div className="account-summary" aria-label="Tổng quan tài khoản">
+        {([['Tổng số tài khoản', 'total'], [vi.common.active, 'active'], [vi.access.pendingActivation, 'pendingActivation'], [vi.access.locked, 'locked'], [vi.access.disabled, 'disabled']] as const)
+          .map(([label, field]) => <section className="panel" key={field}><span>{label}</span><strong>{formatNumber(directory.summary[field])}</strong></section>)}
       </div>}
       {notice && !selected && <Alert type="info">{notice}</Alert>}
       <section className="panel list-panel">
-        <div className="account-directory-heading"><h2>Account Directory</h2></div>
+        <div className="account-directory-heading"><h2>Danh sách tài khoản</h2></div>
         <div className="list-toolbar account-search">
-          <label><span>Search</span><input aria-label="Search accounts" value={search} maxLength={200} onChange={(event) => filter({ search: event.target.value })} placeholder="Username, employee name or code" /></label>
-          <button className="button button-secondary" disabled={!filtered} onClick={() => setQuery({ page: 0, size: query.size })}>Clear filters</button>
+          <label><span>{vi.common.search}</span><input aria-label="Tìm kiếm tài khoản" value={search} maxLength={200} onChange={(event) => filter({ search: event.target.value })} placeholder="Tên đăng nhập, tên hoặc mã nhân viên" /></label>
+          <button className="button button-secondary" disabled={!filtered} onClick={() => setQuery({ page: 0, size: query.size })}>{vi.common.clearFilters}</button>
         </div>
         <div className="list-toolbar account-filters">
-          <label><span>Account Type</span><select aria-label="Filter by account type" value={query.accountType ?? ""} onChange={(event) => filter({ accountType: event.target.value as AccountDirectoryQuery['accountType'] })}>
-            <option value="">All account types</option><option value="SYSTEM_OWNER">System Owner</option><option value="MEMBER">Member</option>
+          <label><span>{vi.access.accountType}</span><select aria-label="Lọc theo loại tài khoản" value={query.accountType ?? ""} onChange={(event) => filter({ accountType: event.target.value as AccountDirectoryQuery['accountType'] })}>
+            <option value="">Tất cả loại tài khoản</option><option value="SYSTEM_OWNER">{vi.access.systemOwner}</option><option value="MEMBER">{vi.access.member}</option>
           </select></label>
-          <label><span>Status</span><select aria-label="Filter by account status" value={query.status ?? ""} onChange={(event) => filter({ status: event.target.value as AccountDirectoryQuery['status'] })}>
-            <option value="">All statuses</option>{['ACTIVE', 'PENDING_ACTIVATION', 'LOCKED', 'DISABLED'].map((status) => <option key={status} value={status}>{titleCase(status)}</option>)}
+          <label><span>{vi.common.status}</span><select aria-label="Lọc theo trạng thái tài khoản" value={query.status ?? ""} onChange={(event) => filter({ status: event.target.value as AccountDirectoryQuery['status'] })}>
+            <option value="">{vi.common.allStatuses}</option>{['ACTIVE', 'PENDING_ACTIVATION', 'LOCKED', 'DISABLED'].map((status) => <option key={status} value={status}>{titleCase(status)}</option>)}
           </select></label>
-          <label><span>Management Level</span><select aria-label="Filter by management level" value={query.managementLevel ?? ""} onChange={(event) => filter({ managementLevel: event.target.value as AccountDirectoryQuery['managementLevel'] })}>
-            <option value="">All management levels</option>{['EMPLOYEE', 'TEAM_MANAGER', 'DEPARTMENT_MANAGER', 'CEO'].map((level) => <option key={level} value={level}>{titleCase(level)}</option>)}
+          <label><span>{vi.people.managementLevel}</span><select aria-label="Lọc theo cấp quản lý" value={query.managementLevel ?? ""} onChange={(event) => filter({ managementLevel: event.target.value as AccountDirectoryQuery['managementLevel'] })}>
+            <option value="">Tất cả cấp quản lý</option>{['EMPLOYEE', 'TEAM_MANAGER', 'DEPARTMENT_MANAGER', 'CEO'].map((level) => <option key={level} value={level}>{titleCase(level)}</option>)}
           </select></label>
-          <label><span>Role</span><select aria-label="Filter by role" value={query.role ?? ""} onChange={(event) => filter({ role: event.target.value })}>
-            <option value="">All roles</option>{query.role && !directory?.filters.roles.includes(query.role) && <option value={query.role}>{query.role}</option>}
-            {directory?.filters.roles.map((role) => <option key={role}>{role}</option>)}
+          <label><span>{vi.access.roles}</span><select aria-label="Lọc theo vai trò" value={query.role ?? ""} onChange={(event) => filter({ role: event.target.value })}>
+            <option value="">Tất cả vai trò</option>{query.role && !directory?.filters.roles.includes(query.role) && <option value={query.role}>{roleLabel(query.role)}</option>}
+            {directory?.filters.roles.map((role) => <option key={role} value={role}>{roleLabel(role)}</option>)}
           </select></label>
-          <label><span>Department</span><select aria-label="Filter by department" value={query.departmentId ?? ""} onChange={(event) => filter({ departmentId: event.target.value })}>
-            <option value="">All departments</option>{query.departmentId && !directory?.filters.departments.some((department) => String(department.id) === query.departmentId) && <option value={query.departmentId}>Selected department</option>}
+          <label><span>{vi.people.departments}</span><select aria-label="Lọc theo phòng ban" value={query.departmentId ?? ""} onChange={(event) => filter({ departmentId: event.target.value })}>
+            <option value="">{vi.people.allDepartments}</option>{query.departmentId && !directory?.filters.departments.some((department) => String(department.id) === query.departmentId) && <option value={query.departmentId}>Phòng ban đã chọn</option>}
             {directory?.filters.departments.map((department) => <option key={department.id} value={department.id}>{department.name}</option>)}
           </select></label>
         </div>
-        {directoryError ? <div className="account-directory-error"><Alert>{forbidden ? "You do not have permission to view accounts." : directoryError}</Alert><button className="button button-secondary" onClick={reload}>Retry</button></div>
-          : !directory ? <LoadingState label="Loading accounts…" />
-          : visible?.length === 0 ? <EmptyState title="No accounts found" description={filtered ? "Try changing your search or filters." : "There are no accounts available to view."} />
+        {directoryError ? <div className="account-directory-error"><Alert>{forbidden ? "Bạn không có quyền xem tài khoản." : directoryError}</Alert><button className="button button-secondary" onClick={reload}>{vi.common.retry}</button></div>
+          : !directory ? <LoadingState label="Đang tải tài khoản…" />
+          : visible?.length === 0 ? <EmptyState title="Không tìm thấy tài khoản" description={filtered ? "Thử thay đổi từ khóa hoặc bộ lọc." : "Chưa có tài khoản nào để xem."} />
           : <div className="table-wrap"><table className="employee-table account-table">
-          <thead><tr><th>Account / Employee</th><th>Type</th><th>Management Level</th><th>Roles</th><th>Status</th><th>Actions</th></tr></thead>
+          <thead><tr><th>Tài khoản / Nhân viên</th><th>Loại</th><th>{vi.people.managementLevel}</th><th>{vi.access.roles}</th><th>{vi.common.status}</th><th>{vi.common.action}</th></tr></thead>
           <tbody>{visible?.map((item) => (
             <tr key={item.accountId}>
-              <td><strong>{item.fullName || item.username}</strong>{item.fullName && <small className="table-secondary">{item.username}</small>}<small className="table-secondary">{item.employeeCode ?? "No linked employee"}</small></td><td>{titleCase(item.accountType)}</td>
-              <td>{item.managementLevel ? titleCase(item.managementLevel) : "—"}</td><td>{item.roles.join(", ") || "—"}</td><td><StatusBadge value={item.status} /></td>
+              <td><strong>{item.fullName || item.username}</strong>{item.fullName && <small className="table-secondary">{item.username}</small>}<small className="table-secondary">{item.employeeCode ?? "Chưa liên kết nhân viên"}</small></td><td>{titleCase(item.accountType)}</td>
+              <td>{item.managementLevel ? titleCase(item.managementLevel) : "—"}</td><td>{item.roles.map(code => roleLabel(code)).join(", ") || "—"}</td><td><StatusBadge value={item.status} /></td>
               <td><div className="row-actions">
-                <Link className="button button-small" to={`/accounts/${item.accountId}`}>View</Link>
+                <Link className="button button-small" to={`/accounts/${item.accountId}`}>{vi.common.view}</Link>
                 {item.accountType === "MEMBER" &&
-                  <button className="button button-small" onClick={() => setSelected(item)}>Manage roles</button>}
-                {item.canResendActivation && can("account.resend_activation") && <button className="button button-small" onClick={() => setActivation(item)}>Resend activation</button>}
-                {item.canResetPassword && can("account.reset_password") && <button className="button button-small" onClick={() => setResetAccount(item)}>Admin reset password</button>}
+                  <button className="button button-small" onClick={() => setSelected(item)}>Quản lý vai trò</button>}
+                {item.canResendActivation && can("account.resend_activation") && <button className="button button-small" onClick={() => setActivation(item)}>{vi.access.resendActivation}</button>}
+                {item.canResetPassword && can("account.reset_password") && <button className="button button-small" onClick={() => setResetAccount(item)}>{vi.access.adminResetPassword}</button>}
                 {accountOperations.filter(({ action, permission }) => item.lifecycleActions.includes(action) && can(permission))
                   .map(({ action, label }) => <button key={action} className="button button-small"
                     onClick={() => { setNotice(""); setOperation({ account: item, action }); }}>{label}</button>)}
@@ -103,10 +105,10 @@ export function AccountsPage() {
           ))}</tbody>
         </table></div>}
         {directory && <div className="pagination account-pagination">
-          <span aria-live="polite">{directory.total} account{directory.total === 1 ? "" : "s"} · Page {directory.page + 1} of {Math.max(1, Math.ceil(directory.total / directory.size))}</span>
-          <label>Rows per page <select aria-label="Rows per page" value={query.size} onChange={(event) => filter({ size: Number(event.target.value) })}>{[10, 20, 50, 100].map((size) => <option key={size}>{size}</option>)}</select></label>
-          <div className="row-actions"><button className="button button-small" disabled={query.page === 0} onClick={() => setQuery({ ...query, page: query.page - 1 })}>Previous</button>
-            <button className="button button-small" disabled={(query.page + 1) * query.size >= directory.total} onClick={() => setQuery({ ...query, page: query.page + 1 })}>Next</button></div>
+          <span aria-live="polite">{formatNumber(directory.total)} tài khoản · Trang {directory.page + 1} trên {Math.max(1, Math.ceil(directory.total / directory.size))}</span>
+          <label>Số dòng mỗi trang <select aria-label="Số dòng mỗi trang" value={query.size} onChange={(event) => filter({ size: Number(event.target.value) })}>{[10, 20, 50, 100].map((size) => <option key={size}>{size}</option>)}</select></label>
+          <div className="row-actions"><button className="button button-small" disabled={query.page === 0} onClick={() => setQuery({ ...query, page: query.page - 1 })}>{vi.common.previous}</button>
+            <button className="button button-small" disabled={(query.page + 1) * query.size >= directory.total} onClick={() => setQuery({ ...query, page: query.page + 1 })}>{vi.common.next}</button></div>
         </div>}
       </section>
       {operation && <AccountLifecycleDialog account={operation.account} action={operation.action} onClose={() => setOperation(undefined)} onInvalidate={reload}

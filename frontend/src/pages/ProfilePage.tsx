@@ -1,3 +1,5 @@
+import { displayCode, roleLabel } from "../locale/labels.ts";
+import { vi } from "../locale/vi.ts";
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { Link } from "react-router-dom";
@@ -48,7 +50,7 @@ export function ProfilePage() {
     const address = String(fields.get("address")).trim();
     const avatar = String(fields.get("avatarAssetId"));
     if (!phone || !address) {
-      setFormError("Enter your phone number and address.");
+      setFormError("Nhập số điện thoại và địa chỉ.");
       return;
     }
     setSaving(true);
@@ -69,7 +71,7 @@ export function ProfilePage() {
         if (latest) {
           setEmployee(latest);
           setEditing(false);
-          setError("Your profile was updated elsewhere. Open the form again to review it before saving.");
+          setError("Hồ sơ vừa được cập nhật ở nơi khác. Hãy mở lại biểu mẫu để kiểm tra trước khi lưu.");
           return;
         }
       }
@@ -82,41 +84,39 @@ export function ProfilePage() {
   return (
     <div className="page">
       <PageHeader
-        eyebrow="Personal workspace"
-        title="My profile"
-        action={<Link to="/change-password" className="button button-secondary">Change password</Link>}
-        description="Your employee information and current organization placement."
+        eyebrow="Không gian cá nhân"
+        title={vi.access.myProfile}
+        action={<Link to="/change-password" className="button button-secondary">{vi.access.changePassword}</Link>}
+        description="Thông tin nhân viên và đơn vị công tác hiện tại của bạn."
       />
       {error && <Alert>{error}</Alert>}
-      {saved && <Alert type="success">Profile updated.</Alert>}
+      {saved && <Alert type="success">Đã cập nhật hồ sơ.</Alert>}
       {!account?.employeeId ? (
         <section className="panel unlinked-profile">
           <span>
             <Icon name="shield" />
           </span>
-          <h2>No employee profile linked</h2>
+          <h2>Chưa liên kết hồ sơ nhân viên</h2>
           <p>
-            This administrator account is not linked to an employee profile. You
-            can still manage the PeopleBase workspace with your current
-            permissions.
+            Tài khoản quản trị này chưa liên kết với hồ sơ nhân viên. Bạn vẫn có thể quản lý PeopleBase theo quyền hiện có.
           </p>
           <div className="account-facts">
             <div>
-              <small>Username</small>
+              <small>{vi.access.username}</small>
               <strong>{account?.username}</strong>
             </div>
             <div>
-              <small>Additional roles</small>
-              <strong>{account?.roles.join(", ") || "—"}</strong>
+              <small>Vai trò bổ sung</small>
+              <strong>{account?.roles.map(code => roleLabel(code)).join(", ") || "—"}</strong>
             </div>
             <div>
-              <small>Account status</small>
-              <strong>{account?.status}</strong>
+              <small>{vi.access.accountStatus}</small>
+              <strong>{account && displayCode(account.status)}</strong>
             </div>
           </div>
         </section>
       ) : loading ? (
-        <LoadingState label="Loading your profile…" />
+        <LoadingState label="Đang tải hồ sơ của bạn…" />
       ) : (
         employee && (
           <EmployeeDetails
@@ -129,26 +129,26 @@ export function ProfilePage() {
                 setSaved(false);
                 setEditing(true);
               }}>
-                <Icon name="edit" /> Edit my profile
+                <Icon name="edit" /> Chỉnh sửa hồ sơ của tôi
               </button>
             )}
           />
         )
       )}
       {employee && canEdit && editing && (
-        <Modal title="Edit my profile" onClose={() => { if (!saving) setEditing(false); }}>
+        <Modal title="Chỉnh sửa hồ sơ của tôi" onClose={() => { if (!saving) setEditing(false); }}>
           <form className="modal-form" onSubmit={saveProfile}>
             {formError && <Alert>{formError}</Alert>}
             <label>
-              <span>Phone</span>
+              <span>{vi.people.phone}</span>
               <input type="tel" name="phone" autoComplete="tel" defaultValue={employee.phone} maxLength={20} required disabled={saving} />
             </label>
             <label>
-              <span>Address</span>
+              <span>{vi.people.address}</span>
               <textarea name="address" autoComplete="street-address" defaultValue={employee.address} maxLength={500} required disabled={saving} />
             </label>
             <label>
-              <span>Avatar image ID</span>
+              <span>Mã ảnh đại diện</span>
               <input
                 type="number"
                 name="avatarAssetId"
@@ -160,10 +160,10 @@ export function ProfilePage() {
                 disabled={saving}
               />
             </label>
-            <small id="avatar-image-help">Use an image uploaded by your account. Clear the ID to remove the avatar.</small>
+            <small id="avatar-image-help">Dùng ảnh do tài khoản của bạn tải lên. Xóa mã để gỡ ảnh đại diện.</small>
             <div className="modal-footer">
-              <button className="button button-secondary" type="button" onClick={() => setEditing(false)} disabled={saving}>Cancel</button>
-              <button className="button button-primary" disabled={saving}>{saving ? "Saving…" : "Save changes"}</button>
+              <button className="button button-secondary" type="button" onClick={() => setEditing(false)} disabled={saving}>{vi.common.cancel}</button>
+              <button className="button button-primary" disabled={saving}>{saving ? vi.common.saving : vi.common.saveChanges}</button>
             </div>
           </form>
         </Modal>

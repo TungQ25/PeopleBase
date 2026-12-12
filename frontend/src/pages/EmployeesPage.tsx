@@ -1,3 +1,4 @@
+import { vi } from "../locale/vi.ts";
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { departmentApi, employeeApi } from "../api/peoplebase";
@@ -17,7 +18,7 @@ import type {
   Employee,
   EmployeeStatus,
 } from "../types";
-import { formatDate, initials, titleCase } from "../utils/format";
+import { formatNumber, formatDate, initials, titleCase } from "../utils/format";
 import { employeeStatuses } from "../utils/employee";
 
 export function EmployeesPage() {
@@ -49,7 +50,7 @@ export function EmployeesPage() {
   useEffect(() => {
     let live = true;
     const timer = window.setTimeout(() => {
-      if (invalidUnitFilter) {setError("Invalid organization filter."); setEmployees([]); setTotal(0); setLoading(false); return;}
+      if (invalidUnitFilter) {setError("Bộ lọc cơ cấu tổ chức không hợp lệ."); setEmployees([]); setTotal(0); setLoading(false); return;}
       employeeApi.list({ departmentId: selectedDepartment, teamId: selectedTeam, status: status || undefined, search, page })
         .then((result) => { if (live) { setEmployees(result.items); setTotal(result.total); } })
         .catch((failure) => { if (live) setError(errorMessage(failure)); })
@@ -71,20 +72,20 @@ export function EmployeesPage() {
   return (
     <div className="page">
       <PageHeader
-        eyebrow="People directory"
-        title="Employees"
-        description="Manage employee profiles, reporting lines, and employment status."
+        eyebrow="Danh sách nhân viên"
+        title={vi.people.employees}
+        description="Quản lý hồ sơ nhân viên, quan hệ báo cáo và trạng thái làm việc."
         action={canOpenRoute(account?.grants, "addEmployee") &&
           <Link to="/employees/new" className="button button-primary">
-            <Icon name="plus" /> Add employee
+            <Icon name="plus" /> {vi.people.addEmployee}
           </Link>
         }
       />
       {error && <Alert onClose={() => setError("")}>{error}</Alert>}
-      {teamId && !invalidUnitFilter && <Alert type="info">Team filter applied. <button className="text-button" onClick={() => {
+      {teamId && !invalidUnitFilter && <Alert type="info">Đang lọc theo nhóm. <button className="text-button" onClick={() => {
         setLoading(true); setError(""); setPage(0);
         setUnitParams(previous => {const next = new URLSearchParams(previous); next.delete("teamId"); return next;}, {replace: true});
-      }}>Clear team filter</button></Alert>}
+      }}>Xóa bộ lọc nhóm</button></Alert>}
       <section className="panel list-panel">
         <div className="list-toolbar">
           <div className="search-box search-wide">
@@ -92,7 +93,7 @@ export function EmployeesPage() {
             <input
               value={search}
               onChange={(event) => { setPage(0); setLoading(true); setError(""); setSearch(event.target.value); }}
-              placeholder="Search by name, code, email…"
+              placeholder="Tìm theo tên, mã, email…"
             />
           </div>
           {showDepartmentFilter && <select
@@ -103,9 +104,9 @@ export function EmployeesPage() {
               setError("");
               setDepartmentId(event.target.value);
             }}
-            aria-label="Filter by department"
+            aria-label="Lọc theo phòng ban"
           >
-            <option value="">All departments</option>
+            <option value="">{vi.people.allDepartments}</option>
             {departments.map((department) => (
               <option value={department.id} key={department.id}>
                 {department.name}
@@ -120,9 +121,9 @@ export function EmployeesPage() {
               setError("");
               setStatus(event.target.value as EmployeeStatus | "");
             }}
-            aria-label="Filter by status"
+            aria-label="Lọc theo trạng thái"
           >
-            <option value="">All statuses</option>
+            <option value="">{vi.common.allStatuses}</option>
             {employeeStatuses.map((value) => (
               <option value={value} key={value}>
                 {titleCase(value)}
@@ -132,8 +133,7 @@ export function EmployeesPage() {
         </div>
         <div className="list-summary">
           <span>
-            <strong>{total}</strong> employee
-            {total === 1 ? "" : "s"}
+            <strong>{formatNumber(total)}</strong> nhân viên
           </span>
           {(search || departmentId || teamId || status) && (
             <button
@@ -146,20 +146,20 @@ export function EmployeesPage() {
                 setStatus("");
               }}
             >
-              Clear filters
+              {vi.common.clearFilters}
             </button>
           )}
         </div>
         {loading ? (
-          <LoadingState label="Loading employees…" />
+          <LoadingState label="Đang tải nhân viên…" />
         ) : employees.length === 0 ? (
           <EmptyState
             icon="employees"
-            title="No employees found"
+            title="Không tìm thấy nhân viên"
             description={
               search || departmentId || teamId || status
-                ? "Try changing your search or filters."
-                : "Add your first employee to start building the directory."
+                ? "Thử thay đổi từ khóa hoặc bộ lọc."
+                : "Thêm nhân viên đầu tiên để bắt đầu lập danh sách."
             }
           />
         ) : (
@@ -167,13 +167,13 @@ export function EmployeesPage() {
             <table className="employee-table">
               <thead>
                 <tr>
-                  <th>Employee</th>
-                  <th>Department</th>
-                  <th>Position</th>
-                  <th>Manager</th>
-                  <th>Joined</th>
-                  <th>Status</th>
-                  <th className="align-right">Actions</th>
+                  <th>{vi.people.employees}</th>
+                  <th>{vi.people.departments}</th>
+                  <th>{vi.people.positions}</th>
+                  <th>{vi.people.manager}</th>
+                  <th>Ngày nhận việc</th>
+                  <th>{vi.common.status}</th>
+                  <th className="align-right">{vi.common.action}</th>
                 </tr>
               </thead>
               <tbody>
@@ -216,7 +216,7 @@ export function EmployeesPage() {
                           {employee.managerFullName}
                         </span>
                       ) : (
-                        <span className="muted">No manager</span>
+                        <span className="muted">{vi.people.noManager}</span>
                       )}
                     </td>
                     <td>{formatDate(employee.actualJoinDate)}</td>
@@ -229,12 +229,12 @@ export function EmployeesPage() {
                           className="button button-ghost button-small"
                           to={`/employees/${employee.id}`}
                         >
-                          View
+                          {vi.common.view}
                         </Link>
                         <Link
                           className="icon-button table-action"
                           to={`/employees/${employee.id}/edit`}
-                          aria-label={`Edit ${employee.fullName}`}
+                          aria-label={`Chỉnh sửa ${employee.fullName}`}
                         >
                           <Icon name="edit" />
                         </Link>
@@ -247,9 +247,9 @@ export function EmployeesPage() {
           </div>
         )}
         {total > 25 && <div className="list-summary">
-          <button className="button button-secondary" disabled={loading || page === 0} onClick={() => { setLoading(true); setPage(page - 1); }}>Previous</button>
-          <span>Page {page + 1} of {Math.ceil(total / 25)}</span>
-          <button className="button button-secondary" disabled={loading || (page + 1) * 25 >= total} onClick={() => { setLoading(true); setPage(page + 1); }}>Next</button>
+          <button className="button button-secondary" disabled={loading || page === 0} onClick={() => { setLoading(true); setPage(page - 1); }}>{vi.common.previous}</button>
+          <span>Trang {page + 1} trên {Math.ceil(total / 25)}</span>
+          <button className="button button-secondary" disabled={loading || (page + 1) * 25 >= total} onClick={() => { setLoading(true); setPage(page + 1); }}>{vi.common.next}</button>
         </div>}
       </section>
 

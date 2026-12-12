@@ -84,7 +84,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
       await refreshAccount();
     } catch {
       if (sequence === verificationSequence.current && saved && readSession()?.accessToken === saved.accessToken)
-        setSessionError("Cannot verify your session. Check your connection and retry.");
+        setSessionError("Không thể xác minh phiên đăng nhập. Hãy kiểm tra kết nối và thử lại.");
     } finally {
       if (sequence === verificationSequence.current) setIsLoading(false);
     }
@@ -102,7 +102,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
     refreshAccount()
       .catch(() => {
         if (active && sequence === verificationSequence.current && saved && readSession()?.accessToken === saved.accessToken)
-          setSessionError("Cannot verify your session. Check your connection and retry.");
+          setSessionError("Không thể xác minh phiên đăng nhập. Hãy kiểm tra kết nối và thử lại.");
       })
       .finally(() => {
         if (active && sequence === verificationSequence.current) setIsLoading(false);
@@ -117,7 +117,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
     const previousToken = readSession()?.accessToken;
     const response = await authApi.login(username, password);
     if (sequence !== authSequence.current || readSession()?.accessToken !== previousToken)
-      throw new ApiRequestError(409, { message: "Your session changed. Please sign in again." });
+      throw new ApiRequestError(409, { message: "Phiên đăng nhập đã thay đổi. Vui lòng đăng nhập lại." });
     const expiry = Date.parse(response.expiresAt);
     if (!response.accessToken || response.tokenType !== "Bearer" || !response.account ||
         !Number.isFinite(expiry) || expiry <= Date.now()) throw new ApiRequestError(401);

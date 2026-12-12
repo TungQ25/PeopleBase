@@ -1,3 +1,4 @@
+import { vi } from "../locale/vi.ts";
 import { canOpenRoute } from "./permissions.ts";
 import type { RouteWithPermission } from "./permissions.ts";
 import type { EffectiveGrant, NavigationContext } from "../types";
@@ -33,61 +34,61 @@ export const developmentNavigationPreview = import.meta.env?.DEV === true && imp
  * Preview aliases are explicitly gated to a development build; unresolved UI-IDs remain null.
  */
 export const navigationCatalog: readonly NavigationSection[] = [
-  { id: "workspace", label: "Workspace", items: [
-    ready("overview", "UI-02", "Overview", "/dashboard", "dashboard", "overview"),
-    pending("my-tasks", "UI-03", "My Tasks", "/my-tasks", "tasks", "tasks", "PREVIEW"),
+  { id: "workspace", label: "Không gian làm việc", items: [
+    ready("overview", "UI-02", vi.navigation.overview, "/dashboard", "dashboard", "overview"),
+    pending("my-tasks", "UI-03", "Công việc của tôi", "/my-tasks", "tasks", "tasks", "PREVIEW"),
   ] },
-  { id: "personal", label: "Personal", items: [
-    ready("profile", "UI-04", "My Profile", "/profile", "profile", "profile"),
-    pending("my-attendance", "UI-05", "My Attendance", "/my-attendance", "clock", "myAttendance", "VERIFIED", "linkedEmployee"),
-    pending("my-leave", "UI-06", "My Leave", "/my-leave", "calendar", "myLeave", "PREVIEW", "personalWorkflowsSupported"),
-    pending("my-overtime", "UI-07", "My Overtime", "/my-overtime", "calendar", "myOvertime", "PREVIEW", "personalWorkflowsSupported"),
-    pending("my-contracts", "UI-08", "My Contracts", "/my-contracts", "document", "myContracts", "VERIFIED", "linkedEmployee"),
-    pending("my-payslips", "UI-09", "My Payslips", "/my-payslips", "wallet", "myPayslips", "PREVIEW", "personalWorkflowsSupported"),
-    pending("my-performance", "UI-10", "My Performance", "/my-performance", "target", "myPerformance", "PREVIEW", "personalWorkflowsSupported"),
-    pending("my-resignation", "UI-11", "My Resignation", "/my-resignation", "logout", "myResignation", "PREVIEW", "personalWorkflowsSupported"),
+  { id: "personal", label: "Cá nhân", items: [
+    ready("profile", "UI-04", vi.access.myProfile, "/profile", "profile", "profile"),
+    pending("my-attendance", "UI-05", "Chấm công của tôi", "/my-attendance", "clock", "myAttendance", "VERIFIED", "linkedEmployee"),
+    pending("my-leave", "UI-06", "Nghỉ phép của tôi", "/my-leave", "calendar", "myLeave", "PREVIEW", "personalWorkflowsSupported"),
+    pending("my-overtime", "UI-07", "Làm thêm giờ của tôi", "/my-overtime", "calendar", "myOvertime", "PREVIEW", "personalWorkflowsSupported"),
+    pending("my-contracts", "UI-08", "Hợp đồng của tôi", "/my-contracts", "document", "myContracts", "VERIFIED", "linkedEmployee"),
+    pending("my-payslips", "UI-09", "Phiếu lương của tôi", "/my-payslips", "wallet", "myPayslips", "PREVIEW", "personalWorkflowsSupported"),
+    pending("my-performance", "UI-10", "Đánh giá của tôi", "/my-performance", "target", "myPerformance", "PREVIEW", "personalWorkflowsSupported"),
+    pending("my-resignation", "UI-11", "Đơn nghỉ việc của tôi", "/my-resignation", "logout", "myResignation", "PREVIEW", "personalWorkflowsSupported"),
   ] },
-  { id: "people", label: "People Management", items: [
-    ready("employees", "UI-12", "Employees", "/employees", "employees", "employees"),
-    { id: "organization", label: "Organization", icon: "building", children: [
-      ready("departments", "UI-15", "Departments", "/departments", "departments", "departments"),
-      ready("positions", "UI-17", "Positions", "/positions", "positions", "positions"),
+  { id: "people", label: "Quản lý nhân sự", items: [
+    ready("employees", "UI-12", vi.people.employees, "/employees", "employees", "employees"),
+    { id: "organization", label: vi.people.organization, icon: "building", children: [
+      ready("departments", "UI-15", vi.people.departments, "/departments", "departments", "departments"),
+      ready("positions", "UI-17", vi.people.positions, "/positions", "positions", "positions"),
     ] },
-    pending("contracts", "UI-18", "Contracts", "/contracts", "briefcase", "contracts"),
+    pending("contracts", "UI-18", vi.navigation.contracts, "/contracts", "briefcase", "contracts"),
   ] },
-  { id: "hr", label: "HR Operations", items: [
-    { id: "attendance", label: "Attendance", icon: "calendar", children: [
-      pending("attendance-management", "UI-20", "Attendance Management", "/attendance", "calendar", "attendance"),
-      pending("work-schedules", "UI-21", "Work Schedule & Closing", "/work-schedules", "clock", "schedules", "PREVIEW"),
+  { id: "hr", label: "Nghiệp vụ HR", items: [
+    { id: "attendance", label: vi.navigation.attendance, icon: "calendar", children: [
+      pending("attendance-management", "UI-20", "Quản lý chấm công", "/attendance", "calendar", "attendance"),
+      pending("work-schedules", "UI-21", vi.navigation.workScheduleAndClosing, "/work-schedules", "clock", "schedules", "PREVIEW"),
     ] },
-    { id: "leave-management", label: "Leave Management", icon: "calendar", children: [
-      pending("leave-approvals", "UI-22", "Leave Approvals", "/leave-approvals", "positions", "leaveApprovals", "PREVIEW"),
-      pending("leave-balances", "UI-23", "Leave Types & Balances", "/leave-balances", "calendar", "leaveBalances", "PREVIEW"),
+    { id: "leave-management", label: vi.navigation.leaveManagement, icon: "calendar", children: [
+      pending("leave-approvals", "UI-22", "Duyệt nghỉ phép", "/leave-approvals", "positions", "leaveApprovals", "PREVIEW"),
+      pending("leave-balances", "UI-23", "Loại phép và số ngày còn lại", "/leave-balances", "calendar", "leaveBalances", "PREVIEW"),
     ] },
-    pending("overtime-management", "UI-24", "Overtime Management", "/overtime", "clock", "overtime"),
-    { id: "personnel", label: "Personnel Requests", icon: "employees", children: [
-      pending("personnel-changes", "UI-25", "Personnel Changes", "/personnel-changes", "transfer", "personnel"),
-      pending("temporary-inactive", "UI-26", "Temporary Inactive", "/temporary-inactive", "user", "personnel"),
-      pending("resignations", "UI-27", "Resignation Management", "/resignations", "logout", "personnel"),
-    ] },
-  ] },
-  { id: "talent-finance", label: "Talent & Finance", items: [
-    { id: "kpi", label: "KPI Management", icon: "positions", children: [
-      pending("kpi-cycles", null, "KPI Cycles & Criteria", "/kpi-cycles", "calendar", "kpi"),
-      pending("kpi-reviews", null, "KPI Assignment & Reviews", "/kpi-reviews", "target", "kpi"),
-      pending("kpi-bonus", null, "KPI Bonus Management", "/kpi-bonus", "wallet", "kpiBonus", "PREVIEW"),
-    ] },
-    { id: "payroll", label: "Payroll", icon: "briefcase", children: [
-      pending("payroll-policies", null, "Compensation & Payroll Policies", "/payroll-policies", "wallet", "payroll", "PREVIEW"),
-      pending("payroll-management", "UI-32", "Payroll Management", "/payroll", "document", "payroll"),
+    pending("overtime-management", "UI-24", vi.navigation.overtimeManagement, "/overtime", "clock", "overtime"),
+    { id: "personnel", label: "Đề nghị nhân sự", icon: "employees", children: [
+      pending("personnel-changes", "UI-25", vi.navigation.personnelChanges, "/personnel-changes", "transfer", "personnel"),
+      pending("temporary-inactive", "UI-26", "Tạm ngừng làm việc", "/temporary-inactive", "user", "personnel"),
+      pending("resignations", "UI-27", "Quản lý nghỉ việc", "/resignations", "logout", "personnel"),
     ] },
   ] },
-  { id: "system", label: "System", items: [
-    pending("reports", null, "Reports & Analytics", "/reports", "chart", "reports", "PREVIEW"),
-    { id: "access-management", label: "Access Management", icon: "shield", children: [
-      ready("accounts", "UI-34", "Accounts", "/accounts", "accounts", "accounts"),
-      ready("management-levels", "UI-35", "Management Levels", "/management-levels", "positions", "access"),
-      ready("roles", "UI-36", "Roles & Permissions", "/access", "shield", "access"),
+  { id: "talent-finance", label: "Nhân sự và tài chính", items: [
+    { id: "kpi", label: vi.navigation.kpiManagement, icon: "positions", children: [
+      pending("kpi-cycles", null, "Kỳ và tiêu chí KPI", "/kpi-cycles", "calendar", "kpi"),
+      pending("kpi-reviews", null, "Giao và đánh giá KPI", "/kpi-reviews", "target", "kpi"),
+      pending("kpi-bonus", null, "Quản lý thưởng KPI", "/kpi-bonus", "wallet", "kpiBonus", "PREVIEW"),
+    ] },
+    { id: "payroll", label: vi.navigation.payroll, icon: "briefcase", children: [
+      pending("payroll-policies", null, "Chính sách lương và phúc lợi", "/payroll-policies", "wallet", "payroll", "PREVIEW"),
+      pending("payroll-management", "UI-32", "Quản lý bảng lương", "/payroll", "document", "payroll"),
+    ] },
+  ] },
+  { id: "system", label: "Hệ thống", items: [
+    pending("reports", null, "Báo cáo và phân tích", "/reports", "chart", "reports", "PREVIEW"),
+    { id: "access-management", label: "Quản lý truy cập", icon: "shield", children: [
+      ready("accounts", "UI-34", vi.access.accounts, "/accounts", "accounts", "accounts"),
+      ready("management-levels", "UI-35", vi.people.managementLevel, "/management-levels", "positions", "access"),
+      ready("roles", "UI-36", vi.access.rolesAndPermissions, "/access", "shield", "access"),
     ] },
   ] },
 ];
@@ -114,12 +115,12 @@ export function visibleNavigation(grants: readonly EffectiveGrant[] | undefined,
 }
 
 export function navigationTitle(pathname: string, grants: readonly EffectiveGrant[] | undefined, context?: NavigationContext | null) {
-  if (pathname === "/change-password") return "Change Password";
+  if (pathname === "/change-password") return vi.access.changePassword;
   const item = navigationItems.filter(item => navigationState(grants, item, undefined, context) === "enabled" &&
       (pathname === item.to || pathname.startsWith(item.to + "/")))
     .sort((a, b) => b.to.length - a.to.length)[0];
-  if (item?.id === "departments" && /^\/departments\/\d+/.test(pathname)) return "Department Detail & Teams";
-  if (item?.id === "positions" && /^\/positions\/\d+$/.test(pathname)) return "Position Detail";
+  if (item?.id === "departments" && /^\/departments\/\d+/.test(pathname)) return "Chi tiết phòng ban và nhóm";
+  if (item?.id === "positions" && /^\/positions\/\d+$/.test(pathname)) return "Chi tiết chức danh";
   return item?.label ?? "PeopleBase";
 }
 

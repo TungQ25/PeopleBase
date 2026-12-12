@@ -2,6 +2,14 @@
 
 Áp dụng cùng quy tắc chung tại [AGENTS.md của repository](../AGENTS.md).
 
+## Ngôn ngữ giao diện PeopleBase
+
+Viết tiếng Việt có dấu ngay từ đầu cho mọi phân hệ mới, gồm cả điều hướng, trạng thái, thông báo, lỗi, nhãn trợ năng và chú thích. Dùng đúng [thuật ngữ dùng chung](src/locale/vi.ts) của PeopleBase V1.1. Giữ nguyên PeopleBase, Dashboard, HR, C&B, CEO và KPI. Câu riêng cho một màn hình có thể đặt tại component. Đưa nhãn dùng lại vào nhóm tương ứng trong từ điển.
+
+Giữ mã kỹ thuật và log bằng tiếng Anh. Dùng [nhãn mã](src/locale/labels.ts) và [danh mục quyền](src/locale/permissions.ts) ở bước hiển thị. Luôn đặt giá trị gốc vào `option.value`, bộ lọc API và payload. Không dịch tên tùy chỉnh, mô tả hoặc nội dung do người dùng nhập. Định dạng số và ngày bằng `vi-VN`, giữ múi giờ gốc và giá trị biểu mẫu.
+
+Tận dụng [thông báo lỗi](src/locale/errors.ts), HTTP status, fieldErrors và Retry-After. Giữ chi tiết lỗi chưa có bản dịch. Không dùng nội dung thông báo để suy ra nghiệp vụ. Không thay đổi quyền, logic, hợp đồng API hay dữ liệu để phục vụ bản dịch. Ưu tiên selector ổn định theo name, role và thuộc tính trợ năng. Kiểm tra dấu tiếng Việt và khả năng xuống dòng ở cả desktop và mobile.
+
 ## Stack và cấu trúc hiện có
 
 [package.json](package.json) khai báo React/React DOM ^19.2.8, React Router DOM ^7.18.3, TypeScript ~6.0.2 và Vite ^8.2.0. Project dùng npm với [package-lock.json](package-lock.json). Kiểm lại package/lock trước khi thay dependency.

@@ -1,3 +1,5 @@
+import { roleLabel } from "../locale/labels.ts";
+import { vi } from "../locale/vi.ts";
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { accessApi } from "../api/peoplebase";
@@ -23,8 +25,8 @@ export function ManageAccountRolesDialog({ account, onClose, onChanged }: {accou
   const [error, setError] = useState(""); const [notice, setNotice] = useState("");
   const key = JSON.stringify([account.accountId, from, to, revision, actor?.grants]);
   const [state, setState] = useState<{key: string; grants?: RoleGrant[]; options?: RoleGrantOptions; error?: string}>();
-  const periodError = from && !Number.isFinite(Date.parse(from)) || to && !Number.isFinite(Date.parse(to)) ? "Enter a valid date and time."
-    : from && to && Date.parse(to) <= Date.parse(from) ? "End must be after start." : "";
+  const periodError = from && !Number.isFinite(Date.parse(from)) || to && !Number.isFinite(Date.parse(to)) ? "Nhập ngày và giờ hợp lệ."
+    : from && to && Date.parse(to) <= Date.parse(from) ? "Thời điểm kết thúc phải sau thời điểm bắt đầu." : "";
   useEffect(() => {
     if (periodError) return;
     let active = true;
@@ -48,51 +50,51 @@ export function ManageAccountRolesDialog({ account, onClose, onChanged }: {accou
   async function execute(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (submitting.current || !confirmation) return;
-    if (confirmation.kind === "revoke" && !revokeReason.trim()) { setError("Enter a reason for revoking this role."); return; }
+    if (confirmation.kind === "revoke" && !revokeReason.trim()) { setError("Nhập lý do thu hồi vai trò."); return; }
     submitting.current = true; setBusy(true); setError("");
     try {
       if (confirmation.kind === "grant") await accessApi.grant(account.accountId, {roleId: confirmation.role.id, reason: confirmation.reason, effectiveFrom: confirmation.from, effectiveTo: confirmation.to});
       else await accessApi.revoke(account.accountId, confirmation.grant.id, revokeReason.trim());
-      setNotice(confirmation.kind === "grant" ? "Role grant saved." : "Role grant revoked.");
+      setNotice(confirmation.kind === "grant" ? "Đã cấp vai trò." : "Đã thu hồi vai trò.");
       setConfirmation(undefined); setReason(""); setRoleId(""); setRevokeReason("");
       setRevision(value => value + 1); onChanged();
     } catch (failure) { setError(errorMessage(failure)); setConfirmation(undefined); setRevision(value => value + 1); onChanged(); }
     finally { submitting.current = false; setBusy(false); }
   }
-  return <AccountDialog title="Manage Supplementary Roles" busy={busy} onClose={onClose}>
+  return <AccountDialog title={vi.access.manageSupplementaryRoles} busy={busy} onClose={onClose}>
     <div className="modal-form account-role-manager" aria-busy={busy}>
       <div className="lifecycle-target"><strong>{account.fullName || account.username}{account.employeeCode && ` · ${account.employeeCode}`}</strong><p>{account.username}</p></div>
       {error && <Alert>{error}</Alert>}{notice && <Alert type="success">{notice}</Alert>}
       {confirmation ? <form className="role-confirmation" onSubmit={event => void execute(event)}>
-        <h3>{confirmation.kind === "grant" ? "Confirm Role Grant" : "Revoke Role"}</h3>
-        <p><strong>{confirmation.kind === "grant" ? confirmation.role.name : confirmation.grant.role}</strong> · {titleCase(confirmation.kind === "grant" ? confirmation.role.scope : confirmation.grant.scope)}</p>
-        {confirmation.kind === "grant" ? <><p>{confirmation.from ? formatDateTime(confirmation.from) : "Starts immediately"} → {confirmation.to ? formatDateTime(confirmation.to) : "Open-ended"}</p><p className="role-reason">{confirmation.reason}</p></>
-          : <><p>End this grant now. A future grant will be cancelled. Other role grants remain unchanged.</p><label><span>Reason *</span><textarea name="revokeReason" required maxLength={2000} value={revokeReason} disabled={busy} onChange={event => setRevokeReason(event.target.value)} /></label></>}
-        <p className="field-hint">Existing sessions for this account will be signed out.</p>
-        <div className="modal-footer"><button type="button" className="button button-secondary" disabled={busy} onClick={() => setConfirmation(undefined)}>Back</button>
-          <button className="button button-primary" disabled={busy || confirmation.kind === "revoke" && !revokeReason.trim()}>{busy ? "Saving…" : confirmation.kind === "grant" ? "Confirm Grant" : "Confirm Revoke"}</button></div>
+        <h3>{confirmation.kind === "grant" ? "Xác nhận cấp vai trò" : "Thu hồi vai trò"}</h3>
+        <p><strong>{confirmation.kind === "grant" ? roleLabel(confirmation.role.code, confirmation.role.name) : roleLabel(confirmation.grant.role)}</strong> · {titleCase(confirmation.kind === "grant" ? confirmation.role.scope : confirmation.grant.scope)}</p>
+        {confirmation.kind === "grant" ? <><p>{confirmation.from ? formatDateTime(confirmation.from) : "Có hiệu lực ngay"} → {confirmation.to ? formatDateTime(confirmation.to) : "Không thời hạn"}</p><p className="role-reason">{confirmation.reason}</p></>
+          : <><p>Quyền được cấp sẽ hết hiệu lực ngay. Nếu chưa đến ngày bắt đầu, lần cấp này sẽ bị hủy. Các vai trò khác không thay đổi.</p><label><span>Lý do *</span><textarea name="revokeReason" required maxLength={2000} value={revokeReason} disabled={busy} onChange={event => setRevokeReason(event.target.value)} /></label></>}
+        <p className="field-hint">Tất cả các phiên hiện tại của tài khoản này sẽ đăng xuất.</p>
+        <div className="modal-footer"><button type="button" className="button button-secondary" disabled={busy} onClick={() => setConfirmation(undefined)}>{vi.common.back}</button>
+          <button className="button button-primary" disabled={busy || confirmation.kind === "revoke" && !revokeReason.trim()}>{busy ? vi.common.saving : confirmation.kind === "grant" ? "Xác nhận cấp" : "Xác nhận thu hồi"}</button></div>
       </form> : <>
-        <h3>Role Grant History</h3>
-        {periodError ? <Alert>{periodError}</Alert> : !current ? <LoadingState label="Checking role grants…" /> : current.error ? <><Alert>{current.error}</Alert><button className="button button-secondary" onClick={() => setRevision(value => value + 1)}>Retry</button></>
-          : !current.grants?.length ? <p>No supplementary role grants.</p>
+        <h3>Lịch sử cấp vai trò</h3>
+        {periodError ? <Alert>{periodError}</Alert> : !current ? <LoadingState label="Đang kiểm tra vai trò đã cấp…" /> : current.error ? <><Alert>{current.error}</Alert><button className="button button-secondary" onClick={() => setRevision(value => value + 1)}>{vi.common.retry}</button></>
+          : !current.grants?.length ? <p>Chưa cấp vai trò bổ sung.</p>
           : <ul className="account-role-history">{current.grants.map(grant => <li key={grant.id}>
-            <div className="role-history-heading"><strong>{grant.role}</strong><span>{grant.revokedBy ? "Revoked" : !grant.roleActive ? "Role inactive" : Date.parse(grant.effectiveFrom) > clock ? "Scheduled" : grant.effectiveTo && Date.parse(grant.effectiveTo) <= clock ? "Ended" : "In period"}</span></div>
-            <p>Default Scope: {titleCase(grant.scope)}</p><p>{formatDateTime(grant.effectiveFrom)} → {grant.effectiveTo ? formatDateTime(grant.effectiveTo) : "Open-ended"}</p>
-            <p>Granted by {grant.grantedBy}{grant.revokedBy && ` · Revoked by ${grant.revokedBy}`}</p><p className="role-reason">{grant.reason}</p>
-            {grant.hrAppointmentId !== null && <p>HR Head appointment #{grant.hrAppointmentId}</p>}
-            {options?.revocableGrantIds.includes(grant.id) && <button className="button button-small" onClick={() => { setConfirmation({kind: "revoke", grant}); setRevokeReason(""); setError(""); setNotice(""); }}>Revoke Role</button>}
+            <div className="role-history-heading"><strong>{roleLabel(grant.role)}</strong><span>{grant.revokedBy ? "Đã thu hồi" : !grant.roleActive ? "Vai trò ngừng hoạt động" : Date.parse(grant.effectiveFrom) > clock ? "Sắp có hiệu lực" : grant.effectiveTo && Date.parse(grant.effectiveTo) <= clock ? "Đã kết thúc" : "Trong thời hạn"}</span></div>
+            <p>{vi.access.defaultScope} {titleCase(grant.scope)}</p><p>{formatDateTime(grant.effectiveFrom)} → {grant.effectiveTo ? formatDateTime(grant.effectiveTo) : "Không thời hạn"}</p>
+            <p>Người cấp {grant.grantedBy}{grant.revokedBy && ` · Người thu hồi ${grant.revokedBy}`}</p><p className="role-reason">{grant.reason}</p>
+            {grant.hrAppointmentId !== null && <p>Nhiệm kỳ trưởng bộ phận nhân sự số {grant.hrAppointmentId}</p>}
+            {options?.revocableGrantIds.includes(grant.id) && <button className="button button-small" onClick={() => { setConfirmation({kind: "revoke", grant}); setRevokeReason(""); setError(""); setNotice(""); }}>Thu hồi vai trò</button>}
           </li>)}</ul>}
         {showGrantForm && <form className="role-grant-form" onSubmit={prepare}>
-          <h3>Grant Supplementary Role</h3>
-          <label><span>Role</span><select name="role" required value={selectedRole ? roleId : ""} disabled={!availableRoles.length} onChange={event => setRoleId(event.target.value)}><option value="">{availableRoles.length ? "Select eligible active role" : "No roles available for this period"}</option>{availableRoles.map(role => <option key={role.id} value={role.id}>{role.name}</option>)}</select></label>
-          <label><span>Default Scope</span><input readOnly value={selectedRole ? titleCase(selectedRole.scope) : "Select a role"} /></label>
-          <div className="role-date-fields"><label><span>Effective From (local time, optional)</span><input type="datetime-local" name="effectiveFrom" value={from} onChange={event => setFrom(event.target.value)} /></label><label><span>Effective To (local time, optional)</span><input type="datetime-local" name="effectiveTo" value={to} onChange={event => setTo(event.target.value)} /></label></div>
-          <label><span>Reason *</span><textarea name="reason" required maxLength={2000} value={reason} onChange={event => setReason(event.target.value)} /></label>
-          <button className="button button-primary" disabled={!selectedRole || !reason.trim() || !!periodError}>Review Grant</button>
+          <h3>Cấp vai trò bổ sung</h3>
+          <label><span>{vi.access.roles}</span><select name="role" required value={selectedRole ? roleId : ""} disabled={!availableRoles.length} onChange={event => setRoleId(event.target.value)}><option value="">{availableRoles.length ? "Chọn vai trò đang hoạt động và đủ điều kiện" : "Không có vai trò phù hợp trong khoảng này"}</option>{availableRoles.map(role => <option key={role.id} value={role.id}>{roleLabel(role.code, role.name)}</option>)}</select></label>
+          <label><span>{vi.access.defaultScope}</span><input readOnly value={selectedRole ? titleCase(selectedRole.scope) : "Chọn vai trò"} /></label>
+          <div className="role-date-fields"><label><span>Hiệu lực từ (giờ địa phương, không bắt buộc)</span><input type="datetime-local" name="effectiveFrom" value={from} onChange={event => setFrom(event.target.value)} /></label><label><span>Hiệu lực đến (giờ địa phương, không bắt buộc)</span><input type="datetime-local" name="effectiveTo" value={to} onChange={event => setTo(event.target.value)} /></label></div>
+          <label><span>Lý do *</span><textarea name="reason" required maxLength={2000} value={reason} onChange={event => setReason(event.target.value)} /></label>
+          <button className="button button-primary" disabled={!selectedRole || !reason.trim() || !!periodError}>Kiểm tra trước khi cấp</button>
         </form>}
-        {!options?.canAssign && current?.grants && <p>Role grants are available to review. No new role grants are available for this account.</p>}
+        {!options?.canAssign && current?.grants && <p>Bạn có thể xem các vai trò đã cấp. Hiện không thể cấp thêm vai trò cho tài khoản này.</p>}
       </>}
-      <div className="modal-footer"><button className="button button-secondary" data-cancel disabled={busy} onClick={onClose}>Close</button></div>
+      <div className="modal-footer"><button className="button button-secondary" data-cancel disabled={busy} onClick={onClose}>{vi.common.close}</button></div>
     </div>
   </AccountDialog>;
 }

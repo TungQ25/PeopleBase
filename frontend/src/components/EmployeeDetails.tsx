@@ -1,3 +1,5 @@
+import { roleLabel } from "../locale/labels.ts";
+import { vi } from "../locale/vi.ts";
 import type { ReactNode } from "react";
 import type { Employee } from "../types";
 import { formatDate, initials, titleCase } from "../utils/format";
@@ -28,7 +30,7 @@ export function EmployeeDetails({
           <div className="profile-meta">
             <span>
               <Icon name="mail" />
-              {employee.companyEmail || "No company email"}
+              {employee.companyEmail || "Chưa có email công ty"}
             </span>
             <span>
               <Icon name="briefcase" />
@@ -42,31 +44,31 @@ export function EmployeeDetails({
         <section className="panel detail-section">
           <div className="panel-heading">
             <div>
-              <p className="eyebrow">Employee details</p>
-              <h2>Personal information</h2>
+              <p className="eyebrow">Chi tiết nhân viên</p>
+              <h2>Thông tin cá nhân</h2>
             </div>
           </div>
           <dl className="details-list">
-            <Detail icon="user" label="Full name" value={employee.fullName} />
+            <Detail icon="user" label={vi.people.fullName} value={employee.fullName} />
             <Detail
               icon="calendar"
-              label="Date of birth"
+              label={vi.people.dateOfBirth}
               value={formatDate(employee.dateOfBirth)}
             />
             <Detail
               icon="user"
-              label="Gender"
+              label={vi.people.gender}
               value={employee.gender ? titleCase(employee.gender) : "—"}
             />
-            <Detail icon="phone" label="Phone" value={employee.phone || "—"} />
+            <Detail icon="phone" label={vi.people.phone} value={employee.phone || "—"} />
             <Detail
               icon="mail"
-              label="Personal email"
+              label={vi.people.personalEmail}
               value={employee.personalEmail || "—"}
             />
             <Detail
               icon="location"
-              label="Address"
+              label={vi.people.address}
               value={employee.address || "—"}
               wide
             />
@@ -75,70 +77,70 @@ export function EmployeeDetails({
         <section className="panel detail-section">
           <div className="panel-heading">
             <div>
-              <p className="eyebrow">Organization</p>
-              <h2>Work information</h2>
+              <p className="eyebrow">{vi.people.organization}</p>
+              <h2>Thông tin công việc</h2>
             </div>
           </div>
           <dl className="details-list">
             <Detail
               icon="user"
-              label="Employee ID"
+              label={vi.people.employeeCode}
               value={String(employee.id)}
             />
             <Detail
               icon="briefcase"
-              label="Employee status"
+              label={vi.people.employeeStatus}
               value={titleCase(employee.status)}
             />
             <Detail
               icon="building"
-              label="Department"
+              label={vi.people.departments}
               value={employee.departmentName ?? "—"}
             />
             <Detail
               icon="briefcase"
-              label="Position"
+              label={vi.people.positions}
               value={employee.positionName ?? "—"}
             />
             <Detail
               icon="employees"
-              label="M1 manager"
+              label="Quản lý M1"
               value={
                 employee.managerFullName
                   ? `${employee.managerEmployeeCode} — ${employee.managerFullName}`
-                  : "No manager"
+                  : vi.people.noManager
               }
             />
             <Detail
               icon="calendar"
-              label="Planned join date"
+              label={vi.people.plannedJoinDate}
               value={formatDate(employee.hireDate)}
             />
             <Detail
               icon="calendar"
-              label="Termination date"
+              label="Ngày nghỉ việc"
               value={formatDate(employee.terminationDate)}
             />
-            <Detail icon="calendar" label="Actual join date" value={formatDate(employee.actualJoinDate)} />
-            {employee.onboardingClosedAt && <Detail icon="calendar" label="Onboarding closed" value={formatDate(employee.onboardingClosedAt)} />}
-            <Detail icon="building" label="Team" value={employee.teamName ?? "—"} />
-            <Detail icon="briefcase" label="Employee type" value={titleCase(employee.employeeTypeCode)} />
-            <Detail icon="shield" label="Management level" value={employee.managementLevel ? titleCase(employee.managementLevel) : "—"} />
-            <Detail icon="employees" label="M2 manager" value={employee.m2?.fullName ?? "—"} />
-            <Detail icon="employees" label="M3 manager" value={employee.m3?.fullName ?? "—"} />
+            <Detail icon="calendar" label={vi.people.actualJoinDate} value={formatDate(employee.actualJoinDate)} />
+            {employee.onboardingClosedAt && <Detail icon="calendar" label="Đã kết thúc tiếp nhận" value={formatDate(employee.onboardingClosedAt)} />}
+            <Detail icon="building" label={vi.people.teams} value={employee.teamName ?? "—"} />
+            <Detail icon="briefcase" label={vi.people.employeeType} value={titleCase(employee.employeeTypeCode)} />
+            <Detail icon="shield" label={vi.people.managementLevel} value={employee.managementLevel ? titleCase(employee.managementLevel) : "—"} />
+            <Detail icon="employees" label="Quản lý M2" value={employee.m2?.fullName ?? "—"} />
+            <Detail icon="employees" label="Quản lý M3" value={employee.m3?.fullName ?? "—"} />
             <Detail
               icon="shield"
-              label="System account"
+              label="Tài khoản hệ thống"
               value={
                 employee.accountId === null
-                  ? "Not created"
-                  : `Account #${employee.accountId}`
+                  ? "Chưa tạo"
+                  : `Tài khoản số ${employee.accountId}`
               }
             />
             {employee.accountId !== null && (
               <Detail
                 icon="shield"
-                label="Account status"
+                label={vi.access.accountStatus}
                 value={
                   employee.accountStatus
                     ? titleCase(employee.accountStatus)
@@ -149,15 +151,15 @@ export function EmployeeDetails({
             {employee.accountUsername && (
               <Detail
                 icon="user"
-                label="Account username"
+                label={vi.access.username}
                 value={employee.accountUsername}
               />
             )}
             {Boolean(systemRoles?.length) && (
               <Detail
                 icon="shield"
-                label="Additional roles"
-                value={systemRoles?.join(", ") ?? "—"}
+                label="Vai trò bổ sung"
+                value={systemRoles?.map(code => roleLabel(code)).join(", ") ?? "—"}
               />
             )}
           </dl>

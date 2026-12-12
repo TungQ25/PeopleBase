@@ -1,3 +1,4 @@
+import { vi } from "../locale/vi.ts";
 import type { PropsWithChildren, ReactNode } from "react";
 import { Icon } from "./Icon";
 import type { IconName } from "./Icon";
@@ -47,7 +48,7 @@ export function Alert({
         <button
           className="icon-button alert-close"
           onClick={onClose}
-          aria-label="Dismiss"
+          aria-label={vi.common.dismiss}
         >
           <Icon name="close" />
         </button>
@@ -65,7 +66,7 @@ export function StatusBadge({ value }: { value: string }) {
   );
 }
 
-export function LoadingState({ label = "Loading data…" }: { label?: string }) {
+export function LoadingState({ label = vi.common.loadingData }: { label?: string }) {
   return (
     <div className="loading-state">
       <span className="spinner" />
@@ -121,7 +122,7 @@ export function Modal({
             <h2 id="modal-title">{title}</h2>
             {description && <p>{description}</p>}
           </div>
-          <button className="icon-button" onClick={onClose} aria-label="Close">
+          <button className="icon-button" onClick={onClose} aria-label={vi.common.close}>
             <Icon name="close" />
           </button>
         </div>

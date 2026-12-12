@@ -1,3 +1,4 @@
+import { vi } from "../locale/vi.ts";
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
@@ -8,13 +9,13 @@ import { Icon } from "../components/Icon";
 import type { Department, EmployeeTypeOption, Gender, Position, TeamOption } from "../types";
 
 const personalFields = [
-  { name: "firstName", label: "First name", maxLength: 75 },
-  { name: "lastName", label: "Last name", maxLength: 75 },
-  { name: "dateOfBirth", label: "Date of birth", type: "date" },
-  { name: "personalEmail", label: "Personal email", type: "email", maxLength: 150 },
-  { name: "phone", label: "Phone", type: "tel", maxLength: 20 },
-  { name: "address", label: "Current address", maxLength: 500 },
-  { name: "cccdNumber", label: "Citizen identification number", maxLength: 30 },
+  { name: "firstName", label: "Tên", maxLength: 75 },
+  { name: "lastName", label: "Họ", maxLength: 75 },
+  { name: "dateOfBirth", label: vi.people.dateOfBirth, type: "date" },
+  { name: "personalEmail", label: vi.people.personalEmail, type: "email", maxLength: 150 },
+  { name: "phone", label: vi.people.phone, type: "tel", maxLength: 20 },
+  { name: "address", label: "Địa chỉ hiện tại", maxLength: 500 },
+  { name: "cccdNumber", label: "Số căn cước công dân", maxLength: 30 },
 ] as const;
 
 const blank = {
@@ -47,7 +48,7 @@ export function EmployeeFormPage() {
         if (editId !== null) {
           const employee = await employeeApi.get(editId);
           if (!employee.actions.includes("EDIT_PROFILE")) {
-            if (active) setError("You do not have permission to edit this employee profile.");
+            if (active) setError("Bạn không có quyền chỉnh sửa hồ sơ nhân viên này.");
             return;
           }
           if (active) {
@@ -109,7 +110,7 @@ export function EmployeeFormPage() {
           ...personal, cccdNumber: form.cccdNumber.trim() || null, version: form.version,
         });
         navigate("/employees/" + updated.id, {
-          replace: true, state: { success: "Employee profile updated." },
+          replace: true, state: { success: "Đã cập nhật hồ sơ nhân viên." },
         });
       } else {
         const created = await employeeApi.create({
@@ -120,12 +121,12 @@ export function EmployeeFormPage() {
         });
         navigate("/employees/" + created.employee.id, {
           replace: true,
-          state: { success: "Employee profile created.", provisioningWarning: created.provisioningWarning },
+          state: { success: "Đã tạo hồ sơ nhân viên.", provisioningWarning: created.provisioningWarning },
         });
       }
     } catch (requestError) {
       setError(errorMessage(requestError));
-      if (requestError instanceof ApiRequestError) setFieldErrors(requestError.fieldErrors);
+      if (requestError instanceof ApiRequestError) setFieldErrors(requestError.fieldMessages);
     } finally {
       setSubmitting(false);
     }
@@ -136,19 +137,20 @@ export function EmployeeFormPage() {
 
   return (
     <div className="page form-page">
-      <Link to={cancelPath} className="back-link"><Icon name="arrowLeft" /> Back</Link>
-      <PageHeader title={editId === null ? "Add employee" : "Edit employee profile"} />
+      <Link to={cancelPath} className="back-link"><Icon name="arrowLeft" /> {vi.common.back}</Link>
+      <PageHeader title={editId === null ? vi.people.addEmployee : "Chỉnh sửa hồ sơ nhân viên"} />
       {error && <Alert>{error}</Alert>}
       {loading ? <LoadingState /> : ready && (
         <form onSubmit={submit}>
           <section className="panel form-section">
-            <div className="panel-heading"><h2>Personal information</h2></div>
+            <div className="panel-heading"><h2>Thông tin cá nhân</h2></div>
             <div className="form-grid">
               {personalFields.map((field) => (
                 <label key={field.name}>
                   <span>{field.label}</span>
                   <input
-                    value={form[field.name]}
+                    name={field.name}
+                  value={form[field.name]}
                     onChange={(event) => setField(field.name, event.target.value)}
                     type={"type" in field ? field.type : "text"}
                     maxLength={"maxLength" in field ? field.maxLength : undefined}
@@ -158,71 +160,71 @@ export function EmployeeFormPage() {
                     autoComplete={field.name === "cccdNumber" ? "off" : undefined}
                   />
                   {field.name === "personalEmail" && editId !== null && !personalEmailEditable && (
-                    <small id="personal-email-policy" className="field-hint">Personal email is read-only in this profile. It is a managed contact for activation and password reset.</small>
+                    <small id="personal-email-policy" className="field-hint">Email cá nhân chỉ được xem trong hồ sơ này. Đây là địa chỉ liên hệ dùng để kích hoạt tài khoản và đặt lại mật khẩu.</small>
                   )}
                   {field.name === "cccdNumber" && editId !== null && (
-                    <small className="field-hint">Leave blank to keep the current number.</small>
+                    <small className="field-hint">Để trống nếu muốn giữ nguyên số hiện tại.</small>
                   )}
                   {fieldErrors[field.name] && <small className="field-error">{fieldErrors[field.name]}</small>}
                 </label>
               ))}
               <label>
-                <span>Gender</span>
+                <span>{vi.people.gender}</span>
                 <select required value={form.gender} onChange={(event) => setField("gender", event.target.value as Gender | "")}>
-                  <option value="">Select gender</option>
-                  <option value="FEMALE">Female</option>
-                  <option value="MALE">Male</option>
-                  <option value="OTHER">Other</option>
+                  <option value="">Chọn giới tính</option>
+                  <option value="FEMALE">Nữ</option>
+                  <option value="MALE">Nam</option>
+                  <option value="OTHER">Khác</option>
                 </select>
               </label>
             </div>
           </section>
           {editId === null && (
             <section className="panel form-section">
-              <div className="panel-heading"><h2>Work information</h2></div>
+              <div className="panel-heading"><h2>Thông tin công việc</h2></div>
               <div className="form-grid">
                 <label>
-                  <span>Employee type</span>
+                  <span>{vi.people.employeeType}</span>
                   <select required value={form.employeeTypeCode} onChange={(event) => setField("employeeTypeCode", event.target.value)}>
-                    <option value="">Select employee type</option>
+                    <option value="">Chọn loại nhân viên</option>
                     {types.map((item) => <option key={item.code} value={item.code}>{item.name}</option>)}
                   </select>
                 </label>
                 <label>
-                  <span>Planned join date</span>
+                  <span>{vi.people.plannedJoinDate}</span>
                   <input required type="date" value={form.hireDate} onChange={(event) => setField("hireDate", event.target.value)} />
                 </label>
                 <label>
-                  <span>Department</span>
+                  <span>{vi.people.departments}</span>
                   <select required value={form.departmentId} onChange={(event) => {
                     const departmentId = event.target.value;
                     setTeams([]);
                     setForm((current) => ({ ...current, departmentId, teamId: "", prefersHrReporting: false }));
                   }}>
-                    <option value="">Select department</option>
+                    <option value="">Chọn phòng ban</option>
                     {departments.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
                   </select>
                 </label>
                 <label>
-                  <span>Team</span>
+                  <span>{vi.people.teams}</span>
                   <select required value={form.teamId} disabled={!form.departmentId} onChange={(event) => setField("teamId", event.target.value)}>
-                    <option value="">{form.departmentId && teams.length === 0 ? "No active teams" : "Select team"}</option>
+                    <option value="">{form.departmentId && teams.length === 0 ? "Không có nhóm đang hoạt động" : "Chọn nhóm"}</option>
                     {teams.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
                   </select>
                 </label>
                 <label>
-                  <span>Position</span>
+                  <span>{vi.people.positions}</span>
                   <select required value={form.positionId} onChange={(event) => setField("positionId", event.target.value)}>
-                    <option value="">Select position</option>
+                    <option value="">Chọn chức danh</option>
                     {positions.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
                   </select>
                 </label>
                 {department?.hrDepartment && (
                   <label>
-                    <span>Reporting profile</span>
+                    <span>Quan hệ báo cáo</span>
                     <select value={form.prefersHrReporting ? "HR_SPECIALIST" : ""} onChange={(event) => setField("prefersHrReporting", Boolean(event.target.value))}>
-                      <option value="">Standard</option>
-                      <option value="HR_SPECIALIST">HR Specialist</option>
+                      <option value="">Tiêu chuẩn</option>
+                      <option value="HR_SPECIALIST">{vi.people.hrSpecialist}</option>
                     </select>
                   </label>
                 )}
@@ -230,9 +232,9 @@ export function EmployeeFormPage() {
             </section>
           )}
           <div className="form-footer">
-            <Link to={cancelPath} className="button button-secondary">Cancel</Link>
+            <Link to={cancelPath} className="button button-secondary">{vi.common.cancel}</Link>
             <button type="submit" className="button button-primary" disabled={submitting}>
-              {submitting ? "Saving…" : "Save employee"}
+              {submitting ? vi.common.saving : "Lưu hồ sơ nhân viên"}
             </button>
           </div>
         </form>

@@ -1,3 +1,4 @@
+import { vi } from "../locale/vi.ts";
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
@@ -13,10 +14,10 @@ import "./AccountPasswordPage.css";
 type Mode = "activate" | "request" | "reset" | "change";
 
 const copy = {
-  activate: { title: "Activate your account", introduction: "Set your password using the activation link sent to your personal email.", action: "Activate account" },
-  request: { title: "Forgot your password?", introduction: "Enter your username to request password reset instructions.", action: "Send reset link" },
-  reset: { title: "Reset your password", introduction: "Set a new password using your password reset link.", action: "Reset password" },
-  change: { title: "Change Password", introduction: "Update the password for your signed-in account.", action: "Change password" },
+  activate: { title: vi.access.activateYourAccount, introduction: "Đặt mật khẩu bằng liên kết kích hoạt đã gửi đến email cá nhân của bạn.", action: vi.access.activateYourAccount },
+  request: { title: "Bạn quên mật khẩu?", introduction: "Nhập tên đăng nhập để yêu cầu hướng dẫn đặt lại mật khẩu.", action: "Gửi liên kết đặt lại mật khẩu" },
+  reset: { title: "Đặt lại mật khẩu", introduction: "Dùng liên kết đặt lại mật khẩu để tạo mật khẩu mới.", action: "Đặt lại mật khẩu" },
+  change: { title: vi.access.changePassword, introduction: "Cập nhật mật khẩu cho tài khoản đang đăng nhập.", action: vi.access.changePassword },
 };
 
 function PasswordField({ mode, name, label, placeholder, disabled, error, first = false }: {
@@ -35,8 +36,8 @@ function PasswordField({ mode, name, label, placeholder, disabled, error, first 
         autoFocus={first} aria-invalid={Boolean(error)}
         aria-describedby={`${mode}-password-guidance${error ? ` ${id}-error` : ""}`} />
       <button type="button" className={"text-button " + (mode === "change" ? "security-password-toggle" : "password-toggle")} disabled={disabled}
-        aria-label={`${visible ? "Hide" : "Show"} ${label.toLowerCase()}`} aria-pressed={visible} aria-controls={id}
-        onClick={() => setVisible((value) => !value)}>{visible ? "Hide" : "Show"}</button>
+        aria-label={`${visible ? "Ẩn" : "Hiện"} ${label.toLowerCase()}`} aria-pressed={visible} aria-controls={id}
+        onClick={() => setVisible((value) => !value)}>{visible ? "Ẩn" : "Hiện"}</button>
     </div>
     {error && <p id={`${id}-error`} className="field-error">{error}</p>}
   </div>;
@@ -81,7 +82,7 @@ export function AccountPasswordPage({ mode }: { mode: Mode }) {
 function AccountPasswordForm({ mode, token }: { mode: Mode; token: string }) {
   const location = useLocation();
   const navigate = useNavigate();
-  const savedMessage = "Password saved. Sign in with your new password.";
+  const savedMessage = "Đã lưu mật khẩu. Hãy đăng nhập bằng mật khẩu mới.";
   const [notice, setNotice] = useState("");
   const displayedNotice = notice || (mode === "reset" &&
     (location.state as { accountSecuritySaved?: string } | null)?.accountSecuritySaved === mode ? savedMessage : "");
@@ -105,19 +106,19 @@ function AccountPasswordForm({ mode, token }: { mode: Mode; token: string }) {
     setFieldErrors({});
     setError("");
     if (mode !== "request" && password !== form.get("confirmation")) {
-      setError("The passwords do not match.");
+      setError("Mật khẩu xác nhận không khớp.");
       return;
     }
     if (mode !== "request" && /^[\p{White_Space}\uFEFF]*$/u.test(password)) {
-      setError("The new password must not contain only whitespace.");
+      setError("Mật khẩu mới không được chỉ chứa khoảng trắng.");
       return;
     }
     if (mode !== "request" && Array.from(password).length < 6) {
-      setError("The new password must contain at least 6 characters.");
+      setError("Mật khẩu mới phải có ít nhất 6 ký tự.");
       return;
     }
     if (mode !== "request" && new TextEncoder().encode(password).length > 72) {
-      setError("The new password must be at most 72 UTF-8 bytes.");
+      setError("Mật khẩu mới không được vượt quá 72 byte UTF-8.");
       return;
     }
     savingRef.current = true;
@@ -134,7 +135,7 @@ function AccountPasswordForm({ mode, token }: { mode: Mode; token: string }) {
       if (!activeRef.current) return;
       element.reset();
       setNotice(mode === "request"
-        ? "If the account is eligible, reset instructions will be sent to its personal email."
+        ? "Nếu tài khoản đủ điều kiện, hướng dẫn đặt lại mật khẩu sẽ được gửi đến email cá nhân của chủ tài khoản."
         : savedMessage);
       if (mode === "reset") {
         // The session provider remounts its children when the account changes.
@@ -145,11 +146,11 @@ function AccountPasswordForm({ mode, token }: { mode: Mode; token: string }) {
     } catch (failure) {
       if (!activeRef.current) return;
       setError(failure instanceof ApiRequestError && failure.status === 0
-        ? "Cannot connect. Check your connection and try again."
+        ? "Không thể kết nối. Hãy kiểm tra kết nối và thử lại."
         : failure instanceof ApiRequestError && failure.status >= 500
-          ? "Account security is temporarily unavailable. Please try again."
+          ? "Dịch vụ bảo mật tài khoản tạm thời không khả dụng. Vui lòng thử lại."
           : errorMessage(failure));
-      if (failure instanceof ApiRequestError && failure.status < 500) setFieldErrors(failure.fieldErrors);
+      if (failure instanceof ApiRequestError && failure.status < 500) setFieldErrors(failure.fieldMessages);
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -163,19 +164,19 @@ function AccountPasswordForm({ mode, token }: { mode: Mode; token: string }) {
         {fieldErrors.token && <p>{fieldErrors.token}</p>}
       </Alert></div>}
       {displayedNotice && <Alert type="success">{displayedNotice}</Alert>}
-      {missing && !displayedNotice && <Alert>This link is missing or invalid. Open the complete link received by email.</Alert>}
+      {missing && !displayedNotice && <Alert>Liên kết bị thiếu hoặc không hợp lệ. Hãy mở liên kết đầy đủ trong email.</Alert>}
   </>;
   const passwordForm = !displayedNotice && !missing && (
         <form className={mode === "change" ? "panel security-form security-change-form" : "login-form"}
           onSubmit={submit} aria-busy={saving} aria-describedby={error ? "account-password-error" : undefined}>
-          {mode === "change" && <h2>Account security</h2>}
+          {mode === "change" && <h2>Bảo mật tài khoản</h2>}
           <div className="security-credentials">
           {mode === "request" ? (
             <div>
-              <label htmlFor="reset-username">Username</label>
+              <label htmlFor="reset-username">{vi.access.username}</label>
               <div className="input-with-icon">
                 <img src={userInput} alt="" aria-hidden="true" />
-                <input id="reset-username" name="username" placeholder="Enter your username" autoComplete="username"
+                <input id="reset-username" name="username" placeholder="Nhập tên đăng nhập" autoComplete="username"
                   maxLength={100} disabled={saving} aria-invalid={Boolean(fieldErrors.username)}
                   aria-describedby={`reset-privacy${fieldErrors.username ? " reset-username-error" : ""}`} required autoFocus />
               </div>
@@ -183,41 +184,41 @@ function AccountPasswordForm({ mode, token }: { mode: Mode; token: string }) {
             </div>
           ) : (
             <>
-              {mode === "change" && <PasswordField mode={mode} name="current" label="Current Password"
-                placeholder="Enter current password" disabled={saving} error={fieldErrors.currentPassword} first />}
-              <PasswordField mode={mode} name="password" label="New Password" placeholder="Enter new password"
+              {mode === "change" && <PasswordField mode={mode} name="current" label="Mật khẩu hiện tại"
+                placeholder="Nhập mật khẩu hiện tại" disabled={saving} error={fieldErrors.currentPassword} first />}
+              <PasswordField mode={mode} name="password" label="Mật khẩu mới" placeholder="Nhập mật khẩu mới"
                 disabled={saving} error={fieldErrors.password} first={mode !== "change"} />
-              <PasswordField mode={mode} name="confirmation" label="Confirm Password" placeholder="Confirm new password"
+              <PasswordField mode={mode} name="confirmation" label="Xác nhận mật khẩu" placeholder="Nhập lại mật khẩu mới"
                 disabled={saving} />
             </>
           )}
           </div>
           {mode === "request"
-            ? <p id="reset-privacy" className="security-guidance">If an eligible account matches, reset instructions will be sent.</p>
-            : <p id={`${mode}-password-guidance`} className="security-guidance">Use at least 6 characters and at most 72 UTF-8 bytes. A password cannot contain only whitespace.</p>}
+            ? <p id="reset-privacy" className="security-guidance">Hệ thống sẽ gửi hướng dẫn nếu tìm thấy tài khoản đủ điều kiện.</p>
+            : <p id={`${mode}-password-guidance`} className="security-guidance">Dùng ít nhất 6 ký tự và tối đa 72 byte UTF-8. Mật khẩu không được chỉ chứa khoảng trắng.</p>}
           <div className={mode === "change" ? "security-actions" : undefined}>
             {mode === "change" && <button type="button" className="button button-secondary" disabled={saving}
-              onClick={() => navigate("/profile")}>Cancel</button>}
+              onClick={() => navigate("/profile")}>{vi.common.cancel}</button>}
             <button type="submit" className={"button button-primary" + (mode !== "change" ? " button-block" : "")} disabled={saving}>
-              {saving ? <><span className="spinner spinner-light" />Submitting…</> : <>{copy[mode].action}{mode !== "change" && <AuthActionArrow />}</>}
+              {saving ? <><span className="spinner spinner-light" />{vi.common.sending}</> : <>{copy[mode].action}{mode !== "change" && <AuthActionArrow />}</>}
             </button>
           </div>
         </form>
   );
 
   if (mode === "change") return <div className="page account-security-page">
-    <p className="security-breadcrumb">Account / Change Password</p>
+    <p className="security-breadcrumb">Tài khoản / Đổi mật khẩu</p>
     <PageHeader title={copy.change.title} description={copy.change.introduction} />
     {feedback}{passwordForm}
   </div>;
 
   return <AuthLayout mode={mode}>
     <div className="login-intro">
-      <p className="eyebrow">Human resource management</p>
+      <p className="eyebrow">Quản lý nhân sự</p>
       <h1>{copy[mode].title}</h1>
       <p>{copy[mode].introduction}</p>
     </div>
     {feedback}{passwordForm}
-    <Link to="/login" className="security-return">Back to sign in</Link>
+    <Link to="/login" className="security-return">Quay lại đăng nhập</Link>
   </AuthLayout>;
 }

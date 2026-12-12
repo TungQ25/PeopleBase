@@ -14,7 +14,7 @@ export function AccountDialog({ title, busy, onClose, children }: PropsWithChild
     document.body.style.overflow = "hidden";
     const dialog = root.current?.querySelector<HTMLElement>("[role=dialog]");
     const initial = dialog && dialog.scrollHeight > dialog.clientHeight
-      ? root.current?.querySelector<HTMLElement>("button[aria-label=Close]")
+      ? root.current?.querySelector<HTMLElement>(".modal-header button")
       : root.current?.querySelector<HTMLElement>("[data-cancel]");
     (initial ?? root.current?.querySelector<HTMLElement>("button"))?.focus({preventScroll: true});
     if (dialog) dialog.scrollTop = 0;

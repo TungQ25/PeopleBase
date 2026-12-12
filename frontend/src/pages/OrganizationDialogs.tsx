@@ -1,3 +1,4 @@
+import { vi } from "../locale/vi.ts";
 import {useCallback,useEffect,useState} from "react";
 import type {FormEvent} from "react";
 import {organizationApi} from "../api/peoplebase";
@@ -30,22 +31,22 @@ export function TeamFormDialog({department,team,onClose,onSuccess}:{department:D
       if(team)await organizationApi.updateTeam(department.id,team.id,data,team.revision);
       else await organizationApi.createTeam(department.id,{...data,code},department.revision);
       onSuccess();
-    }catch(failure){setError(errorMessage(failure));if(failure instanceof ApiRequestError)setFields(failure.fieldErrors);}
+    }catch(failure){setError(errorMessage(failure));if(failure instanceof ApiRequestError)setFields(failure.fieldMessages);}
     finally{setBusy(false);}
   }
-  return <Modal title={team?"Edit Team":"Add Team"} description={department.name} onClose={()=>!busy&&onClose()}>
+  return <Modal title={team?vi.people.editTeam:vi.people.addTeam} description={department.name} onClose={()=>!busy&&onClose()}>
     <form className="modal-form" onSubmit={save}>
       <div className="form-grid">
-        <label className="field-full"><span>Team Code <b>*</b></span><input aria-label="Team Code" value={code} onChange={e=>setCode(e.target.value)} readOnly={!!team} required maxLength={50} autoFocus={!team}/><small>Unique within this department. Cannot be changed after creation.</small>{fields.code&&<small className="field-error">{fields.code}</small>}</label>
-        <label className="field-full"><span>Team Name <b>*</b></span><input aria-label="Team Name" value={name} onChange={e=>setName(e.target.value)} required maxLength={150} autoFocus={!!team}/>{fields.name&&<small className="field-error">{fields.name}</small>}</label>
-        <label className="field-full"><span>Description</span><textarea aria-label="Team Description" value={description} onChange={e=>setDescription(e.target.value)} maxLength={2000} rows={3}/>{fields.description&&<small className="field-error">{fields.description}</small>}</label>
-        <label className="field-full"><span>Department</span><input readOnly value={department.name+" · "+department.code}/></label>
-        <label><span>Team Manager</span><input readOnly value={team?team.manager.name??(team.manager.state==="UNASSIGNED"?"Unassigned":"Not available"):"Unassigned"}/></label>
-        <label><span>Status</span><input readOnly value={!team||team.active?"Active":"Inactive"}/></label>
+        <label className="field-full"><span>{vi.people.teamCode} <b>*</b></span><input name="code" aria-label={vi.people.teamCode} value={code} onChange={e=>setCode(e.target.value)} readOnly={!!team} required maxLength={50} autoFocus={!team}/><small>Mã phải duy nhất trong phòng ban và không thể thay đổi sau khi tạo.</small>{fields.code&&<small className="field-error">{fields.code}</small>}</label>
+        <label className="field-full"><span>{vi.people.teamName} <b>*</b></span><input name="name" aria-label={vi.people.teamName} value={name} onChange={e=>setName(e.target.value)} required maxLength={150} autoFocus={!!team}/>{fields.name&&<small className="field-error">{fields.name}</small>}</label>
+        <label className="field-full"><span>{vi.common.description}</span><textarea name="description" aria-label="Mô tả nhóm" value={description} onChange={e=>setDescription(e.target.value)} maxLength={2000} rows={3}/>{fields.description&&<small className="field-error">{fields.description}</small>}</label>
+        <label className="field-full"><span>{vi.people.departments}</span><input readOnly value={department.name+" · "+department.code}/></label>
+        <label><span>{vi.access.teamManager}</span><input readOnly value={team?team.manager.name??(team.manager.state==="UNASSIGNED"?vi.people.unassigned:vi.people.notAvailable):vi.people.unassigned}/></label>
+        <label><span>{vi.common.status}</span><input readOnly value={!team||team.active?vi.common.active:vi.common.inactive}/></label>
       </div>
-      <p className="muted">Department, manager and status are read-only in this form.</p>
+      <p className="muted">Bạn chỉ có thể xem phòng ban, quản lý và trạng thái trong biểu mẫu này.</p>
       {error&&<Alert>{error}</Alert>}
-      <div className="modal-footer"><button type="button" className="button button-secondary" disabled={busy} onClick={onClose}>Cancel</button><button className="button button-primary" disabled={busy}>{busy?"Saving…":team?"Save Team":"Create Team"}</button></div>
+      <div className="modal-footer"><button type="button" className="button button-secondary" disabled={busy} onClick={onClose}>{vi.common.cancel}</button><button className="button button-primary" disabled={busy}>{busy?vi.common.saving:team?"Lưu nhóm":vi.people.addTeam}</button></div>
     </form>
   </Modal>;
 }
@@ -61,20 +62,20 @@ export function DeactivationDialog({path,onClose,onSuccess}:{path:string;onClose
     void load();
   },[load]);
   async function submit(event:FormEvent){event.preventDefault();if(!check||!confirmed||!check.allowed)return;setBusy(true);setError("");try{await organizationApi.deactivate(path,reason,check.revision);onSuccess();}catch(failure){setError(errorMessage(failure));}finally{setBusy(false);}}
-  return <Modal title={"Deactivate "+(check?.name??"record")} description="History and relationships will be preserved. No records will be transferred or deactivated automatically." onClose={()=>!busy&&onClose()}>
+  return <Modal title={"Ngừng hoạt động "+(check?.name??"bản ghi")} description="Lịch sử và các mối quan hệ sẽ được giữ nguyên. Hệ thống không tự động điều chuyển hay ngừng hoạt động bản ghi nào khác." onClose={()=>!busy&&onClose()}>
     <form className="modal-form" onSubmit={submit}>
-      {loading?<LoadingState label="Checking dependencies…"/>:check&&<>
+      {loading?<LoadingState label="Đang kiểm tra các ràng buộc…"/>:check&&<>
         <dl className="org-information">
-          {check.kind==="DEPARTMENT"&&<div><dt>Active Teams</dt><dd>{check.activeTeams}</dd></div>}
-          <div><dt>Current Employee Assignments</dt><dd>{check.currentEmployees}</dd></div><div><dt>Future Employee Assignments</dt><dd>{check.futureEmployees}</dd></div>
-          {check.kind!=="POSITION"&&<><div><dt>Current Manager Assignments</dt><dd>{check.currentManagers}</dd></div><div><dt>Future Manager Assignments</dt><dd>{check.futureManagers}</dd></div></>}
+          {check.kind==="DEPARTMENT"&&<div><dt>Nhóm đang hoạt động</dt><dd>{check.activeTeams}</dd></div>}
+          <div><dt>Phân công nhân viên hiện tại</dt><dd>{check.currentEmployees}</dd></div><div><dt>Phân công nhân viên trong tương lai</dt><dd>{check.futureEmployees}</dd></div>
+          {check.kind!=="POSITION"&&<><div><dt>Nhiệm kỳ quản lý hiện tại</dt><dd>{check.currentManagers}</dd></div><div><dt>Nhiệm kỳ quản lý trong tương lai</dt><dd>{check.futureManagers}</dd></div></>}
         </dl>
-        {!check.allowed&&<Alert type="warning">{check.active?"Deactivation is blocked by the dependencies listed above.":"This record is already inactive."}</Alert>}
-        <label><span>Reason <b>*</b></span><textarea aria-label="Deactivation reason" value={reason} onChange={e=>setReason(e.target.value)} maxLength={2000} required rows={3} disabled={!check.allowed||busy}/></label>
-        <label className="org-confirm"><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)} disabled={!check.allowed||busy}/>I confirm deactivation of {check.name}.</label>
+        {!check.allowed&&<Alert type="warning">{check.active?"Chưa thể ngừng hoạt động vì còn các ràng buộc nêu trên.":"Bản ghi này đã ngừng hoạt động."}</Alert>}
+        <label><span>{vi.common.reason} <b>*</b></span><textarea name="reason" aria-label="Lý do ngừng hoạt động" value={reason} onChange={e=>setReason(e.target.value)} maxLength={2000} required rows={3} disabled={!check.allowed||busy}/></label>
+        <label className="org-confirm"><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)} disabled={!check.allowed||busy}/>Tôi xác nhận ngừng hoạt động {check.name}.</label>
       </>}
       {error&&<Alert>{error}</Alert>}
-      <div className="modal-footer"><button type="button" className="button button-secondary" disabled={busy} onClick={onClose}>Cancel</button><button type="button" className="button button-secondary" disabled={busy||loading} onClick={()=>void load()}>Refresh checks</button><button className="button button-primary" disabled={loading||busy||!check?.allowed||!confirmed||!reason.trim()}>{busy?"Deactivating…":"Deactivate"}</button></div>
+      <div className="modal-footer"><button type="button" className="button button-secondary" disabled={busy} onClick={onClose}>{vi.common.cancel}</button><button type="button" className="button button-secondary" disabled={busy||loading} onClick={()=>void load()}>Kiểm tra lại</button><button className="button button-primary" disabled={loading||busy||!check?.allowed||!confirmed||!reason.trim()}>{busy?"Đang ngừng hoạt động…":vi.common.deactivate}</button></div>
     </form>
   </Modal>;
 }
