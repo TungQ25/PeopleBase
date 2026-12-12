@@ -27,6 +27,7 @@ import org.springframework.validation.annotation.Validated;
 import java.sql.Timestamp;
 import java.time.*;
 import java.util.*;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 @Service
@@ -73,7 +74,8 @@ public class AttendanceCalculationService {
         corrections.lockEmployeeSources(List.of(employee));
         var first = project(employee, date, username, permission, protectedPermission);
         if (first.scheduleId() == null)
-            throw new ConflictException("Chưa có lịch hiệu lực cho ngày chấm công.");
+            throw new AttendanceCalculationNotReadyException(
+                    "SCHEDULE_NOT_ASSIGNED", "Chưa có lịch hiệu lực cho ngày chấm công.");
         scheduleLock.lockAll(List.of(first.scheduleId()));
         dateLock.lock(date);
         var business = businessTime.lockBusinessDate(clock);
@@ -94,7 +96,8 @@ public class AttendanceCalculationService {
                         date,
                         stamp(clock.instant()));
         if (policies.size() != 1)
-            throw new ConflictException("Cần đúng một Attendance Policy đã duyệt cover ngày tính.");
+            throw new AttendanceCalculationNotReadyException(
+                    "POLICY_NOT_READY", "Cần đúng một Attendance Policy đã duyệt cover ngày tính.");
         Long policy = policies.getFirst();
         ZoneId zone = ZoneId.of(day.settings().timezone());
         var inputs =
@@ -130,15 +133,19 @@ public class AttendanceCalculationService {
                                 : day.contexts().contains("TEMPORARILY_INACTIVE")
                                         ? "TEMPORARY_INACTIVE"
                                         : null;
-        var matches = engine.match(inputs, day, cover);
+        var matches = prepare(() -> engine.match(inputs, day, cover));
         Instant evaluated = clock.instant();
         boolean pending =
-                day.candidates().stream()
-                        .anyMatch(
-                                c ->
-                                        evaluated.isBefore(
-                                                AttendanceCalculationEngine.instant(
-                                                        date, c.revision().endTime(), zone)));
+                prepare(
+                        () ->
+                                day.candidates().stream()
+                                        .anyMatch(
+                                                c ->
+                                                        evaluated.isBefore(
+                                                                AttendanceCalculationEngine.instant(
+                                                                        date,
+                                                                        c.revision().endTime(),
+                                                                        zone))));
         if (pending)
             return new Calculation(
                     day.sourceCorrectionId() == null ? "BASE" : "CORRECTED",
@@ -154,6 +161,8 @@ public class AttendanceCalculationService {
                     List.of(),
                     day.pendingCorrectionIssueIds(),
                     evaluated);
+        // Validate pure calculation before delegating to a corrected-source writer as well.
+        var results = prepare(() -> engine.calculate(day, matches, cover));
         if (day.sourceCorrectionId() != null) {
             var result =
                     reconciliation.reconcileForAttendance(
@@ -181,7 +190,8 @@ public class AttendanceCalculationService {
         if (day.storedShifts().size() != day.candidates().size()
                 || day.storedShifts().stream()
                         .anyMatch(s -> !Boolean.TRUE.equals(s.matchesPreviewSources())))
-            throw new ConflictException(
+            throw new AttendanceCalculationNotReadyException(
+                    "SCHEDULE_NOT_MATERIALIZED",
                     "Nguồn lịch chưa materialize đầy đủ; cần sinh ca hoặc correction phù hợp.");
         var stored =
                 day.storedShifts().stream().collect(Collectors.toMap(s -> s.slot().name(), s -> s));
@@ -201,7 +211,6 @@ public class AttendanceCalculationService {
                         date,
                         key);
         if (!existing.isEmpty()) return read(existing.getFirst());
-        var results = engine.calculate(day, matches, cover);
         int revision =
                 jdbc.queryForObject(
                         "select coalesce(max(revision_no),0)+1 from attendance_calculation_runs"
@@ -291,6 +300,7 @@ insert into attendance_calculation_results(run_id,employee_id,work_date,slot,shi
                         """
 select i.id from attendance_issues i where i.employee_id=? and i.state='OPEN' and (
     exists(select 1 from attendance_calculation_runs old where old.id=i.calculation_run_id and old.work_date=? and old.id<>?)
+    or manual_pending_issue_for_day(i.id,i.employee_id,cast(? as date))
     or (i.code='INCOMPLETE' and exists(select 1 from attendance_results old join attendance_calculation_results n on n.scheduled_shift_id=old.scheduled_shift_id where old.id=i.result_id and n.run_id=?))
     or (i.calculation_run_id is null and i.code in ('UNMATCHED','UNSCHEDULED_ATTENDANCE') and exists(select 1 from attendance_calculation_matches m where m.run_id=? and m.log_id=i.log_id))) order by i.id
 """,
@@ -298,6 +308,7 @@ select i.id from attendance_issues i where i.employee_id=? and i.state='OPEN' an
                         employee,
                         date,
                         run,
+                        date,
                         run,
                         run);
         for (Long issue : oldIssues) {
@@ -377,9 +388,12 @@ select i.id from attendance_issues i where i.employee_id=? and i.state='OPEN' an
                                                         "BEFORE_ACTUAL_JOIN",
                                                         "ONBOARDING_CLOSED")
                                                 .contains(c)))
-            throw new ConflictException("Nguồn Lifecycle/lịch/cấu hình chưa đủ để tính chấm công.");
+            throw new AttendanceCalculationNotReadyException(
+                    "SOURCE_NOT_READY", "Nguồn Lifecycle/lịch/cấu hình chưa đủ để tính chấm công.");
         if (day.contexts().contains("RESIGNED") && !day.contexts().contains("AFTER_APPROVED_LWD"))
-            throw new ConflictException("Thiếu Last Working Date đã duyệt cho Employee nghỉ việc.");
+            throw new AttendanceCalculationNotReadyException(
+                    "LIFECYCLE_NOT_READY",
+                    "Thiếu Last Working Date đã duyệt cho Employee nghỉ việc.");
     }
 
     private AuthorizationService.Access authorize(
@@ -469,6 +483,15 @@ select i.id from attendance_issues i where i.employee_id=? and i.state='OPEN' an
                 results,
                 issues,
                 ((Timestamp) r.get("evaluated_at")).toInstant());
+    }
+
+    private <T> T prepare(Supplier<T> operation) {
+        try {
+            return operation.get();
+        } catch (ConflictException conflict) {
+            throw new AttendanceCalculationNotReadyException(
+                    "CALCULATION_INPUT_CONFLICT", conflict.getMessage());
+        }
     }
 
     private static Timestamp stamp(Instant value) {

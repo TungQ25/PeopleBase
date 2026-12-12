@@ -289,6 +289,8 @@ values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) returning id
                 jdbc.queryForList(
                         """
 select issue_id from pending_schedule_source_reconciliation where employee_id=? and work_date=?
+union select i.id from attendance_issues i where i.employee_id=? and i.state='OPEN'
+and manual_pending_issue_for_day(i.id,i.employee_id,cast(? as date))
 union select i.id from attendance_issues i join attendance_calculation_runs r on r.id=i.calculation_run_id
 where r.employee_id=? and r.work_date=? and i.state='OPEN'
 and exists(select 1 from schedule_source_invalidations v where v.calculation_run_id=r.id)
@@ -300,6 +302,8 @@ and i.source_reconciliation_run_id is null and (
     or (i.code in ('UNMATCHED','UNSCHEDULED_ATTENDANCE') and exists(select 1 from schedule_source_reconciliation_matches m where m.run_id=? and m.log_id=i.log_id))) order by 1
 """,
                         Long.class,
+                        employee,
+                        date,
                         employee,
                         date,
                         employee,
