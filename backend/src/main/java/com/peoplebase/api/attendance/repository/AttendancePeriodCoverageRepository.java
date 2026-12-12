@@ -1,5 +1,7 @@
 package com.peoplebase.api.attendance.repository;
 
+import com.peoplebase.api.attendance.dto.AttendancePeriodDtos.PeriodEvent;
+
 import java.time.LocalDate;
 import java.time.Instant;
 import java.sql.Timestamp;
@@ -12,6 +14,18 @@ import org.springframework.stereotype.Repository;
 @RequiredArgsConstructor
 public class AttendancePeriodCoverageRepository {
     private final JdbcTemplate jdbc;
+
+    public List<PeriodEvent> events(long id) {
+        return jdbc.query("""
+                select action,actor_id,occurred_at,reason,(after_data->'values'->>'periodVersionId')::bigint
+                from audit_logs where entity_type='AttendancePeriod' and entity_id=?
+                and action in ('ATTENDANCE_PERIOD_CREATED','ATTENDANCE_PERIOD_REVIEW_STARTED',
+                               'ATTENDANCE_PERIOD_FINALIZED','ATTENDANCE_PERIOD_REOPENED')
+                order by id
+                """, (rs, i) -> new PeriodEvent(rs.getString(1), rs.getLong(2),
+                rs.getObject(3, java.time.LocalDateTime.class).toInstant(java.time.ZoneOffset.UTC),
+                rs.getString(4), rs.getObject(5, Long.class)), id);
+    }
 
     public record Day(long employeeId, LocalDate date, long scheduleId, Long assignmentId,
                       Long correctionId, Long inclusionId) {}

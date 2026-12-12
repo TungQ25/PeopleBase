@@ -11,6 +11,12 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 public interface AttendancePeriodRepository extends JpaRepository<AttendancePeriod, Long> {
+    @Query("select v from AttendancePeriodVersion v where v.periodId=:id order by v.versionNo")
+    List<AttendancePeriodVersion> findVersions(@Param("id") long id);
+
+    List<AttendancePeriod> findByCycleIdAndStartDateLessThanEqualAndEndDateGreaterThanEqualOrderByStartDateDesc(
+            long cycleId, LocalDate to, LocalDate from);
+
     // Read scalar values after the lock wait, even if a managed entity was loaded earlier.
     @Query(value = """
             SELECT id, cycle_id AS "cycleId", start_date AS "startDate", end_date AS "endDate",

@@ -64,6 +64,16 @@ public class AttendancePeriodFoundation {
             throw new ConflictException("Kỳ công đã thay đổi. Vui lòng tải lại.");
     }
 
+    // Filter an inaccessible row inside this transaction boundary so denial cannot mark the list rollback-only.
+    public boolean canView(String username, long actorId, Collection<Target> coverage) {
+        try {
+            authorize(username, actorId, Action.VIEW, coverage);
+            return true;
+        } catch (org.springframework.security.access.AccessDeniedException denied) {
+            return false;
+        }
+    }
+
     /** Caller supplies complete server-derived coverage after source locks, never a request filter. */
     public Authority authorize(String username, long actorId, Action action, Collection<Target> coverage) {
         var actor = auth.access(username);

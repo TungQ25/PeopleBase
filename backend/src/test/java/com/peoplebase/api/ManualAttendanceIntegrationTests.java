@@ -33,6 +33,7 @@ import com.peoplebase.api.attendance.repository.AttendanceReadRepository;
 import com.peoplebase.api.attendance.repository.AttendancePeriodCoverageRepository;
 import com.peoplebase.api.attendance.repository.MissingAttendanceRequestRepository;
 import com.peoplebase.api.attendance.service.*;
+import com.peoplebase.api.attendance.repository.AttendancePayrollSource;
 import com.peoplebase.api.attendance.service.AttendancePeriodFoundation.Action;
 import com.peoplebase.api.attendance.service.AttendancePeriodFoundation.Target;
 import com.peoplebase.api.attendance.entity.AttendancePeriod.State;
@@ -135,6 +136,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired AttendancePeriodFoundation periods;
     @Autowired AttendancePeriodService periodService;
     @Autowired AttendancePeriodReadinessService periodReadiness;
+    @Autowired AttendancePayrollSource payrollAttendance;
     @Autowired AttendancePeriodCoverageRepository periodCoverage;
     @Autowired ScheduleChangeService scheduleChanges;
     @Autowired AttendanceExceptionService reviews;
@@ -591,6 +593,7 @@ class ManualAttendanceIntegrationTests {
                 period);
         var before = jdbc.queryForMap("select * from attendance_period_versions where id=?", version);
         assertThat(flyway.migrate().migrationsExecuted).isOne();
+        assertThatThrownBy(() -> payrollAttendance.read(f.employee(), DAY, DAY)).isInstanceOf(ConflictException.class);
         assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("37");
         flyway.validate();
         assertThat(flyway.migrate().migrationsExecuted).isZero();
@@ -684,6 +687,11 @@ class ManualAttendanceIntegrationTests {
         manual.create(f.employee(), input(CHECK_OUT, 12, 0, 0), OWNER);
         var result = periodService.finalizePeriod(period, request, OWNER);
         assertThat(result.employeeDayCount()).isEqualTo(7);
+        var week = payrollAttendance.read(f.employee(), DAY, DAY.plusDays(6));
+        assertThat(week).hasSize(7);
+        assertThat(week.getLast().baseRunId()).isNull();
+        assertThat(week.getLast().normalWorkingSeconds()).isZero();
+        assertThat(week.getFirst().normalWorkingSeconds()).isEqualByComparingTo("14400");
         assertThat(count("select count(*) from attendance_finalized_days where base_run_id is not null")).isEqualTo(6);
         assertThat(count("""
                 select count(*) from attendance_finalized_days
@@ -937,7 +945,7 @@ class ManualAttendanceIntegrationTests {
 
     @ParameterizedTest
     @EnumSource(SourceType.class)
-    void periodRecalculationPinsNewEvidenceAcrossRepeatedPublications(SourceType source) {
+    void periodRecalculationPinsNewEvidenceAcrossRepeatedPublications(SourceType source) throws Exception {
         var f = fixture(true, true, false);
         long schedule = f.schedule();
         if (source == SourceType.CORRECTED) {
@@ -953,7 +961,10 @@ class ManualAttendanceIntegrationTests {
         String seconds = "select normal_working_seconds from attendance_finalized_days d join " + table
                 + " r on r.run_id=d." + run + " where d.period_version_id=?";
         assertThat(id(seconds, first.periodVersionId())).isEqualTo(14400);
+        assertThat(payrollAttendance.read(f.employee(), DAY, DAY).getFirst().periodVersionId())
+                .isEqualTo(first.periodVersionId());
         periodService.reopen(period, new ReopenRequest(2L, "Correct start"), OWNER);
+        assertThatThrownBy(() -> payrollAttendance.read(f.employee(), DAY, DAY)).isInstanceOf(ConflictException.class);
         var change = edit(0, DAY, DAY, 8, 15, 0);
         String actor = member();
         grant(actor, "ORGANIZATION", Action.REOPEN.permission);
@@ -963,6 +974,7 @@ class ManualAttendanceIntegrationTests {
         revisions.edit(f.employee(), in.id(), change, actor);
         calculations.calculate(f.employee(), new CalculateRequest(DAY, "Verify revised inputs"), OWNER);
         periodService.review(period, new StartReview(3L, "Second review"), OWNER);
+        assertThatThrownBy(() -> payrollAttendance.read(f.employee(), DAY, DAY)).isInstanceOf(ConflictException.class);
         assertThat(periodReadiness.read(period, OWNER).ready()).isTrue();
         var second = periodService.finalizePeriod(period, new FinalizeRequest(4L, "Second"), OWNER);
         assertThat(second.currentFinalizedVersionNo()).isEqualTo(2);
@@ -977,8 +989,51 @@ class ManualAttendanceIntegrationTests {
         assertThat(id(seconds, first.periodVersionId())).isEqualTo(14400);
         assertThat(id(seconds, second.periodVersionId())).isEqualTo(13500);
         assertThat(id(seconds, third.periodVersionId())).isEqualTo(12600);
+        var current = payrollAttendance.read(f.employee(), DAY, DAY).getFirst();
+        assertThat(current.periodVersionId()).isEqualTo(third.periodVersionId());
+        assertThat(current.normalWorkingSeconds()).isEqualByComparingTo("12600");
+        assertThat(current.correctedRunId() != null).isEqualTo(source == SourceType.CORRECTED);
+        assertThatThrownBy(() -> payrollAttendance.read(f.employee(), DAY, DAY.plusDays(1)))
+                .isInstanceOf(ConflictException.class);
+        mvc.perform(get("/api/attendance/periods/" + period + "/history").with(user(OWNER)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.versions.length()").value(3))
+                .andExpect(jsonPath("$.versions[0].sealed").value(true))
+                .andExpect(jsonPath("$.reopens[1].reason").value("Correct again"))
+                .andExpect(jsonPath("$.events[7].periodVersionId").value(third.periodVersionId()))
+                .andExpect(jsonPath("$.events[7].reason").value("Third"));
         assertThat(count("select count(*) from attendance_period_reopens where period_id=?", period)).isEqualTo(2);
         assertThat(count("select count(*) from audit_logs where action='ATTENDANCE_PERIOD_FINALIZED'")).isEqualTo(3);
+    }
+
+    @Test
+    void periodQueryChecksWholeScopeAndReturnsOnlyPublicAuditFields() throws Exception {
+        var f = fixture(true, true, false);
+        long period = reviewOneDay(f.schedule());
+        long cycle = id("select cycle_id from attendance_periods where id=?", period);
+        String root = "/api/attendance/periods";
+        String list = root + "?cycleId=" + cycle + "&from=" + DAY + "&to=" + DAY;
+        String detail = root + "/" + period;
+        String actor = member();
+        mvc.perform(get(detail).with(user(actor))).andExpect(status().isForbidden());
+        grant(actor, "SELF", AttendanceReadService.VIEW);
+        mvc.perform(get(list).with(user(actor))).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        mvc.perform(get(detail + "/history").with(user(actor))).andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", AttendanceReadService.VIEW);
+        mvc.perform(get(list).with(user(actor))).andExpect(status().isOk()).andExpect(jsonPath("$[0].id").value(period));
+        mvc.perform(get(detail).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.state").value("REVIEWING")).andExpect(jsonPath("$.version").value(1));
+        mvc.perform(get(detail + "/history").with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.versions[0].sealed").value(false))
+                .andExpect(jsonPath("$.events[0].grant").doesNotExist());
+        mvc.perform(get(root + "?cycleId=" + cycle + "&from=" + DAY + "&to=" + DAY.minusDays(1)).with(user(actor)))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get(root + "/999999").with(user(actor))).andExpect(status().isNotFound());
+        jdbc.update("update employee_assignments set management_level='CEO',department_id=null,team_id=null where employee_id=?",
+                f.employee());
+        mvc.perform(get(list).with(user(actor))).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        mvc.perform(get(detail + "/history").with(user(actor))).andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", AttendanceReadService.PROTECTED);
+        mvc.perform(get(detail + "/history").with(user(actor))).andExpect(status().isOk());
     }
 
     @Test

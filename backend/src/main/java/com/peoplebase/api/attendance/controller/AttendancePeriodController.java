@@ -2,6 +2,9 @@ package com.peoplebase.api.attendance.controller;
 
 import com.peoplebase.api.attendance.dto.AttendancePeriodDtos.*;
 import com.peoplebase.api.attendance.service.AttendancePeriodService;
+import com.peoplebase.api.attendance.service.AttendancePeriodQueryService;
+import java.time.LocalDate;
+import java.util.List;
 import com.peoplebase.api.attendance.service.AttendancePeriodReadinessService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -15,6 +18,23 @@ import org.springframework.web.bind.annotation.*;
 public class AttendancePeriodController {
     private final AttendancePeriodService periods;
     private final AttendancePeriodReadinessService readiness;
+    private final AttendancePeriodQueryService queries;
+
+    @GetMapping
+    public List<PeriodSummary> list(@RequestParam long cycleId, @RequestParam LocalDate from,
+                                    @RequestParam LocalDate to, Authentication actor) {
+        return queries.list(cycleId, from, to, actor.getName());
+    }
+
+    @GetMapping("/{id}")
+    public PeriodSummary detail(@PathVariable long id, Authentication actor) {
+        return queries.detail(id, actor.getName());
+    }
+
+    @GetMapping("/{id}/history")
+    public PeriodHistory history(@PathVariable long id, Authentication actor) {
+        return queries.history(id, actor.getName());
+    }
 
     @GetMapping("/{id}/finalization-readiness")
     public Readiness readiness(@PathVariable long id, Authentication actor) {

@@ -10,6 +10,15 @@ import java.util.List;
 public final class AttendancePeriodDtos {
     private AttendancePeriodDtos() {}
 
+    public record PeriodSummary(long id, long cycleId, LocalDate startDate, LocalDate endDate, State state,
+                                long version, Integer currentFinalizedVersionNo, long createdById, Instant createdAt) {}
+    public record PeriodRevision(long periodVersionId, int versionNo, boolean sealed, Long reviewedById,
+                                 Instant reviewedAt, Long finalizedById, Instant finalizedAt) {}
+    public record ReopenEvent(int versionNo, long reopenedById, Instant reopenedAt, String reason) {}
+    public record PeriodEvent(String action, long actorId, Instant occurredAt, String reason, Long periodVersionId) {}
+    public record PeriodHistory(PeriodSummary period, List<PeriodRevision> versions, List<ReopenEvent> reopens,
+                                List<PeriodEvent> events) {}
+
     public record CreateRequest(@NotNull @Positive Long cycleId, @NotNull LocalDate startDate,
                                 @NotBlank @Size(max = 2000) String reason) {
         @JsonAnySetter
