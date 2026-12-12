@@ -13,6 +13,86 @@ CREATE UNIQUE INDEX uq_corrected_incomplete_issue ON attendance_issues(source_re
 CREATE UNIQUE INDEX uq_corrected_log_issue ON attendance_issues(source_reconciliation_run_id, log_id)
     WHERE source_reconciliation_run_id IS NOT NULL AND code IN ('UNMATCHED', 'UNSCHEDULED_ATTENDANCE');
 
+-- V8 matches stay pinned to the current day. V32 matches retain immutable Leave
+-- identity even after an authorized correction moves that day to another shift.
+ALTER TABLE attendance_issues
+    DROP CONSTRAINT fk_attendance_issue_leave_day,
+    DROP CONSTRAINT ck_attendance_issue_leave_conflict,
+    ADD COLUMN leave_original_shift_id bigint,
+    ADD COLUMN leave_revision bigint,
+    ADD COLUMN legacy_leave_shift_id bigint GENERATED ALWAYS AS
+        (CASE WHEN leave_conflict_match_id IS NOT NULL THEN scheduled_shift_id END) STORED,
+    ADD FOREIGN KEY(leave_request_id,employee_id,legacy_leave_shift_id)
+        REFERENCES leave_current_days(request_id,employee_id,scheduled_shift_id),
+    ADD FOREIGN KEY(leave_request_id,employee_id,leave_original_shift_id)
+        REFERENCES leave_request_days(request_id,employee_id,scheduled_shift_id),
+    ADD CONSTRAINT ck_attendance_issue_leave_conflict CHECK (
+        CASE WHEN code='LEAVE_ATTENDANCE_CONFLICT' THEN
+            num_nonnulls(leave_request_id,log_id,scheduled_shift_id)=3 AND (state<>'OPEN' OR blocking)
+            AND ((leave_conflict_match_id IS NOT NULL AND leave_original_shift_id IS NULL AND leave_revision IS NULL)
+              OR (leave_conflict_match_id IS NULL AND leave_original_shift_id IS NOT NULL
+                  AND leave_revision IS NOT NULL AND leave_revision>=0 AND calculation_run_id IS NOT NULL
+                  AND num_nonnulls(calculation_result_id,source_reconciliation_run_id,source_reconciliation_result_id)=0))
+        ELSE num_nonnulls(leave_request_id,leave_conflict_match_id,leave_original_shift_id,leave_revision)=0 END);
+CREATE UNIQUE INDEX uq_leave_base_match ON attendance_issues
+    (calculation_run_id,log_id,leave_request_id,leave_original_shift_id,leave_revision)
+    WHERE leave_revision IS NOT NULL;
+
+-- Apply the current Leave revision without rewriting calculation history.
+CREATE VIEW current_attendance_leave_results AS
+SELECT v.id AS result_id,l.request_id,l.original_shift_id,l.correction_revision,l.decision_id,
+       l.presence,l.covering_reason
+FROM attendance_calculation_results v
+JOIN current_attendance_calculations r ON r.id=v.run_id
+JOIN leave_effective_slots l ON l.employee_id=v.employee_id AND l.work_date=v.work_date
+    AND l.scheduled_shift_id=v.scheduled_shift_id AND l.slot=v.slot
+WHERE v.presence='ABSENT' AND v.completion='NO_ATTENDANCE';
+
+CREATE VIEW attendance_leave_matches AS
+SELECT r.id AS run_id,r.employee_id,r.work_date,m.log_id,m.scheduled_shift_id,
+       l.request_id,l.original_shift_id,l.correction_revision
+FROM current_attendance_calculations r
+JOIN attendance_calculation_matches m ON m.run_id=r.id
+JOIN leave_effective_slots l ON l.employee_id=r.employee_id AND l.work_date=r.work_date
+    AND l.scheduled_shift_id=m.scheduled_shift_id AND l.slot=m.slot
+WHERE m.status='MATCHED' AND NOT m.voided AND NOT m.excluded;
+
+CREATE FUNCTION check_leave_match_source() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.leave_revision IS NOT NULL AND (NEW.state<>'OPEN' OR NOT EXISTS (
+        SELECT FROM attendance_leave_matches m WHERE m.run_id=NEW.calculation_run_id
+          AND m.log_id=NEW.log_id AND m.employee_id=NEW.employee_id AND m.scheduled_shift_id=NEW.scheduled_shift_id
+          AND m.request_id=NEW.leave_request_id AND m.original_shift_id=NEW.leave_original_shift_id
+          AND m.correction_revision=NEW.leave_revision
+    )) THEN RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='INVALID_LEAVE_ATTENDANCE_MATCH'; END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER verify_leave_match BEFORE INSERT ON attendance_issues
+    FOR EACH ROW EXECUTE FUNCTION check_leave_match_source();
+
+CREATE FUNCTION record_leave_conflicts(target_run bigint,target_request bigint,actor bigint)
+RETURNS integer LANGUAGE sql AS $$
+    WITH added AS (
+        INSERT INTO attendance_issues(employee_id,scheduled_shift_id,log_id,calculation_run_id,
+            leave_request_id,leave_original_shift_id,leave_revision,code,blocking,details,created_by_id)
+        SELECT employee_id,scheduled_shift_id,log_id,run_id,request_id,original_shift_id,correction_revision,
+            'LEAVE_ATTENDANCE_CONFLICT',true,'Approved leave overlaps matched attendance',actor
+        FROM attendance_leave_matches
+        WHERE run_id=target_run OR request_id=target_request
+        ON CONFLICT DO NOTHING RETURNING id
+    ) SELECT count(*)::integer FROM added
+$$;
+
+CREATE FUNCTION leave_conflict_removed(i attendance_issues, actor bigint) RETURNS boolean LANGUAGE sql AS $$
+    SELECT i.leave_revision IS NOT NULL AND (
+        EXISTS (SELECT FROM leave_shift_corrections c WHERE c.request_id=i.leave_request_id
+            AND c.original_shift_id=i.leave_original_shift_id AND c.revision>i.leave_revision
+            AND c.before_shift_id=i.scheduled_shift_id AND c.actor_id=actor)
+        OR EXISTS (SELECT FROM leave_approval_evidence e JOIN approval_decisions d ON d.id=e.decision_id
+            JOIN workflow_requests w ON w.id=e.original_leave_request_id
+            WHERE w.id=i.leave_request_id AND w.status='CANCELLED' AND d.actor_id=actor))
+$$;
+
 CREATE VIEW reviewable_attendance_issues(issue_id, employee_id, schedule_id, work_date, run_id,
     result_id, log_id, source_type, code) AS
 select i.id as issue_id, i.employee_id, r.schedule_id, r.work_date, r.id, i.calculation_result_id,
@@ -24,6 +104,10 @@ left join attendance_calculation_matches m on m.log_id=i.log_id and m.run_id=r.i
 where i.blocking and i.state='OPEN'
   and i.source_reconciliation_run_id is null and i.source_reconciliation_result_id is null
   and ((i.code='INCOMPLETE' and v.presence='INCOMPLETE' and i.log_id is null)
+    or (i.code='LEAVE_ATTENDANCE_CONFLICT' and exists (
+        select from attendance_leave_matches l where l.run_id=r.id and l.log_id=i.log_id
+            and l.request_id=i.leave_request_id and l.original_shift_id=i.leave_original_shift_id
+            and l.correction_revision=i.leave_revision))
     or (i.code in ('UNMATCHED','UNSCHEDULED_ATTENDANCE') and m.status=i.code
         and i.calculation_result_id is null))
 union all
@@ -58,6 +142,8 @@ RETURNS boolean LANGUAGE sql AS $$
                 AND a.after_data->'values'->>'sourceType'=v.source_type
             WHERE v.issue_id=prior.id AND (prior.period_id IS NULL OR prior.period_id=p.id)
               AND ((reviewed.resolution='ACCEPT_AS_INCOMPLETE' AND v.code='INCOMPLETE' AND p.state='REVIEWING')
+                OR (reviewed.resolution='ATTENDANCE_CORRECTION' AND v.code='LEAVE_ATTENDANCE_CONFLICT'
+                    AND p.state IN ('OPEN','REVIEWING','REOPENED'))
                 OR (reviewed.resolution IN ('ACKNOWLEDGED_NO_ACTION','ATTENDANCE_CORRECTION') AND v.code IN ('UNMATCHED','UNSCHEDULED_ATTENDANCE')
                     AND p.state IN ('OPEN','REVIEWING','REOPENED')))
         )
@@ -73,7 +159,8 @@ BEGIN
         IF TG_OP='DELETE' OR NEW.state<>'RESOLVED' OR NEW.resolution<>'SOURCE_RESOLVED'
             OR (to_jsonb(NEW)-ARRAY['state','resolution','resolution_reason','resolved_by_id','resolved_at','leave_source_type','overtime_match_status'])
                 IS DISTINCT FROM (to_jsonb(OLD)-ARRAY['state','resolution','resolution_reason','resolved_by_id','resolved_at','leave_source_type','overtime_match_status'])
-            OR NOT (EXISTS(SELECT 1 FROM attendance_calculation_resolutions l JOIN current_attendance_calculations r ON r.id=l.run_id
+            OR NOT (leave_conflict_removed(OLD,NEW.resolved_by_id)
+                OR EXISTS(SELECT 1 FROM attendance_calculation_resolutions l JOIN current_attendance_calculations r ON r.id=l.run_id
                     WHERE l.issue_id=OLD.id AND r.employee_id=OLD.employee_id AND r.actor_id=NEW.resolved_by_id)
                 OR EXISTS(SELECT 1 FROM schedule_source_reconciliation_resolutions l JOIN current_schedule_source_reconciliations r ON r.id=l.run_id
                     JOIN attendance_calculation_runs prior_source ON prior_source.id=OLD.calculation_run_id

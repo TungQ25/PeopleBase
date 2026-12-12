@@ -42,7 +42,8 @@ public class AttendanceExceptionService {
             throw new BusinessRuleException("Cần hướng xử lý và lý do hợp lệ.");
         boolean accept = action == ReviewAction.ACCEPT_AS_INCOMPLETE;
         if (accept ? ctx.code() != Code.INCOMPLETE
-                : ctx.code() != Code.UNMATCHED && ctx.code() != Code.UNSCHEDULED_ATTENDANCE)
+                : ctx.code() != Code.UNMATCHED && ctx.code() != Code.UNSCHEDULED_ATTENDANCE
+                    && !(correction && ctx.code() == Code.LEAVE_ATTENDANCE_CONFLICT))
             throw new BusinessRuleException("Hướng xử lý không phù hợp với loại ngoại lệ.");
 
         var periods = lockPeriods(ctx, username, accept);

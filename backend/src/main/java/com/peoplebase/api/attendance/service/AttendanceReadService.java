@@ -141,7 +141,7 @@ public class AttendanceReadService {
                                     ctx,
                                     SourceType.valueOf(
                                             (String) current.getFirst().get("source_type")),
-                                    number(current.getFirst().get("id")));
+                                    number(current.getFirst().get("id")), true);
             String status =
                     calculation != null
                             ? "CALCULATED"
@@ -202,6 +202,10 @@ public class AttendanceReadService {
     }
 
     private CalculationVersion read(Context ctx, SourceType source, Long id) {
+        return read(ctx, source, id, false);
+    }
+
+    private CalculationVersion read(Context ctx, SourceType source, Long id, boolean effectiveLeave) {
         var metadata = repository.run(ctx.employee, source, id);
         if (metadata == null)
             throw new ResourceNotFoundException(
@@ -213,7 +217,7 @@ public class AttendanceReadService {
         List<Result> results;
         boolean current;
         if (source == SourceType.BASE) {
-            var run = calculations.read(id);
+            var run = calculations.read(id, effectiveLeave);
             matches = run.matches();
             results = run.results();
             current = run.current();

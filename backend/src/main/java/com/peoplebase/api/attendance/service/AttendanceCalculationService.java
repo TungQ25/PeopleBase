@@ -235,7 +235,11 @@ public class AttendanceCalculationService {
                         employee,
                         date,
                         key);
-        if (!existing.isEmpty()) return read(existing.getFirst());
+        if (!existing.isEmpty()) {
+            // An approval may postdate the run, including runs predating conflict tracking.
+            trackLeave(existing.getFirst(), access.accountId());
+            return read(existing.getFirst(), true);
+        }
         int revision =
                 jdbc.queryForObject(
                         "select coalesce(max(revision_no),0)+1 from attendance_calculation_runs"
@@ -319,6 +323,7 @@ insert into attendance_calculation_results(run_id,employee_id,work_date,slot,shi
                             result.normalWorkingSeconds());
             tracker.result(id, result.presence(), shift.id());
         }
+        trackLeave(run, access.accountId());
         var oldIssues =
                 jdbc.queryForList(
                         """
@@ -373,7 +378,7 @@ select i.id from attendance_issues i where i.employee_id=? and i.state='OPEN' an
         audit.setOccurredAt(LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
         em.persist(audit);
         em.flush();
-        return read(run);
+        return read(run, true);
     }
 
     private DayPreview project(
@@ -432,7 +437,11 @@ select i.id from attendance_issues i where i.employee_id=? and i.state='OPEN' an
         return access;
     }
 
-    Calculation read(Long run) {
+    private void trackLeave(long run, long actor) {
+        jdbc.queryForObject("select record_leave_conflicts(?,null,?)", Integer.class, run, actor);
+    }
+
+    Calculation read(Long run, boolean effectiveLeave) {
         var r =
                 jdbc.queryForMap(
                         "select r.*,exists(select 1 from current_attendance_calculations c where"
@@ -454,15 +463,21 @@ select i.id from attendance_issues i where i.employee_id=? and i.state='OPEN' an
                         run);
         var results =
                 jdbc.query(
-                        "select * from attendance_calculation_results where run_id=? order by slot",
+                        """
+                        select v.*,coalesce(l.presence,v.presence) as effective_presence,
+                               coalesce(l.covering_reason,v.covering_reason) as effective_cover
+                        from attendance_calculation_results v
+                        left join current_attendance_leave_results l on l.result_id=v.id and ?
+                        where v.run_id=? order by v.slot
+                        """,
                         (rs, n) ->
                                 new Result(
                                         rs.getString("slot"),
                                         rs.getLong("shift_revision_id"),
                                         rs.getString("requirement"),
                                         rs.getString("completion"),
-                                        rs.getString("presence"),
-                                        rs.getString("covering_reason"),
+                                        rs.getString("effective_presence"),
+                                        rs.getString("effective_cover"),
                                         rs.getObject("in_log_id", Long.class),
                                         rs.getObject("out_log_id", Long.class),
                                         instant(rs.getTimestamp("effective_check_in")),
@@ -472,7 +487,7 @@ select i.id from attendance_issues i where i.employee_id=? and i.state='OPEN' an
                                         rs.getBoolean("late_violation"),
                                         rs.getBoolean("early_leave_violation"),
                                         rs.getBigDecimal("normal_working_seconds")),
-                        run);
+                        effectiveLeave, run);
         var issues =
                 jdbc.queryForList(
                         "select id from attendance_issues where calculation_run_id=? and"

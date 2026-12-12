@@ -28,6 +28,10 @@ import com.peoplebase.api.attendance.enums.AttendanceEventType;
 import com.peoplebase.api.attendance.repository.AttendanceReadRepository;
 import com.peoplebase.api.attendance.repository.MissingAttendanceRequestRepository;
 import com.peoplebase.api.attendance.service.*;
+import com.peoplebase.api.leave.dto.LeaveRequestDtos;
+import com.peoplebase.api.leave.dto.LeaveWorkflowDtos;
+import com.peoplebase.api.leave.service.LeaveRequestService;
+import com.peoplebase.api.leave.service.LeaveWorkflowService;
 import com.peoplebase.api.common.exception.*;
 import com.peoplebase.api.employee.service.EmployeeService;
 
@@ -121,6 +125,9 @@ class ManualAttendanceIntegrationTests {
     @Autowired ManualAttendanceService manual;
     @Autowired AttendanceExceptionFoundation exceptions;
     @Autowired AttendanceExceptionService reviews;
+    @Autowired LeaveRequestService leaveRequests;
+    @Autowired LeaveWorkflowService leaveWorkflow;
+    @Autowired com.peoplebase.api.leave.service.LeaveCorrectionService leaveCorrections;
     @Autowired com.peoplebase.api.attendance.repository.AssignmentIssueRepository issueRows;
     @Autowired MissingAttendanceRequestRepository missingRequests;
     @Autowired MissingAttendanceService missing;
@@ -398,6 +405,97 @@ class ManualAttendanceIntegrationTests {
         assertThat(count("select count(*) from reviewable_attendance_issues where issue_id=?", issue)).isOne();
         assertThat(count("select count(*) from audit_logs where entity_type='AttendanceIssue' and entity_id=?", issue))
                 .isZero();
+    }
+
+    private long approveMorningLeave(Fixture f) {
+        clock.time.set(at(DAY.minusDays(1), 9, 0, 0));
+        var draft = leaveRequests.save(f.employee(), null, new LeaveRequestDtos.Draft(UUID.randomUUID(), null,
+                LeaveRequestDtos.Type.UNPAID_LEAVE, "Morning leave",
+                List.of(new LeaveRequestDtos.Detail(DAY, LeaveRequestDtos.Unit.MORNING_SHIFT))), OWNER);
+        var sent = leaveRequests.submit(f.employee(), draft.id(),
+                new LeaveRequestDtos.Submit(UUID.randomUUID(), draft.version()), OWNER);
+        String dispatcher = member(), approver = member();
+        grant(dispatcher, "ORGANIZATION", "leave.reroute");
+        grant(approver, "ORGANIZATION", "leave.approve_hr");
+        long account = id("select id from user_accounts where username=?", approver);
+        var ready = leaveWorkflow.act(f.employee(), sent.id(), new LeaveWorkflowDtos.Command(UUID.randomUUID(),
+                sent.version(), LeaveWorkflowDtos.Operation.REROUTE, account, "Cover vacancy"), dispatcher);
+        var approved = leaveWorkflow.act(f.employee(), sent.id(), new LeaveWorkflowDtos.Command(UUID.randomUUID(),
+                ready.version(), LeaveWorkflowDtos.Operation.APPROVE, null, "Approved"), approver);
+        assertThat(approved.status()).isEqualTo("APPROVED");
+        endDay();
+        return sent.id();
+    }
+
+    @Test
+    void exceptionLeaveConflictRequiresSourceCorrection() throws Exception {
+        var f = fixture(true, true, false);
+        long request = approveMorningLeave(f);
+        missingPeriod(f);
+        var raw = manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        calculations.calculate(f.employee(), new CalculateRequest(DAY, "Replay after approval"), OWNER);
+        assertThat(count("select count(*) from attendance_issues where leave_request_id=?", request)).isOne();
+        long issue = id("""
+                select id from attendance_issues where leave_request_id=? and scheduled_shift_id=? and log_id=?
+                    and state='OPEN' and blocking and code='LEAVE_ATTENDANCE_CONFLICT' and leave_revision=0
+                """, request, f.base(), raw.id());
+        review(f, issue, OWNER, "ACKNOWLEDGED_NO_ACTION", "Cannot waive leave").andExpect(status().isBadRequest());
+        review(f, issue, OWNER, "ACCEPT_AS_INCOMPLETE", "Cannot waive leave").andExpect(status().isBadRequest());
+        review(f, issue, OWNER, "ATTENDANCE_CORRECTION", "Invalid punch").andExpect(status().isOk());
+        assertThat(count("select count(*) from leave_effective_slots where request_id=?", request)).isOne();
+        assertThat(count("select count(*) from attendance_issues where employee_id=? and state='OPEN'", f.employee())).isZero();
+        assertThat(count("select count(*) from attendance_logs where id=?", raw.id())).isOne();
+    }
+
+    @Test
+    void exceptionLeaveCorrectionMovesConflictWithoutRewritingOriginal() {
+        var f = fixture(true, true, false);
+        long request = approveMorningLeave(f);
+        var log = manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        var next = DAY.plusDays(1);
+        clock.time.set(at(next.plusDays(1), 0, 0, 0));
+        var other = manual.create(f.employee(), new CreateManualLogRequest(
+                next, CHECK_IN, at(next, 8, 0, 0), "Second day", code(), null), OWNER);
+        long asset = id("""
+                insert into document_assets(storage_key,sha256,content_type,byte_size,classification,uploaded_by_id,uploaded_at)
+                values (?,repeat('a',64),'application/pdf',12,'LEAVE',?,CURRENT_TIMESTAMP) returning id
+                """, code(), ownerId);
+        var command = new LeaveRequestDtos.Correction(UUID.randomUUID(), 0L, f.base(),
+                new LeaveRequestDtos.Detail(next, LeaveRequestDtos.Unit.MORNING_SHIFT), asset, "Correct leave date");
+        var result = leaveCorrections.correct(f.employee(), request, command, OWNER);
+        assertThat(leaveCorrections.correct(f.employee(), request, command, OWNER)).isEqualTo(result);
+        assertThat(count("""
+                select count(*) from attendance_issues where leave_request_id=? and log_id=? and leave_revision=0
+                    and scheduled_shift_id=? and state='RESOLVED' and resolution='SOURCE_RESOLVED'
+                """, request, log.id(), f.base())).isOne();
+        assertThat(count("""
+                select count(*) from attendance_issues where leave_request_id=? and log_id=? and leave_revision=1
+                    and scheduled_shift_id=? and state='OPEN' and blocking
+                """, request, other.id(), result.afterShiftId())).isOne();
+    }
+
+    @Test
+    void exceptionLeaveProjectionAndVoidKeepMatchedEvidenceUntilLastConflictIsGone() {
+        var f = fixture(true, true, false);
+        long request = approveMorningLeave(f);
+        var day = new CalculateRequest(DAY, "Check approved coverage");
+        var empty = calculations.calculate(f.employee(), day, OWNER);
+        assertThat(empty.results().getFirst().presence()).isEqualTo("EXCUSED_LEAVE");
+        assertThat(empty.results().getFirst().coveringReason()).isEqualTo("APPROVED_LEAVE");
+        assertThat(count("select count(*) from current_attendance_leave_results where request_id=?", request)).isOne();
+        var in = manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        var out = manual.create(f.employee(), input(CHECK_OUT, 12, 0, 0), OWNER);
+        String conflicts = "select count(*) from attendance_issues where leave_request_id=? and state='OPEN'";
+        assertThat(calculations.calculate(f.employee(), day, OWNER).blockingIssueIds()).hasSize(2);
+        assertThat(count(conflicts, request)).isEqualTo(2);
+        revisions.voidLog(f.employee(), in.id(), voidRequest(0, DAY), OWNER);
+        assertThat(count(conflicts, request)).isOne();
+        revisions.voidLog(f.employee(), out.id(), voidRequest(0, DAY), OWNER);
+        assertThat(count(conflicts, request)).isZero();
+        var result = reader.current(f.employee(), DAY, DAY.plusDays(1), OWNER)
+                .days().getFirst().calculation().results().getFirst();
+        assertThat(result.presence()).isEqualTo("EXCUSED_LEAVE");
+        assertThat(result.normalWorkingSeconds()).isZero();
     }
 
     @ParameterizedTest

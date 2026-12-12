@@ -99,6 +99,7 @@ public class LeaveCorrectionService {
                     after_shift_id,actor_id,reason,evidence_asset_id,recorded_at) values (?,?,?,?,?,?,?,?,?,?)
                 """,request,number,input.requestKey(),current.shiftId(),input.sourceShiftId(),next.shiftId(),actorId,
                 input.reason().trim(),input.evidenceAssetId(),Timestamp.from(ctx.time().checkedAt()));
+        workflow.reconcileAttendance(request, actorId, input.reason());
         guard.audit(ctx,"LEAVE_SHIFT_CORRECTION","LeaveRequest",request,input.reason(),
                 Map.of("shiftId",input.sourceShiftId().toString(),"revision",input.expectedRevision().toString()),
                 Map.of("shiftId",Long.toString(next.shiftId()),"revision",Long.toString(number),

@@ -205,7 +205,7 @@ public class ManualAttendanceRevisionService {
                     || !Objects.equals(
                             day.sourceCorrectionId(), initial.get(date).sourceCorrectionId()))
                 throw stale();
-            corrections.guardConsumers(employee, date, setting.timezone());
+            corrections.guardManualRevision(employee, date, setting.timezone(), day.sourceCorrectionId() == null);
             if (date.isAfter(business.date()))
                 throw new BusinessRuleException("Không sửa/VOID ngày chấm công tương lai.");
         }

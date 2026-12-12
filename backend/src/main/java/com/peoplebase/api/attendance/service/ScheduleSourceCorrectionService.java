@@ -143,8 +143,10 @@ public class ScheduleSourceCorrectionService {
         return result;
     }
 
+    private enum SourceUse { SCHEDULE, BASE_EVIDENCE, REVISION, MISSING_APPLICATION }
+
     void guardExceptionCorrection(Long employee, LocalDate date, String timezone, long period) {
-        if (hasConsumers(employee, date, false, false) || locked(date, period))
+        if (hasConsumers(employee, date, SourceUse.REVISION) || locked(date, period))
             throw new ConflictException("Cần đối soát nguồn phụ thuộc trước khi điều chỉnh chấm công.");
         invalidations.capture(employee, date, timezone);
     }
@@ -493,18 +495,22 @@ union select schedule_id from current_schedule_source_corrections where work_dat
 
     ScheduleSourceInvalidationService.Impact guardConsumers(
             Long employee, LocalDate date, String timezone) {
-        return guardConsumers(employee,date,timezone,false);
+        return guardConsumers(employee, date, timezone, SourceUse.SCHEDULE);
     }
 
     // A BASE punch is input to an approved OT detail. Revisions and schedule
     // corrections still use the strict guard, as do days with any confirmed history.
     void guardBaseEvidence(Long employee, LocalDate date, String timezone) {
-        guardConsumers(employee,date,timezone,true);
+        guardConsumers(employee, date, timezone, SourceUse.BASE_EVIDENCE);
+    }
+
+    void guardManualRevision(Long employee, LocalDate date, String timezone, boolean base) {
+        guardConsumers(employee, date, timezone, base ? SourceUse.REVISION : SourceUse.SCHEDULE);
     }
 
     private ScheduleSourceInvalidationService.Impact guardConsumers(
-            Long employee, LocalDate date, String timezone, boolean baseEvidence) {
-        if (hasConsumers(employee, date, baseEvidence, false))
+            Long employee, LocalDate date, String timezone, SourceUse use) {
+        if (hasConsumers(employee, date, use))
             throw new ConflictException(
                     "Nguồn đã có Missing Attendance/Leave/OT/Payroll consumer; cần luồng"
                         + " approval/đối soát tương ứng trước correction.");
@@ -514,14 +520,16 @@ union select schedule_id from current_schedule_source_corrections where work_dat
 
     // Only the missing-request writer may process separate events on the same day.
     boolean canApplyMissing(Long employee, LocalDate date, long period) {
-        return !hasConsumers(employee, date, true, true) && !locked(date, period);
+        return !hasConsumers(employee, date, SourceUse.MISSING_APPLICATION) && !locked(date, period);
     }
 
-    private boolean hasConsumers(Long employee, LocalDate date, boolean baseEvidence, boolean missing) {
+    private boolean hasConsumers(Long employee, LocalDate date, SourceUse use) {
         return (Boolean)
                         em.createNativeQuery(
                                         """
-select exists(select 1 from leave_schedule_dependencies where employee_id=:employee and work_date=:date)
+select (exists(select 1 from leave_schedule_dependencies where employee_id=:employee and work_date=:date)
+        and (not :allowLeave or exists(select from current_schedule_source_corrections
+            where employee_id=:employee and work_date=:date)))
     or exists(select 1 from overtime_request_details d join workflow_requests w on w.id=d.request_id
         where d.employee_id=:employee and d.work_date=:date
           and (not :baseEvidence or w.status<>'APPROVED' or d.approved_span is null
@@ -535,8 +543,9 @@ select exists(select 1 from leave_schedule_dependencies where employee_id=:emplo
                                         Boolean.class)
                                 .setParameter("employee", employee)
                                 .setParameter("date", date)
-                                .setParameter("baseEvidence", baseEvidence)
-                                .setParameter("missing", missing)
+                                .setParameter("baseEvidence", use == SourceUse.BASE_EVIDENCE || use == SourceUse.MISSING_APPLICATION)
+                                .setParameter("missing", use == SourceUse.MISSING_APPLICATION)
+                                .setParameter("allowLeave", use != SourceUse.SCHEDULE)
                                 .getSingleResult();
     }
 
