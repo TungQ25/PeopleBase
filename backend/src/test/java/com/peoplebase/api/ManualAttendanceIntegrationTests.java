@@ -256,6 +256,14 @@ class ManualAttendanceIntegrationTests {
                                 java.math.BigDecimal.class,
                                 f.employee()))
                 .isEqualByComparingTo("14070");
+        new TransactionTemplate(transactions).executeWithoutResult(tx -> {
+            Long run = jdbc.queryForObject("select id from current_attendance_calculations where employee_id=?",
+                    Long.class, f.employee());
+            for (String zone : java.util.List.of("UTC", "Asia/Bangkok", "America/New_York")) {
+                jdbc.queryForObject("select set_config('TimeZone',?,true)", String.class, zone);
+                assertThat(count("select count(*) from current_attendance_calculations where id=?", run)).isOne();
+            }
+        });
         assertThat(
                         count(
                                 "select count(*) from current_attendance_calculations where id=?",

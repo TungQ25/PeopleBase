@@ -134,7 +134,10 @@ RETURNS TABLE(log_id BIGINT,log_revision_id BIGINT,event_type VARCHAR,event_at T
 LANGUAGE sql STABLE AS $$
     SELECT i.* FROM schedule_source_corrections c CROSS JOIN LATERAL attendance_day_inputs(c.employee_id,c.work_date,c.business_timezone) i WHERE c.id=source_id
 $$;
-CREATE FUNCTION attendance_calculation_input_key(target BIGINT,day DATE,zone TEXT) RETURNS TEXT LANGUAGE sql STABLE AS $$
+-- JSON renders timestamptz using the session zone. Canonicalize only the hash input;
+-- attendance_day_inputs still receives the explicit business zone for day boundaries.
+CREATE FUNCTION attendance_calculation_input_key(target BIGINT,day DATE,zone TEXT) RETURNS TEXT LANGUAGE sql STABLE
+SET TimeZone = 'UTC' AS $$
     SELECT md5(jsonb_build_object(
         'employee',jsonb_build_array(e.actual_join_date,e.onboarding_closed_at,e.status),
         'correction',(SELECT id FROM current_schedule_source_corrections WHERE employee_id=target AND work_date=day),
