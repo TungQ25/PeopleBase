@@ -85,7 +85,7 @@ class OvertimePolicyIntegrationTests {
         assertThat(jdbc.queryForObject("select current_database()", String.class)).isEqualTo("peoplebase_ot_policy_test");
         assertThat(jdbc.queryForObject("show server_version", String.class)).startsWith("18.4");
         flyway.validate();
-        assertThat(flyway.info().applied()).hasSize(OvertimeMigrationBaseline.COUNT);
+        assertThat(flyway.info().applied()).hasSize(MigrationBaseline.COUNT);
         assertThat(flyway.migrate().migrationsExecuted).isZero();
         assertThat(count("select count(*) from permissions where code=? and active", PERMISSION)).isEqualTo(1);
         assertThat(count("select count(*) from role_permissions rp join permissions p on p.id=rp.permission_id where p.code=?", PERMISSION)).isZero();

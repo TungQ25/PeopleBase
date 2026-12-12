@@ -491,7 +491,7 @@ union select schedule_id from current_schedule_source_corrections where work_dat
                 (Boolean)
                         em.createNativeQuery(
                                         """
-select exists(select 1 from leave_request_days where employee_id=:employee and work_date=:date)
+select exists(select 1 from leave_schedule_dependencies where employee_id=:employee and work_date=:date)
     or exists(select 1 from overtime_request_details where employee_id=:employee and work_date=:date)
     or exists(select 1 from payroll_work_credit_results where employee_id=:employee and work_date=:date)
     or exists(select 1 from missing_attendance_requests m join workflow_requests w on w.id=m.request_id

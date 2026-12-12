@@ -1,0 +1,25 @@
+package com.peoplebase.api.leave.dto;
+
+import com.peoplebase.api.leave.dto.LeaveRequestDtos.Type;
+import com.peoplebase.api.leave.dto.LeaveRequestDtos.Unit;
+import jakarta.validation.constraints.*;
+import java.math.BigDecimal;
+import java.time.*;
+import java.util.List;
+
+public final class LeaveQueryDtos {
+    private LeaveQueryDtos() {}
+
+    public enum State { DRAFT, PENDING, APPROVED, REJECTED, CANCELLED }
+    public record Filter(LocalDate from, LocalDate to, Type leaveType, State status,
+                         @Positive Long beforeId, @Min(1) @Max(100) Integer limit) {}
+    public record Summary(long id, String requestCode, Type leaveType, String status, long version,
+                          LocalDate firstDate, LocalDate lastDate, BigDecimal requestedDays) {}
+    public record Page(List<Summary> items, Long nextBeforeId) {}
+    public record Shift(LocalDate date, Unit unit, long scheduledShiftId) {}
+    public record Event(long workflowId, String operation, String status, long version, Instant recordedAt) {}
+    public record Cancellation(long id, String status, long version) {}
+    public record History(Summary request, String reason, List<Shift> shifts,
+                          List<Cancellation> cancellations, List<Event> events,
+                          List<LeaveRequestDtos.Revision> corrections, List<Shift> effectiveShifts) {}
+}

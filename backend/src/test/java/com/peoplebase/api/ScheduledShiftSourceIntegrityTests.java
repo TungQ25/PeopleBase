@@ -15,7 +15,7 @@ import static org.assertj.core.api.Assertions.*;
 
 /** Disposable PostgreSQL only. SQL source fixtures are not a materialization/Lifecycle engine. */
 @EnabledIfSystemProperty(named = "schedule.source.test.url",
-        matches = "jdbc:postgresql://peoplebase-schedule-source-test:5432/peoplebase_schedule_source_test")
+        matches = "jdbc:postgresql://(localhost:55444|peoplebase-schedule-source-test:5432)/peoplebase_schedule_source_test")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class ScheduledShiftSourceIntegrityTests {
     private static final String URL = System.getProperty("schedule.source.test.url");
@@ -33,7 +33,7 @@ class ScheduledShiftSourceIntegrityTests {
         assertThat(string(db, "show server_version")).startsWith("18.4");
         var flyway = flyway(URL);
         assertThat(flyway.info().applied()).isEmpty();
-        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(OvertimeMigrationBaseline.COUNT);
+        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(MigrationBaseline.COUNT);
         flyway.validate();
         assertThat(flyway.migrate().migrationsExecuted).isZero();
         sources = sources(db);
@@ -192,7 +192,7 @@ class ScheduledShiftSourceIntegrityTests {
             assertThat(number(old, "select count(*) from permissions where code='account.reset_password' and active")).isEqualTo(1);
             assertThat(number(old, "select count(*) from permissions where code='attendance.manage_schedule'")).isZero();
             var current = flyway(url);
-            assertThat(current.migrate().migrationsExecuted).isEqualTo(OvertimeMigrationBaseline.COUNT - 12);
+            assertThat(current.migrate().migrationsExecuted).isEqualTo(MigrationBaseline.COUNT - 12);
             current.validate();
             assertThat(current.migrate().migrationsExecuted).isZero();
             assertThat(string(old, "select script from flyway_schema_history where version='12'")).isEqualTo("V12__account_reset_password_permission.sql");
@@ -222,7 +222,7 @@ class ScheduledShiftSourceIntegrityTests {
                 assertThat(number(old, "select count(*) from information_schema.columns where table_name='organization_settings' and column_name='effective_period'")).isZero();
                 assertThat(current.info().applied()).hasSize(17);
             } else {
-                assertThat(current.migrate().migrationsExecuted).isEqualTo(OvertimeMigrationBaseline.COUNT - 17);
+                assertThat(current.migrate().migrationsExecuted).isEqualTo(MigrationBaseline.COUNT - 17);
                 current.validate(); assertThat(current.migrate().migrationsExecuted).isZero();
                 assertIntegrity(old);
                 reject("23503", "fk_scheduled_shift_settings_period", () -> closeAt(old, oldFixture, oldFixture.day()));

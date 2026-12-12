@@ -38,7 +38,7 @@ import static org.assertj.core.api.Assertions.*;
 
 /** Uses an explicitly provisioned disposable PostgreSQL cluster, without application startup. */
 @EnabledIfSystemProperty(named = "er01.test.url",
-        matches = "jdbc:postgresql://(127\\.0\\.0\\.1:55463|peoplebase-schedule-regression-test:5432)/peoplebase_er01_[a-f0-9]{12}")
+        matches = "jdbc:postgresql://(127\\.0\\.0\\.1:(?:55463|55444)|peoplebase-schedule-regression-test:5432)/peoplebase_er01_[a-f0-9]{12}")
 class FoundationPersistenceTests {
     private static final String URL = System.getProperty("er01.test.url");
     private static final String USER = "er01_test";
@@ -54,7 +54,7 @@ class FoundationPersistenceTests {
         flyway = Flyway.configure().dataSource(URL, USER, "")
                 .cleanDisabled(true).baselineOnMigrate(false).load();
         assertThat(flyway.info().applied()).isEmpty();
-        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(OvertimeMigrationBaseline.COUNT);
+        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(MigrationBaseline.COUNT);
         flyway.validate();
         assertThat(flyway.migrate().migrationsExecuted).isZero();
         registry = new StandardServiceRegistryBuilder()
@@ -92,7 +92,7 @@ class FoundationPersistenceTests {
 
     @Test
     void validatesFoundationMappingsAgainstBaselineAndSchedulePermissionMigration() {
-        assertThat(flyway.info().applied()).hasSize(OvertimeMigrationBaseline.COUNT);
+        assertThat(flyway.info().applied()).hasSize(MigrationBaseline.COUNT);
         assertThat(factory.getMetamodel().getEntities()).hasSize(18);
         assertThat(factory.getMetamodel().entity(EmployeeStatusPeriod.class)
                 .getAttribute("status").getJavaType()).isEqualTo(EmployeePeriodStatus.class);

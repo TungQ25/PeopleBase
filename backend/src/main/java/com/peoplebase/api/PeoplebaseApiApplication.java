@@ -18,7 +18,7 @@ import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 @SpringBootApplication(exclude = UserDetailsServiceAutoConfiguration.class, scanBasePackages = {
         "com.peoplebase.api.auth", "com.peoplebase.api.audit", "com.peoplebase.api.common", "com.peoplebase.api.config",
         "com.peoplebase.api.employee", "com.peoplebase.api.organization",
-        "com.peoplebase.api.attendance", "com.peoplebase.api.overtime"
+        "com.peoplebase.api.attendance", "com.peoplebase.api.leave", "com.peoplebase.api.overtime"
 })
 @EnableJpaRepositories(basePackageClasses = {
         UserAccountRepository.class, EmployeeRepository.class, DepartmentRepository.class,

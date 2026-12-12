@@ -67,6 +67,9 @@ public class LeaveBalanceTransaction {
     @Column(name = "related_leave_request_id")
     private Long relatedLeaveRequestId;
 
+    @Column(name = "carry_source_id")
+    private Long carrySourceId;
+
     @Column(name = "reverses_entry_no")
     private Long reversesEntryNo;
 
