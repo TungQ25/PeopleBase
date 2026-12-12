@@ -313,6 +313,95 @@ class ManualAttendanceIntegrationTests {
 
     @ParameterizedTest
     @EnumSource(SourceType.class)
+    void exceptionCorrectionExcludesOnlyReviewedLogAndRecalculates(SourceType source) throws Exception {
+        var f = fixture(true, true, false);
+        if (source == SourceType.CORRECTED) readerCorrection(f);
+        manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        var log = manual.create(f.employee(), input(CHECK_IN, 10, 0, 0), OWNER);
+        long issue = id("select issue_id from reviewable_attendance_issues where log_id=?", log.id());
+        long prior = id("select run_id from reviewable_attendance_issues where issue_id=?", issue);
+        id("""
+                insert into attendance_periods(cycle_id,start_date,end_date,created_by_id)
+                select cs.cycle_id,?,?,? from attendance_cycle_schedules cs
+                join reviewable_attendance_issues v on v.schedule_id=cs.schedule_id where v.issue_id=? returning id
+                """, DAY, DAY.plusDays(6), ownerId, issue);
+        String actor = member();
+        grant(actor, "ORGANIZATION", AttendanceExceptionFoundation.RESOLVE);
+        String action = "ATTENDANCE_CORRECTION";
+        review(f, issue, actor, action, "Erroneous extra punch").andExpect(status().isOk())
+                .andExpect(jsonPath("$.resolution").value(action));
+        review(f, issue, actor, action, "Retry").andExpect(status().isConflict());
+        var run = calculations.calculate(f.employee(), new CalculateRequest(DAY, "Verify"), OWNER);
+        assertThat(run.sourceType()).isEqualTo(source.name());
+        assertThat(run.id()).isNotEqualTo(prior);
+        assertThat(run.matches()).anyMatch(m -> m.logId().equals(log.id()) && "EXCLUDED".equals(m.status()));
+        assertThat(run.blockingIssueIds()).hasSize(1);
+        assertThat(count("select count(*) from reviewable_attendance_issues where issue_id=? and code='INCOMPLETE'",
+                run.blockingIssueIds().getFirst())).isOne();
+        assertThat(count("select count(*) from attendance_logs where employee_id=?", f.employee())).isEqualTo(2);
+        assertThat(count("select count(*) from attendance_log_revisions where log_id=?", log.id())).isZero();
+        assertThat(count("select count(*) from audit_logs where entity_type='AttendanceIssue' and entity_id=? and action=?",
+                issue, action)).isOne();
+    }
+
+    @Test
+    void exceptionCorrectionRollsBackWhenRecalculationCannotFinish() throws Exception {
+        var f = fixture(true, true, false);
+        missingPeriod(f);
+        var log = manual.create(f.employee(), input(CHECK_IN, 10, 0, 0), OWNER);
+        long issue = id("select issue_id from reviewable_attendance_issues where log_id=?", log.id());
+        clock.time.set(at(DAY, 11, 0, 0));
+        review(f, issue, OWNER, "ATTENDANCE_CORRECTION", "Wait for shift end").andExpect(status().isConflict());
+        assertThat(count("select count(*) from reviewable_attendance_issues where issue_id=?", issue)).isOne();
+        assertThat(count("select count(*) from audit_logs where entity_type='AttendanceIssue' and entity_id=?", issue))
+                .isZero();
+    }
+
+    @Test
+    void exceptionCorrectionRecalculatesMovedLogOnEveryAffectedDay() throws Exception {
+        var f = fixture(true, true, false);
+        var raw = manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        var sunday = DAY.plusDays(6);
+        clock.time.set(at(sunday.plusDays(1), 0, 0, 0));
+        revisions.edit(f.employee(), raw.id(), edit(0, DAY, sunday, 8, 0, 0), OWNER);
+        long issue = id("select issue_id from reviewable_attendance_issues where log_id=? and code='UNSCHEDULED_ATTENDANCE'",
+                raw.id());
+        missingPeriod(f);
+        review(f, issue, OWNER, "ATTENDANCE_CORRECTION", "Remove invalid evidence").andExpect(status().isOk());
+        assertThat(count("""
+                select count(distinct r.work_date) from current_attendance_calculations r
+                join attendance_calculation_matches m on m.run_id=r.id where m.log_id=?
+                    and r.work_date in (?,?) and m.status='EXCLUDED' and m.excluded
+                """, raw.id(), DAY, sunday)).isEqualTo(2);
+        assertThat(count("select count(*) from attendance_log_revisions where log_id=?", raw.id())).isOne();
+    }
+
+    @Test
+    void exceptionCorrectionRequiresReplacementAtCommitEvenWithAudit() {
+        var f = fixture(true, true, false);
+        long period = missingPeriod(f);
+        var log = manual.create(f.employee(), input(CHECK_IN, 10, 0, 0), OWNER);
+        long issue = id("select issue_id from reviewable_attendance_issues where log_id=?", log.id());
+        assertThatThrownBy(() -> tx().executeWithoutResult(status -> {
+            jdbc.update("""
+                    insert into audit_logs(actor_id,actor_username,action,entity_type,entity_id,reason,occurred_at,after_data)
+                    select ?,?,'ATTENDANCE_CORRECTION','AttendanceIssue',issue_id,'Missing run',
+                        current_timestamp at time zone 'UTC',jsonb_build_object('schemaVersion',1,'values',
+                            jsonb_build_object('periodId',cast(? as text),'runId',run_id::text,'sourceType',source_type))
+                    from reviewable_attendance_issues where issue_id=?
+                    """, ownerId, OWNER, period, issue);
+            assertThat(jdbc.update("""
+                    update attendance_issues set state='RESOLVED',resolution='ATTENDANCE_CORRECTION',
+                        resolved_at=current_timestamp,resolved_by_id=?,resolution_reason='Missing run' where id=?
+                    """, ownerId, issue)).isOne();
+        })).hasStackTraceContaining("ATTENDANCE_CORRECTION_REQUIRES_RECALCULATION");
+        assertThat(count("select count(*) from reviewable_attendance_issues where issue_id=?", issue)).isOne();
+        assertThat(count("select count(*) from audit_logs where entity_type='AttendanceIssue' and entity_id=?", issue))
+                .isZero();
+    }
+
+    @ParameterizedTest
+    @EnumSource(SourceType.class)
     void exceptionTrackingPreservesEvidenceAcrossReplayAndRecalculation(SourceType source) {
         Fixture f = fixture(true, true, false);
         boolean corrected = source == SourceType.CORRECTED;

@@ -58,7 +58,7 @@ RETURNS boolean LANGUAGE sql AS $$
                 AND a.after_data->'values'->>'sourceType'=v.source_type
             WHERE v.issue_id=prior.id AND (prior.period_id IS NULL OR prior.period_id=p.id)
               AND ((reviewed.resolution='ACCEPT_AS_INCOMPLETE' AND v.code='INCOMPLETE' AND p.state='REVIEWING')
-                OR (reviewed.resolution='ACKNOWLEDGED_NO_ACTION' AND v.code IN ('UNMATCHED','UNSCHEDULED_ATTENDANCE')
+                OR (reviewed.resolution IN ('ACKNOWLEDGED_NO_ACTION','ATTENDANCE_CORRECTION') AND v.code IN ('UNMATCHED','UNSCHEDULED_ATTENDANCE')
                     AND p.state IN ('OPEN','REVIEWING','REOPENED')))
         )
     FROM (SELECT ARRAY['state','resolution','resolution_reason','resolved_by_id','resolved_at',
@@ -68,7 +68,7 @@ $$;
 CREATE OR REPLACE FUNCTION protect_calculation_issue() RETURNS TRIGGER LANGUAGE plpgsql AS $$
 BEGIN
     IF OLD.calculation_run_id IS NOT NULL AND (TG_OP='DELETE' OR to_jsonb(NEW) IS DISTINCT FROM to_jsonb(OLD)) THEN
-        IF TG_OP='UPDATE' AND NEW.resolution IN ('ACCEPT_AS_INCOMPLETE','ACKNOWLEDGED_NO_ACTION')
+        IF TG_OP='UPDATE' AND NEW.resolution IN ('ACCEPT_AS_INCOMPLETE','ACKNOWLEDGED_NO_ACTION','ATTENDANCE_CORRECTION')
             AND valid_attendance_review(OLD, NEW) THEN RETURN NEW; END IF;
         IF TG_OP='DELETE' OR NEW.state<>'RESOLVED' OR NEW.resolution<>'SOURCE_RESOLVED'
             OR (to_jsonb(NEW)-ARRAY['state','resolution','resolution_reason','resolved_by_id','resolved_at','leave_source_type','overtime_match_status'])
@@ -89,7 +89,7 @@ BEGIN
     IF (OLD.source_reconciliation_run_id IS NOT NULL OR EXISTS(SELECT 1 FROM schedule_source_invalidations WHERE issue_id=OLD.id)
         OR EXISTS(SELECT 1 FROM schedule_source_reconciliation_resolutions WHERE issue_id=OLD.id))
         AND (TG_OP='DELETE' OR to_jsonb(NEW) IS DISTINCT FROM to_jsonb(OLD)) THEN
-        IF TG_OP='UPDATE' AND NEW.resolution IN ('ACCEPT_AS_INCOMPLETE','ACKNOWLEDGED_NO_ACTION')
+        IF TG_OP='UPDATE' AND NEW.resolution IN ('ACCEPT_AS_INCOMPLETE','ACKNOWLEDGED_NO_ACTION','ATTENDANCE_CORRECTION')
             AND valid_attendance_review(OLD, NEW) THEN RETURN NEW; END IF;
         IF TG_OP='DELETE' OR NEW.state<>'RESOLVED' OR NEW.resolution<>'SOURCE_RESOLVED'
             -- Stored generated values are not populated on NEW in a BEFORE trigger.
@@ -107,3 +107,28 @@ BEGIN
     END IF;
     IF TG_OP='DELETE' THEN RETURN OLD; END IF; RETURN NEW;
 END $$;
+
+-- The review changes the input key. Require the replacement run before committing.
+CREATE FUNCTION assert_exception_recalculated() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP='INSERT' OR NOT EXISTS (
+        SELECT FROM attendance_calculation_runs prior
+        JOIN current_attendance_calculations r ON r.employee_id=prior.employee_id AND r.work_date=prior.work_date
+        JOIN attendance_calculation_matches m ON m.run_id=r.id AND m.log_id=NEW.log_id
+        WHERE prior.id=NEW.calculation_run_id AND r.revision_no>prior.revision_no
+          AND r.actor_id=NEW.resolved_by_id AND m.excluded AND m.status='EXCLUDED'
+        UNION ALL
+        SELECT FROM schedule_source_reconciliations prior
+        JOIN current_schedule_source_reconciliations r ON r.correction_id=prior.correction_id
+        JOIN schedule_source_reconciliation_matches m ON m.run_id=r.id AND m.log_id=NEW.log_id
+        WHERE prior.id=NEW.source_reconciliation_run_id AND r.revision_no>prior.revision_no
+          AND r.actor_id=NEW.resolved_by_id AND m.excluded AND m.status='EXCLUDED'
+    ) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='ATTENDANCE_CORRECTION_REQUIRES_RECALCULATION';
+    END IF;
+    RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER exception_correction_complete AFTER INSERT OR UPDATE ON attendance_issues
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+    WHEN (NEW.resolution='ATTENDANCE_CORRECTION')
+    EXECUTE FUNCTION assert_exception_recalculated();

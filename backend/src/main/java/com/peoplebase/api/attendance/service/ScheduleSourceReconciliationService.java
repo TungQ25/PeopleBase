@@ -57,7 +57,7 @@ public class ScheduleSourceReconciliationService {
             LocalDate date,
             @NotNull @Valid ReconcileRequest request,
             String username) {
-        return reconcileAuthorized(employee, date, request, username, RECONCILE, PROTECTED, true);
+        return reconcileAuthorized(employee, date, request, username, RECONCILE, PROTECTED, true, null);
     }
 
     // Called only inside an Attendance command transaction; permission codes never come from JSON.
@@ -67,9 +67,9 @@ public class ScheduleSourceReconciliationService {
             ReconcileRequest request,
             String username,
             String permission,
-            String protectedPermission) {
+            String protectedPermission, Long correctionPeriod) {
         return reconcileAuthorized(
-                employee, date, request, username, permission, protectedPermission, false);
+                employee, date, request, username, permission, protectedPermission, false, correctionPeriod);
     }
 
     private Reconciliation reconcileAuthorized(
@@ -79,7 +79,7 @@ public class ScheduleSourceReconciliationService {
             String username,
             String permission,
             String protectedPermission,
-            boolean organizationOnly) {
+            boolean organizationOnly, Long correctionPeriod) {
         finite(date);
         accounts.lockByType(AccountType.SYSTEM_OWNER).orElseThrow(AuthorizationService::denied);
         var access =
@@ -145,7 +145,8 @@ public class ScheduleSourceReconciliationService {
         if (day.contexts().contains("RESIGNED") && !day.contexts().contains("AFTER_APPROVED_LWD"))
             throw new ConflictException(
                     "Thiếu nguồn Last Working Date hợp lệ cho Employee đã nghỉ việc.");
-        corrections.guardConsumers(employee, date, day.settings().timezone());
+        if (correctionPeriod == null) corrections.guardConsumers(employee, date, day.settings().timezone());
+        else corrections.guardExceptionCorrection(employee, date, day.settings().timezone(), correctionPeriod);
         for (var candidate : day.candidates())
             if (clock.instant()
                     .isBefore(

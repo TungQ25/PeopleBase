@@ -12,6 +12,7 @@ import com.peoplebase.api.common.exception.ConflictException;
 import com.peoplebase.api.common.exception.ResourceNotFoundException;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.stream.Stream;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
@@ -33,10 +34,15 @@ public class AttendanceExceptionFoundation {
 
     public record Context(long issueId, long employeeId, LocalDate workDate, Code code,
                           SourceType sourceType, long runId, Long resultId, Long logId,
-                          long actorId, Proof grant, Proof protectedGrant) {}
+                          long actorId, Proof grant, Proof protectedGrant, List<LocalDate> affectedDays) {}
 
     @Transactional(propagation = Propagation.MANDATORY)
     public Context lockCalculationIssue(long employee, long issue, String username) {
+        return lockCalculationIssue(employee, issue, username, false);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Context lockCalculationIssue(long employee, long issue, String username, boolean correction) {
         accounts.lockByType(AccountType.SYSTEM_OWNER).orElseThrow(AuthorizationService::denied);
         var initial = auth.access(username);
         if (!auth.canEmployee(initial, RESOLVE, PROTECTED, employee, initial.date()))
@@ -50,13 +56,17 @@ public class AttendanceExceptionFoundation {
                 new ConflictException("Ngoại lệ không còn mở hoặc không thuộc lần tính công hiện hành."));
         var actor = auth.access(username);
         if (!actor.accountId().equals(initial.accountId())) throw AuthorizationService.denied();
-        var checks = List.of(auth.employeeAccess(actor, employee, actor.date()),
-                auth.employeeAccess(actor, employee, source.getWorkDate()));
+        // Exclusion follows the log across all historical day memberships.
+        var days = correction && source.getLogId() != null
+                ? List.copyOf(issues.affectedDays(source.getLogId(), source.getWorkDate()))
+                : List.of(source.getWorkDate());
+        var checks = Stream.concat(days.stream(), Stream.of(actor.date())).distinct()
+                .map(date -> auth.employeeAccess(actor, employee, date)).toList();
         var grant = grants.proof(actor, RESOLVE, checks);
         var protectedDates = checks.stream().filter(AuthorizationService.EmployeeAccess::protectedTarget).toList();
         var extra = protectedDates.isEmpty() ? null : grants.proof(actor, PROTECTED, protectedDates);
         return new Context(issue, employee, source.getWorkDate(), Code.valueOf(source.getCode()),
                 SourceType.valueOf(source.getSourceType()), source.getRunId(), source.getResultId(),
-                source.getLogId(), actor.accountId(), grant, extra);
+                source.getLogId(), actor.accountId(), grant, extra, days);
     }
 }

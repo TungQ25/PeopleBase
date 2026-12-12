@@ -143,6 +143,12 @@ public class ScheduleSourceCorrectionService {
         return result;
     }
 
+    void guardExceptionCorrection(Long employee, LocalDate date, String timezone, long period) {
+        if (hasConsumers(employee, date, false, false) || locked(date, period))
+            throw new ConflictException("Cần đối soát nguồn phụ thuộc trước khi điều chỉnh chấm công.");
+        invalidations.capture(employee, date, timezone);
+    }
+
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public CalendarCorrectionResponse correctCalendar(
             @NotNull @Valid CorrectCalendarRequest request, String username) {

@@ -56,6 +56,11 @@ public class AttendanceCalculationService {
         return calculateForCommand(employee, request, username, CALCULATE, PROTECTED);
     }
 
+    Long correctionSchedule(Long employee, LocalDate date, String username) {
+        return project(employee, date, username, AttendanceExceptionFoundation.RESOLVE,
+                AttendanceExceptionFoundation.PROTECTED).scheduleId();
+    }
+
     // Internal callers supply their own fixed command permission; it is never a request field.
     Calculation calculateForCommand(
             Long employee,
@@ -63,15 +68,20 @@ public class AttendanceCalculationService {
             String username,
             String permission,
             String protectedPermission) {
-        return calculateForCommand(employee, request, username, permission, protectedPermission, null);
+        return calculateForCommand(employee, request, username, permission, protectedPermission, null, null);
     }
 
     Calculation calculateForMissing(Long employee, CalculateRequest request, String username, long period) {
-        return calculateForCommand(employee, request, username, MissingAttendanceService.APPROVE, null, period);
+        return calculateForCommand(employee, request, username, MissingAttendanceService.APPROVE, null, period, null);
+    }
+
+    Calculation calculateForCorrection(Long employee, CalculateRequest request, String username, long period) {
+        return calculateForCommand(employee, request, username, AttendanceExceptionFoundation.RESOLVE,
+                AttendanceExceptionFoundation.PROTECTED, null, period);
     }
 
     private Calculation calculateForCommand(Long employee, CalculateRequest request, String username,
-            String permission, String protectedPermission, Long missingPeriod) {
+            String permission, String protectedPermission, Long missingPeriod, Long correctionPeriod) {
         LocalDate date = request.workDate();
         if (date.getYear() < 1 || date.getYear() > 9999)
             throw new BusinessRuleException("Ngày chấm công phải hữu hạn.");
@@ -96,7 +106,9 @@ public class AttendanceCalculationService {
             throw stale();
         guardSources(day);
         businessTime.lockSettingsAt(date, clock);
-        if (missingPeriod != null) {
+        if (correctionPeriod != null) {
+            corrections.guardExceptionCorrection(employee, date, day.settings().timezone(), correctionPeriod);
+        } else if (missingPeriod != null) {
             if (day.sourceCorrectionId() != null || !corrections.canApplyMissing(employee, date, missingPeriod))
                 throw stale();
         } else if (day.sourceCorrectionId()==null) corrections.guardBaseEvidence(employee,date,day.settings().timezone());
@@ -184,7 +196,7 @@ public class AttendanceCalculationService {
                             new ReconcileRequest(day.sourceCorrectionId(), request.reason()),
                             username,
                             permission,
-                            protectedPermission);
+                            protectedPermission, correctionPeriod);
             return new Calculation(
                     "CORRECTED",
                     result.id(),

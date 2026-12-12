@@ -2,6 +2,7 @@ package com.peoplebase.api.attendance.repository;
 
 import com.peoplebase.api.attendance.entity.AttendanceIssue;
 import java.time.LocalDate;
+import java.util.List;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.Repository;
@@ -12,6 +13,11 @@ public interface AttendanceExceptionRepository extends Repository<AttendanceIssu
             select id from attendance_issues where id=:id and employee_id=:employee for update
             """, nativeQuery = true)
     Optional<Long> lockIssue(@Param("employee") long employee, @Param("id") long id);
+
+    @Query(value = """
+            select work_date from attendance_manual_revision_required_days(:log,:day,:day) order by work_date
+            """, nativeQuery = true)
+    List<LocalDate> affectedDays(@Param("log") long log, @Param("day") LocalDate day);
 
     interface Source {
         LocalDate getWorkDate();
