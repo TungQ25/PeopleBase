@@ -2,6 +2,7 @@ package com.peoplebase.api;
 
 import com.peoplebase.api.common.exception.*;
 import com.peoplebase.api.leave.dto.LeavePolicyDtos.*;
+import com.peoplebase.api.leave.dto.LeaveBalanceDtos.*;
 import com.peoplebase.api.leave.entity.LeaveType;
 import com.peoplebase.api.leave.service.*;
 import java.math.BigDecimal;
@@ -48,11 +49,13 @@ class LeavePolicyIntegrationTests {
     static class TestTime { @Bean @Primary TestClock leaveClock() { return new TestClock(); } }
 
     @Autowired LeavePolicyService policies;
+    @Autowired LeaveBalanceService balances;
     @Autowired LeaveAssignmentService assignments;
     @Autowired TestClock clock;
     @Autowired Flyway flyway;
     @Autowired MockMvc mvc;
     @Autowired JdbcTemplate jdbc;
+    @Autowired org.springframework.transaction.PlatformTransactionManager transactionManager;
     @Autowired LeaveActivationJob job;
     long ownerId, positionId, ceo, hrHead;
 
@@ -210,6 +213,186 @@ class LeavePolicyIntegrationTests {
         assertThatThrownBy(() -> assignments.assign(employee, replace, OWNER)).hasStackTraceContaining("LEAVE_TEST_FAILURE");
         assertThat(assignments.list(employee, null, OWNER)).singleElement().satisfies(a -> assertThat(a.effectiveTo()).isNull());
         assertThat(id("select count(*) from leave_assignment_checks where previous_id=?", first.id())).isZero();
+    }
+
+    private static final LocalDate YEAR = TODAY.withDayOfYear(1);
+    private long evidence() {
+        return id("""
+                insert into document_assets(storage_key,sha256,content_type,byte_size,classification,uploaded_by_id,uploaded_at)
+                values (?,repeat('a',64),'application/pdf',12,'LEAVE',?,CURRENT_TIMESTAMP) returning id
+                """, code(), ownerId);
+    }
+
+    private Decision recordBalance(long employee, Command request) {
+        return balances.execute(employee, YEAR, request, OWNER);
+    }
+
+    private long newFund() {
+        long employee = employee(true);
+        var request = new Open(UUID.randomUUID(), "verified year");
+        var result = recordBalance(employee, request);
+        assertThat(result.available()).isZero();
+        assertThat(recordBalance(employee, request)).isEqualTo(result);
+        return employee;
+    }
+
+    @Test void balanceHttpPermissionsAndNoForecast() throws Exception {
+        long employee = employee(true);
+        var url = "/api/leave/employees/" + employee + "/annual-balances/2031-01-01";
+        var body = "{\"requestKey\":\"" + UUID.randomUUID() + "\",\"reason\":\"next year\"}";
+        mvc.perform(post(url+"/open").with(user(member())).contentType("application/json").content(body))
+                .andExpect(status().isForbidden());
+        mvc.perform(post(url+"/open").with(user(OWNER)).contentType("application/json").content(body))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.available").value(0));
+        mvc.perform(get(url).with(user(OWNER))).andExpect(status().isOk()).andExpect(jsonPath("$.entitled").value(0));
+        var admin = member();
+        grant(admin,"ORGANIZATION","leave.administer_balance");
+        assertThatThrownBy(() -> balances.execute(hrHead,YEAR,new Open(UUID.randomUUID(),"HR"),admin))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> balances.execute(employee,YEAR,new Adjust(UUID.randomUUID(),TODAY,
+                BigDecimal.ONE,evidence(),"test"),admin)).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> balances.execute(employee,YEAR.plusYears(1),
+                new Accrue(UUID.randomUUID(),YEAR.plusYears(1),BigDecimal.TEN,BigDecimal.TEN,evidence(),"future"),OWNER))
+                .isInstanceOf(BusinessRuleException.class);
+    }
+
+    @Test void verifiedMonthlyAccrualUsesLastPolicyAndThreshold() {
+        long employee = newFund();
+        var first = assignments.assign(employee,new Assign(policy().id(),null,TODAY,"initial"),OWNER);
+        var second = policies.create(new PolicyCreate(code(),"second",TODAY,new BigDecimal("1.5"),BigDecimal.TWO,"rev"),OWNER);
+        assignments.assign(employee,new Assign(second.id(),first.id(),YEAR.plusDays(14),"replace"),OWNER);
+        clock.day = YEAR.plusMonths(1);
+        activate();
+        long asset = evidence();
+        var below = new Accrue(UUID.randomUUID(),YEAR,new BigDecimal("20"),new BigDecimal("9.5"),asset,"verify");
+        assertThat(recordBalance(employee,below).outcome()).isEqualTo("BELOW_THRESHOLD");
+        var eligible = new Accrue(UUID.randomUUID(),YEAR,new BigDecimal("20"),BigDecimal.TEN,asset,"verified");
+        var result = recordBalance(employee,eligible);
+        assertThat(result.available()).isEqualByComparingTo("1.5");
+        assertThat(recordBalance(employee,eligible).entryNo()).isOne();
+        assertThat(id("select policy_id from leave_balance_transactions where entitlement_id=?",result.entitlementId())).isEqualTo(second.id());
+        assertThatThrownBy(() -> recordBalance(employee,new Accrue(UUID.randomUUID(),YEAR,
+                BigDecimal.TEN,BigDecimal.TEN,asset,"again"))).isInstanceOf(ConflictException.class);
+        assertThatThrownBy(() -> recordBalance(employee,new Adjust(eligible.requestKey(),TODAY,
+                BigDecimal.ONE,asset,"reuse"))).isInstanceOf(ConflictException.class);
+    }
+
+    @Test void missingEvidenceOrPolicyRecordsIssueWithoutPosting() {
+        long employee = newFund();
+        assignments.assign(employee,new Assign(policy().id(),null,TODAY,"initial"),OWNER);
+        long missing = newFund();
+        clock.day = YEAR.plusMonths(1);
+        var result = recordBalance(employee,new Accrue(UUID.randomUUID(),YEAR,null,null,null,"verify"));
+        assertThat(result.outcome()).isEqualTo("ISSUE_EVIDENCE");
+        assertThat(result.available()).isZero();
+        assertThat(recordBalance(missing,new Accrue(UUID.randomUUID(),YEAR,BigDecimal.TEN,
+                BigDecimal.TEN,evidence(),"verify")).outcome()).isEqualTo("ISSUE_POLICY");
+        assertThat(id("select count(*) from leave_balance_transactions where employee_id in (?,?)",employee,missing)).isZero();
+        assertThat(balances.balance(employee,YEAR,OWNER).issues()).extracting(Issue::code).containsExactly("ISSUE_EVIDENCE");
+        recordBalance(employee,new Accrue(UUID.randomUUID(),YEAR,BigDecimal.TEN,BigDecimal.TEN,evidence(),"verified"));
+        assertThat(balances.balance(employee,YEAR,OWNER).issues()).isEmpty();
+    }
+
+    @Test void verifiedLastWorkingDatePrecedesScheduledPolicyChange() {
+        long employee = newFund();
+        var old = policy();
+        var initial = assignments.assign(employee,new Assign(old.id(),null,TODAY,"initial"),OWNER);
+        var next = policies.create(new PolicyCreate(code(),"new",TODAY,BigDecimal.TWO,BigDecimal.ZERO,"rev"),OWNER);
+        var lwd = YEAR.plusDays(13);
+        assignments.assign(employee,new Assign(next.id(),initial.id(),lwd.plusDays(1),"replacement"),OWNER);
+        new org.springframework.transaction.support.TransactionTemplate(transactionManager).executeWithoutResult(tx -> {
+            long workflow = id("insert into workflow_requests(request_code,request_type,requester_id,target_employee_id,reason) values (?,'RESIGNATION',?,?,'Synthetic source') returning id", code(), ownerId, employee);
+            jdbc.update("insert into resignation_requests(request_id,target_employee_id,proposed_last_working_date,approved_last_working_date) values (?,?,?,?)", workflow, employee, lwd, lwd);
+            jdbc.update("update workflow_requests set status='APPROVED',submitted_at=CURRENT_TIMESTAMP-interval '1 hour',routing_snapshot='{}',decided_at=CURRENT_TIMESTAMP,effective_date=? where id=?", lwd.plusDays(1), workflow);
+        });
+        clock.day = YEAR.plusMonths(2);
+        activate();
+        var result = recordBalance(employee,new Accrue(UUID.randomUUID(),YEAR,new BigDecimal("20"),
+                BigDecimal.TEN,evidence(),"verified month"));
+        assertThat(result.basisDate()).isEqualTo(lwd);
+        assertThat(result.available()).isEqualByComparingTo("1");
+        assertThatThrownBy(() -> recordBalance(employee,new Accrue(UUID.randomUUID(),YEAR.plusMonths(1),
+                BigDecimal.TEN,BigDecimal.TEN,evidence(),"after LWD"))).isInstanceOf(BusinessRuleException.class);
+    }
+
+    @Test void failedCommitDoesNotCloseSourceOrCreditTarget() {
+        long employee = newFund();
+        var p = policies.create(new PolicyCreate(code(),"carry",TODAY,BigDecimal.ONE,BigDecimal.ONE,"cap"),OWNER);
+        assignments.assign(employee,new Assign(p.id(),null,TODAY,"start"),OWNER);
+        var source = recordBalance(employee,new Adjust(UUID.randomUUID(),TODAY,BigDecimal.ONE,evidence(),"test"));
+        var next = YEAR.plusYears(1);
+        balances.execute(employee,next,new Open(UUID.randomUUID(),"open"),OWNER);
+        clock.day = next;
+        jdbc.execute("""
+                create function test_balance_commit() returns trigger language plpgsql as $$
+                begin if NEW.reason='CARRY_FAIL' then raise exception 'ROLLBACK_CARRY'; end if;
+                return NEW; end $$
+                """);
+        jdbc.execute("create constraint trigger test_balance_commit after insert on audit_logs deferrable initially deferred for each row execute function test_balance_commit()");
+        var carry = new Carry(UUID.randomUUID(),"CARRY_FAIL");
+        assertThatThrownBy(() -> balances.execute(employee,next,carry,OWNER)).hasStackTraceContaining("ROLLBACK_CARRY");
+        assertThat(id("select count(*) from leave_balance_decisions where request_key=?",carry.requestKey())).isZero();
+        assertThat(id("select count(*) from leave_year_transfers where source_id=?",source.entitlementId())).isZero();
+        assertThat(balances.balance(employee,next,OWNER).available()).isZero();
+    }
+
+    @Test void adjustmentsAndReversalAreAppendOnly() {
+        long employee = newFund();
+        long asset = evidence();
+        var first = recordBalance(employee,new Adjust(UUID.randomUUID(),TODAY,BigDecimal.TWO,asset,"correction"));
+        var second = recordBalance(employee,new Adjust(UUID.randomUUID(),TODAY,BigDecimal.ONE.negate(),asset,"reduce"));
+        assertThatThrownBy(() -> recordBalance(employee,new Reverse(UUID.randomUUID(),first.entryNo(),asset,"negative")))
+                .isInstanceOf(ConflictException.class);
+        assertThat(recordBalance(employee,new Reverse(UUID.randomUUID(),second.entryNo(),asset,"undo")).available()).isEqualByComparingTo("2");
+        assertThatThrownBy(() -> recordBalance(employee,new Reverse(UUID.randomUUID(),second.entryNo(),asset,"twice")))
+                .isInstanceOf(ConflictException.class);
+        assertThat(balances.balance(employee,YEAR,OWNER).adjustment()).isEqualByComparingTo("2");
+        assertThat(id("select count(*) from leave_balance_transactions where employee_id=?",employee)).isEqualTo(3);
+    }
+
+    @Test void carryUsesSourceCapAndLocksSourceEvenWhenZero() {
+        for (var cap : List.of(BigDecimal.ZERO, new BigDecimal("1.5"))) {
+            long employee = newFund();
+            var policy = policies.create(new PolicyCreate(code(),"annual",TODAY,BigDecimal.ONE,cap,"test"),OWNER);
+            var initial = assignments.assign(employee,new Assign(policy.id(),null,TODAY,"start"),OWNER);
+            var next = YEAR.plusYears(1);
+            assignments.assign(employee,new Assign(policy().id(),initial.id(),next,"next"),OWNER);
+            var source = recordBalance(employee,new Adjust(UUID.randomUUID(),TODAY,BigDecimal.TWO,evidence(),"verified"));
+            balances.execute(employee,next,new Open(UUID.randomUUID(),"next"),OWNER);
+            var carry = new Carry(UUID.randomUUID(),"confirmed");
+            assertThatThrownBy(() -> balances.execute(employee,next,carry,OWNER)).isInstanceOf(BusinessRuleException.class);
+            clock.day = next;
+            activate();
+            var posted = balances.execute(employee,next,carry,OWNER);
+            assertThat(posted.available()).isEqualByComparingTo(cap);
+            assertThat(balances.execute(employee,next,carry,OWNER).available()).isEqualByComparingTo(cap);
+            assertThat(balances.balance(employee,YEAR,OWNER).closed()).isTrue();
+            assertThat(id("select policy_id from leave_year_transfers where source_id=?",source.entitlementId())).isEqualTo(policy.id());
+            assertThatThrownBy(() -> recordBalance(employee,new Adjust(UUID.randomUUID(),TODAY,BigDecimal.ONE,evidence(),"closed")))
+                    .isInstanceOf(ConflictException.class);
+            clock.day = TODAY;
+        }
+    }
+
+    @Test void competingDebitsDoNotOverdraw() throws Exception {
+        long employee = newFund();
+        long asset = evidence();
+        recordBalance(employee,new Adjust(UUID.randomUUID(),TODAY,BigDecimal.ONE,asset,"credit"));
+        var start = new CountDownLatch(1);
+        Callable<Boolean> debit = () -> {
+            start.await();
+            try {
+                recordBalance(employee,new Adjust(UUID.randomUUID(),TODAY,BigDecimal.ONE.negate(),asset,"debit"));
+                return true;
+            } catch (ConflictException expected) { return false; }
+        };
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var a = pool.submit(debit);
+            var b = pool.submit(debit);
+            start.countDown();
+            assertThat(List.of(a.get(10,TimeUnit.SECONDS),b.get(10,TimeUnit.SECONDS))).containsExactlyInAnyOrder(true,false);
+        }
+        assertThat(balances.balance(employee,YEAR,OWNER).available()).isZero();
     }
 
     private void activate() {

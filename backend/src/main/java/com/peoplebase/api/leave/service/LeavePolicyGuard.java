@@ -32,7 +32,7 @@ class LeavePolicyGuard {
     private final ScheduleAssignmentEmployeeLock employeeLock;
 
     record Command(String username, Access actor, BusinessDateContext time, LeaveType type,
-                   Long employee, LocalDate effective) {}
+                   Long employee, LocalDate effective, String permission, String protectedPermission) {}
 
     Access access(String username, String permission) {
         var actor = auth.access(username);
@@ -45,14 +45,18 @@ class LeavePolicyGuard {
     }
 
     Command begin(String username, String code, Long employee, LocalDate effective) {
+        return begin(username, code, employee, effective, employee == null ? POLICY : ASSIGN, PROTECTED, false);
+    }
+
+    Command begin(String username, String code, Long employee, LocalDate effective, String permission,
+                  String protectedPermission, boolean historical) {
         if (!"read committed".equals(em.createNativeQuery("show transaction_isolation").getSingleResult()))
             throw new ConflictException("Cần READ COMMITTED để kiểm tra lại nguồn sau khóa.");
-        String permission = employee == null ? POLICY : ASSIGN;
         accounts.lockByType(AccountType.SYSTEM_OWNER).orElseThrow(AuthorizationService::denied);
         var actor = access(username, permission);
         accounts.lockById(actor.accountId()).orElseThrow(AuthorizationService::denied);
         if (employee != null) {
-            target(actor, employee, effective);
+            if (!auth.canEmployee(actor, permission, protectedPermission, employee, effective)) throw AuthorizationService.denied();
             employeeLock.lock(employee);
         }
         // Serialize type deactivation, policy revisions and assignment changes on the same parent.
@@ -60,14 +64,20 @@ class LeavePolicyGuard {
         if (type == null) throw new ResourceNotFoundException("Không tìm thấy loại nghỉ.");
         var time = calendar.lockBusinessDate(clock);
         if (effective != null) {
-            if (effective.isBefore(time.date()) || effective.getYear() > 9999)
+            if ((!historical && effective.isBefore(time.date())) || effective.getYear() > 9999)
                 throw new BusinessRuleException("Ngày hiệu lực không hợp lệ hoặc đã qua.");
             calendar.lockSettingsAt(effective, clock);
         }
         var fresh = access(username, permission);
         if (!fresh.accountId().equals(actor.accountId())) throw AuthorizationService.denied();
-        if (employee != null) target(fresh, employee, effective);
-        return new Command(username, fresh, time, type, employee, effective);
+        var cmd = new Command(username, fresh, time, type, employee, effective, permission, protectedPermission);
+        if (employee != null) checkTarget(cmd, fresh, effective);
+        return cmd;
+    }
+
+    void checkTarget(Command cmd, Access actor, LocalDate date) {
+        if (!auth.canEmployee(actor, cmd.permission(), cmd.protectedPermission(), cmd.employee(), date))
+            throw AuthorizationService.denied();
     }
 
     void audit(Command cmd, String action, String entity, Long id, String reason,
@@ -76,9 +86,9 @@ class LeavePolicyGuard {
         var time = calendar.lockBusinessDate(clock);
         if (!time.settingsId().equals(cmd.time().settingsId()) || !time.date().equals(cmd.time().date()))
             throw new ConflictException("Ngày nghiệp vụ hoặc cấu hình đã đổi.");
-        var actor = access(cmd.username(), cmd.employee() == null ? POLICY : ASSIGN);
+        var actor = access(cmd.username(), cmd.permission());
         if (!actor.accountId().equals(cmd.actor().accountId())) throw AuthorizationService.denied();
-        if (cmd.employee() != null) target(actor, cmd.employee(), cmd.effective());
+        if (cmd.employee() != null) checkTarget(cmd, actor, cmd.effective());
         var row = new AuditLog();
         row.setActor(accounts.getReferenceById(actor.accountId()));
         row.setActorUsername(cmd.username());
