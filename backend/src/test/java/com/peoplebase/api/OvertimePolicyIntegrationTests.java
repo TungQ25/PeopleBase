@@ -498,8 +498,97 @@ class OvertimePolicyIntegrationTests {
         assertThat(requests.submit(t.id(),draft.id(),command,OWNER).status()).isEqualTo("PENDING_APPROVAL");
     }
 
-    @Test void submittedTimeUsesCurrentBusinessDateAndBackdateBoundary() {
+    @Autowired com.peoplebase.api.overtime.service.OvertimeCalculationService calculations;
+
+    @Test void calculationRequiresCurrentBaseAndKeepsImmutableEvidence() throws Exception {
         var today = LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"));
+        var t = historical(today);
+        var date = today.minusDays(1);
+        var past = submit(requests.save(t.id(),null,draft(hours(date,18,20)),OWNER));
+        workflow.act(t.id(),past.id(),action(past.version(),APPROVE),reviewer());
+        long detail = count("select id from overtime_request_details where request_id=?",past.id());
+        assertThatThrownBy(() -> calculations.calculate(t.id(),past.id(),detail,t.username()))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> calculations.calculate(t.id(),past.id(),detail,OWNER))
+                .isInstanceOf(ConflictException.class);
+        assertThat(count("select count(*) from overtime_calculations where detail_id=?",detail)).isZero();
+        if (!jdbc.queryForObject("select to_regclass('current_attendance_calculations') is not null",Boolean.class)) return;
+        jdbc.update("""
+                insert into attendance_policy_versions(revision_no,effective_from,approved_by_id,approved_at)
+                values (1,date '2020-01-01',?,timestamp '2020-01-01')
+                """,ownerId);
+        base(detail,1);
+        var missing = calculations.calculate(t.id(),past.id(),detail,OWNER);
+        assertThat(missing.exceptionCode()).isEqualTo("MISSING_OR_OUTSIDE");
+        assertThat(missing.issueId()).isNotNull();
+        assertThat(missing.start()).isNull();
+        var start = date.atTime(18,7,1).atZone(java.time.ZoneId.of("Asia/Ho_Chi_Minh")).toInstant();
+        punch(t.id(),"CHECK_IN",start);
+        punch(t.id(),"CHECK_OUT",start.plusSeconds(9000));
+        assertThatThrownBy(() -> calculations.calculate(t.id(),past.id(),detail,OWNER))
+                .isInstanceOf(ConflictException.class);
+        base(detail,2);
+        jdbc.execute("""
+                create function fail_ot_calculation() returns trigger language plpgsql as $$
+                begin if NEW.action='OVERTIME_CALCULATE' then raise exception 'CALCULATION_ROLLBACK'; end if;
+                return new; end $$;
+                """);
+        jdbc.execute("create constraint trigger fail_calc after insert on audit_logs deferrable initially deferred for each row execute function fail_ot_calculation()");
+        try {
+            assertThatThrownBy(() -> calculations.calculate(t.id(),past.id(),detail,OWNER))
+                    .hasStackTraceContaining("CALCULATION_ROLLBACK");
+            assertThat(count("select count(*) from attendance_log_matches where overtime_detail_id=?",detail)).isZero();
+            assertThat(count("select count(*) from overtime_issues where detail_id=?",detail)).isEqualTo(1);
+        } finally {
+            jdbc.execute("drop trigger fail_calc on audit_logs");
+            jdbc.execute("drop function fail_ot_calculation()");
+        }
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var first = executor.submit(() -> calculations.calculate(t.id(),past.id(),detail,OWNER));
+            var second = executor.submit(() -> calculations.calculate(t.id(),past.id(),detail,OWNER));
+            assertThat(first.get(10,TimeUnit.SECONDS)).isEqualTo(second.get(10,TimeUnit.SECONDS));
+        }
+        var result = calculations.calculate(t.id(),past.id(),detail,OWNER);
+        assertThat(result.exceptionCode()).isEqualTo("PARTIAL_COVERAGE");
+        assertThat(result.start()).isEqualTo(start);
+        assertThat(result.end()).isEqualTo(start.plusSeconds(6779));
+        mvc.perform(post("/api/overtime/employees/{employee}/requests/{request}/details/{detail}/calculate",
+                t.id(),past.id(),detail).with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.calculationId").value(result.calculationId()));
+        assertThat(count("select count(*) from attendance_log_matches where overtime_detail_id=?",detail)).isEqualTo(2);
+        assertThat(count("select count(*) from overtime_calculations where detail_id=?",detail)).isEqualTo(2);
+        assertThat(count("select count(*) from overtime_confirmation_versions where detail_id=?",detail)).isZero();
+    }
+
+    private void punch(long employee,String event,java.time.Instant at) {
+        jdbc.update("""
+                insert into attendance_logs(employee_id,source,event_type,event_at,actor_id,reason,idempotency_key)
+                values (?,'MANUAL',?,?,?,'fixture',?)
+                """,employee,event,java.sql.Timestamp.from(at),ownerId,code());
+    }
+
+    private void base(long detail,int revision) {
+        new org.springframework.transaction.support.TransactionTemplate(transactionManager).executeWithoutResult(tx -> {
+            long run = count("""
+                    insert into attendance_calculation_runs(employee_id,work_date,revision_no,schedule_assignment_id,
+                        schedule_id,organization_settings_id,business_timezone,policy_id,input_key,match_count,
+                        result_count,evaluated_at,actor_id,reason)
+                    select employee_id,work_date,?,schedule_assignment_id,schedule_id,settings_id,business_timezone,
+                        (select id from attendance_policy_versions where revision_no=1),
+                        attendance_calculation_input_key(employee_id,work_date,business_timezone),
+                        (select count(*) from attendance_day_inputs(employee_id,work_date,business_timezone)),
+                        0,clock_timestamp(),?,'fixture' from overtime_request_details where id=? returning id
+                    """,revision,ownerId,detail);
+            jdbc.update("""
+                    insert into attendance_calculation_matches(run_id,employee_id,log_id,log_revision_id,event_type,
+                        event_at,voided,excluded,status)
+                    select r.id,r.employee_id,i.*,'UNSCHEDULED_ATTENDANCE' from attendance_calculation_runs r
+                    cross join lateral attendance_day_inputs(r.employee_id,r.work_date,r.business_timezone) i where r.id=?
+                    """,run);
+        });
+    }
+
+    private Target historical(LocalDate today) {
         var t = target(true,today);
         long prior = count("""
                 insert into overtime_policies(code,revision_no,name,effective_from,effective_to,backdate_days,
@@ -511,6 +600,12 @@ class OvertimePolicyIntegrationTests {
                 insert into overtime_windows(policy_id,schedule_id,day_context,compensation_type,start_time,end_time,paid_multiplier)
                 values (?,?,'SCHEDULED_DAY_OFF','PAID','06:00','22:00',2)
                 """,prior,t.schedule());
+        return t;
+    }
+
+    @Test void submittedTimeUsesCurrentBusinessDateAndBackdateBoundary() {
+        var today = LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"));
+        var t = historical(today);
         var day = draft(hours(today,6,7));
         var view = requests.save(t.id(),null,day,OWNER);
         assertThat(submit(view).status()).isEqualTo("PENDING_APPROVAL");

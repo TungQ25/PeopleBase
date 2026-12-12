@@ -190,3 +190,83 @@ BEGIN
     END IF;
     RETURN NEW;
 END $$;
+
+-- One immutable calculation per approved detail and live Attendance BASE source.
+INSERT INTO permissions(code,name,module,active) VALUES
+    ('overtime.calculate','Tính giờ OT từ chấm công','overtime',true),
+    ('overtime.calculate_protected','Tính giờ OT cho đối tượng được bảo vệ','overtime',true);
+
+CREATE TABLE overtime_calculations (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    detail_id BIGINT NOT NULL,
+    employee_id BIGINT NOT NULL,
+    attendance_run_id BIGINT NOT NULL,
+    in_match_id BIGINT,
+    out_match_id BIGINT,
+    calculated_span TSTZRANGE,
+    exception_code VARCHAR(24) CHECK(exception_code IN ('PARTIAL_COVERAGE','MISSING_OR_OUTSIDE','AMBIGUOUS')),
+    issue_id BIGINT,
+    actor_id BIGINT NOT NULL REFERENCES user_accounts(id),
+    calculated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    UNIQUE(detail_id,attendance_run_id),
+    FOREIGN KEY(detail_id,employee_id) REFERENCES overtime_request_details(id,employee_id),
+    FOREIGN KEY(issue_id,detail_id,employee_id) REFERENCES overtime_issues(id,detail_id,employee_id),
+    FOREIGN KEY(in_match_id) REFERENCES attendance_log_matches(id),
+    FOREIGN KEY(out_match_id) REFERENCES attendance_log_matches(id),
+    CHECK ((exception_code IS NULL)=(issue_id IS NULL)),
+    CHECK (CASE WHEN exception_code IS NULL OR exception_code='PARTIAL_COVERAGE'
+        THEN num_nonnulls(in_match_id,out_match_id,calculated_span)=3 AND NOT isempty(calculated_span)
+        ELSE num_nonnulls(in_match_id,out_match_id,calculated_span)=0 END)
+);
+CREATE TRIGGER immutable BEFORE UPDATE OR DELETE ON overtime_calculations
+    FOR EACH ROW EXECUTE FUNCTION employee_history_immutable();
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON overtime_calculations
+    FOR EACH STATEMENT EXECUTE FUNCTION employee_history_immutable();
+
+DO $$ BEGIN
+    IF to_regclass('attendance_calculation_runs') IS NOT NULL THEN
+        ALTER TABLE overtime_calculations ADD FOREIGN KEY(attendance_run_id,employee_id)
+            REFERENCES attendance_calculation_runs(id,employee_id);
+    ELSE
+        ALTER TABLE overtime_calculations ADD CONSTRAINT ot_requires_base_attendance CHECK(false);
+    END IF;
+END $$;
+
+CREATE FUNCTION validate_overtime_calculation() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+DECLARE
+    approved TSTZRANGE;
+    actual TSTZRANGE;
+BEGIN
+    SELECT d.approved_span INTO approved FROM overtime_request_details d
+        JOIN workflow_requests w ON w.id=d.request_id
+        JOIN current_attendance_calculations r ON r.employee_id=d.employee_id AND r.work_date=d.work_date
+            AND r.schedule_assignment_id=d.schedule_assignment_id AND r.schedule_id=d.schedule_id
+            AND r.organization_settings_id=d.settings_id AND r.business_timezone=d.business_timezone
+        WHERE d.id=NEW.detail_id AND w.status='APPROVED' AND r.id=NEW.attendance_run_id
+            AND d.current_confirmation_no IS NULL AND upper(d.approved_span)<=clock_timestamp()
+        FOR SHARE OF d,w;
+    IF NOT FOUND OR (NEW.issue_id IS NOT NULL AND NOT EXISTS(
+        SELECT 1 FROM overtime_issues WHERE id=NEW.issue_id AND code='CONFIRMATION_EXCEPTION'
+            AND blocking AND resolved_at IS NULL AND details=NEW.exception_code
+    )) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Invalid OT calculation source';
+    END IF;
+    IF NEW.calculated_span IS NOT NULL THEN
+        SELECT tstzrange(min(m.event_at),max(m.event_at),'[)') INTO actual
+        FROM attendance_log_matches m JOIN attendance_calculation_matches a ON a.run_id=NEW.attendance_run_id
+            AND a.log_id=m.log_id AND a.log_revision_id IS NOT DISTINCT FROM m.log_revision_id
+            AND a.event_at=m.event_at AND a.event_type=m.event_type
+        WHERE m.overtime_detail_id=NEW.detail_id AND m.overtime_covered_period=NEW.calculated_span
+            AND a.status IN ('UNMATCHED','UNSCHEDULED_ATTENDANCE') AND NOT a.excluded AND NOT a.voided
+            AND ((m.id=NEW.in_match_id AND m.event_type='CHECK_IN')
+                OR (m.id=NEW.out_match_id AND m.event_type='CHECK_OUT'))
+        HAVING count(*)=2;
+        IF NOT FOUND OR (actual * approved) IS DISTINCT FROM NEW.calculated_span
+            OR (actual=NEW.calculated_span)<>(NEW.exception_code IS NULL) THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Invalid OT evidence intersection';
+        END IF;
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER validate_overtime_calculation BEFORE INSERT ON overtime_calculations
+    FOR EACH ROW EXECUTE FUNCTION validate_overtime_calculation();

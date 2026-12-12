@@ -40,6 +40,14 @@ class OvertimeApprovalAuthority {
                 extra = "overtime.approve_protected";
             }
         }
+        return require(actor,employee,dates,permission,extra);
+    }
+
+    Authority calculate(Access actor,long employee,LocalDate date) {
+        return require(actor,employee,List.of(date),"overtime.calculate","overtime.calculate_protected");
+    }
+
+    private Authority require(Access actor,long employee,List<LocalDate> dates,String permission,String extra) {
         var checks = new ArrayList<EmployeeAccess>();
         checks.add(auth.employeeAccess(actor,employee,actor.date()));
         for (var date : dates) checks.add(auth.employeeAccess(actor,employee,date));
