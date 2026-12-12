@@ -1,0 +1,53 @@
+package com.peoplebase.api.attendance.repository;
+
+import java.time.LocalDate;
+import java.util.List;
+import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Repository;
+
+@Repository
+@RequiredArgsConstructor
+public class AttendancePeriodCoverageRepository {
+    private final JdbcTemplate jdbc;
+
+    public record Day(long employeeId, LocalDate date, long scheduleId, Long assignmentId,
+                      Long correctionId, Long inclusionId) {}
+
+    // A correction owns the entire date, including an off-day. Do not require generated shifts.
+    public List<Day> days(long cycle, LocalDate start, LocalDate end) {
+        return jdbc.query("""
+                with bounds as (select ?::bigint cycle, ?::date first_day, ?::date last_day),
+                dates as (select first_day+n d from bounds, generate_series(0,last_day-first_day) n),
+                base as (
+                    select a.employee_id, d work_date, a.id assignment_id, a.schedule_id
+                    from dates join employee_schedule_assignments a on a.effective_period @> d
+                ), corrected as (
+                    select c.* from current_schedule_source_corrections c, bounds
+                    where c.work_date between first_day and last_day
+                ), resolved as (
+                    select employee_id, work_date, assignment_id, c.id correction_id,
+                           coalesce(c.schedule_id,a.schedule_id) schedule_id
+                    from base a full join corrected c using(employee_id,work_date)
+                ), membership as (
+                    select r.*, i.id inclusion_id, i.cycle_id
+                    from resolved r left join attendance_cycle_schedules i
+                      on i.schedule_id=r.schedule_id and i.effective_period @> r.work_date
+                )
+                select m.* from membership m, bounds b
+                where m.cycle_id=b.cycle or (m.cycle_id is null and (
+                    exists(select from membership x where x.employee_id=m.employee_id and x.cycle_id=b.cycle)
+                    or exists(select from attendance_cycle_schedules s where s.cycle_id=b.cycle
+                        and s.schedule_id=m.schedule_id and s.effective_period && daterange(first_day,last_day,'[]'))
+                ))
+                order by m.employee_id,m.work_date
+                """, (rs, i) -> new Day(rs.getLong("employee_id"), rs.getObject("work_date", LocalDate.class),
+                rs.getLong("schedule_id"), rs.getObject("assignment_id", Long.class),
+                rs.getObject("correction_id", Long.class), rs.getObject("inclusion_id", Long.class)),
+                cycle, start, end);
+    }
+
+    public void lockCycle(long cycle) {
+        jdbc.queryForObject("select id from attendance_cycles where id=? for update", Long.class, cycle);
+    }
+}

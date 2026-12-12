@@ -1,0 +1,22 @@
+package com.peoplebase.api.attendance.controller;
+
+import com.peoplebase.api.attendance.dto.AttendancePeriodDtos.*;
+import com.peoplebase.api.attendance.service.AttendancePeriodService;
+import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping("/api/attendance/periods")
+@RequiredArgsConstructor
+public class AttendancePeriodController {
+    private final AttendancePeriodService periods;
+
+    @PostMapping
+    @ResponseStatus(HttpStatus.CREATED)
+    public Created create(@Valid @RequestBody CreateRequest request, Authentication actor) {
+        return periods.create(request, actor.getName());
+    }
+}
