@@ -121,6 +121,27 @@ public class AttendancePeriodCoverageRepository {
                 """, period, number, actor, Timestamp.from(at), reason);
     }
 
+    public record ReopenedDay(long periodId, long versionId, long cycleId) {}
+
+    // Called under the command's authority, employee and schedule locks. Never infer an
+    // exception to the seal from the calendar date alone.
+    public List<ReopenedDay> lockReopenedDay(long employee, LocalDate date) {
+        return jdbc.query("""
+                select p.id,v.id,p.cycle_id from attendance_finalized_days d
+                join attendance_period_versions v on v.id=d.period_version_id and v.sealed
+                join attendance_periods p on p.id=d.period_id and p.current_finalized_version_no=v.version_no
+                join attendance_period_reopens r on r.period_id=p.id and r.version_no=v.version_no
+                    and r.reopened_at>=v.finalized_at
+                left join employee_schedule_assignments a on a.employee_id=d.employee_id
+                    and a.effective_period @> d.work_date
+                left join current_schedule_source_corrections c on c.employee_id=d.employee_id and c.work_date=d.work_date
+                join attendance_cycle_schedules s on s.schedule_id=coalesce(c.schedule_id,a.schedule_id)
+                    and s.cycle_id=p.cycle_id and s.effective_period @> d.work_date
+                where d.employee_id=? and d.work_date=? and p.state in ('REOPENED','REVIEWING')
+                order by p.id for update of p for share of s
+                """, (rs, n) -> new ReopenedDay(rs.getLong(1), rs.getLong(2), rs.getLong(3)), employee, date);
+    }
+
     public record OvertimeBlocker(long employeeId, LocalDate date) {}
 
     public List<OvertimeBlocker> overtimeBlockers(long period) {

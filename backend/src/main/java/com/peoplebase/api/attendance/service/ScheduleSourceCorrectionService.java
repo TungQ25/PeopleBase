@@ -37,6 +37,7 @@ public class ScheduleSourceCorrectionService {
     private final WorkScheduleDayRepository patterns;
     private final ShiftRevisionRepository revisions;
     private final AssignmentSourceRepository assignmentSources;
+    private final AttendancePeriodCoverageRepository periods;
     private final ScheduleAssignmentEmployeeLock employeeLock;
     private final AttendanceCycleScheduleLock scheduleLock;
     private final WorkCalendarDateLock dateLock;
@@ -77,9 +78,6 @@ public class ScheduleSourceCorrectionService {
         if (revision != request.expectedRevisionNo()) throw stale();
         var business = businessTime.lockBusinessDate(clock);
         var day = checkedDay(employee, request.workDate(), username);
-        // A replacement can move the day into a different cycle. Keep the global guard here.
-        guardGlobalConsumers(request.workDate());
-        var impact = guardConsumers(employee, request.workDate(), day.settings().timezone());
         var slots = replacement(request.replacementScheduleId(), request.workDate());
         var inclusion =
                 assignmentSources
@@ -89,6 +87,10 @@ public class ScheduleSourceCorrectionService {
                                         new ConflictException(
                                                 "Schedule thay thế thiếu Cycle inclusion cho ngày"
                                                         + " correction."));
+        var reopened = reopenedDay(employee, request.workDate());
+        if (reopened == null || reopened.cycleId() != inclusion.getCycleId())
+            guardGlobalConsumers(request.workDate());
+        var impact = guardConsumers(employee, request.workDate(), day.settings().timezone(), SourceUse.SCHEDULE, reopened);
         var holiday = calendar.states(request.workDate(), request.workDate().plusDays(1));
         var active =
                 holiday.stream()
@@ -512,11 +514,26 @@ union select schedule_id from current_schedule_source_corrections where work_dat
 
     private ScheduleSourceInvalidationService.Impact guardConsumers(
             Long employee, LocalDate date, String timezone, SourceUse use) {
+        return guardConsumers(employee, date, timezone, use, reopenedDay(employee, date));
+    }
+
+    private AttendancePeriodCoverageRepository.ReopenedDay reopenedDay(Long employee, LocalDate date) {
+        var rows = periods.lockReopenedDay(employee, date);
+        if (rows.isEmpty()) return null;
+        if (rows.size() != 1) throw lockedSource();
+        var day = rows.getFirst();
+        if (periods.reopenBlocked(day.periodId(), day.versionId())) throw lockedSource();
+        return day;
+    }
+
+    private ScheduleSourceInvalidationService.Impact guardConsumers(
+            Long employee, LocalDate date, String timezone, SourceUse use,
+            AttendancePeriodCoverageRepository.ReopenedDay reopened) {
         if (hasConsumers(employee, date, use))
             throw new ConflictException(
                     "Nguồn đã có Missing Attendance/Leave/OT/Payroll consumer; cần luồng"
                         + " approval/đối soát tương ứng trước correction.");
-        if (locked(date, null, employee)) throw lockedSource();
+        if (locked(date, reopened == null ? null : reopened.periodId(), employee)) throw lockedSource();
         return invalidations.capture(employee, date, timezone);
     }
 

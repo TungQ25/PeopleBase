@@ -190,6 +190,7 @@ public class AttendancePeriodService {
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy kỳ công."));
         if (action == Action.REOPEN) coverage.lockReopenSources(periodId);
         if (action == Action.FINALIZE) {
+            if (header.getCurrentFinalizedVersionNo() != null) coverage.lockReopenSources(periodId);
             coverage.lockPublicationSources(periodId);
             start.datesUntil(end.plusDays(1)).forEach(date -> businessTime.lockSettingsAt(date, clock));
         }

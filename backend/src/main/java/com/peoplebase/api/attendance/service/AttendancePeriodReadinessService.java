@@ -65,6 +65,11 @@ public class AttendancePeriodReadinessService {
         var reasons = new LinkedHashSet<String>();
         if (period.getState() != AttendancePeriod.State.REVIEWING) reasons.add("NOT_REVIEWING");
         else if (!hasReview(period, now)) reasons.add("MISSING_REVIEW");
+        if (period.getState() == AttendancePeriod.State.REVIEWING && period.getCurrentFinalizedVersionNo() != null) {
+            var previous = periods.findVersion(id, period.getCurrentFinalizedVersionNo())
+                    .orElseThrow(() -> new ConflictException("Không tìm thấy phiên bản đã chốt."));
+            if (coverage.reopenBlocked(id, previous.getId())) reasons.add("DOWNSTREAM_LOCKED");
+        }
         try {
             if (!end.isBefore(now.atZone(ZoneId.of(zones.get(end))).toLocalDate())) reasons.add("PERIOD_NOT_ENDED");
         } catch (DateTimeException invalid) {
