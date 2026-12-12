@@ -541,7 +541,7 @@ select exists(select 1 from leave_schedule_dependencies where employee_id=:emplo
                             + " correction.");
     }
 
-    private boolean locked(LocalDate date, Long reopenedPeriod) {
+    boolean locked(LocalDate date, Long reopenedPeriod) {
         return (Boolean)
                 em.createNativeQuery(
                                 """

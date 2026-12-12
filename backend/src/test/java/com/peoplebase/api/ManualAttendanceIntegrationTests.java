@@ -9,6 +9,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 import com.peoplebase.api.attendance.dto.AttendanceCalculationDtos.*;
+import com.peoplebase.api.attendance.dto.AttendanceExceptionDtos.ReviewAction;
+import com.peoplebase.api.attendance.dto.AttendanceExceptionDtos.ReviewRequest;
 import com.peoplebase.api.attendance.dto.AttendanceCycleDtos.*;
 import com.peoplebase.api.attendance.dto.AttendancePolicyDtos.*;
 import com.peoplebase.api.attendance.dto.AttendanceReadDtos.*;
@@ -118,6 +120,7 @@ class ManualAttendanceIntegrationTests {
 
     @Autowired ManualAttendanceService manual;
     @Autowired AttendanceExceptionFoundation exceptions;
+    @Autowired AttendanceExceptionService reviews;
     @Autowired com.peoplebase.api.attendance.repository.AssignmentIssueRepository issueRows;
     @Autowired MissingAttendanceRequestRepository missingRequests;
     @Autowired MissingAttendanceService missing;
@@ -216,6 +219,96 @@ class ManualAttendanceIntegrationTests {
                                     permission))
                     .isZero();
         }
+    }
+
+    private org.springframework.test.web.servlet.ResultActions review(Fixture f, long issue, String actor,
+                                                                      String action, String reason) throws Exception {
+        return mvc.perform(post("/api/attendance/employees/" + f.employee() + "/exceptions/" + issue + "/review")
+                .with(user(actor)).contentType("application/json")
+                .content(json.writeValueAsString(Map.of("resolution", action, "reason", reason))));
+    }
+
+    @ParameterizedTest
+    @EnumSource(SourceType.class)
+    void exceptionReviewAcceptsOnlyInReviewingAndKeepsOriginalEvidence(SourceType source) throws Exception {
+        var f = fixture(true, true, false);
+        if (source == SourceType.CORRECTED) readerCorrection(f);
+        manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        long issue = id("select id from attendance_issues where employee_id=? and code='INCOMPLETE' and state='OPEN'",
+                f.employee());
+        String accept = "ACCEPT_AS_INCOMPLETE";
+        review(f, issue, OWNER, accept, "Missing period").andExpect(status().isConflict());
+        long period = id("""
+                insert into attendance_periods(cycle_id,start_date,end_date,created_by_id)
+                select cs.cycle_id,?,?,? from attendance_cycle_schedules cs
+                join reviewable_attendance_issues v on v.schedule_id=cs.schedule_id where v.issue_id=? returning id
+                """, DAY, DAY.plusDays(6), ownerId, issue);
+        review(f, issue, OWNER, accept, "Still open").andExpect(status().isConflict());
+        jdbc.update("update attendance_periods set state='REVIEWING',version=version+1 where id=?", period);
+        review(f, issue, OWNER, accept, "  ").andExpect(status().isBadRequest());
+        review(f, issue, OWNER, "ACKNOWLEDGED_NO_ACTION", "Wrong action").andExpect(status().isBadRequest());
+        review(f, issue, member(), accept, "No grant").andExpect(status().isForbidden());
+        assertThatThrownBy(() -> jdbc.update("""
+                update attendance_issues set state='RESOLVED',resolution='ACCEPT_AS_INCOMPLETE',
+                    resolved_at=clock_timestamp(),resolved_by_id=?,resolution_reason='No audit' where id=?
+                """, ownerId, issue)).isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+        review(f, issue, OWNER, accept, "  Cannot recover exit  ").andExpect(status().isOk())
+                .andExpect(jsonPath("$.periodId").value(period)).andExpect(jsonPath("$.resolution").value(accept));
+        review(f, issue, OWNER, accept, "Duplicate").andExpect(status().isConflict());
+        assertThat(count("select count(*) from attendance_logs where employee_id=?", f.employee())).isOne();
+        assertThat(count("""
+                select count(*) from audit_logs where entity_type='AttendanceIssue' and entity_id=? and action=?
+                  and actor_id=? and reason='Cannot recover exit'
+                """, issue, accept, ownerId)).isOne();
+        var day = reader.current(f.employee(), DAY, DAY.plusDays(1), OWNER).days().getFirst();
+        assertThat(day.openBlockingIssues()).isEmpty();
+        assertThat(day.calculation().results().getFirst().presence()).isEqualTo("INCOMPLETE");
+    }
+
+    @Test
+    void exceptionReviewAcknowledgesUnmatchedOnceUnderContention() throws Exception {
+        var f = fixture(true, true, false);
+        missingPeriod(f);
+        var log = manual.create(f.employee(), input(CHECK_IN, 10, 0, 0), OWNER);
+        long issue = id("select id from attendance_issues where log_id=? and code='UNMATCHED'", log.id());
+        review(f, issue, OWNER, "ACCEPT_AS_INCOMPLETE", "Wrong action").andExpect(status().isBadRequest());
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var start = new CountDownLatch(1);
+            Callable<Integer> command = () -> {
+                start.await();
+                return review(f, issue, OWNER, "ACKNOWLEDGED_NO_ACTION", "Extra log")
+                        .andReturn().getResponse().getStatus();
+            };
+            var first = pool.submit(command);
+            var second = pool.submit(command);
+            start.countDown();
+            assertThat(List.of(first.get(20, TimeUnit.SECONDS), second.get(20, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(200, 409);
+        }
+        assertThat(count("select count(*) from audit_logs where entity_type='AttendanceIssue' and entity_id=?", issue))
+                .isOne();
+    }
+
+    @Test
+    void exceptionReviewOffDayRollsBackAuditAndIssueTogetherThenAllowsRetry() throws Exception {
+        var f = fixture(true, true, false);
+        missingPeriod(f);
+        var sunday = DAY.plusDays(6);
+        clock.time.set(at(sunday.plusDays(1), 0, 0, 0));
+        var log = manual.create(f.employee(), new CreateManualLogRequest(
+                sunday, CHECK_IN, at(sunday, 8, 0, 0), "Off day", code(), null), OWNER);
+        long issue = id("select id from attendance_issues where log_id=? and code='UNSCHEDULED_ATTENDANCE'", log.id());
+        var action = ReviewAction.ACKNOWLEDGED_NO_ACTION;
+        tx().executeWithoutResult(status -> {
+            reviews.review(f.employee(), issue, new ReviewRequest(action, "No work performed"), OWNER);
+            status.setRollbackOnly();
+        });
+        assertThat(count("select count(*) from attendance_issues where id=? and state='OPEN'", issue)).isOne();
+        assertThat(count("select count(*) from audit_logs where entity_type='AttendanceIssue' and entity_id=?", issue))
+                .isZero();
+        review(f, issue, OWNER, action.name(), "No work performed").andExpect(status().isOk());
+        assertThat(count("select count(*) from attendance_issues where id=? and state='RESOLVED' "
+                + "and resolution=? and overtime_match_id is null", issue, action.name())).isOne();
     }
 
     @ParameterizedTest
