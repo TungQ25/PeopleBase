@@ -13,6 +13,7 @@ import com.peoplebase.api.attendance.dto.AttendanceCycleDtos.*;
 import com.peoplebase.api.attendance.dto.AttendancePolicyDtos.*;
 import com.peoplebase.api.attendance.dto.AttendanceReadDtos.*;
 import com.peoplebase.api.attendance.dto.ManualAttendanceDtos.*;
+import com.peoplebase.api.attendance.dto.MissingAttendanceDtos.SelfRequest;
 import com.peoplebase.api.attendance.dto.ScheduleAssignmentDtos.*;
 import com.peoplebase.api.attendance.dto.ScheduleCatalogDtos.*;
 import com.peoplebase.api.attendance.dto.ScheduleCorrectionDtos.*;
@@ -113,6 +114,7 @@ class ManualAttendanceIntegrationTests {
 
     @Autowired ManualAttendanceService manual;
     @Autowired MissingAttendanceRequestRepository missingRequests;
+    @Autowired MissingAttendanceService missing;
     @Autowired ManualAttendanceRevisionService revisions;
     @Autowired AttendanceReadService reader;
     @MockitoSpyBean AttendanceReadRepository readRepository;
@@ -668,6 +670,102 @@ class ManualAttendanceIntegrationTests {
         assertThatThrownBy(() -> manual.create(f.employee(), after, OWNER))
                 .isInstanceOf(ConflictException.class);
         assertThat(count("select count(*) from attendance_logs")).isEqualTo(1);
+    }
+
+    @Test
+    void missingSelfSubmissionQueuesOnceAndRejectsChangedRetry() throws Exception {
+        Fixture f = fixture(true, true, false);
+        String actor = account(f.employee());
+        grant(actor, "SELF", MissingAttendanceService.CREATE);
+        var input = missingInput(f, 8);
+        String path = "/api/attendance/missing-requests";
+        String body = json.writeValueAsString(input);
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.status").value("PENDING"));
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.replayed").value(true));
+        mvc.perform(post(path).with(user(actor)).contentType("application/json")
+                .content(body.replace("Missing entry", "Changed reason"))).andExpect(status().isConflict());
+        mvc.perform(post(path).with(user(actor)).contentType("application/json")
+                .content(body.replace("{", "{\"employeeId\":42,"))).andExpect(status().isBadRequest());
+        assertThatThrownBy(() -> missing.submitSelf(missingInput(f, 8), actor))
+                .isInstanceOf(ConflictException.class);
+        assertThat(count("""
+                select count(*) from approval_tasks t join permissions p on p.id=t.required_permission_id
+                join missing_attendance_requests m on m.request_id=t.request_id
+                where p.code=? and t.status='PENDING' and m.intake_source='SELF_SERVICE'
+                """, MissingAttendanceService.APPROVE)).isOne();
+        assertThat(count("select count(*) from audit_logs where action='MISSING_ATTENDANCE_SUBMITTED'")).isOne();
+        assertThat(count("select count(*) from attendance_logs")).isZero();
+    }
+
+    private SelfRequest missingInput(Fixture f, int hour) {
+        return new SelfRequest(
+                UUID.randomUUID(), f.base(), CHECK_IN, at(DAY, hour, 0, 0), "Missing entry");
+    }
+
+    @Test
+    void missingSelfRequiresSelfGrantOwnShiftAndValidTime() {
+        Fixture f = fixture(true, true, false);
+        String actor = account(f.employee());
+        grant(actor, "ORGANIZATION", MissingAttendanceService.CREATE);
+        assertThatThrownBy(() -> missing.submitSelf(missingInput(f, 8), actor))
+                .isInstanceOf(AccessDeniedException.class);
+        String other = member();
+        grant(other, "SELF", MissingAttendanceService.CREATE);
+        assertThatThrownBy(() -> missing.submitSelf(missingInput(f, 8), other))
+                .isInstanceOf(ResourceNotFoundException.class);
+        grant(actor, "SELF", MissingAttendanceService.CREATE);
+        assertThatThrownBy(() -> missing.submitSelf(missingInput(f, 10), actor))
+                .isInstanceOf(BusinessRuleException.class).hasMessageContaining("cửa sổ");
+        clock.time.set(at(DAY.plusDays(4), 0, 0, 0));
+        assertThatThrownBy(() -> missing.submitSelf(missingInput(f, 8), actor))
+                .isInstanceOf(BusinessRuleException.class).hasMessageContaining("quá hạn");
+        assertThat(count("select count(*) from workflow_requests")).isZero();
+    }
+
+    @Test
+    void missingSelfRejectsExistingManualEventAndAcceptsMissingCheckout() {
+        Fixture f = fixture(true, true, false);
+        manual.create(f.employee(), input(CHECK_IN, 8, 5, 0), OWNER);
+        String actor = account(f.employee());
+        grant(actor, "SELF", MissingAttendanceService.CREATE);
+        assertThatThrownBy(() -> missing.submitSelf(missingInput(f, 8), actor))
+                .isInstanceOf(ConflictException.class).hasMessageContaining("đã có lượt");
+        var out = new SelfRequest(
+                UUID.randomUUID(), f.base(), CHECK_OUT, at(DAY, 12, 0, 0), "Missing checkout");
+        assertThat(missing.submitSelf(out, actor).status()).isEqualTo("PENDING");
+        assertThat(count("select count(*) from attendance_logs")).isOne();
+    }
+
+    @Test
+    void missingSelfRollbackAndConcurrentRetryAreAtomic() throws Exception {
+        Fixture f = fixture(true, true, false);
+        String actor = account(f.employee());
+        grant(actor, "SELF", MissingAttendanceService.CREATE);
+        var input = missingInput(f, 8);
+        tx().executeWithoutResult(status -> {
+            assertThat(missing.submitSelf(input, actor).replayed()).isFalse();
+            status.setRollbackOnly();
+        });
+        assertThat(count("select count(*) from workflow_requests")).isZero();
+        assertThat(count("select count(*) from approval_tasks")).isZero();
+        assertThat(count("select count(*) from audit_logs where action='MISSING_ATTENDANCE_SUBMITTED'")).isZero();
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var start = new CountDownLatch(1);
+            Callable<Boolean> submit = () -> {
+                start.await();
+                return missing.submitSelf(input, actor).replayed();
+            };
+            var first = pool.submit(submit);
+            var second = pool.submit(submit);
+            start.countDown();
+            assertThat(List.of(first.get(15, TimeUnit.SECONDS), second.get(15, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(false, true);
+        }
+        assertThat(count("select count(*) from missing_attendance_requests")).isOne();
+        assertThat(count("select count(*) from approval_tasks")).isOne();
+        assertThat(count("select count(*) from audit_logs where action='MISSING_ATTENDANCE_SUBMITTED'")).isOne();
     }
 
     @Test
