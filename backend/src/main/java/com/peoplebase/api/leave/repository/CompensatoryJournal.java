@@ -38,7 +38,10 @@ public class CompensatoryJournal {
                 join overtime_request_details d on d.id=c.detail_id and d.current_confirmation_no=c.version_no
                 join workflow_requests w on w.id=d.request_id and w.status in ('APPROVED','COMPLETED')
                 join overtime_approvals a on a.request_id=w.id
-                join compensatory_policies p on p.id=d.compensatory_policy_id and p.effective_period @> c.work_date
+                join overtime_windows benefit on benefit.id=c.window_id and benefit.policy_id=d.policy_id
+                  and benefit.schedule_id=c.schedule_id and benefit.day_context=c.day_context
+                  and benefit.compensation_type=c.compensation_outcome
+                join compensatory_policies p on p.id=benefit.compensatory_policy_id and p.effective_period @> c.work_date
                 where c.id=? and c.employee_id=? and c.outcome_status='CONFIRMED'
                   and c.compensation_outcome='COMPENSATORY_LEAVE' and c.confirmed_seconds>0
                   and p.approved_at<=c.confirmed_at
