@@ -54,9 +54,13 @@ public class AttendancePeriodFoundation {
 
     public LockedPeriod lockPeriod(long id, long expectedVersion) {
         var row = periods.lockHeader(id).orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy kỳ công."));
+        requireVersion(row, expectedVersion);
+        return row;
+    }
+
+    static void requireVersion(LockedPeriod row, long expectedVersion) {
         if (row.getVersion() != expectedVersion)
             throw new ConflictException("Kỳ công đã thay đổi. Vui lòng tải lại.");
-        return row;
     }
 
     /** Caller supplies complete server-derived coverage after source locks, never a request filter. */

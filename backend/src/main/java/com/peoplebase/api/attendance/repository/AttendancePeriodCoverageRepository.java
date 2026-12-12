@@ -50,4 +50,14 @@ public class AttendancePeriodCoverageRepository {
     public void lockCycle(long cycle) {
         jdbc.queryForObject("select id from attendance_cycles where id=? for update", Long.class, cycle);
     }
+
+    // A schedule change must not remove previously published employees or period issues from authorization.
+    public List<Long> linkedEmployees(long period) {
+        return jdbc.queryForList("""
+                select employee_id from attendance_issues where period_id=?
+                union
+                select employee_id from attendance_version_results where period_id=?
+                order by employee_id
+                """, Long.class, period, period);
+    }
 }

@@ -19,4 +19,9 @@ public class AttendancePeriodController {
     public Created create(@Valid @RequestBody CreateRequest request, Authentication actor) {
         return periods.create(request, actor.getName());
     }
+
+    @PostMapping("/{id}/review")
+    public Reviewed review(@PathVariable long id, @Valid @RequestBody StartReview request, Authentication actor) {
+        return periods.review(id, request, actor.getName());
+    }
 }
