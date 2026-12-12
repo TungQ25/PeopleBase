@@ -131,7 +131,7 @@ public class MissingAttendanceService {
                 """, Integer.class, date, Timestamp.from(clock.instant()));
         if (cutoff.size() != 1) throw new ConflictException("Chưa xác định được chính sách chấm công.");
         if (proposed.isAfter(clock.instant())) throw new BusinessRuleException("Thời điểm chấm công chưa xảy ra.");
-        requireMissing(employee, day, input);
+        requireMissing(employee, day, input.scheduledShiftId(), input.eventType().name(), proposed, null);
         long permission = jdbc.queryForList("select id from permissions where code=? and active for share",
                 Long.class, APPROVE).stream().findFirst()
                 .orElseThrow(() -> new ConflictException("Thiếu quyền duyệt bổ sung chấm công."));
@@ -189,15 +189,14 @@ public class MissingAttendanceService {
         return new Receipt(id, "PENDING", version, intake.received(), false);
     }
 
-    private void requireMissing(Long employee, DayPreview day, SelfRequest input) {
-        var shift = day.storedShifts().stream().filter(s -> s.id().equals(input.scheduledShiftId())
+    void requireMissing(Long employee, DayPreview day, Long shiftId, String event, Instant proposedAt, Long requestId) {
+        var shift = day.storedShifts().stream().filter(s -> s.id().equals(shiftId)
                 && Boolean.TRUE.equals(s.matchesPreviewSources())).findFirst()
                 .orElseThrow(() -> new ConflictException("Ca làm việc không còn khớp lịch."));
         if (day.sourceCorrectionId() != null || day.calendar() != null
                 || day.contexts().contains("TEMPORARILY_INACTIVE"))
             throw new ConflictException("Ca làm việc không đủ điều kiện bổ sung chấm công.");
-        String event = input.eventType().name();
-        var proposed = new Input(null, null, event, input.proposedEventAt(), false, false);
+        var proposed = new Input(null, null, event, proposedAt, false, false);
         if (!shift.slot().name().equals(engine.match(List.of(proposed), day, null).getFirst().slot()))
             throw new BusinessRuleException("Thời điểm đề nghị nằm ngoài cửa sổ chấm công của ca.");
         var logs = jdbc.query("select * from attendance_day_inputs(?,cast(? as date),?) where event_type=?",
@@ -208,8 +207,9 @@ public class MissingAttendanceService {
             throw new ConflictException("Ca đã có lượt chấm công này.");
         if (jdbc.queryForObject("""
                 select exists(select from missing_attendance_requests m join workflow_requests w on w.id=m.request_id
-                where scheduled_shift_id=? and event_type=? and w.status in ('PENDING','APPROVED'))
-                """, Boolean.class, shift.id(), event))
+                where scheduled_shift_id=? and event_type=? and w.status in ('PENDING','APPROVED')
+                and w.id is distinct from cast(? as bigint))
+                """, Boolean.class, shift.id(), event, requestId))
             throw new ConflictException("Đã có yêu cầu bổ sung cho lượt chấm công này.");
     }
 

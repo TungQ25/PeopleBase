@@ -15,6 +15,9 @@ import com.peoplebase.api.attendance.dto.AttendanceReadDtos.*;
 import com.peoplebase.api.attendance.dto.ManualAttendanceDtos.*;
 import com.peoplebase.api.attendance.dto.MissingAttendanceDtos.SelfRequest;
 import com.peoplebase.api.attendance.dto.MissingAttendanceDtos.OnBehalfRequest;
+import com.peoplebase.api.attendance.dto.MissingAttendanceDtos.Operation;
+import com.peoplebase.api.attendance.dto.MissingAttendanceDtos.Receipt;
+import com.peoplebase.api.attendance.dto.MissingAttendanceDtos.WorkflowCommand;
 import com.peoplebase.api.attendance.dto.ScheduleAssignmentDtos.*;
 import com.peoplebase.api.attendance.dto.ScheduleCatalogDtos.*;
 import com.peoplebase.api.attendance.dto.ScheduleCorrectionDtos.*;
@@ -116,6 +119,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired ManualAttendanceService manual;
     @Autowired MissingAttendanceRequestRepository missingRequests;
     @Autowired MissingAttendanceService missing;
+    @Autowired MissingAttendanceWorkflowService missingWorkflow;
     @Autowired ManualAttendanceRevisionService revisions;
     @Autowired AttendanceReadService reader;
     @MockitoSpyBean AttendanceReadRepository readRepository;
@@ -675,6 +679,128 @@ class ManualAttendanceIntegrationTests {
         assertThatThrownBy(() -> manual.create(f.employee(), after, OWNER))
                 .isInstanceOf(ConflictException.class);
         assertThat(count("select count(*) from attendance_logs")).isEqualTo(1);
+    }
+
+    @Test
+    void missingWorkflowApprovesOnceViaHttpWithGrantEvidenceAndNoManualWrite() throws Exception {
+        Fixture f = fixture(true, true, false);
+        String sender = account(f.employee());
+        grant(sender, "SELF", MissingAttendanceService.CREATE);
+        var r = missing.submitSelf(missingInput(f, 8), sender);
+        String approver = member();
+        long role = grant(approver, "ORGANIZATION", MissingAttendanceService.APPROVE);
+        var cmd = workflowCommand(r, Operation.APPROVE);
+        String path = "/api/attendance/missing-requests/" + r.requestId() + "/workflow";
+        clock.time.set(at(DAY.plusDays(5), 9, 0, 0));
+        mvc.perform(post(path).with(user(approver)).contentType("application/json")
+                .content(json.writeValueAsString(cmd)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("APPROVED"))
+                .andExpect(jsonPath("$.version").value((int) r.version()+1));
+        var replay = missingWorkflow.act(r.requestId(), cmd, approver);
+        assertThat(count("""
+                select count(*) from approval_decisions where id=? and request_id=? and role_id=?
+                and authority_source='ROLE' and authority_scope='ORGANIZATION' and decision='APPROVE'
+                """, replay.decisionId(), r.requestId(), role)).isOne();
+        assertThat(count("select count(*) from audit_logs where action='MISSING_ATTENDANCE_APPROVE'")).isOne();
+        assertThat(count("select count(*) from attendance_logs")).isZero();
+        assertThatThrownBy(() -> missingWorkflow.act(r.requestId(),
+                new WorkflowCommand(cmd.requestKey(), r.version(), Operation.APPROVE, "Changed"), approver))
+                .isInstanceOf(ConflictException.class);
+        assertThatThrownBy(() -> missingWorkflow.act(r.requestId(), workflowCommand(r, Operation.WITHDRAW), sender))
+                .isInstanceOf(ConflictException.class);
+        jdbc.update("update roles set active=false where id=?", role);
+        assertThatThrownBy(() -> missingWorkflow.act(r.requestId(), cmd, approver))
+                .isInstanceOf(AccessDeniedException.class);
+    }
+
+    private WorkflowCommand workflowCommand(Receipt r, Operation op) {
+        return new WorkflowCommand(UUID.randomUUID(), r.version(), op, "Review missing attendance");
+    }
+
+    @Test
+    void missingWorkflowRejectsOnlyByIndependentAssignedApprover() {
+        Fixture f = fixture(true, true, false);
+        String target = account(f.employee());
+        String hr = member();
+        grant(hr, "ORGANIZATION", MissingAttendanceService.CREATE);
+        long actor = id("select id from user_accounts where username=?", hr);
+        var r = missing.submitOnBehalf(f.employee(), new OnBehalfRequest(
+                missingInput(f, 8), at(DAY, 9, 0, 0), asset(actor)), hr);
+        var reject = workflowCommand(r, Operation.REJECT);
+        for (String name : List.of(hr, target)) {
+            grant(name, "ORGANIZATION", MissingAttendanceService.APPROVE);
+            assertThatThrownBy(() -> missingWorkflow.act(r.requestId(), reject, name))
+                    .isInstanceOf(AccessDeniedException.class);
+        }
+        String outsider = member();
+        grant(outsider, "SELF", MissingAttendanceService.APPROVE);
+        grant(outsider, "ORGANIZATION", MissingAttendanceService.CREATE);
+        assertThatThrownBy(() -> missingWorkflow.act(r.requestId(), reject, outsider))
+                .isInstanceOf(AccessDeniedException.class);
+        String reviewer = member();
+        grant(reviewer, "ORGANIZATION", MissingAttendanceService.APPROVE);
+        jdbc.update("""
+                update approval_tasks set assigned_to_id=?,assigned_at=? where request_id=?
+                """, ownerId, Timestamp.from(clock.instant()), r.requestId());
+        assertThatThrownBy(() -> missingWorkflow.act(r.requestId(), reject, reviewer))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> missingWorkflow.act(r.requestId(),
+                new WorkflowCommand(UUID.randomUUID(),r.version()-1,Operation.REJECT,"Stale"),OWNER))
+                .isInstanceOf(ConflictException.class);
+        assertThat(count("select count(*) from approval_decisions")).isZero();
+        var result = missingWorkflow.act(r.requestId(), reject, OWNER);
+        assertThat(result.status()).isEqualTo("REJECTED");
+        assertThat(count("select count(*) from approval_decisions where id=? and reason=?",
+                result.decisionId(), reject.reason())).isOne();
+        assertThat(missing.submitOnBehalf(f.employee(), new OnBehalfRequest(
+                missingInput(f, 8), at(DAY, 9, 0, 0), asset(actor)), hr).status()).isEqualTo("PENDING");
+    }
+
+    @Test
+    void missingWorkflowWithdrawalIsSenderOnlyAndAtomic() {
+        Fixture f = fixture(true, true, false);
+        String sender = account(f.employee());
+        grant(sender, "SELF", MissingAttendanceService.CREATE);
+        var r = missing.submitSelf(missingInput(f, 8), sender);
+        var cmd = workflowCommand(r, Operation.WITHDRAW);
+        assertThatThrownBy(() -> missingWorkflow.act(r.requestId(), cmd, OWNER))
+                .isInstanceOf(AccessDeniedException.class);
+        tx().executeWithoutResult(status -> {
+            missingWorkflow.act(r.requestId(), cmd, sender);
+            status.setRollbackOnly();
+        });
+        assertThat(count("select count(*) from approval_tasks where status='PENDING'")).isOne();
+        var result = missingWorkflow.act(r.requestId(), cmd, sender);
+        assertThat(result.status()).isEqualTo("CANCELLED");
+        assertThat(missingWorkflow.act(r.requestId(), cmd, sender)).isEqualTo(result);
+        assertThat(count("select count(*) from approval_decisions")).isZero();
+        assertThat(count("select count(*) from audit_logs where action='MISSING_ATTENDANCE_WITHDRAW'")).isOne();
+        assertThat(missing.submitSelf(missingInput(f, 8), sender).status()).isEqualTo("PENDING");
+    }
+
+    @Test
+    void missingWorkflowConcurrentDecisionsHaveOneWinner() throws Exception {
+        Fixture f = fixture(true, true, false);
+        String sender = account(f.employee());
+        grant(sender, "SELF", MissingAttendanceService.CREATE);
+        var r = missing.submitSelf(missingInput(f, 8), sender);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var start = new CountDownLatch(1);
+            var results = List.of(Operation.APPROVE, Operation.REJECT).stream().map(op -> pool.submit(() -> {
+                start.await();
+                try {
+                    missingWorkflow.act(r.requestId(), workflowCommand(r, op), OWNER);
+                    return true;
+                } catch (ConflictException conflict) {
+                    return false;
+                }
+            })).toList();
+            start.countDown();
+            assertThat(List.of(results.getFirst().get(15, TimeUnit.SECONDS), results.getLast().get(15, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(true, false);
+        }
+        assertThat(count("select count(*) from approval_decisions")).isOne();
+        assertThat(count("select count(*) from approval_tasks where status='PENDING'")).isZero();
     }
 
     @Test
