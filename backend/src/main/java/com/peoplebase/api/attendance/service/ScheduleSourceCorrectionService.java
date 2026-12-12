@@ -498,8 +498,21 @@ union select schedule_id from current_schedule_source_corrections where work_dat
 
     private ScheduleSourceInvalidationService.Impact guardConsumers(
             Long employee, LocalDate date, String timezone, boolean baseEvidence) {
-        boolean used =
-                (Boolean)
+        if (hasConsumers(employee, date, baseEvidence, false))
+            throw new ConflictException(
+                    "Nguồn đã có Missing Attendance/Leave/OT/Payroll consumer; cần luồng"
+                        + " approval/đối soát tương ứng trước correction.");
+        guardGlobalConsumers(date);
+        return invalidations.capture(employee, date, timezone);
+    }
+
+    // Only the missing-request writer may process separate events on the same day.
+    boolean canApplyMissing(Long employee, LocalDate date, long period) {
+        return !hasConsumers(employee, date, true, true) && !locked(date, period);
+    }
+
+    private boolean hasConsumers(Long employee, LocalDate date, boolean baseEvidence, boolean missing) {
+        return (Boolean)
                         em.createNativeQuery(
                                         """
 select exists(select 1 from leave_schedule_dependencies where employee_id=:employee and work_date=:date)
@@ -510,36 +523,40 @@ select exists(select 1 from leave_schedule_dependencies where employee_id=:emplo
     or exists(select 1 from payroll_work_credit_results where employee_id=:employee and work_date=:date)
     or exists(select 1 from missing_attendance_requests m join workflow_requests w on w.id=m.request_id
         join scheduled_shifts s on s.id=m.scheduled_shift_id
-        where w.target_employee_id=:employee and s.work_date=:date and w.status not in ('REJECTED','CANCELLED'))
+        where w.target_employee_id=:employee and s.work_date=:date and w.status not in ('REJECTED','CANCELLED')
+            and not (:missing and w.status in ('PENDING','APPROVED','COMPLETED')))
 """,
                                         Boolean.class)
                                 .setParameter("employee", employee)
                                 .setParameter("date", date)
                                 .setParameter("baseEvidence", baseEvidence)
+                                .setParameter("missing", missing)
                                 .getSingleResult();
-        if (used)
-            throw new ConflictException(
-                    "Nguồn đã có Missing Attendance/Leave/OT/Payroll consumer; cần luồng"
-                        + " approval/đối soát tương ứng trước correction.");
-        guardGlobalConsumers(date);
-        return invalidations.capture(employee, date, timezone);
     }
 
     private void guardGlobalConsumers(LocalDate date) {
-        if ((Boolean)
+        if (locked(date, null))
+            throw new ConflictException(
+                    "Ngày nằm trong Attendance/Payroll đã khóa; cần reopen/đối soát trước"
+                            + " correction.");
+    }
+
+    private boolean locked(LocalDate date, Long reopenedPeriod) {
+        return (Boolean)
                 em.createNativeQuery(
                                 """
 select exists(select 1 from attendance_periods p where p.period_span @> cast(:date as date)
-    and (p.state='FINALIZED' or exists(select 1 from attendance_period_versions v where v.period_id=p.id and v.sealed)))
+    and (p.state='FINALIZED' or exists(select 1 from attendance_period_versions v where v.period_id=p.id and v.sealed
+        and not exists(select from attendance_period_reopens r where p.id=cast(:reopened as bigint)
+            and p.state in ('REOPENED','REVIEWING') and r.period_id=p.id
+            and r.version_no=v.version_no and r.reopened_at>=v.finalized_at))))
     or exists(select 1 from payroll_periods p where p.period_span @> cast(:date as date)
         and (p.status<>'OPEN' or exists(select 1 from payroll_source_snapshots s where s.period_id=p.id and s.sealed)))
 """,
                                 Boolean.class)
                         .setParameter("date", date)
-                        .getSingleResult())
-            throw new ConflictException(
-                    "Ngày nằm trong Attendance/Payroll đã khóa; cần reopen/đối soát trước"
-                            + " correction.");
+                        .setParameter("reopened", reopenedPeriod)
+                        .getSingleResult();
     }
 
     private void revalidate(

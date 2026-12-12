@@ -1,0 +1,153 @@
+package com.peoplebase.api.attendance.service;
+
+import static com.peoplebase.api.attendance.service.AttendanceReadService.PROTECTED;
+import static com.peoplebase.api.attendance.service.AttendanceReadService.VIEW;
+
+import com.peoplebase.api.attendance.dto.AttendanceReadDtos.Page;
+import com.peoplebase.api.attendance.dto.MissingAttendanceDtos.*;
+import com.peoplebase.api.attendance.entity.MissingAttendanceRequest.IntakeSource;
+import com.peoplebase.api.attendance.enums.AttendanceEventType;
+import com.peoplebase.api.attendance.repository.SchedulePreviewSourceRepository;
+import com.peoplebase.api.auth.service.AuthorizationService;
+import com.peoplebase.api.auth.service.AuthorizationService.Access;
+import com.peoplebase.api.auth.service.WorkflowGrantResolver;
+import com.peoplebase.api.common.exception.BusinessRuleException;
+import com.peoplebase.api.common.exception.ResourceNotFoundException;
+import com.peoplebase.api.employee.repository.EmployeeRepository;
+import com.peoplebase.api.workflow.enums.WorkflowRequestStatus;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.*;
+import java.util.*;
+import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.*;
+
+@Service
+@RequiredArgsConstructor
+@Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ, propagation = Propagation.REQUIRES_NEW)
+public class MissingAttendanceQueryService {
+    private final JdbcTemplate jdbc;
+    private final AuthorizationService auth;
+    private final WorkflowGrantResolver grants;
+    private final EmployeeRepository employees;
+    private final SchedulePreviewSourceRepository sources;
+
+    private static final String FIELDS = """
+            select m.request_id, m.target_employee_id, s.work_date, m.scheduled_shift_id, m.event_type,
+                   m.proposed_event_at, m.intake_source, m.received_at, w.submitted_at, w.status, w.version
+            """;
+    private static final String SOURCE = """
+            from missing_attendance_requests m join workflow_requests w on w.id=m.request_id
+            join scheduled_shifts s on s.id=m.scheduled_shift_id
+            """;
+    private static final String FILTER = """
+            where m.target_employee_id=? and s.work_date>=? and s.work_date<?
+              and (cast(? as varchar) is null or w.status=?)
+            """;
+
+    public Page<Summary> list(Long employee, LocalDate from, LocalDate to, WorkflowRequestStatus status,
+                              int page, int size, String username) {
+        if (page < 0 || size < 1 || size > 100 || from == null || to == null)
+            throw new BusinessRuleException("Cần khoảng ngày, page không âm và size từ 1 đến 100.");
+        ScheduleGenerationService.validateRange(from, to);
+        var actor = viewer(employee, username);
+        var dates = new TreeSet<>(sources.authorityDates(employee, from, to));
+        dates.add(from);
+        dates.add(to.minusDays(1));
+        authorize(actor, employee, dates);
+        String filter = status == null ? null : status.name();
+        long total = jdbc.queryForObject("select count(*) " + SOURCE + FILTER, Long.class,
+                employee, from, to, filter, filter);
+        var items = jdbc.query(FIELDS + SOURCE + FILTER
+                + " order by s.work_date desc, m.request_id desc limit ? offset ?",
+                (rs,n) -> summary(rs), employee, from, to, filter, filter, size, (long) page * size);
+        return new Page<>(page, size, total, items);
+    }
+
+    public Detail detail(Long employee, Long id, String username) {
+        return read(employee, id, username).detail();
+    }
+
+    public History history(Long employee, Long id, String username) {
+        var row = read(employee, id, username);
+        var d = row.detail();
+        var r = d.request();
+        // A single-step workflow has bounded history. Keep causal order even when timestamps tie.
+        var events = new ArrayList<Event>();
+        if (r.intakeSource() == IntakeSource.HR_ON_BEHALF)
+            events.add(new Event("RECEIVED", r.receivedAt(), null, null, null, null, null));
+        if (r.submittedAt() != null)
+            events.add(new Event("SUBMITTED", r.submittedAt(), d.requesterId(), d.reason(), null, null, null));
+        if (d.decisionId() != null)
+            events.add(new Event(row.decision(), row.decided(), row.reviewer(), row.decisionReason(),
+                    d.decisionId(), null, null));
+        if (row.cancelled() != null)
+            events.add(new Event("WITHDRAWN", row.cancelled(), row.cancelledBy(), row.cancelReason(), null, null, null));
+        if (d.logId() != null)
+            events.add(new Event("APPLIED", row.recorded(), row.appliedBy(), row.applyReason(),
+                    d.decisionId(), d.logId(), d.runId()));
+        return new History(id, r.version(), List.copyOf(events));
+    }
+
+    private record Row(Detail detail, String decision, Instant decided, Long reviewer, String decisionReason,
+                       Instant cancelled, Long cancelledBy, String cancelReason,
+                       Instant recorded, Long appliedBy, String applyReason) {}
+
+    private Row read(Long employee, Long id, String username) {
+        var actor = viewer(employee, username);
+        var row = jdbc.query(FIELDS + """
+                ,w.requester_id,w.reason,w.evidence_asset_id,w.cancelled_at,w.cancellation_reason,
+                w.updated_by_id,t.id task_id,t.assigned_to_id,d.id decision_id,d.task_outcome decision,d.decided_at,
+                d.actor_id reviewer,d.reason decision_reason,l.id log_id,l.recorded_at,l.actor_id applied_by,
+                a.reason apply_reason,cast(a.after_data->'values'->>'runId' as bigint) run_id
+                """ + SOURCE + """
+                left join approval_tasks t on t.request_id=w.id and t.step_no=w.current_step_no and t.status='PENDING'
+                left join approval_decisions d on d.request_id=w.id
+                left join attendance_logs l on l.missing_request_id=w.id
+                left join audit_logs a on a.entity_type='MissingAttendanceRequest' and a.entity_id=w.id
+                    and a.action='MISSING_ATTENDANCE_APPLIED' and a.after_data->'values'->>'logId'=cast(l.id as text)
+                where m.target_employee_id=? and m.request_id=?
+                """, (rs,n) -> new Row(new Detail(summary(rs), rs.getLong("requester_id"), rs.getString("reason"),
+                        rs.getObject("evidence_asset_id", Long.class), rs.getObject("task_id", Long.class),
+                        rs.getObject("assigned_to_id", Long.class), rs.getObject("decision_id", Long.class),
+                        rs.getObject("log_id", Long.class), rs.getObject("run_id", Long.class)),
+                        rs.getString("decision"), instant(rs,"decided_at"), rs.getObject("reviewer", Long.class),
+                        rs.getString("decision_reason"), instant(rs,"cancelled_at"), rs.getObject("updated_by_id", Long.class),
+                        rs.getString("cancellation_reason"), instant(rs,"recorded_at"), rs.getObject("applied_by", Long.class),
+                        rs.getString("apply_reason")), employee, id).stream().findFirst()
+                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy yêu cầu bổ sung chấm công."));
+        authorize(actor, employee, Set.of(row.detail().request().workDate()));
+        return row;
+    }
+
+    private Access viewer(Long employee, String username) {
+        var actor = auth.access(username);
+        if (!auth.canEmployee(actor, VIEW, PROTECTED, employee, actor.date())) throw AuthorizationService.denied();
+        if (!employees.existsById(employee)) throw new ResourceNotFoundException("Không tìm thấy nhân viên.");
+        return actor;
+    }
+
+    private void authorize(Access actor, Long employee, Set<LocalDate> dates) {
+        var checks = new ArrayList<AuthorizationService.EmployeeAccess>();
+        checks.add(auth.employeeAccess(actor, employee, actor.date()));
+        for (var date : dates) checks.add(auth.employeeAccess(actor, employee, date));
+        grants.proof(actor, VIEW, checks);
+        var protectedDates = checks.stream().filter(AuthorizationService.EmployeeAccess::protectedTarget).toList();
+        if (!protectedDates.isEmpty()) grants.proof(actor, PROTECTED, protectedDates);
+    }
+
+    private Summary summary(ResultSet rs) throws SQLException {
+        return new Summary(rs.getLong("request_id"), rs.getLong("target_employee_id"),
+                rs.getObject("work_date", LocalDate.class), rs.getLong("scheduled_shift_id"),
+                AttendanceEventType.valueOf(rs.getString("event_type")), instant(rs,"proposed_event_at"),
+                IntakeSource.valueOf(rs.getString("intake_source")), instant(rs,"received_at"),
+                instant(rs,"submitted_at"), WorkflowRequestStatus.valueOf(rs.getString("status")), rs.getLong("version"));
+    }
+
+    private Instant instant(ResultSet rs, String name) throws SQLException {
+        var value = rs.getTimestamp(name);
+        return value == null ? null : value.toInstant();
+    }
+}

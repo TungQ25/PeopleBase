@@ -13,12 +13,18 @@ import com.peoplebase.api.attendance.dto.AttendanceCycleDtos.*;
 import com.peoplebase.api.attendance.dto.AttendancePolicyDtos.*;
 import com.peoplebase.api.attendance.dto.AttendanceReadDtos.*;
 import com.peoplebase.api.attendance.dto.ManualAttendanceDtos.*;
+import com.peoplebase.api.attendance.dto.MissingAttendanceDtos.SelfRequest;
+import com.peoplebase.api.attendance.dto.MissingAttendanceDtos.OnBehalfRequest;
+import com.peoplebase.api.attendance.dto.MissingAttendanceDtos.Operation;
+import com.peoplebase.api.attendance.dto.MissingAttendanceDtos.Receipt;
+import com.peoplebase.api.attendance.dto.MissingAttendanceDtos.WorkflowCommand;
 import com.peoplebase.api.attendance.dto.ScheduleAssignmentDtos.*;
 import com.peoplebase.api.attendance.dto.ScheduleCatalogDtos.*;
 import com.peoplebase.api.attendance.dto.ScheduleCorrectionDtos.*;
 import com.peoplebase.api.attendance.dto.ScheduleGenerationDtos.*;
 import com.peoplebase.api.attendance.enums.AttendanceEventType;
 import com.peoplebase.api.attendance.repository.AttendanceReadRepository;
+import com.peoplebase.api.attendance.repository.MissingAttendanceRequestRepository;
 import com.peoplebase.api.attendance.service.*;
 import com.peoplebase.api.common.exception.*;
 import com.peoplebase.api.employee.service.EmployeeService;
@@ -111,6 +117,10 @@ class ManualAttendanceIntegrationTests {
     }
 
     @Autowired ManualAttendanceService manual;
+    @Autowired MissingAttendanceRequestRepository missingRequests;
+    @Autowired MissingAttendanceService missing;
+    @Autowired MissingAttendanceWorkflowService missingWorkflow;
+    @Autowired MissingAttendanceQueryService missingQueries;
     @Autowired ManualAttendanceRevisionService revisions;
     @Autowired AttendanceReadService reader;
     @MockitoSpyBean AttendanceReadRepository readRepository;
@@ -181,6 +191,8 @@ class ManualAttendanceIntegrationTests {
                         ManualAttendanceRevisionService.EDIT_PROTECTED,
                         ManualAttendanceRevisionService.VOID,
                         ManualAttendanceRevisionService.VOID_PROTECTED,
+                        MissingAttendanceService.CREATE,
+                        MissingAttendanceService.APPROVE,
                         AttendanceReadService.PROTECTED)) {
             assertThat(
                             count(
@@ -414,10 +426,7 @@ class ManualAttendanceIntegrationTests {
         assertThat(manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), actor).id()).isNotNull();
     }
 
-    @Test
-    void departmentGrantUsesActualManagementAppointment() {
-        Fixture f = fixture(true, true, false);
-        String actor = member();
+    private void appointDepartmentManager(String actor) {
         long employee = id("select employee_id from user_accounts where username=?", actor);
         jdbc.update(
                 "update employee_assignments set effective_to=DATE '2020-01-02' where"
@@ -436,6 +445,13 @@ class ManualAttendanceIntegrationTests {
                     + " values (?,?,'DEPARTMENT_MANAGER',DATE '2020-01-02')",
                 employee,
                 departmentId);
+    }
+
+    @Test
+    void departmentGrantUsesActualManagementAppointment() {
+        Fixture f = fixture(true, true, false);
+        String actor = member();
+        appointDepartmentManager(actor);
         grant(actor, "DEPARTMENT", ManualAttendanceService.ENTRY);
         assertThat(manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), actor).id()).isNotNull();
         long otherDept =
@@ -666,6 +682,767 @@ class ManualAttendanceIntegrationTests {
         assertThatThrownBy(() -> manual.create(f.employee(), after, OWNER))
                 .isInstanceOf(ConflictException.class);
         assertThat(count("select count(*) from attendance_logs")).isEqualTo(1);
+    }
+
+    @Test
+    void missingQueryPagesByWorkDateAndStatusAndPreservesTerminalHistory() throws Exception {
+        Fixture f = fixture(true, true, false);
+        String self = account(f.employee());
+        grant(self, "SELF", MissingAttendanceService.CREATE);
+        var first = missing.submitSelf(missingInput(f, 8), self);
+        missingWorkflow.act(first.requestId(), workflowCommand(first, Operation.WITHDRAW), self);
+        var second = missing.submitSelf(missingInput(f, 8), self);
+        missingWorkflow.act(second.requestId(), workflowCommand(second, Operation.REJECT), OWNER);
+        var last = missing.submitSelf(missingInput(f, 8), self);
+        assertThat(count("""
+                select count(*) from attendance_issues where code='PENDING_MISSING_ATTENDANCE'
+                and missing_request_id in (?,?) and state='RESOLVED' and resolution='SOURCE_RESOLVED'
+                """, first.requestId(), second.requestId())).isEqualTo(2);
+        assertThat(count("""
+                select count(*) from attendance_issues where code='PENDING_MISSING_ATTENDANCE'
+                and missing_request_id=? and state='OPEN' and blocking
+                """, last.requestId())).isOne();
+        String base = "/api/attendance/missing-requests/employees/" + f.employee();
+        String range = "?from=" + DAY + "&to=" + DAY.plusDays(1);
+        String detail = base + "/" + last.requestId();
+        for (String path : List.of(base+range, detail, detail+"/history")) {
+            mvc.perform(get(path)).andExpect(status().isUnauthorized());
+            mvc.perform(get(path).with(user(self))).andExpect(status().isForbidden());
+        }
+        grant(self, "SELF", AttendanceReadService.VIEW);
+        long audits = count("select count(*) from audit_logs");
+        assertThat(reader.current(f.employee(), DAY, DAY.plusDays(1), self)
+                .days().getFirst().openBlockingIssues()).extracting(issue -> issue.code())
+                .containsExactly("PENDING_MISSING_ATTENDANCE");
+        mvc.perform(get(base + range + "&size=1&page=1").with(user(self)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(3))
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].requestId").value(second.requestId()))
+                .andExpect(jsonPath("$.items[0].status").value("REJECTED"))
+                .andExpect(jsonPath("$.items[0].reason").doesNotExist());
+        mvc.perform(get(base + range + "&status=PENDING").with(user(self)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(1))
+                .andExpect(jsonPath("$.items[0].requestId").value(last.requestId()));
+        mvc.perform(get(base + range + "&size=1&page=9").with(user(self)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(3))
+                .andExpect(jsonPath("$.items.length()").value(0));
+        mvc.perform(get(detail).with(user(self))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.pendingTaskId").isNumber())
+                .andExpect(jsonPath("$.reason").value("Missing entry"))
+                .andExpect(jsonPath("$.request.version").value(last.version()));
+        mvc.perform(get(base+"/"+first.requestId()+"/history").with(user(self)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.events[1].action").value("WITHDRAWN"))
+                .andExpect(jsonPath("$.events[1].reason").value("Review missing attendance"));
+        var rejection = missingQueries.history(f.employee(), second.requestId(), self).events().getLast();
+        assertThat(rejection.action()).isEqualTo("REJECTED");
+        assertThat(rejection.actorId()).isEqualTo(ownerId);
+        assertThat(missingQueries.list(f.employee(), DAY.minusDays(1), DAY, null, 0, 10, self).total()).isZero();
+        for (String invalid : List.of("", range+"&page=-1", range+"&size=101", range+"&status=UNKNOWN",
+                "?from="+DAY+"&to="+DAY.plusDays(367)))
+            mvc.perform(get(base+invalid).with(user(self))).andExpect(status().isBadRequest());
+        assertThat(count("select count(*) from audit_logs")).isEqualTo(audits);
+        assertThat(count("select count(*) from attendance_logs")).isZero();
+    }
+
+    @Test
+    void missingQueryChecksTargetOwnershipScopeAndProtectedHistory() throws Exception {
+        Fixture f = fixture(true, true, false);
+        String self = account(f.employee());
+        grant(self, "SELF", MissingAttendanceService.CREATE);
+        var r = missing.submitSelf(missingInput(f, 8), self);
+        String other = member();
+        long otherId = id("select employee_id from user_accounts where username=?", other);
+        grant(other, "SELF", AttendanceReadService.VIEW);
+        grant(other, "ORGANIZATION", MissingAttendanceService.APPROVE);
+        String base = "/api/attendance/missing-requests/employees/";
+        for (String suffix : List.of("", "/history")) {
+            mvc.perform(get(base+f.employee()+"/"+r.requestId()+suffix).with(user(other)))
+                    .andExpect(status().isForbidden());
+            mvc.perform(get(base+otherId+"/"+r.requestId()+suffix).with(user(other)))
+                    .andExpect(status().isNotFound());
+        }
+        grant(other, "ORGANIZATION", AttendanceReadService.VIEW);
+        jdbc.update("""
+                update employee_assignments set management_level='CEO',department_id=null,team_id=null,
+                    effective_to=? where employee_id=?
+                """, DAY, f.employee());
+        placement(f.employee(), "EMPLOYEE", departmentId, teamId, DAY, null);
+        assertThatThrownBy(() -> missingQueries.list(f.employee(), DAY, DAY.plusDays(1), null, 0, 10, other))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> missingQueries.history(f.employee(), r.requestId(), other))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(other, "ORGANIZATION", AttendanceReadService.PROTECTED);
+        assertThat(missingQueries.history(f.employee(), r.requestId(), other).events()).hasSize(1);
+    }
+
+    @Test
+    void missingQueryChecksDepartmentAcrossWholeRangeAndShowsDeferredApproval() {
+        Fixture f = fixture(true, true, false);
+        String self = account(f.employee());
+        grant(self, "SELF", MissingAttendanceService.CREATE);
+        var r = missing.submitSelf(missingInput(f, 8), self);
+        var decision = missingWorkflow.act(r.requestId(), workflowCommand(r, Operation.APPROVE), OWNER);
+        String manager = member();
+        grant(manager, "DEPARTMENT", AttendanceReadService.VIEW);
+        assertThatThrownBy(() -> missingQueries.detail(f.employee(), r.requestId(), manager))
+                .isInstanceOf(AccessDeniedException.class);
+        appointDepartmentManager(manager);
+        var detail = missingQueries.detail(f.employee(), r.requestId(), manager);
+        assertThat(detail.request().status().name()).isEqualTo("APPROVED");
+        assertThat(detail.decisionId()).isEqualTo(decision.decisionId());
+        assertThat(detail.logId()).isNull();
+        assertThat(detail.runId()).isNull();
+        assertThat(missingQueries.history(f.employee(), r.requestId(), manager).events())
+                .extracting(event -> event.action()).containsExactly("SUBMITTED", "APPROVED");
+        long department = id("insert into departments(code,name) values (?,?) returning id", code(), code());
+        long team = id("insert into teams(code,name,department_id) values (?,?,?) returning id",
+                code(), code(), department);
+        jdbc.update("update employee_assignments set effective_to=? where employee_id=?",
+                DAY.plusDays(1), f.employee());
+        placement(f.employee(), "EMPLOYEE", department, team, DAY.plusDays(1), DAY.plusDays(2));
+        placement(f.employee(), "EMPLOYEE", departmentId, teamId, DAY.plusDays(2), null);
+        assertThat(missingQueries.list(f.employee(), DAY, DAY.plusDays(1), null, 0, 10, manager).total()).isOne();
+        assertThatThrownBy(() -> missingQueries.list(f.employee(), DAY, DAY.plusDays(3), null, 0, 10, manager))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThat(count("select count(*) from attendance_logs")).isZero();
+    }
+
+    @Test
+    void missingQueryPinsOriginalRunAndSeparatesIntakeFromApprovalAndApplication() throws Exception {
+        Fixture f = fixture(true, true, false);
+        missingPeriod(f);
+        String hr = member();
+        grant(hr, "ORGANIZATION", MissingAttendanceService.CREATE);
+        long sender = id("select id from user_accounts where username=?", hr);
+        long evidence = asset(sender);
+        Instant received = at(DAY, 9, 0, 0);
+        var r = missing.submitOnBehalf(f.employee(), new OnBehalfRequest(
+                missingInput(f, 8), received, evidence), hr);
+        var approved = missingWorkflow.act(r.requestId(), workflowCommand(r, Operation.APPROVE), OWNER);
+        long original = id("select id from current_attendance_calculations where employee_id=?", f.employee());
+        String self = account(f.employee());
+        grant(self, "SELF", MissingAttendanceService.CREATE);
+        grant(self, "SELF", AttendanceReadService.VIEW);
+        var out = missing.submitSelf(new SelfRequest(UUID.randomUUID(), f.base(), CHECK_OUT,
+                at(DAY, 12, 0, 0), "Missing checkout"), self);
+        missingWorkflow.act(out.requestId(), workflowCommand(out, Operation.APPROVE), OWNER);
+        assertThat(id("select id from current_attendance_calculations where employee_id=?", f.employee()))
+                .isNotEqualTo(original);
+        var detail = missingQueries.detail(f.employee(), r.requestId(), self);
+        assertThat(detail.runId()).isEqualTo(original);
+        assertThat(detail.evidenceAssetId()).isEqualTo(evidence);
+        assertThat(detail.pendingTaskId()).isNull();
+        assertThat(detail.decisionId()).isEqualTo(approved.decisionId());
+        var events = missingQueries.history(f.employee(), r.requestId(), self).events();
+        assertThat(events).extracting(e -> e.action()).containsExactly("RECEIVED", "SUBMITTED", "APPROVED", "APPLIED");
+        assertThat(events.getFirst().occurredAt()).isEqualTo(received);
+        assertThat(events.get(1).actorId()).isEqualTo(sender);
+        assertThat(events.get(2).actorId()).isEqualTo(ownerId);
+        assertThat(events.getLast().runId()).isEqualTo(original);
+        assertThat(events.getLast().logId()).isEqualTo(detail.logId()).isNotNull();
+        var response = mvc.perform(get("/api/attendance/missing-requests/employees/"+f.employee()+"/"+r.requestId()
+                +"/history").with(user(self))).andExpect(status().isOk()).andReturn();
+        assertThat(response.getResponse().getContentAsString())
+                .doesNotContain("requestKey", "storageKey", "authority", "routingSnapshot", "idempotencyKey");
+    }
+
+    @Test
+    void missingApplicationRecalculatesBothEventsAndReplaysWithoutDuplication() {
+        Fixture f = fixture(true, true, false);
+        missingPeriod(f);
+        String sender = account(f.employee());
+        grant(sender, "SELF", MissingAttendanceService.CREATE);
+        var in = missing.submitSelf(missingInput(f, 8), sender);
+        var out = missing.submitSelf(new SelfRequest(UUID.randomUUID(), f.base(), CHECK_OUT,
+                at(DAY, 12, 0, 0), "Missing checkout"), sender);
+        String approver = member();
+        grant(approver, "ORGANIZATION", MissingAttendanceService.APPROVE);
+        var command = workflowCommand(in, Operation.APPROVE);
+        var first = missingWorkflow.act(in.requestId(), command, approver);
+        assertThat(first.status()).isEqualTo("COMPLETED");
+        assertThat(count("""
+                select count(*) from attendance_issues where missing_request_id=? and state='OPEN' and blocking
+                """, out.requestId())).isOne();
+        assertThat(missingWorkflow.act(in.requestId(), command, approver)).isEqualTo(first);
+        assertThat(missingWorkflow.act(out.requestId(), workflowCommand(out, Operation.APPROVE), approver)
+                .status()).isEqualTo("COMPLETED");
+        assertThat(count("""
+                select count(*) from current_attendance_calculations c
+                join attendance_calculation_results r on r.run_id=c.id
+                join attendance_logs i on i.id=r.in_log_id join attendance_logs o on o.id=r.out_log_id
+                where r.scheduled_shift_id=? and i.missing_request_id=? and o.missing_request_id=?
+                and i.source='MANUAL' and o.source='MANUAL' and i.event_at=? and o.event_at=?
+                """, f.base(), in.requestId(), out.requestId(), Timestamp.from(at(DAY,8,0,0)),
+                Timestamp.from(at(DAY,12,0,0)))).isOne();
+        assertThat(count("select count(*) from attendance_logs")).isEqualTo(2);
+        assertThat(count("select count(*) from audit_logs where action='MISSING_ATTENDANCE_APPLIED'")).isEqualTo(2);
+    }
+
+    private long missingPeriod(Fixture f) {
+        return id("""
+                insert into attendance_periods(cycle_id,start_date,end_date,created_by_id)
+                select cycle_id,?,?,? from attendance_cycle_schedules where schedule_id=? returning id
+                """, DAY, DAY.plusDays(6), ownerId, f.schedule());
+    }
+
+    @Test
+    void missingApplicationRespectsSealAndRequiresExplicitRetryAfterAuthorizedReopen() {
+        Fixture f = fixture(true, true, false);
+        long period = missingPeriod(f);
+        tx().executeWithoutResult(status -> {
+            jdbc.update("update attendance_periods set state='REVIEWING', version=version+1 where id=?", period);
+            long version = id("""
+                    insert into attendance_period_versions(period_id,version_no,reviewed_by_id,reviewed_at,created_by_id)
+                    values (?,1,?,CURRENT_TIMESTAMP,?) returning id
+                    """, period, ownerId, ownerId);
+            jdbc.update("update attendance_period_versions set finalized_by_id=?,finalized_at=CURRENT_TIMESTAMP where id=?",
+                    ownerId, version);
+            jdbc.update("""
+                    update attendance_periods set state='FINALIZED',current_finalized_version_no=1,version=version+1
+                    where id=?
+                    """, period);
+        });
+        String sender = account(f.employee());
+        grant(sender, "SELF", MissingAttendanceService.CREATE);
+        var r = missing.submitSelf(missingInput(f, 8), sender);
+        var approved = missingWorkflow.act(r.requestId(), workflowCommand(r, Operation.APPROVE), OWNER);
+        assertThat(approved.status()).isEqualTo("APPROVED");
+        var apply = new WorkflowCommand(UUID.randomUUID(), approved.version(), Operation.APPLY, "Apply after reopen");
+        assertThat(count("""
+                select count(*) from attendance_issues where missing_request_id=? and period_id=?
+                and state='OPEN' and blocking
+                """, r.requestId(), period)).isOne();
+        assertThatThrownBy(() -> missingWorkflow.act(r.requestId(), apply, OWNER))
+                .isInstanceOf(ConflictException.class);
+        assertThat(count("select count(*) from attendance_logs")).isZero();
+        assertThat(count("select count(*) from attendance_calculation_runs")).isZero();
+        // Fixture represents the separate period owner's authorized action.
+        tx().executeWithoutResult(status -> {
+            jdbc.update("""
+                    insert into attendance_period_reopens(period_id,version_no,reopened_by_id,reopened_at,reason)
+                    values (?,1,?,CURRENT_TIMESTAMP,'Reopen fixture')
+                    """, period, ownerId);
+            jdbc.update("update attendance_periods set state='REOPENED',version=version+1 where id=?", period);
+        });
+        assertThatThrownBy(() -> missingWorkflow.act(r.requestId(), apply, sender))
+                .isInstanceOf(AccessDeniedException.class);
+        var result = missingWorkflow.act(r.requestId(), apply, OWNER);
+        assertThat(result.status()).isEqualTo("COMPLETED");
+        assertThat(result.decisionId()).isEqualTo(approved.decisionId());
+        assertThat(count("""
+                select count(*) from attendance_issues where missing_request_id=? and state='RESOLVED'
+                and resolution='SOURCE_RESOLVED' and resolved_by_id=?
+                """, r.requestId(), ownerId)).isOne();
+        assertThat(missingWorkflow.act(r.requestId(), apply, OWNER)).isEqualTo(result);
+        assertThat(count("select count(*) from attendance_period_versions where period_id=? and sealed",period)).isOne();
+        assertThat(count("select count(*) from attendance_logs where missing_request_id=?",r.requestId())).isOne();
+        assertThat(count("select count(*) from approval_decisions")).isOne();
+    }
+
+    @Test
+    void missingApplicationWaitsForShiftEndAndConcurrentApplyCommitsOnce() throws Exception {
+        Fixture f = fixture(true, true, false);
+        long period = missingPeriod(f);
+        jdbc.update("update attendance_periods set state='REVIEWING',version=version+1 where id=?", period);
+        clock.time.set(at(DAY, 10, 0, 0));
+        String hr = member();
+        grant(hr, "ORGANIZATION", MissingAttendanceService.CREATE);
+        long evidence = asset(id("select id from user_accounts where username=?", hr));
+        var receipt = missing.submitOnBehalf(f.employee(), new OnBehalfRequest(
+                missingInput(f, 8), at(DAY, 9, 0, 0), evidence), hr);
+        var approved = missingWorkflow.act(receipt.requestId(), workflowCommand(receipt, Operation.APPROVE), OWNER);
+        assertThat(approved.status()).isEqualTo("APPROVED");
+        assertThat(count("select count(*) from attendance_logs")).isZero();
+        var cmd = new WorkflowCommand(UUID.randomUUID(), approved.version(), Operation.APPLY, "Shift ended");
+        assertThatThrownBy(() -> missingWorkflow.act(receipt.requestId(), cmd, OWNER))
+                .isInstanceOf(ConflictException.class).hasMessageContaining("Chưa kết thúc");
+        endDay();
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var start = new CountDownLatch(1);
+            Callable<String> submit = () -> {
+                start.await();
+                return missingWorkflow.act(receipt.requestId(), cmd, OWNER).status();
+            };
+            var one = pool.submit(submit);
+            var two = pool.submit(submit);
+            start.countDown();
+            assertThat(one.get(15, TimeUnit.SECONDS)).isEqualTo("COMPLETED");
+            assertThat(two.get(15, TimeUnit.SECONDS)).isEqualTo("COMPLETED");
+        }
+        assertThat(count("""
+                select count(*) from attendance_logs where missing_request_id=? and evidence_asset_id=?
+                  and actor_id=? and reason='Missing entry'
+                """, receipt.requestId(), evidence, ownerId)).isOne();
+        assertThat(count("select count(*) from attendance_calculation_runs")).isOne();
+        assertThat(count("select count(*) from audit_logs where action='MISSING_ATTENDANCE_APPLIED'")).isOne();
+    }
+
+    @Test
+    void missingApplicationHoldsLockedPayrollEvenWithoutIndividualCreditRows() {
+        Fixture f = fixture(true, true, false);
+        missingPeriod(f);
+        String sender = account(f.employee());
+        grant(sender, "SELF", MissingAttendanceService.CREATE);
+        var r = missing.submitSelf(missingInput(f, 8), sender);
+        long evidence = asset(ownerId);
+        long work = id("""
+                insert into work_credit_policies(version_no,effective_period,decision_asset_id,approved_by_id,approved_at)
+                values (1,daterange(DATE '2020-01-01',NULL,'[)'),?,?,CURRENT_TIMESTAMP) returning id
+                """, evidence, ownerId);
+        long basis = id("""
+                insert into overtime_basis_policies(version_no,effective_period,basis_component_codes,
+                    decision_asset_id,approved_by_id,approved_at)
+                values (1,daterange(DATE '2020-01-01',NULL,'[)'),ARRAY['BASE_SALARY']::varchar(30)[],
+                    ?,?,CURRENT_TIMESTAMP) returning id
+                """, evidence, ownerId);
+        long policy = id("""
+                insert into payroll_policies(plan_code,version_no,effective_period,work_credit_policy_id,
+                    overtime_basis_policy_id,decision_asset_id,approved_by_id,approved_at)
+                values ('MISSING_TEST',1,daterange(DATE '2020-01-01',NULL,'[)'),?,?,?,?,CURRENT_TIMESTAMP) returning id
+                """, work, basis, evidence, ownerId);
+        long period = id("""
+                insert into payroll_periods(code,plan_code,start_date,end_date,payout_target_date,policy_id)
+                values (?,'MISSING_TEST',?,?,?,?) returning id
+                """, code(), DAY, DAY.plusDays(6), DAY.plusDays(7), policy);
+        long snapshot = id("""
+                insert into payroll_source_snapshots(period_id,version_no,policy_id,work_credit_policy_id,
+                    overtime_basis_policy_id,prepared_by_id) values (?,1,?,?,?,?) returning id
+                """, period, policy, work, basis, ownerId);
+        tx().executeWithoutResult(status -> {
+            jdbc.update("update payroll_source_snapshots set sealed_by_id=?,sealed_at=CURRENT_TIMESTAMP where id=?",
+                    ownerId, snapshot);
+            jdbc.update("update payroll_periods set status='INPUT_LOCKED',input_snapshot_id=? where id=?", snapshot, period);
+        });
+        var approved = missingWorkflow.act(r.requestId(), workflowCommand(r, Operation.APPROVE), OWNER);
+        assertThat(approved.status()).isEqualTo("APPROVED");
+        assertThatThrownBy(() -> missingWorkflow.act(r.requestId(), new WorkflowCommand(
+                UUID.randomUUID(), approved.version(), Operation.APPLY, "Locked"), OWNER))
+                .isInstanceOf(ConflictException.class).hasMessageContaining("đối soát");
+        assertThat(count("select count(*) from attendance_logs")).isZero();
+        assertThat(count("select count(*) from attendance_calculation_runs")).isZero();
+    }
+
+    @Test
+    void missingApplicationFailureRollsBackApprovalLogAndCalculation() {
+        Fixture f = fixture(true, true, false);
+        missingPeriod(f);
+        String sender = account(f.employee());
+        grant(sender, "SELF", MissingAttendanceService.CREATE);
+        var r = missing.submitSelf(missingInput(f, 8), sender);
+        jdbc.execute("""
+                alter table attendance_calculation_runs add constraint fixture_fail_calculation
+                check (employee_id <> %d)
+                """.formatted(f.employee()));
+        var command = workflowCommand(r, Operation.APPROVE);
+        assertThatThrownBy(() -> missingWorkflow.act(r.requestId(), command, OWNER))
+                .hasStackTraceContaining("fixture_fail_calculation");
+        assertThat(count("select count(*) from workflow_requests where status='PENDING' and id=?", r.requestId())).isOne();
+        assertThat(count("select count(*) from attendance_issues where missing_request_id=? and state='OPEN'",
+                r.requestId())).isOne();
+        assertThat(count("select count(*) from approval_decisions")).isZero();
+        assertThat(count("select count(*) from attendance_logs")).isZero();
+        assertThat(count("select count(*) from attendance_calculation_runs")).isZero();
+        assertThat(count("select count(*) from audit_logs where action='MISSING_ATTENDANCE_APPLIED'")).isZero();
+    }
+
+    @Test
+    void missingWorkflowApprovesOnceViaHttpWithGrantEvidenceAndNoManualWrite() throws Exception {
+        Fixture f = fixture(true, true, false);
+        String sender = account(f.employee());
+        grant(sender, "SELF", MissingAttendanceService.CREATE);
+        var r = missing.submitSelf(missingInput(f, 8), sender);
+        String approver = member();
+        long role = grant(approver, "ORGANIZATION", MissingAttendanceService.APPROVE);
+        var cmd = workflowCommand(r, Operation.APPROVE);
+        String path = "/api/attendance/missing-requests/" + r.requestId() + "/workflow";
+        clock.time.set(at(DAY.plusDays(5), 9, 0, 0));
+        mvc.perform(post(path).with(user(approver)).contentType("application/json")
+                .content(json.writeValueAsString(cmd)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("APPROVED"))
+                .andExpect(jsonPath("$.version").value((int) r.version()+1));
+        var replay = missingWorkflow.act(r.requestId(), cmd, approver);
+        assertThat(count("""
+                select count(*) from approval_decisions where id=? and request_id=? and role_id=?
+                and authority_source='ROLE' and authority_scope='ORGANIZATION' and decision='APPROVE'
+                """, replay.decisionId(), r.requestId(), role)).isOne();
+        assertThat(count("select count(*) from audit_logs where action='MISSING_ATTENDANCE_APPROVE'")).isOne();
+        assertThat(count("select count(*) from attendance_logs")).isZero();
+        assertThatThrownBy(() -> missingWorkflow.act(r.requestId(),
+                new WorkflowCommand(cmd.requestKey(), r.version(), Operation.APPROVE, "Changed"), approver))
+                .isInstanceOf(ConflictException.class);
+        assertThatThrownBy(() -> missingWorkflow.act(r.requestId(), workflowCommand(r, Operation.WITHDRAW), sender))
+                .isInstanceOf(ConflictException.class);
+        jdbc.update("update roles set active=false where id=?", role);
+        assertThatThrownBy(() -> missingWorkflow.act(r.requestId(), cmd, approver))
+                .isInstanceOf(AccessDeniedException.class);
+    }
+
+    private WorkflowCommand workflowCommand(Receipt r, Operation op) {
+        return new WorkflowCommand(UUID.randomUUID(), r.version(), op, "Review missing attendance");
+    }
+
+    @Test
+    void missingWorkflowRejectsOnlyByIndependentAssignedApprover() {
+        Fixture f = fixture(true, true, false);
+        String target = account(f.employee());
+        String hr = member();
+        grant(hr, "ORGANIZATION", MissingAttendanceService.CREATE);
+        long actor = id("select id from user_accounts where username=?", hr);
+        var r = missing.submitOnBehalf(f.employee(), new OnBehalfRequest(
+                missingInput(f, 8), at(DAY, 9, 0, 0), asset(actor)), hr);
+        var reject = workflowCommand(r, Operation.REJECT);
+        for (String name : List.of(hr, target)) {
+            grant(name, "ORGANIZATION", MissingAttendanceService.APPROVE);
+            assertThatThrownBy(() -> missingWorkflow.act(r.requestId(), reject, name))
+                    .isInstanceOf(AccessDeniedException.class);
+        }
+        String outsider = member();
+        grant(outsider, "SELF", MissingAttendanceService.APPROVE);
+        grant(outsider, "ORGANIZATION", MissingAttendanceService.CREATE);
+        assertThatThrownBy(() -> missingWorkflow.act(r.requestId(), reject, outsider))
+                .isInstanceOf(AccessDeniedException.class);
+        String reviewer = member();
+        grant(reviewer, "ORGANIZATION", MissingAttendanceService.APPROVE);
+        jdbc.update("""
+                update approval_tasks set assigned_to_id=?,assigned_at=? where request_id=?
+                """, ownerId, Timestamp.from(clock.instant()), r.requestId());
+        assertThatThrownBy(() -> missingWorkflow.act(r.requestId(), reject, reviewer))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> missingWorkflow.act(r.requestId(),
+                new WorkflowCommand(UUID.randomUUID(),r.version()-1,Operation.REJECT,"Stale"),OWNER))
+                .isInstanceOf(ConflictException.class);
+        assertThat(count("select count(*) from approval_decisions")).isZero();
+        var result = missingWorkflow.act(r.requestId(), reject, OWNER);
+        assertThat(result.status()).isEqualTo("REJECTED");
+        assertThat(count("select count(*) from approval_decisions where id=? and reason=?",
+                result.decisionId(), reject.reason())).isOne();
+        assertThat(missing.submitOnBehalf(f.employee(), new OnBehalfRequest(
+                missingInput(f, 8), at(DAY, 9, 0, 0), asset(actor)), hr).status()).isEqualTo("PENDING");
+    }
+
+    @Test
+    void missingWorkflowWithdrawalIsSenderOnlyAndAtomic() {
+        Fixture f = fixture(true, true, false);
+        String sender = account(f.employee());
+        grant(sender, "SELF", MissingAttendanceService.CREATE);
+        var r = missing.submitSelf(missingInput(f, 8), sender);
+        var cmd = workflowCommand(r, Operation.WITHDRAW);
+        assertThatThrownBy(() -> missingWorkflow.act(r.requestId(), cmd, OWNER))
+                .isInstanceOf(AccessDeniedException.class);
+        tx().executeWithoutResult(status -> {
+            missingWorkflow.act(r.requestId(), cmd, sender);
+            status.setRollbackOnly();
+        });
+        assertThat(count("select count(*) from approval_tasks where status='PENDING'")).isOne();
+        var result = missingWorkflow.act(r.requestId(), cmd, sender);
+        assertThat(result.status()).isEqualTo("CANCELLED");
+        assertThat(missingWorkflow.act(r.requestId(), cmd, sender)).isEqualTo(result);
+        assertThat(count("select count(*) from approval_decisions")).isZero();
+        assertThat(count("select count(*) from audit_logs where action='MISSING_ATTENDANCE_WITHDRAW'")).isOne();
+        assertThat(missing.submitSelf(missingInput(f, 8), sender).status()).isEqualTo("PENDING");
+    }
+
+    @Test
+    void missingWorkflowConcurrentDecisionsHaveOneWinner() throws Exception {
+        Fixture f = fixture(true, true, false);
+        String sender = account(f.employee());
+        grant(sender, "SELF", MissingAttendanceService.CREATE);
+        var r = missing.submitSelf(missingInput(f, 8), sender);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var start = new CountDownLatch(1);
+            var results = List.of(Operation.APPROVE, Operation.REJECT).stream().map(op -> pool.submit(() -> {
+                start.await();
+                try {
+                    missingWorkflow.act(r.requestId(), workflowCommand(r, op), OWNER);
+                    return true;
+                } catch (ConflictException conflict) {
+                    return false;
+                }
+            })).toList();
+            start.countDown();
+            assertThat(List.of(results.getFirst().get(15, TimeUnit.SECONDS), results.getLast().get(15, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(true, false);
+        }
+        assertThat(count("select count(*) from approval_decisions")).isOne();
+        assertThat(count("select count(*) from approval_tasks where status='PENDING'")).isZero();
+    }
+
+    @Test
+    void missingHrDepartmentRequiresAppointmentAndCannotDuplicateSelfSubmission() throws Exception {
+        Fixture f = fixture(true, true, false);
+        String hr = member();
+        grant(hr, "DEPARTMENT", MissingAttendanceService.CREATE);
+        var input = new OnBehalfRequest(missingInput(f, 8), at(DAY, 9, 0, 0),
+                asset(id("select id from user_accounts where username=?", hr)));
+        assertThatThrownBy(() -> missing.submitOnBehalf(f.employee(), input, hr))
+                .isInstanceOf(AccessDeniedException.class);
+        appointDepartmentManager(hr);
+        String self = account(f.employee());
+        grant(self, "SELF", MissingAttendanceService.CREATE);
+        var own = missingInput(f, 8);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var start = new CountDownLatch(1);
+            var first = pool.submit(() -> {
+                start.await();
+                return missing.submitOnBehalf(f.employee(), input, hr);
+            });
+            var second = pool.submit(() -> {
+                start.await();
+                return missing.submitSelf(own, self);
+            });
+            start.countDown();
+            int accepted = 0;
+            for (var result : List.of(first, second)) {
+                try {
+                    assertThat(result.get(15, TimeUnit.SECONDS).status()).isEqualTo("PENDING");
+                    accepted++;
+                } catch (ExecutionException ex) {
+                    assertThat(ex.getCause()).isInstanceOf(ConflictException.class)
+                            .hasMessageContaining("Đã có yêu cầu");
+                }
+            }
+            assertThat(accepted).isOne();
+        }
+        assertThat(count("select count(*) from approval_tasks")).isOne();
+        assertThat(count("select count(*) from missing_attendance_requests")).isOne();
+        assertThat(count("select count(*) from audit_logs where action='MISSING_ATTENDANCE_SUBMITTED'")).isOne();
+    }
+
+    @Test
+    void missingHrRecordsActualReceiptForDisabledFormerEmployeeWithoutImpersonation() throws Exception {
+        Fixture f = fixture(true, true, false);
+        String former = account(f.employee());
+        resign(f.employee(), DAY);
+        jdbc.update("update user_accounts set status='DISABLED' where username=?", former);
+        String hr = member();
+        grant(hr, "ORGANIZATION", MissingAttendanceService.CREATE);
+        long actor = id("select id from user_accounts where username=?", hr);
+        long evidence = asset(actor);
+        Instant received = at(DAY.plusDays(3), 23, 59, 59);
+        Instant entered = at(DAY.plusDays(4), 9, 0, 0);
+        clock.time.set(entered);
+        var input = new OnBehalfRequest(missingInput(f, 8), received, evidence);
+        String path = "/api/attendance/missing-requests/employees/" + f.employee();
+        mvc.perform(post(path).with(user(hr)).contentType("application/json")
+                        .content(json.writeValueAsString(input)))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.status").value("PENDING"));
+        var replay = missing.submitOnBehalf(f.employee(), input, hr);
+        assertThat(replay.replayed()).isTrue();
+        assertThat(replay.receivedAt()).isEqualTo(received);
+        assertThat(count("""
+                select count(*) from workflow_requests w join missing_attendance_requests m on m.request_id=w.id
+                join audit_logs a on a.entity_id=w.id and a.action='MISSING_ATTENDANCE_SUBMITTED'
+                where w.id=? and w.requester_id=? and w.target_employee_id=? and w.evidence_asset_id=?
+                and w.submitted_at=? and m.received_at=? and m.intake_source='HR_ON_BEHALF'
+                and a.actor_id=? and a.after_data->'values'->>'evidenceAssetId'=?
+                """, replay.requestId(), actor, f.employee(), evidence, Timestamp.from(entered),
+                Timestamp.from(received), actor, Long.toString(evidence))).isOne();
+        assertThat(count("select count(*) from user_accounts where username=? and status='DISABLED'", former)).isOne();
+        assertThat(count("select count(*) from attendance_logs")).isZero();
+        assertThatThrownBy(() -> missing.submitOnBehalf(f.employee(),
+                new OnBehalfRequest(input.request(), received.minusSeconds(1), evidence), hr))
+                .isInstanceOf(ConflictException.class);
+        assertThatThrownBy(() -> missing.submitOnBehalf(f.employee(),
+                new OnBehalfRequest(input.request(), received, asset(actor)), hr))
+                .isInstanceOf(ConflictException.class);
+    }
+
+    @Test
+    void missingHrRequiresEvidenceAndActualIntakeInsideCutoff() throws Exception {
+        Fixture f = fixture(true, true, false);
+        String hr = member();
+        grant(hr, "ORGANIZATION", MissingAttendanceService.CREATE);
+        long evidence = asset(id("select id from user_accounts where username=?", hr));
+        var request = missingInput(f, 8);
+        Instant received = at(DAY, 9, 0, 0);
+        String path = "/api/attendance/missing-requests/employees/" + f.employee();
+        mvc.perform(post(path).with(user(hr)).contentType("application/json")
+                .content(json.writeValueAsString(new OnBehalfRequest(request, received, null))))
+                .andExpect(status().isBadRequest());
+        assertThatThrownBy(() -> missing.submitOnBehalf(f.employee(),
+                new OnBehalfRequest(request, received, asset(ownerId)), hr))
+                .isInstanceOf(ResourceNotFoundException.class);
+        for (Instant invalid : List.of(at(DAY, 7, 59, 59), at(DAY.plusDays(1), 1, 0, 0))) {
+            assertThatThrownBy(() -> missing.submitOnBehalf(f.employee(),
+                    new OnBehalfRequest(request, invalid, evidence), hr))
+                    .isInstanceOf(BusinessRuleException.class);
+        }
+        clock.time.set(at(DAY.plusDays(4), 9, 0, 0));
+        assertThatThrownBy(() -> missing.submitOnBehalf(f.employee(),
+                new OnBehalfRequest(request, at(DAY.plusDays(4), 0, 0, 0), evidence), hr))
+                .isInstanceOf(BusinessRuleException.class).hasMessageContaining("quá hạn");
+        assertThat(count("select count(*) from missing_attendance_requests")).isZero();
+    }
+
+    @Test
+    void missingHrCannotBorrowScopeTargetSelfOrBypassProtectedTarget() {
+        Fixture f = fixture(true, true, false);
+        String hr = member();
+        String self = account(f.employee());
+        var input = new OnBehalfRequest(missingInput(f, 8), at(DAY, 9, 0, 0),
+                asset(id("select id from user_accounts where username=?", hr)));
+        grant(self, "ORGANIZATION", MissingAttendanceService.CREATE);
+        assertThatThrownBy(() -> missing.submitOnBehalf(f.employee(), input, self))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(hr, "SELF", MissingAttendanceService.CREATE);
+        grant(hr, "ORGANIZATION", AttendanceReadService.VIEW);
+        assertThatThrownBy(() -> missing.submitOnBehalf(f.employee(), input, hr))
+                .isInstanceOf(AccessDeniedException.class);
+        jdbc.update("""
+                update employee_assignments set management_level='CEO',department_id=null,team_id=null,
+                effective_to=? where employee_id=?
+                """, DAY, f.employee());
+        placement(f.employee(), "EMPLOYEE", departmentId, teamId, DAY, null);
+        grant(hr, "ORGANIZATION", MissingAttendanceService.CREATE);
+        assertThatThrownBy(() -> missing.submitOnBehalf(f.employee(), input, hr))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThat(count("select count(*) from workflow_requests")).isZero();
+    }
+
+    @Test
+    void missingHrCannotSubmitAfterApprovedLastWorkingDate() {
+        Fixture f = fixture(true, true, false);
+        resign(f.employee(), DAY.minusDays(1));
+        var input = new OnBehalfRequest(missingInput(f, 8), at(DAY, 9, 0, 0), asset(ownerId));
+        assertThatThrownBy(() -> missing.submitOnBehalf(f.employee(), input, OWNER))
+                .isInstanceOf(ConflictException.class).hasMessageContaining("Lifecycle");
+        assertThat(count("select count(*) from missing_attendance_requests")).isZero();
+    }
+
+    @Test
+    void missingSelfSubmissionQueuesOnceAndRejectsChangedRetry() throws Exception {
+        Fixture f = fixture(true, true, false);
+        String actor = account(f.employee());
+        grant(actor, "SELF", MissingAttendanceService.CREATE);
+        var input = missingInput(f, 8);
+        String path = "/api/attendance/missing-requests";
+        String body = json.writeValueAsString(input);
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.status").value("PENDING"));
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.replayed").value(true));
+        mvc.perform(post(path).with(user(actor)).contentType("application/json")
+                .content(body.replace("Missing entry", "Changed reason"))).andExpect(status().isConflict());
+        mvc.perform(post(path).with(user(actor)).contentType("application/json")
+                .content(body.replace("{", "{\"employeeId\":42,"))).andExpect(status().isBadRequest());
+        assertThatThrownBy(() -> missing.submitSelf(missingInput(f, 8), actor))
+                .isInstanceOf(ConflictException.class);
+        assertThat(count("""
+                select count(*) from approval_tasks t join permissions p on p.id=t.required_permission_id
+                join missing_attendance_requests m on m.request_id=t.request_id
+                where p.code=? and t.status='PENDING' and m.intake_source='SELF_SERVICE'
+                """, MissingAttendanceService.APPROVE)).isOne();
+        assertThat(count("select count(*) from audit_logs where action='MISSING_ATTENDANCE_SUBMITTED'")).isOne();
+        assertThat(count("select count(*) from attendance_logs")).isZero();
+    }
+
+    private SelfRequest missingInput(Fixture f, int hour) {
+        return new SelfRequest(
+                UUID.randomUUID(), f.base(), CHECK_IN, at(DAY, hour, 0, 0), "Missing entry");
+    }
+
+    @Test
+    void missingSelfRequiresSelfGrantOwnShiftAndValidTime() {
+        Fixture f = fixture(true, true, false);
+        String actor = account(f.employee());
+        grant(actor, "ORGANIZATION", MissingAttendanceService.CREATE);
+        assertThatThrownBy(() -> missing.submitSelf(missingInput(f, 8), actor))
+                .isInstanceOf(AccessDeniedException.class);
+        String other = member();
+        grant(other, "SELF", MissingAttendanceService.CREATE);
+        assertThatThrownBy(() -> missing.submitSelf(missingInput(f, 8), other))
+                .isInstanceOf(ResourceNotFoundException.class);
+        grant(actor, "SELF", MissingAttendanceService.CREATE);
+        assertThatThrownBy(() -> missing.submitSelf(missingInput(f, 10), actor))
+                .isInstanceOf(BusinessRuleException.class).hasMessageContaining("cửa sổ");
+        clock.time.set(at(DAY.plusDays(4), 0, 0, 0));
+        assertThatThrownBy(() -> missing.submitSelf(missingInput(f, 8), actor))
+                .isInstanceOf(BusinessRuleException.class).hasMessageContaining("quá hạn");
+        assertThat(count("select count(*) from workflow_requests")).isZero();
+    }
+
+    @Test
+    void missingSelfRejectsExistingManualEventAndAcceptsMissingCheckout() {
+        Fixture f = fixture(true, true, false);
+        manual.create(f.employee(), input(CHECK_IN, 8, 5, 0), OWNER);
+        String actor = account(f.employee());
+        grant(actor, "SELF", MissingAttendanceService.CREATE);
+        assertThatThrownBy(() -> missing.submitSelf(missingInput(f, 8), actor))
+                .isInstanceOf(ConflictException.class).hasMessageContaining("đã có lượt");
+        var out = new SelfRequest(
+                UUID.randomUUID(), f.base(), CHECK_OUT, at(DAY, 12, 0, 0), "Missing checkout");
+        assertThat(missing.submitSelf(out, actor).status()).isEqualTo("PENDING");
+        assertThat(count("select count(*) from attendance_logs")).isOne();
+    }
+
+    @Test
+    void missingSelfRollbackAndConcurrentRetryAreAtomic() throws Exception {
+        Fixture f = fixture(true, true, false);
+        String actor = account(f.employee());
+        grant(actor, "SELF", MissingAttendanceService.CREATE);
+        var input = missingInput(f, 8);
+        tx().executeWithoutResult(status -> {
+            assertThat(missing.submitSelf(input, actor).replayed()).isFalse();
+            status.setRollbackOnly();
+        });
+        assertThat(count("select count(*) from workflow_requests")).isZero();
+        assertThat(count("select count(*) from approval_tasks")).isZero();
+        assertThat(count("select count(*) from audit_logs where action='MISSING_ATTENDANCE_SUBMITTED'")).isZero();
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var start = new CountDownLatch(1);
+            Callable<Boolean> submit = () -> {
+                start.await();
+                return missing.submitSelf(input, actor).replayed();
+            };
+            var first = pool.submit(submit);
+            var second = pool.submit(submit);
+            start.countDown();
+            assertThat(List.of(first.get(15, TimeUnit.SECONDS), second.get(15, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(false, true);
+        }
+        assertThat(count("select count(*) from missing_attendance_requests")).isOne();
+        assertThat(count("select count(*) from approval_tasks")).isOne();
+        assertThat(count("select count(*) from audit_logs where action='MISSING_ATTENDANCE_SUBMITTED'")).isOne();
+    }
+
+    @Test
+    void missingDraftSharesWorkflowIdentityAndRollsBackOnWrongShift() {
+        Fixture f = fixture(true, true, false);
+        Instant proposed = at(DAY, 8, 0, 0);
+        Instant received = proposed.plusSeconds(3600);
+        Long request = tx().execute(status -> {
+            long id = missingDraft(f.employee());
+            assertThat(missingRequests.insertDraftPayload(
+                    id, f.base(), "CHECK_IN", proposed, "SELF_SERVICE", received)).isOne();
+            return id;
+        });
+        var payload = missingRequests.findWithWorkflow(request).orElseThrow();
+        assertThat(payload.getTargetEmployeeId()).isEqualTo(f.employee());
+        assertThat(payload.getScheduledShiftId()).isEqualTo(f.base());
+        assertThat(payload.getEventType()).isEqualTo(CHECK_IN);
+        assertThat(payload.getProposedEventAt()).isEqualTo(proposed);
+        assertThat(payload.getReceivedAt()).isEqualTo(received);
+        assertThat(payload.getIntakeSource().name()).isEqualTo("SELF_SERVICE");
+        var workflow = payload.getWorkflowRequest();
+        assertThat(workflow.getId()).isEqualTo(request);
+        assertThat(workflow.getRequestType()).isEqualTo(payload.getRequestType());
+        assertThat(workflow.getVersion()).isOne();
+        assertThat(workflow.getStatus().name()).isEqualTo("DRAFT");
+
+        assertThatThrownBy(() -> tx().executeWithoutResult(status ->
+                missingRequests.insertDraftPayload(missingDraft(f.employee()), -1L,
+                        "CHECK_IN", proposed, "HR_ON_BEHALF", received)))
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class)
+                .hasStackTraceContaining("fk_missing_attendance_shift");
+        assertThat(count("select count(*) from workflow_requests")).isOne();
+        assertThat(count("select count(*) from attendance_logs")).isZero();
+    }
+
+    private long missingDraft(long employee) {
+        return id("""
+                insert into workflow_requests(request_code,request_type,requester_id,target_employee_id,reason)
+                values (?,'MISSING_ATTENDANCE',?,?,'Missing fixture') returning id
+                """, code(), ownerId, employee);
     }
 
     @Test
