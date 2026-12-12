@@ -251,7 +251,7 @@ insert into attendance_manual_log_receipts(log_id,employee_id,work_date,organiza
                 .getFirst();
     }
 
-    private void requireEmployment(Long employee, DayPreview day, Long evidence) {
+    void requireEmployment(Long employee, DayPreview day, Long evidence) {
         var target =
                 employees
                         .findById(employee)
@@ -284,7 +284,7 @@ insert into attendance_manual_log_receipts(log_id,employee_id,work_date,organiza
         }
     }
 
-    private void requireEvidence(Long asset, Access actor) {
+    void requireEvidence(Long asset, Access actor) {
         var available =
                 jdbc.queryForList(
                         "select id from document_assets where id=? and (uploaded_by_id=? or ?) and"

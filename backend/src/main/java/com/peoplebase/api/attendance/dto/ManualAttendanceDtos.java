@@ -13,6 +13,7 @@ import tools.jackson.databind.annotation.JsonDeserialize;
 
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.List;
 
 public final class ManualAttendanceDtos {
     private ManualAttendanceDtos() {}
@@ -40,6 +41,55 @@ public final class ManualAttendanceDtos {
             String pendingCode,
             Long pendingIssueId,
             boolean pendingIssueOpen) {}
+
+    public record EditManualLogRequest(
+            @NotNull @Min(0) @JsonDeserialize(using = RevisionNoDeserializer.class)
+                    Integer expectedRevisionNo,
+            @NotNull LocalDate expectedWorkDate,
+            @NotNull LocalDate workDate,
+            @NotNull @JsonDeserialize(using = InstantDeserializer.class) Instant eventAt,
+            @NotBlank @Size(max = 2000) String reason,
+            @NotBlank @Size(max = 150) String idempotencyKey,
+            @Positive @JsonDeserialize(using = AssetIdDeserializer.class) Long evidenceAssetId) {
+        @JsonAnySetter
+        public void rejectUnknown(String field, Object value) {
+            throw new IllegalArgumentException("Trường không được hỗ trợ: " + field);
+        }
+    }
+
+    public record VoidManualLogRequest(
+            @NotNull @Min(0) @JsonDeserialize(using = RevisionNoDeserializer.class)
+                    Integer expectedRevisionNo,
+            @NotNull LocalDate workDate,
+            @NotBlank @Size(max = 2000) String reason,
+            @NotBlank @Size(max = 150) String idempotencyKey,
+            @Positive @JsonDeserialize(using = AssetIdDeserializer.class) Long evidenceAssetId) {
+        @JsonAnySetter
+        public void rejectUnknown(String field, Object value) {
+            throw new IllegalArgumentException("Trường không được hỗ trợ: " + field);
+        }
+    }
+
+    public record DayCalculation(
+            LocalDate workDate, Long settingsId, String timezone, CalculationOutcome calculation) {}
+
+    public record ManualRevisionResponse(
+            Long id,
+            Long logId,
+            Long employeeId,
+            int revisionNo,
+            String action,
+            LocalDate previousWorkDate,
+            LocalDate workDate,
+            Instant previousEventAt,
+            Instant eventAt,
+            boolean voided,
+            Long actorId,
+            Instant recordedAt,
+            String reason,
+            Long evidenceAssetId,
+            boolean replayed,
+            List<DayCalculation> calculations) {}
 
     /** Creation receipt, including original immutable raw data; not an effective-log reader. */
     public record ManualLogResponse(
@@ -82,6 +132,15 @@ public final class ManualAttendanceDtos {
             if (p.currentToken() != JsonToken.VALUE_NUMBER_INT)
                 return (Long) c.handleUnexpectedToken(Long.class, p);
             return p.getLongValue();
+        }
+    }
+
+    public static final class RevisionNoDeserializer extends ValueDeserializer<Integer> {
+        @Override
+        public Integer deserialize(JsonParser p, DeserializationContext c) {
+            if (p.currentToken() != JsonToken.VALUE_NUMBER_INT)
+                return (Integer) c.handleUnexpectedToken(Integer.class, p);
+            return p.getIntValue();
         }
     }
 }
