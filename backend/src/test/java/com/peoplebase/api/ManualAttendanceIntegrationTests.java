@@ -28,6 +28,9 @@ import com.peoplebase.api.attendance.enums.AttendanceEventType;
 import com.peoplebase.api.attendance.repository.AttendanceReadRepository;
 import com.peoplebase.api.attendance.repository.MissingAttendanceRequestRepository;
 import com.peoplebase.api.attendance.service.*;
+import com.peoplebase.api.attendance.service.AttendancePeriodFoundation.Action;
+import com.peoplebase.api.attendance.service.AttendancePeriodFoundation.Target;
+import com.peoplebase.api.attendance.entity.AttendancePeriod.State;
 import com.peoplebase.api.leave.dto.LeaveRequestDtos;
 import com.peoplebase.api.leave.dto.LeaveWorkflowDtos;
 import com.peoplebase.api.leave.service.LeaveRequestService;
@@ -124,6 +127,7 @@ class ManualAttendanceIntegrationTests {
 
     @Autowired ManualAttendanceService manual;
     @Autowired AttendanceExceptionFoundation exceptions;
+    @Autowired AttendancePeriodFoundation periods;
     @Autowired AttendanceExceptionService reviews;
     @Autowired LeaveRequestService leaveRequests;
     @Autowired LeaveWorkflowService leaveWorkflow;
@@ -207,6 +211,12 @@ class ManualAttendanceIntegrationTests {
                         MissingAttendanceService.APPROVE,
                         AttendanceExceptionFoundation.RESOLVE,
                         AttendanceExceptionFoundation.PROTECTED,
+                        Action.MANAGE.permission,
+                        Action.MANAGE.protectedPermission,
+                        Action.FINALIZE.permission,
+                        Action.FINALIZE.protectedPermission,
+                        Action.REOPEN.permission,
+                        Action.REOPEN.protectedPermission,
                         AttendanceReadService.PROTECTED)) {
             assertThat(
                             count(
@@ -226,6 +236,81 @@ class ManualAttendanceIntegrationTests {
                                     permission))
                     .isZero();
         }
+    }
+
+    @Test
+    void periodFoundationChecksEveryTargetAndSeparatesProtectedActions() {
+        String actor = member();
+        long self = id("select employee_id from user_accounts where username=?", actor);
+        long other = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        var targets = List.of(new Target(self, DAY), new Target(other, DAY));
+        grant(actor, "SELF", Action.MANAGE.permission);
+        grant(actor, "ORGANIZATION", Action.FINALIZE.permission);
+        assertThatThrownBy(() -> tx().execute(s -> periods.lockActor(actor, Action.REOPEN)))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> tx().execute(s -> periods.authorize(actor,
+                periods.lockActor(actor, Action.MANAGE), Action.MANAGE, targets)))
+                .isInstanceOf(AccessDeniedException.class);
+        long role = grant(actor, "ORGANIZATION", Action.MANAGE.permission);
+        jdbc.update("""
+                update employee_assignments set management_level='CEO',department_id=null,team_id=null,
+                effective_to=? where employee_id=?
+                """, DAY, other);
+        placement(other, "EMPLOYEE", departmentId, teamId, DAY, null);
+        grant(actor, "ORGANIZATION", Action.FINALIZE.protectedPermission);
+        assertThatThrownBy(() -> tx().execute(s -> periods.authorize(actor,
+                periods.lockActor(actor, Action.MANAGE), Action.MANAGE, targets)))
+                .isInstanceOf(AccessDeniedException.class);
+        long extra = grant(actor, "ORGANIZATION", Action.MANAGE.protectedPermission);
+        var result = tx().execute(s -> periods.authorize(actor,
+                periods.lockActor(actor, Action.MANAGE), Action.MANAGE, targets));
+        assertThat(result.grant().roleId()).isEqualTo(role);
+        assertThat(result.protectedGrant().roleId()).isEqualTo(extra);
+        assertThatThrownBy(() -> tx().execute(s -> periods.authorize(actor,
+                periods.lockActor(actor, Action.MANAGE), Action.MANAGE, List.of())))
+                .isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test
+    void periodFoundationLocksFreshRevisionAndRejectsReset() throws Exception {
+        var f = fixture(true, true, false);
+        long period = id("""
+                insert into attendance_periods(cycle_id,start_date,end_date,created_by_id)
+                select cycle_id,?,?,? from attendance_cycle_schedules where schedule_id=? returning id
+                """, DAY, DAY.plusDays(6), ownerId, f.schedule());
+        try (var pool = Executors.newSingleThreadExecutor();
+                var connection = jdbc.getDataSource().getConnection()) {
+            connection.setAutoCommit(false);
+            int pid;
+            try (var update = connection.prepareStatement("""
+                    update attendance_periods set state='REVIEWING',version=version+1
+                    where id=? returning pg_backend_pid()
+                    """)) {
+                update.setLong(1, period);
+                try (var result = update.executeQuery()) {
+                    assertThat(result.next()).isTrue();
+                    pid = result.getInt(1);
+                }
+            }
+            var waiting = pool.submit(() -> catchThrowable(() -> tx().execute(s -> periods.lockPeriod(period, 0))));
+            try {
+                awaitBlocked(pid);
+                connection.commit();
+            } finally {
+                connection.rollback();
+            }
+            assertThat(waiting.get(10, TimeUnit.SECONDS)).isInstanceOf(ConflictException.class);
+        }
+        tx().executeWithoutResult(s -> {
+            var header = periods.lockPeriod(period, 1);
+            assertThat(header.getState()).isEqualTo(State.REVIEWING);
+            assertThat(header.getStartDate()).isEqualTo(DAY);
+            assertThat(header.getEndDate()).isEqualTo(DAY.plusDays(6));
+            assertThat(header.getCurrentFinalizedVersionNo()).isNull();
+        });
+        assertThatThrownBy(() -> jdbc.update("update attendance_periods set state='OPEN' where id=?", period))
+                .hasStackTraceContaining("cannot return to OPEN");
+        assertThat(tx().execute(s -> periods.lockPeriod(period, 1)).getState()).isEqualTo(State.REVIEWING);
     }
 
     private org.springframework.test.web.servlet.ResultActions review(Fixture f, long issue, String actor,
