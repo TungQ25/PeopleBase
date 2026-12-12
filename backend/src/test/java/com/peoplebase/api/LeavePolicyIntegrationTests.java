@@ -407,6 +407,10 @@ class LeavePolicyIntegrationTests {
     }
 
     private void shifts(long employee, boolean afternoon, LocalDate... days) {
+        shiftsAt(employee,afternoon,LocalTime.of(13,30),days);
+    }
+
+    private void shiftsAt(long employee, boolean afternoon, LocalTime afternoonStart, LocalDate... days) {
         long department = id("insert into departments(code,name) values (?,?) returning id",code(),code());
         long team = id("insert into teams(code,name,department_id) values (?,?,?) returning id",code(),code(),department);
         if (employee!=hrHead) placement(employee,"EMPLOYEE",department,team,LocalDate.of(2020,1,1),null);
@@ -415,7 +419,7 @@ class LeavePolicyIntegrationTests {
         long assignment = id("insert into employee_schedule_assignments(employee_id,schedule_id,effective_from,created_by_id,reason) values (?,?,DATE '2020-01-01',?,'test') returning id",employee,schedule,ownerId);
         for (var unit : afternoon ? List.of(Unit.MORNING_SHIFT,Unit.AFTERNOON_SHIFT) : List.of(Unit.MORNING_SHIFT)) {
             long shift = id("insert into shifts(code,name,slot) values (?,'test',?) returning id",code(),unit.name());
-            var start = unit==Unit.MORNING_SHIFT ? LocalTime.of(8,0) : LocalTime.of(13,30);
+            var start = unit==Unit.MORNING_SHIFT ? LocalTime.of(8,0) : afternoonStart;
             var end = start.plusHours(4);
             long revision = id("""
                     insert into shift_revisions(shift_id,revision_no,effective_from,start_time,end_time,checkin_from,
@@ -691,6 +695,7 @@ class LeavePolicyIntegrationTests {
         var retry = workflow.act(employee,pending.id(),action(refused.originalVersion(),Operation.REQUEST_CANCEL),OWNER);
         var refund = workflow.act(employee,retry.workflowId(),action(retry.version(),Operation.APPROVE),reviewer);
         assertThat(refund.originalStatus()).isEqualTo("CANCELLED");
+        assertThat(id("select count(*) from leave_effective_slots where request_id=?",pending.id())).isZero();
         assertThat(balances.balance(employee,YEAR,OWNER).used()).isZero();
         assertThat(balances.balance(employee,YEAR,OWNER).available()).isEqualByComparingTo("2");
         assertThat(id("select count(*) from leave_approval_evidence where request_id in (?,?)",pending.id(),retry.workflowId())).isEqualTo(2);
@@ -919,6 +924,7 @@ class LeavePolicyIntegrationTests {
         String reviewer = authorized("leave.approve_hr");
         var ready = route(leave,reviewer);
         var approved = workflow.act(employee,leave.id(),action(ready.version(),Operation.APPROVE),reviewer);
+        assertThat(id("select count(*) from leave_effective_slots where request_id=? and payable and reason_code='COMPENSATORY_LEAVE'",leave.id())).isOne();
         assertThat(comp.balance(employee,OWNER).usedSeconds()).isEqualByComparingTo("14400");
         assertThat(comp.balance(employee,OWNER).availableSeconds()).isEqualByComparingTo("1.5");
         var cancel = workflow.act(employee,leave.id(),action(approved.version(),Operation.REQUEST_CANCEL),OWNER);
@@ -1032,6 +1038,93 @@ class LeavePolicyIntegrationTests {
         assertThat(id("select count(*) from overtime_postings where employee_id=?",employee)).isZero();
         assertThat(id("select count(*) from compensatory_leave_accounts where employee_id=?",employee)).isZero();
         assertThat(compLedger.findEntries(employee)).isEmpty();
+    }
+
+    private long resignation(long employee, LocalDate last) {
+        return new org.springframework.transaction.support.TransactionTemplate(transactionManager).execute(tx -> {
+            long request = id("""
+                    insert into workflow_requests(request_code,request_type,requester_id,target_employee_id,reason)
+                    values (?,'RESIGNATION',?,?,'Synthetic source') returning id
+                    """,code(),ownerId,employee);
+            jdbc.update("""
+                    insert into resignation_requests(request_id,target_employee_id,proposed_last_working_date,approved_last_working_date)
+                    values (?,?,?,?)
+                    """,request,employee,last,last);
+            jdbc.update("""
+                    update workflow_requests set status='APPROVED',submitted_at=CURRENT_TIMESTAMP-interval '1 hour',
+                        routing_snapshot='{}',decided_at=CURRENT_TIMESTAMP,effective_date=? where id=?
+                    """,last.plusDays(1),request);
+            return request;
+        });
+    }
+
+    @Test void resignationWaitsForWithdrawalAndRelease() {
+        var pending = annual(TODAY.plusDays(1));
+        long request = resignation(pending.employeeId(),TODAY);
+        assertThat(id("select count(*) from leave_resignation_exceptions where resignation_id=?",request)).isEqualTo(2);
+        jdbc.update("""
+                update resignation_requests set contract_basis_confirmed_by_id=?,reconciliation_completed_at=current_timestamp
+                where request_id=?
+                """,ownerId,request);
+        String complete = "update workflow_requests set status='COMPLETED' where id=?";
+        assertThatThrownBy(() -> jdbc.update(complete,request)).hasStackTraceContaining("Resolve Leave");
+        workflow.act(pending.employeeId(),pending.id(),action(pending.version(),Operation.WITHDRAW),OWNER);
+        assertThat(balances.balance(pending.employeeId(),YEAR,OWNER).pending()).isZero();
+        assertThat(jdbc.update(complete,request)).isOne();
+    }
+
+    @Test void approvedLeaveBlocksInactiveApplicationAndLosesEffectAfterLastDay() {
+        var pending = annual(TODAY.plusDays(1));
+        var employee = pending.employeeId();
+        var reviewer = authorized("leave.approve_hr");
+        var ready = route(pending,reviewer);
+        workflow.act(employee,pending.id(),action(ready.version(),Operation.APPROVE),reviewer);
+        assertThat(id("""
+                select count(*) from leave_effective_slots where request_id=? and presence='EXCUSED_LEAVE'
+                    and covering_reason='APPROVED_LEAVE' and reason_code='ANNUAL_LEAVE' and payable
+                """,pending.id())).isEqualTo(2);
+        assertThatThrownBy(() -> new org.springframework.transaction.support.TransactionTemplate(transactionManager)
+                .executeWithoutResult(tx -> {
+                    long request = id("""
+                            insert into workflow_requests(request_code,request_type,requester_id,target_employee_id,reason)
+                            values (?,'TEMPORARY_INACTIVE',?,?,'Synthetic source') returning id
+                            """,code(),ownerId,employee);
+                    var day = TODAY.plusDays(1);
+                    jdbc.update("insert into temporary_inactive_requests(request_id,target_employee_id,start_date,end_date) values (?,?,?,?)",
+                            request,employee,day,day);
+                    jdbc.update("""
+                            update workflow_requests set status='APPROVED',submitted_at=CURRENT_TIMESTAMP-interval '1 hour',
+                                routing_snapshot='{}',decided_at=CURRENT_TIMESTAMP,effective_date=? where id=?
+                            """,day,request);
+                    jdbc.update("""
+                            insert into employee_status_periods(employee_id,status,effective_from,effective_to,source_request_id,actor_username)
+                            values (?,'TEMPORARILY_INACTIVE',?,?,?,?)
+                            """,employee,day,day.plusDays(1),request,OWNER);
+                })).hasStackTraceContaining("Resolve approved Leave");
+        resignation(employee,TODAY);
+        assertThat(id("select count(*) from leave_effective_slots where request_id=?",pending.id())).isZero();
+        assertThat(id("select count(*) from leave_resignation_exceptions where request_id=?",pending.id())).isEqualTo(2);
+        assertThat(balances.balance(employee,YEAR,OWNER).used()).isEqualByComparingTo("1");
+    }
+
+    @Test void overtimeApprovalUsesHalfOpenShiftAndUnpaidLeaveHasNoCredit() {
+        clock.day = YEAR;
+        var reviewer = authorized("leave.approve_hr");
+        for (var start : List.of(LocalTime.of(14,0),LocalTime.of(14,1))) {
+            long employee = employee(true);
+            shiftsAt(employee,true,start,YEAR);
+            var pending = submit(requests.save(employee,null,draft(Type.UNPAID_LEAVE,
+                    new Detail(YEAR,Unit.AFTERNOON_SHIFT)),OWNER));
+            var ready = route(pending,reviewer);
+            workflow.act(employee,pending.id(),action(ready.version(),Operation.APPROVE),reviewer);
+            assertThat(id("select count(*) from leave_effective_slots where request_id=? and not payable",pending.id())).isOne();
+            if (start.getMinute()==0) {
+                confirmedOvertime(employee,3600,BigDecimal.ONE);
+            } else {
+                assertThatThrownBy(() -> confirmedOvertime(employee,3600,BigDecimal.ONE))
+                        .hasStackTraceContaining("Overtime overlaps approved Leave");
+            }
+        }
     }
 
     private void activate() {

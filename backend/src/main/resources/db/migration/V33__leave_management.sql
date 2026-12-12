@@ -497,3 +497,126 @@ CREATE CONSTRAINT TRIGGER comp_request_workflow_guard AFTER UPDATE ON workflow_r
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.request_type='LEAVE' AND OLD.status<>NEW.status
         AND NOT (OLD.status='DRAFT' AND NEW.status='CANCELLED'))
     EXECUTE FUNCTION guard_comp_leave_outcome();
+
+-- The registered shift is the historical source, never the latest roster revision.
+CREATE VIEW leave_workflow_slots AS
+SELECT d.request_id,d.employee_id,d.work_date,d.slot,d.scheduled_shift_id,l.leave_type_code,w.status,
+       tstzrange((d.work_date+r.start_time) AT TIME ZONE s.business_timezone,
+                 (d.work_date+r.end_time) AT TIME ZONE s.business_timezone,'[)') AS leave_span
+FROM leave_request_days d
+JOIN leave_requests l USING (request_id,employee_id)
+JOIN workflow_requests w ON w.id=d.request_id
+JOIN scheduled_shifts s ON s.id=d.scheduled_shift_id
+JOIN shift_revisions r ON r.id=s.shift_revision_id
+WHERE w.status IN ('DRAFT','PENDING','APPROVED');
+
+CREATE VIEW leave_resignation_exceptions AS
+SELECT r.request_id AS resignation_id,r.approved_last_working_date,l.*
+FROM resignation_requests r
+JOIN workflow_requests w ON w.id=r.request_id AND w.status IN ('APPROVED','COMPLETED')
+JOIN leave_workflow_slots l ON l.employee_id=r.target_employee_id
+WHERE l.status IN ('PENDING','APPROVED') AND l.work_date>r.approved_last_working_date;
+
+-- Input to processing only. Attendance resolves conflicting logs and Payroll applies WorkCreditPolicy.
+CREATE VIEW leave_effective_slots AS
+SELECT l.*,a.decision_id,a.approved_at,'EXCUSED_LEAVE'::text AS presence,
+       'APPROVED_LEAVE'::text AS covering_reason,l.leave_type_code AS reason_code,
+       l.leave_type_code IN ('ANNUAL_LEAVE','COMPENSATORY_LEAVE') AS payable
+FROM leave_workflow_slots l
+JOIN leave_approval_evidence a USING (request_id,employee_id)
+JOIN employees e ON e.id=l.employee_id
+WHERE l.status='APPROVED' AND (e.termination_date IS NULL OR l.work_date<=e.termination_date)
+AND NOT EXISTS (SELECT FROM leave_resignation_exceptions x WHERE x.request_id=l.request_id
+                AND x.scheduled_shift_id=l.scheduled_shift_id)
+AND NOT EXISTS (SELECT FROM employee_status_periods p WHERE p.employee_id=l.employee_id
+                AND p.status IN ('TEMPORARILY_INACTIVE','RESIGNED')
+                AND daterange(p.effective_from,p.effective_to,'[)') @> l.work_date);
+
+CREATE VIEW leave_overtime_overlaps AS
+SELECT o.request_id AS overtime_id,o.id AS detail_id,w.status AS overtime_status,
+       l.request_id,l.employee_id,l.scheduled_shift_id,l.status AS leave_status
+FROM overtime_request_details o JOIN workflow_requests w ON w.id=o.request_id
+JOIN leave_workflow_slots l ON l.employee_id=o.employee_id
+WHERE w.status IN ('DRAFT','PENDING','APPROVED','COMPLETED')
+AND l.leave_span && CASE WHEN w.status IN ('APPROVED','COMPLETED') THEN o.approved_span ELSE o.requested_span END;
+
+CREATE FUNCTION guard_leave_integration() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    employee bigint;
+    kind text;
+    source bigint;
+BEGIN
+    IF TG_TABLE_NAME='employee_status_periods' THEN
+        employee:=NEW.employee_id;
+        kind:='TEMPORARY_INACTIVE';
+        source:=NEW.source_request_id;
+    ELSE
+        employee:=NEW.target_employee_id;
+        kind:=NEW.request_type;
+        source:=NEW.id;
+    END IF;
+    PERFORM 1 FROM employees WHERE id=employee FOR NO KEY UPDATE;
+    IF kind='RESIGNATION' THEN
+        IF EXISTS (SELECT FROM leave_resignation_exceptions WHERE resignation_id=source) THEN
+            RAISE EXCEPTION 'Resolve Leave after the last working date before completing resignation' USING ERRCODE='23514';
+        END IF;
+    ELSIF kind='TEMPORARY_INACTIVE' THEN
+        IF EXISTS (SELECT FROM employee_status_periods p JOIN leave_workflow_slots l ON l.employee_id=p.employee_id
+                   WHERE p.source_request_id=source AND p.status='TEMPORARILY_INACTIVE' AND l.status='APPROVED'
+                   AND daterange(p.effective_from,p.effective_to,'[)') @> l.work_date) THEN
+            RAISE EXCEPTION 'Resolve approved Leave before applying temporary inactivity' USING ERRCODE='23514';
+        END IF;
+    ELSIF kind='LEAVE' THEN
+        IF EXISTS (SELECT FROM leave_resignation_exceptions WHERE request_id=source)
+           OR EXISTS (SELECT FROM leave_workflow_slots l JOIN employee_status_periods p ON p.employee_id=l.employee_id
+                      WHERE l.request_id=source AND l.status IN ('PENDING','APPROVED')
+                      AND p.status IN ('TEMPORARILY_INACTIVE','RESIGNED')
+                      AND daterange(p.effective_from,p.effective_to,'[)') @> l.work_date) THEN
+            RAISE EXCEPTION 'Leave outside eligible employment period' USING ERRCODE='23514';
+        END IF;
+        IF EXISTS (SELECT FROM leave_overtime_overlaps WHERE request_id=source
+                   AND leave_status IN ('PENDING','APPROVED') AND overtime_status IN ('APPROVED','COMPLETED')) THEN
+            RAISE EXCEPTION 'Leave overlaps approved overtime' USING ERRCODE='23514';
+        END IF;
+    ELSIF EXISTS (SELECT FROM leave_overtime_overlaps WHERE overtime_id=source
+                  AND overtime_status IN ('PENDING','APPROVED') AND leave_status='APPROVED') THEN
+        RAISE EXCEPTION 'Overtime overlaps approved Leave' USING ERRCODE='23514';
+    END IF;
+    RETURN NULL;
+END $$;
+
+CREATE CONSTRAINT TRIGGER leave_workflow_integration AFTER UPDATE ON workflow_requests
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (OLD.status<>NEW.status AND
+        ((NEW.request_type IN ('LEAVE','OVERTIME') AND NEW.status IN ('PENDING','APPROVED'))
+         OR (NEW.request_type='RESIGNATION' AND NEW.status='COMPLETED')))
+    EXECUTE FUNCTION guard_leave_integration();
+CREATE CONSTRAINT TRIGGER leave_inactive_integration AFTER INSERT OR UPDATE ON employee_status_periods
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.status='TEMPORARILY_INACTIVE')
+    EXECUTE FUNCTION guard_leave_integration();
+
+-- Validate new consumption only. Existing results and snapshots remain historical evidence.
+CREATE FUNCTION check_effective_leave_source() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    source bigint;
+BEGIN
+    IF TG_TABLE_NAME='attendance_results' THEN
+        source:=NEW.approved_leave_request_id;
+    ELSE
+        source:=NEW.leave_request_id;
+    END IF;
+    PERFORM 1 FROM employees WHERE id=NEW.employee_id FOR NO KEY UPDATE;
+    IF NOT EXISTS (SELECT FROM leave_effective_slots WHERE request_id=source
+                   AND employee_id=NEW.employee_id AND scheduled_shift_id=NEW.scheduled_shift_id) THEN
+        RAISE EXCEPTION 'Leave is not effective for the consumed shift' USING ERRCODE='23514';
+    END IF;
+    RETURN NULL;
+END $$;
+
+CREATE CONSTRAINT TRIGGER attendance_effective_leave AFTER INSERT ON attendance_results
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.approved_leave_request_id IS NOT NULL)
+    EXECUTE FUNCTION check_effective_leave_source();
+CREATE CONSTRAINT TRIGGER payroll_effective_leave AFTER INSERT ON payroll_source_references
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.leave_request_id IS NOT NULL)
+    EXECUTE FUNCTION check_effective_leave_source();
+ALTER TABLE payroll_work_credit_results ADD CONSTRAINT ck_leave_unpaid_zero_credit
+    CHECK (reason_code<>'UNPAID_LEAVE' OR payable_normal_minutes=0) NOT VALID;
