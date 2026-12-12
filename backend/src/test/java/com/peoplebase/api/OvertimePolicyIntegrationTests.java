@@ -296,15 +296,23 @@ class OvertimePolicyIntegrationTests {
     }
 
     private Target target(boolean contract,LocalDate effectiveFrom) {
+        return target(contract,effectiveFrom,false);
+    }
+
+    private Target target(boolean contract,LocalDate effectiveFrom,boolean hrHead) {
         String username = member();
         long employee = count("select employee_id from user_accounts where username=?",username);
-        long department = count("insert into departments(code,name) values (?,?) returning id",code(),code());
+        long department = count("insert into departments(code,name,is_hr_department) values (?,?,?) returning id",code(),code(),hrHead);
         long team = count("insert into teams(code,name,department_id) values (?,?,?) returning id",code(),code(),department);
         long position = count("insert into positions(code,name) values (?,?) returning id",code(),code());
         jdbc.update("""
                 insert into employee_assignments(employee_id,department_id,team_id,position_id,management_level,effective_from,reason,provenance)
-                values (?,?,?,?,'EMPLOYEE',DATE '2020-01-01','fixture','INITIAL_ONBOARDING')
-                """,employee,department,team,position);
+                values (?,?,?,?,?,DATE '2020-01-01','fixture','INITIAL_ONBOARDING')
+                """,employee,department,team,position,hrHead?"DEPARTMENT_MANAGER":"EMPLOYEE");
+        if (hrHead) jdbc.update("""
+                insert into manager_assignments(manager_id,department_id,management_level,effective_from,effective_to)
+                values (?,?,'DEPARTMENT_MANAGER',?,?)
+                """,employee,department,START,START.plusDays(1));
         if (contract) {
             long id = count("""
                     insert into contracts(contract_code,employee_id,contract_type,start_date,updated_by_id)
@@ -532,6 +540,7 @@ class OvertimePolicyIntegrationTests {
         var start = date.atTime(18,7,1).atZone(java.time.ZoneId.of("Asia/Ho_Chi_Minh")).toInstant();
         punch(t.id(),"CHECK_IN",start);
         punch(t.id(),"CHECK_OUT",start.plusSeconds(9000));
+        assertThat(queries.request(t.id(),past.id(),OWNER).details().getFirst().stale()).isTrue();
         assertThatThrownBy(() -> calculations.calculate(t.id(),past.id(),detail,OWNER))
                 .isInstanceOf(ConflictException.class);
         base(detail,2);
@@ -700,6 +709,10 @@ class OvertimePolicyIntegrationTests {
         var approved = workflow.act(t.id(),next.id(),action(next.version(),APPROVE),approver);
         assertThat(approved.status()).isEqualTo("APPROVED");
         assertThat(count("select count(*) from approval_tasks where request_id=?",pending.id())).isOne();
+        var events = queries.history(t.id(),pending.id(),OWNER).events();
+        assertThat(events).extracting(e -> e.operation()).containsExactly("CREATE","SUBMIT","WITHDRAW","EDIT","SUBMIT","APPROVE");
+        assertThat(events.getFirst().snapshot().compensationType()).isEqualTo(PAID);
+        assertThat(events.get(4).snapshot().compensationType()).isEqualTo(COMPENSATORY_LEAVE);
         assertThat(count("select count(*) from overtime_request_details where request_id=? and compensation_type='COMPENSATORY_LEAVE'",pending.id())).isOne();
         assertThatThrownBy(() -> workflow.act(t.id(),pending.id(),action(approved.version(),WITHDRAW),OWNER))
                 .isInstanceOf(ConflictException.class);
@@ -1014,11 +1027,89 @@ class OvertimePolicyIntegrationTests {
             assertThat(b.creditDeltaSeconds()).isEqualByComparingTo(b.creditSeconds());
         });
         assertThat(corrected.benefits().getFirst().creditSeconds()).isEqualByComparingTo("4768.5");
+        var record = queries.request(t.id(),past.id(),OWNER);
+        assertThat(record.originalType()).isEqualTo("PAID");
+        assertThat(record.decision()).isEqualTo("APPROVE");
+        assertThat(record.details().getFirst().effectiveType()).isEqualTo("COMPENSATORY_LEAVE");
+        assertThat(record.details().getFirst().confirmedSeconds()).isEqualByComparingTo("3179");
+        var history = queries.history(t.id(),past.id(),OWNER);
+        assertThat(history.confirmations()).hasSize(4);
+        assertThat(history.confirmations().getFirst().reopenedBy()).isNotNull();
+        assertThat(history.confirmations().getFirst().paidMultiplier()).isEqualByComparingTo("2");
+        assertThat(history.confirmations().get(1).conversionRate()).isEqualByComparingTo("1.5");
+        assertThat(history.calculations()).hasSize(2);
+        assertThat(history.postings()).hasSize(2);
+        assertThat(history.postings().getLast().reversesPostingId()).isEqualTo(history.postings().getFirst().id());
+        assertThat(history.issues()).allSatisfy(issue -> assertThat(issue.resolvedAt()).isNotNull());
+        assertThat(queries.list(t.id(),null,null,null,null,20,OWNER).items().getFirst().confirmedSeconds())
+                .isEqualByComparingTo("6500");
         assertThat(count("select count(*) from overtime_leave_proposals where request_id=?",past.id())).isEqualTo(2);
         assertThat(count("select count(*) from compensatory_leave_ledger where employee_id=?",t.id())).isZero();
         assertThat(count("select count(*) from overtime_request_details where request_id=? and compensation_type='PAID'",past.id())).isEqualTo(2);
         mvc.perform(get("/api/overtime/employees/{employee}/requests/{request}/compensation",t.id(),past.id())
                 .with(user(OWNER))).andExpect(status().isOk()).andExpect(jsonPath("$.benefits[0].version").value(2));
+    }
+
+    @Autowired com.peoplebase.api.overtime.service.OvertimeQueryService queries;
+
+    @Test void requestReaderPaginatesAndChecksScopeBeforeReturningSnapshots() throws Exception {
+        var t = target(true);
+        var first = pending(t);
+        var second = requests.save(t.id(),null,draft(hours(START,6,7),hours(START,8,9)),OWNER);
+        String path = "/api/overtime/employees/"+t.id()+"/requests";
+        String reader = member();
+        grant(reader,"SELF","overtime.view");
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        mvc.perform(get(path).with(user(reader))).andExpect(status().isForbidden());
+        mvc.perform(get(path+"/"+first.id()+"/history").with(user(reader))).andExpect(status().isForbidden());
+        mvc.perform(get(path).param("limit","101").with(user(OWNER))).andExpect(status().isBadRequest());
+        mvc.perform(get(path).param("from",START.toString()).param("to",START.minusDays(1).toString())
+                .with(user(OWNER))).andExpect(status().isBadRequest());
+        long grantId = grant(reader,"ORGANIZATION","overtime.view");
+        mvc.perform(get(path).param("limit","1").with(user(reader))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].id").value(second.id()))
+                .andExpect(jsonPath("$.items[0].details").value(2))
+                .andExpect(jsonPath("$.nextBeforeId").value(second.id()));
+        mvc.perform(get(path).param("beforeId",Long.toString(second.id())).with(user(reader)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].id").value(first.id()))
+                .andExpect(jsonPath("$.items[0].status").value("PENDING_APPROVAL"))
+                .andExpect(jsonPath("$.nextBeforeId").doesNotExist());
+        mvc.perform(get(path).param("status","PENDING_APPROVAL").param("from",START.toString())
+                .param("to",START.toString()).with(user(reader))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(1));
+        assertThat(queries.list(t.id(),START.plusDays(1),null,null,null,20,reader).items()).isEmpty();
+        mvc.perform(get(path+"/"+second.id()).with(user(reader))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.details.length()").value(2))
+                .andExpect(jsonPath("$.details[0].confirmationStatus").doesNotExist());
+        mvc.perform(get(path+"/"+first.id()+"/history").with(user(reader))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.events[0].operation").value("CREATE"))
+                .andExpect(jsonPath("$.events[1].operation").value("SUBMIT"))
+                .andExpect(jsonPath("$.events[1].snapshot.id").value(first.id()))
+                .andExpect(jsonPath("$.events[0].requestKey").doesNotExist());
+        var other = target(true);
+        mvc.perform(get("/api/overtime/employees/{employee}/requests/{id}",other.id(),first.id())
+                .with(user(reader))).andExpect(status().isNotFound());
+        jdbc.update("update roles set active=false where id=?",grantId);
+        mvc.perform(get(path+"/"+first.id()).with(user(reader))).andExpect(status().isForbidden());
+    }
+
+    @Test void protectedDatesAreFilteredBeforePaginationAndRecheckedForOldDrafts() {
+        var t = target(true,START,true);
+        var visible = requests.save(t.id(),null,draft(hours(START.plusDays(1),6,7)),OWNER);
+        var hidden = requests.save(t.id(),null,draft(hours(START,8,9)),OWNER);
+        String reader = member();
+        grant(reader,"ORGANIZATION","overtime.view");
+        var page = queries.list(t.id(),null,null,null,null,1,reader);
+        assertThat(page.items()).extracting(row -> row.id()).containsExactly(visible.id());
+        assertThat(page.nextBeforeId()).isNull();
+        assertThatThrownBy(() -> queries.request(t.id(),hidden.id(),reader)).isInstanceOf(AccessDeniedException.class);
+        requests.save(t.id(),hidden.id(),new Draft(UUID.randomUUID(),hidden.version(),PAID,"rescheduled",
+                List.of(hours(START.plusDays(1),8,9))),OWNER);
+        assertThat(queries.request(t.id(),hidden.id(),reader).reason()).isEqualTo("rescheduled");
+        assertThatThrownBy(() -> queries.history(t.id(),hidden.id(),reader)).isInstanceOf(AccessDeniedException.class);
+        grant(reader,"ORGANIZATION","overtime.view_protected");
+        assertThat(queries.history(t.id(),hidden.id(),reader).events()).hasSize(2);
     }
 
     private String member() {
