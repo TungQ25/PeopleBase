@@ -40,7 +40,7 @@ public final class MissingAttendanceDtos {
 
     public record Receipt(long requestId, String status, long version, Instant receivedAt, boolean replayed) {}
 
-    public enum Operation { APPROVE, REJECT, WITHDRAW }
+    public enum Operation { APPROVE, REJECT, WITHDRAW, APPLY }
 
     public static final class OperationDeserializer extends ValueDeserializer<Operation> {
         @Override

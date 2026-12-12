@@ -63,6 +63,15 @@ public class AttendanceCalculationService {
             String username,
             String permission,
             String protectedPermission) {
+        return calculateForCommand(employee, request, username, permission, protectedPermission, null);
+    }
+
+    Calculation calculateForMissing(Long employee, CalculateRequest request, String username, long period) {
+        return calculateForCommand(employee, request, username, MissingAttendanceService.APPROVE, null, period);
+    }
+
+    private Calculation calculateForCommand(Long employee, CalculateRequest request, String username,
+            String permission, String protectedPermission, Long missingPeriod) {
         LocalDate date = request.workDate();
         if (date.getYear() < 1 || date.getYear() > 9999)
             throw new BusinessRuleException("Ngày chấm công phải hữu hạn.");
@@ -87,7 +96,10 @@ public class AttendanceCalculationService {
             throw stale();
         guardSources(day);
         businessTime.lockSettingsAt(date, clock);
-        if (day.sourceCorrectionId()==null) corrections.guardBaseEvidence(employee,date,day.settings().timezone());
+        if (missingPeriod != null) {
+            if (day.sourceCorrectionId() != null || !corrections.canApplyMissing(employee, date, missingPeriod))
+                throw stale();
+        } else if (day.sourceCorrectionId()==null) corrections.guardBaseEvidence(employee,date,day.settings().timezone());
         else corrections.guardConsumers(employee,date,day.settings().timezone());
         var policies =
                 jdbc.queryForList(

@@ -682,6 +682,192 @@ class ManualAttendanceIntegrationTests {
     }
 
     @Test
+    void missingApplicationRecalculatesBothEventsAndReplaysWithoutDuplication() {
+        Fixture f = fixture(true, true, false);
+        missingPeriod(f);
+        String sender = account(f.employee());
+        grant(sender, "SELF", MissingAttendanceService.CREATE);
+        var in = missing.submitSelf(missingInput(f, 8), sender);
+        var out = missing.submitSelf(new SelfRequest(UUID.randomUUID(), f.base(), CHECK_OUT,
+                at(DAY, 12, 0, 0), "Missing checkout"), sender);
+        String approver = member();
+        grant(approver, "ORGANIZATION", MissingAttendanceService.APPROVE);
+        var command = workflowCommand(in, Operation.APPROVE);
+        var first = missingWorkflow.act(in.requestId(), command, approver);
+        assertThat(first.status()).isEqualTo("COMPLETED");
+        assertThat(missingWorkflow.act(in.requestId(), command, approver)).isEqualTo(first);
+        assertThat(missingWorkflow.act(out.requestId(), workflowCommand(out, Operation.APPROVE), approver)
+                .status()).isEqualTo("COMPLETED");
+        assertThat(count("""
+                select count(*) from current_attendance_calculations c
+                join attendance_calculation_results r on r.run_id=c.id
+                join attendance_logs i on i.id=r.in_log_id join attendance_logs o on o.id=r.out_log_id
+                where r.scheduled_shift_id=? and i.missing_request_id=? and o.missing_request_id=?
+                and i.source='MANUAL' and o.source='MANUAL' and i.event_at=? and o.event_at=?
+                """, f.base(), in.requestId(), out.requestId(), Timestamp.from(at(DAY,8,0,0)),
+                Timestamp.from(at(DAY,12,0,0)))).isOne();
+        assertThat(count("select count(*) from attendance_logs")).isEqualTo(2);
+        assertThat(count("select count(*) from audit_logs where action='MISSING_ATTENDANCE_APPLIED'")).isEqualTo(2);
+    }
+
+    private long missingPeriod(Fixture f) {
+        return id("""
+                insert into attendance_periods(cycle_id,start_date,end_date,created_by_id)
+                select cycle_id,?,?,? from attendance_cycle_schedules where schedule_id=? returning id
+                """, DAY, DAY.plusDays(6), ownerId, f.schedule());
+    }
+
+    @Test
+    void missingApplicationRespectsSealAndRequiresExplicitRetryAfterAuthorizedReopen() {
+        Fixture f = fixture(true, true, false);
+        long period = missingPeriod(f);
+        tx().executeWithoutResult(status -> {
+            jdbc.update("update attendance_periods set state='REVIEWING', version=version+1 where id=?", period);
+            long version = id("""
+                    insert into attendance_period_versions(period_id,version_no,reviewed_by_id,reviewed_at,created_by_id)
+                    values (?,1,?,CURRENT_TIMESTAMP,?) returning id
+                    """, period, ownerId, ownerId);
+            jdbc.update("update attendance_period_versions set finalized_by_id=?,finalized_at=CURRENT_TIMESTAMP where id=?",
+                    ownerId, version);
+            jdbc.update("""
+                    update attendance_periods set state='FINALIZED',current_finalized_version_no=1,version=version+1
+                    where id=?
+                    """, period);
+        });
+        String sender = account(f.employee());
+        grant(sender, "SELF", MissingAttendanceService.CREATE);
+        var r = missing.submitSelf(missingInput(f, 8), sender);
+        var approved = missingWorkflow.act(r.requestId(), workflowCommand(r, Operation.APPROVE), OWNER);
+        assertThat(approved.status()).isEqualTo("APPROVED");
+        var apply = new WorkflowCommand(UUID.randomUUID(), approved.version(), Operation.APPLY, "Apply after reopen");
+        assertThatThrownBy(() -> missingWorkflow.act(r.requestId(), apply, OWNER))
+                .isInstanceOf(ConflictException.class);
+        assertThat(count("select count(*) from attendance_logs")).isZero();
+        assertThat(count("select count(*) from attendance_calculation_runs")).isZero();
+        // Fixture represents the separate period owner's authorized action.
+        tx().executeWithoutResult(status -> {
+            jdbc.update("""
+                    insert into attendance_period_reopens(period_id,version_no,reopened_by_id,reopened_at,reason)
+                    values (?,1,?,CURRENT_TIMESTAMP,'Reopen fixture')
+                    """, period, ownerId);
+            jdbc.update("update attendance_periods set state='REOPENED',version=version+1 where id=?", period);
+        });
+        assertThatThrownBy(() -> missingWorkflow.act(r.requestId(), apply, sender))
+                .isInstanceOf(AccessDeniedException.class);
+        var result = missingWorkflow.act(r.requestId(), apply, OWNER);
+        assertThat(result.status()).isEqualTo("COMPLETED");
+        assertThat(result.decisionId()).isEqualTo(approved.decisionId());
+        assertThat(missingWorkflow.act(r.requestId(), apply, OWNER)).isEqualTo(result);
+        assertThat(count("select count(*) from attendance_period_versions where period_id=? and sealed",period)).isOne();
+        assertThat(count("select count(*) from attendance_logs where missing_request_id=?",r.requestId())).isOne();
+        assertThat(count("select count(*) from approval_decisions")).isOne();
+    }
+
+    @Test
+    void missingApplicationWaitsForShiftEndAndConcurrentApplyCommitsOnce() throws Exception {
+        Fixture f = fixture(true, true, false);
+        long period = missingPeriod(f);
+        jdbc.update("update attendance_periods set state='REVIEWING',version=version+1 where id=?", period);
+        clock.time.set(at(DAY, 10, 0, 0));
+        String hr = member();
+        grant(hr, "ORGANIZATION", MissingAttendanceService.CREATE);
+        long evidence = asset(id("select id from user_accounts where username=?", hr));
+        var receipt = missing.submitOnBehalf(f.employee(), new OnBehalfRequest(
+                missingInput(f, 8), at(DAY, 9, 0, 0), evidence), hr);
+        var approved = missingWorkflow.act(receipt.requestId(), workflowCommand(receipt, Operation.APPROVE), OWNER);
+        assertThat(approved.status()).isEqualTo("APPROVED");
+        assertThat(count("select count(*) from attendance_logs")).isZero();
+        var cmd = new WorkflowCommand(UUID.randomUUID(), approved.version(), Operation.APPLY, "Shift ended");
+        assertThatThrownBy(() -> missingWorkflow.act(receipt.requestId(), cmd, OWNER))
+                .isInstanceOf(ConflictException.class).hasMessageContaining("Chưa kết thúc");
+        endDay();
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var start = new CountDownLatch(1);
+            Callable<String> submit = () -> {
+                start.await();
+                return missingWorkflow.act(receipt.requestId(), cmd, OWNER).status();
+            };
+            var one = pool.submit(submit);
+            var two = pool.submit(submit);
+            start.countDown();
+            assertThat(one.get(15, TimeUnit.SECONDS)).isEqualTo("COMPLETED");
+            assertThat(two.get(15, TimeUnit.SECONDS)).isEqualTo("COMPLETED");
+        }
+        assertThat(count("""
+                select count(*) from attendance_logs where missing_request_id=? and evidence_asset_id=?
+                  and actor_id=? and reason='Missing entry'
+                """, receipt.requestId(), evidence, ownerId)).isOne();
+        assertThat(count("select count(*) from attendance_calculation_runs")).isOne();
+        assertThat(count("select count(*) from audit_logs where action='MISSING_ATTENDANCE_APPLIED'")).isOne();
+    }
+
+    @Test
+    void missingApplicationHoldsLockedPayrollEvenWithoutIndividualCreditRows() {
+        Fixture f = fixture(true, true, false);
+        missingPeriod(f);
+        String sender = account(f.employee());
+        grant(sender, "SELF", MissingAttendanceService.CREATE);
+        var r = missing.submitSelf(missingInput(f, 8), sender);
+        long evidence = asset(ownerId);
+        long work = id("""
+                insert into work_credit_policies(version_no,effective_period,decision_asset_id,approved_by_id,approved_at)
+                values (1,daterange(DATE '2020-01-01',NULL,'[)'),?,?,CURRENT_TIMESTAMP) returning id
+                """, evidence, ownerId);
+        long basis = id("""
+                insert into overtime_basis_policies(version_no,effective_period,basis_component_codes,
+                    decision_asset_id,approved_by_id,approved_at)
+                values (1,daterange(DATE '2020-01-01',NULL,'[)'),ARRAY['BASE_SALARY']::varchar(30)[],
+                    ?,?,CURRENT_TIMESTAMP) returning id
+                """, evidence, ownerId);
+        long policy = id("""
+                insert into payroll_policies(plan_code,version_no,effective_period,work_credit_policy_id,
+                    overtime_basis_policy_id,decision_asset_id,approved_by_id,approved_at)
+                values ('MISSING_TEST',1,daterange(DATE '2020-01-01',NULL,'[)'),?,?,?,?,CURRENT_TIMESTAMP) returning id
+                """, work, basis, evidence, ownerId);
+        long period = id("""
+                insert into payroll_periods(code,plan_code,start_date,end_date,payout_target_date,policy_id)
+                values (?,'MISSING_TEST',?,?,?,?) returning id
+                """, code(), DAY, DAY.plusDays(6), DAY.plusDays(7), policy);
+        long snapshot = id("""
+                insert into payroll_source_snapshots(period_id,version_no,policy_id,work_credit_policy_id,
+                    overtime_basis_policy_id,prepared_by_id) values (?,1,?,?,?,?) returning id
+                """, period, policy, work, basis, ownerId);
+        tx().executeWithoutResult(status -> {
+            jdbc.update("update payroll_source_snapshots set sealed_by_id=?,sealed_at=CURRENT_TIMESTAMP where id=?",
+                    ownerId, snapshot);
+            jdbc.update("update payroll_periods set status='INPUT_LOCKED',input_snapshot_id=? where id=?", snapshot, period);
+        });
+        var approved = missingWorkflow.act(r.requestId(), workflowCommand(r, Operation.APPROVE), OWNER);
+        assertThat(approved.status()).isEqualTo("APPROVED");
+        assertThatThrownBy(() -> missingWorkflow.act(r.requestId(), new WorkflowCommand(
+                UUID.randomUUID(), approved.version(), Operation.APPLY, "Locked"), OWNER))
+                .isInstanceOf(ConflictException.class).hasMessageContaining("đối soát");
+        assertThat(count("select count(*) from attendance_logs")).isZero();
+        assertThat(count("select count(*) from attendance_calculation_runs")).isZero();
+    }
+
+    @Test
+    void missingApplicationFailureRollsBackApprovalLogAndCalculation() {
+        Fixture f = fixture(true, true, false);
+        missingPeriod(f);
+        String sender = account(f.employee());
+        grant(sender, "SELF", MissingAttendanceService.CREATE);
+        var r = missing.submitSelf(missingInput(f, 8), sender);
+        jdbc.execute("""
+                alter table attendance_calculation_runs add constraint fixture_fail_calculation
+                check (employee_id <> %d)
+                """.formatted(f.employee()));
+        var command = workflowCommand(r, Operation.APPROVE);
+        assertThatThrownBy(() -> missingWorkflow.act(r.requestId(), command, OWNER))
+                .hasStackTraceContaining("fixture_fail_calculation");
+        assertThat(count("select count(*) from workflow_requests where status='PENDING' and id=?", r.requestId())).isOne();
+        assertThat(count("select count(*) from approval_decisions")).isZero();
+        assertThat(count("select count(*) from attendance_logs")).isZero();
+        assertThat(count("select count(*) from attendance_calculation_runs")).isZero();
+        assertThat(count("select count(*) from audit_logs where action='MISSING_ATTENDANCE_APPLIED'")).isZero();
+    }
+
+    @Test
     void missingWorkflowApprovesOnceViaHttpWithGrantEvidenceAndNoManualWrite() throws Exception {
         Fixture f = fixture(true, true, false);
         String sender = account(f.employee());

@@ -5,6 +5,7 @@ import static com.peoplebase.api.attendance.service.MissingAttendanceService.*;
 
 import com.peoplebase.api.attendance.dto.MissingAttendanceDtos.*;
 import com.peoplebase.api.attendance.dto.ScheduledShiftPreviewDtos.PreviewRequest;
+import com.peoplebase.api.attendance.dto.ScheduledShiftPreviewDtos.DayPreview;
 import com.peoplebase.api.audit.entity.AuditLog;
 import com.peoplebase.api.auth.enums.AccountType;
 import com.peoplebase.api.auth.repository.UserAccountRepository;
@@ -45,16 +46,17 @@ public class MissingAttendanceWorkflowService {
     private final ScheduledShiftPreviewService preview;
     private final ManualAttendanceService manual;
     private final MissingAttendanceService missing;
+    private final MissingAttendanceApplicationService applications;
     private final EmployeeIdentityService calendar;
     private final Clock clock;
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
     private final EntityManager em;
 
-    private record Request(long id, long employee, long requester, long version, String status,
+    record Request(long id, long employee, long requester, long version, String status,
                            LocalDate date, long schedule, long shift, String event, Instant proposed,
                            Long evidence, String source) {}
-    private record Task(long id, long permission, Long assigned) {}
+    private record Task(long id, long permission, Long assigned, Long decision) {}
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public WorkflowResult act(@Positive @NotNull Long id, @NotNull @Valid WorkflowCommand cmd, String username) {
@@ -73,14 +75,19 @@ public class MissingAttendanceWorkflowService {
         var proof = authorize(actor, r, cmd.operation());
         var prior = replay(r, cmd, actor);
         if (prior.isPresent()) return prior.get();
-        if (!"PENDING".equals(r.status()) || r.version() != cmd.expectedVersion())
-            throw new ConflictException("Đơn đã thay đổi hoặc không còn chờ duyệt.");
-        Task task = lockTask(r.id());
-        if (cmd.operation() != WITHDRAW && task.assigned() != null && !task.assigned().equals(actor.accountId()))
+        boolean apply = cmd.operation() == Operation.APPLY;
+        if (!(apply ? "APPROVED" : "PENDING").equals(r.status()) || r.version() != cmd.expectedVersion())
+            throw new ConflictException("Đơn đã thay đổi hoặc không còn ở trạng thái yêu cầu.");
+        Task task = apply ? approvedTask(r.id()) : lockTask(r.id());
+        if (!apply && cmd.operation() != WITHDRAW && task.assigned() != null && !task.assigned().equals(actor.accountId()))
             throw AuthorizationService.denied();
-        if (cmd.operation() == Operation.APPROVE) checkSource(r, username);
+        var day = apply || cmd.operation() == Operation.APPROVE ? checkSource(r, username) : null;
         var time = calendar.lockBusinessDate(clock);
-        var result = transition(r, task, actor, proof, cmd, time);
+        var result = apply
+                ? new WorkflowResult(id, r.status(), r.version(), task.decision())
+                : transition(r, task, actor, proof, cmd, time);
+        if (day != null)
+            result = applications.applyIfReady(r, day, result, account, time, cmd, apply);
         var fresh = auth.access(username);
         if (!actor.accountId().equals(fresh.accountId()) || !proof.equals(authorize(fresh, r, cmd.operation())))
             throw AuthorizationService.denied();
@@ -136,6 +143,18 @@ public class MissingAttendanceWorkflowService {
         return grants.proof(actor, operation == WITHDRAW ? CREATE : APPROVE, checks);
     }
 
+    private Task approvedTask(long id) {
+        return jdbc.query("""
+                select t.id,t.required_permission_id,t.assigned_to_id,d.id
+                from approval_tasks t join approval_decisions d on d.task_id=t.id
+                join permissions p on p.id=t.required_permission_id
+                where t.request_id=? and t.step_no=1 and t.step_code='MISSING_ATTENDANCE'
+                  and t.status='APPROVED' and d.decision='APPROVE' and p.code=? and p.active
+                for update of t for share of p
+                """, (rs,n) -> new Task(rs.getLong(1),rs.getLong(2),rs.getLong(3),rs.getLong(4)), id, APPROVE)
+                .stream().findFirst().orElseThrow(() -> new ConflictException("Không có quyết định duyệt hợp lệ."));
+    }
+
     private Task lockTask(long id) {
         return jdbc.query("""
                 select t.id,p.id,t.assigned_to_id from workflow_requests w
@@ -144,11 +163,11 @@ public class MissingAttendanceWorkflowService {
                 where w.id=? and t.step_no=1 and t.step_code='MISSING_ATTENDANCE' and t.status='PENDING'
                 and p.code=? and p.active and not exists(select from approval_decisions where request_id=w.id)
                 for update of t for share of p
-                """, (rs,n) -> new Task(rs.getLong(1), rs.getLong(2), rs.getObject(3,Long.class)), id, APPROVE)
+                """, (rs,n) -> new Task(rs.getLong(1), rs.getLong(2), rs.getObject(3,Long.class), null), id, APPROVE)
                 .stream().findFirst().orElseThrow(() -> new ConflictException("Bước duyệt không còn hợp lệ."));
     }
 
-    private void checkSource(Request r, String username) {
+    private DayPreview checkSource(Request r, String username) {
         schedules.lockAll(List.of(r.schedule()));
         dates.lock(r.date());
         calendar.lockBusinessDate(clock);
@@ -159,9 +178,10 @@ public class MissingAttendanceWorkflowService {
         if ("HR_ON_BEHALF".equals(r.source()) && r.evidence() == null)
             throw new ConflictException("Thiếu chứng từ HR tiếp nhận.");
         missing.requireMissing(r.employee(), day, r.shift(), r.event(), r.proposed(), r.id());
+        return day;
     }
 
-    // A request has one terminal action. Its immutable audit is read under the workflow lock.
+    // Each command has an immutable audit read under the workflow lock.
     private Optional<WorkflowResult> replay(Request r, WorkflowCommand cmd, Access actor) {
         return jdbc.query("""
                 select actor_id,action,reason,before_data->'values'->>'version',
