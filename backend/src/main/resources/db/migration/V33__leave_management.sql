@@ -248,7 +248,7 @@ BEGIN
             RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'Submitted Leave requires at least one scheduled half-day';
         END IF;
         IF leave_code <> 'UNPAID_LEAVE' AND NOT
-            (leave_code='ANNUAL_LEAVE' AND ((OLD.status='DRAFT' AND NEW.status='PENDING')
+            (leave_code IN ('ANNUAL_LEAVE','COMPENSATORY_LEAVE') AND ((OLD.status='DRAFT' AND NEW.status='PENDING')
               OR (OLD.status='PENDING' AND NEW.status='APPROVED'))) THEN
             RAISE EXCEPTION USING ERRCODE = '0A000',
                 MESSAGE = 'OPERATIONAL_POSTING_HOLD: balance-tracked Leave requires its funded submission and posting protocol';
@@ -388,3 +388,112 @@ CREATE CONSTRAINT TRIGGER leave_outcome_settled AFTER UPDATE ON workflow_request
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
     WHEN (NEW.request_type='LEAVE' AND OLD.status IN ('PENDING','APPROVED') AND NEW.status<>OLD.status)
     EXECUTE FUNCTION require_leave_settlement();
+
+-- Whole-minute columns keep their V9 values. The remainder completes each nonnegative balance.
+INSERT INTO permissions(code,name,module,active) VALUES
+    ('leave.view_compensatory','Tra cứu quỹ nghỉ bù','leave',true),
+    ('leave.credit_compensatory','Xác nhận cộng nghỉ bù từ OT','leave',true);
+
+ALTER TABLE compensatory_leave_ledger
+    ADD COLUMN remainder_before NUMERIC NOT NULL DEFAULT 0 CHECK (remainder_before>=0 AND remainder_before<60),
+    ADD COLUMN remainder_after NUMERIC NOT NULL DEFAULT 0 CHECK (remainder_after>=0 AND remainder_after<60),
+    ADD COLUMN delta_seconds NUMERIC GENERATED ALWAYS AS
+        (minutes::numeric*60 + remainder_after - remainder_before) STORED,
+    ADD COLUMN reversal_seconds NUMERIC GENERATED ALWAYS AS
+        (CASE WHEN entry_kind='REVERSAL' THEN -(minutes::numeric*60 + remainder_after - remainder_before) END) STORED,
+    ADD COLUMN leave_request_id BIGINT,
+    ADD COLUMN workflow_key UUID REFERENCES leave_workflow_commands(request_key) DEFERRABLE INITIALLY DEFERRED,
+    ADD CONSTRAINT fk_comp_leave_employee FOREIGN KEY(leave_request_id,employee_id)
+        REFERENCES leave_requests(request_id,employee_id),
+    DROP CONSTRAINT compensatory_leave_ledger_minutes_check,
+    DROP CONSTRAINT fk_comp_ledger_reversal,
+    DROP CONSTRAINT ck_comp_ledger_posting_columns,
+    DROP CONSTRAINT ck_comp_ledger_operational_posting_hold;
+
+ALTER TABLE compensatory_leave_ledger
+    ADD CONSTRAINT uk_comp_remainder UNIQUE(employee_id,entry_no,remainder_after),
+    ADD CONSTRAINT fk_comp_remainder FOREIGN KEY(employee_id,previous_entry_no,remainder_before)
+        REFERENCES compensatory_leave_ledger(employee_id,entry_no,remainder_after),
+    ADD CONSTRAINT uk_comp_exact_delta UNIQUE(employee_id,entry_no,entry_kind,delta_seconds),
+    ADD CONSTRAINT fk_comp_exact_reversal FOREIGN KEY(employee_id,reverses_entry_no,reverses_entry_kind,reversal_seconds)
+        REFERENCES compensatory_leave_ledger(employee_id,entry_no,entry_kind,delta_seconds),
+    ADD CONSTRAINT ck_comp_exact_balance CHECK (
+        (entry_no<>1 OR remainder_before=0) AND minutes>'-9223372036854775808'::bigint
+        AND (entry_kind='CONSUME')=(delta_seconds=0)),
+    ADD CONSTRAINT ck_comp_posting_exact CHECK (
+        CASE WHEN entry_kind='CREDIT' OR reverses_entry_kind='CREDIT' THEN
+            num_nonnulls(posting_id,confirmation_id,confirmed_seconds,window_id,comp_policy_id,
+                credit_minutes_per_ot_minute,evidence_asset_id)=7
+            AND ((entry_kind='CREDIT' AND delta_seconds>0) OR (entry_kind='REVERSAL' AND delta_seconds<0))
+            AND abs(delta_seconds)=confirmed_seconds*credit_minutes_per_ot_minute
+        ELSE num_nonnulls(posting_id,confirmation_id,confirmed_seconds,window_id,comp_policy_id,credit_minutes_per_ot_minute)=0 END),
+    ADD CONSTRAINT ck_comp_leave_operation CHECK (
+        (entry_kind IN ('CREDIT','ADJUSTMENT','REVERSAL') AND leave_request_id IS NULL AND workflow_key IS NULL)
+        OR (leave_request_id IS NOT NULL AND
+            ((entry_kind='RESERVE' AND delta_seconds<0 AND workflow_key IS NULL)
+             OR (entry_kind IN ('CONSUME','RELEASE','REFUND') AND workflow_key IS NOT NULL
+                 AND (entry_kind='CONSUME' OR delta_seconds>0)))));
+CREATE UNIQUE INDEX uk_comp_request_operation ON compensatory_leave_ledger(leave_request_id,entry_kind)
+    WHERE leave_request_id IS NOT NULL;
+CREATE UNIQUE INDEX uk_comp_request_decision ON compensatory_leave_ledger(leave_request_id)
+    WHERE entry_kind IN ('RELEASE','CONSUME');
+
+CREATE FUNCTION guard_comp_leave_outcome() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+DECLARE
+    req BIGINT;
+    amount NUMERIC;
+    current_state TEXT;
+    origin BIGINT;
+    held BIGINT;
+    consumed BIGINT;
+    released BIGINT;
+    refunded BIGINT;
+BEGIN
+    IF TG_TABLE_NAME='workflow_requests' THEN
+        req:=NEW.id;
+    ELSE
+        req:=NEW.leave_request_id;
+    END IF;
+    SELECT w.status,w.requester_id INTO current_state,origin
+    FROM workflow_requests w JOIN leave_requests r ON r.request_id=w.id
+    WHERE w.id=req AND r.leave_type_code='COMPENSATORY_LEAVE' AND r.policy_assignment_id IS NULL;
+    IF NOT FOUND THEN
+        IF TG_TABLE_NAME='workflow_requests' THEN RETURN NULL; END IF;
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Incorrect compensatory leave source';
+    END IF;
+    SELECT sum(extract(epoch FROM (r.end_time-r.start_time))) INTO amount
+    FROM leave_request_days d JOIN scheduled_shifts s ON s.id=d.scheduled_shift_id
+    JOIN shift_revisions r ON r.id=s.shift_revision_id WHERE d.request_id=req;
+    SELECT max(entry_no) FILTER (WHERE entry_kind='RESERVE' AND actor_id=origin AND delta_seconds=-amount),
+           max(entry_no) FILTER (WHERE entry_kind='CONSUME'),
+           max(entry_no) FILTER (WHERE entry_kind='RELEASE' AND delta_seconds=amount),
+           max(entry_no) FILTER (WHERE entry_kind='REFUND' AND delta_seconds=amount)
+    INTO held,consumed,released,refunded FROM compensatory_leave_ledger WHERE leave_request_id=req;
+    IF held IS NULL OR NOT EXISTS (SELECT FROM leave_request_commands WHERE request_id=req
+            AND operation='SUBMIT' AND actor_id=origin)
+        OR EXISTS (SELECT FROM compensatory_leave_ledger l LEFT JOIN leave_workflow_commands c ON c.request_key=l.workflow_key
+            WHERE l.leave_request_id=req AND l.entry_kind<>'RESERVE'
+              AND (l.entry_no<=held OR c.actor_id IS DISTINCT FROM l.actor_id OR
+                CASE l.entry_kind
+                  WHEN 'CONSUME' THEN c.operation<>'APPROVE' OR c.workflow_id<>req OR current_state NOT IN ('APPROVED','CANCELLED')
+                  WHEN 'RELEASE' THEN c.operation NOT IN ('WITHDRAW','REJECT') OR c.workflow_id<>req
+                      OR l.delta_seconds<>amount OR current_state NOT IN ('REJECTED','CANCELLED')
+                  WHEN 'REFUND' THEN c.operation<>'APPROVE' OR current_state<>'CANCELLED'
+                      OR consumed IS NULL OR consumed>=l.entry_no OR l.delta_seconds<>amount
+                      OR NOT EXISTS (SELECT FROM leave_approval_evidence e WHERE e.request_id=c.workflow_id
+                          AND e.original_leave_request_id=req)
+                  ELSE TRUE END))
+        OR NOT (current_state='PENDING' OR (current_state='APPROVED' AND consumed IS NOT NULL)
+            OR (current_state='REJECTED' AND released IS NOT NULL)
+            OR (current_state='CANCELLED' AND (released IS NOT NULL OR refunded IS NOT NULL))) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Unfunded or inconsistent compensatory leave';
+    END IF;
+    RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER comp_request_ledger_guard AFTER INSERT ON compensatory_leave_ledger
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.leave_request_id IS NOT NULL)
+    EXECUTE FUNCTION guard_comp_leave_outcome();
+CREATE CONSTRAINT TRIGGER comp_request_workflow_guard AFTER UPDATE ON workflow_requests
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.request_type='LEAVE' AND OLD.status<>NEW.status
+        AND NOT (OLD.status='DRAFT' AND NEW.status='CANCELLED'))
+    EXECUTE FUNCTION guard_comp_leave_outcome();

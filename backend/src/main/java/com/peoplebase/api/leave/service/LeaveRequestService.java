@@ -33,6 +33,7 @@ public class LeaveRequestService {
     private final LeaveRequestSources sources;
     private final LeaveSubmissionRouting routing;
     private final LeaveReservationService reservations;
+    private final CompensatoryLeaveService compensatory;
     private final AuthorizationService auth;
     private final UserAccountRepository accounts;
     private final ScheduleAssignmentEmployeeLock employees;
@@ -88,8 +89,6 @@ public class LeaveRequestService {
         if (prior!=null) return prior;
         var header = lockDraft(action,request.expectedVersion());
         var time = active(header.type());
-        if (header.type()==Type.COMPENSATORY_LEAVE)
-            throw new ConflictException("Chưa có luồng giữ quỹ nghỉ bù theo phút.");
         var pinned = stored(id);
         if (pinned.isEmpty()) throw new ConflictException("Đơn thiếu chi tiết.");
         var details = pinned.stream().map(Slot::detail).toList();
@@ -97,6 +96,8 @@ public class LeaveRequestService {
         var warnings = new LinkedHashSet<String>();
         var slots = sources.resolve(employee,auth.access(username),time,details,warnings);
         if (!slots.equals(pinned)) throw new ConflictException("Nguồn lịch đã thay đổi. Cần cập nhật đơn nháp.");
+        if (header.type()==Type.COMPENSATORY_LEAVE)
+            compensatory.reserve(id,employee,action.actor(),header.reason());
         var policy = header.type()==Type.ANNUAL_LEAVE
                 ? reservations.reserve(id,employee,action.actor(),time.date(),slots,header.reason()) : null;
         jdbc.update("""

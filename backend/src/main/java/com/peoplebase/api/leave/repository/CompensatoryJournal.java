@@ -1,0 +1,143 @@
+package com.peoplebase.api.leave.repository;
+
+import com.peoplebase.api.common.exception.*;
+import com.peoplebase.api.leave.dto.CompensatoryLeaveDtos.*;
+import java.math.BigDecimal;
+import java.sql.Timestamp;
+import java.time.*;
+import java.util.*;
+import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Repository;
+
+@Repository
+@RequiredArgsConstructor
+public class CompensatoryJournal {
+    private static final BigDecimal MINUTE = BigDecimal.valueOf(60);
+    private final JdbcTemplate jdbc;
+
+    public record Source(long confirmation, long detail, long window, long policy, BigDecimal rate,
+                         BigDecimal confirmedSeconds, Instant confirmedAt) {
+        public BigDecimal seconds() { return confirmedSeconds.multiply(rate); }
+    }
+
+    public record Head(long number, long minutes, BigDecimal remainder) {
+        public BigDecimal seconds() { return BigDecimal.valueOf(minutes).multiply(MINUTE).add(remainder); }
+    }
+
+    public LocalDate workDate(long employee, long confirmation) {
+        return jdbc.query("select work_date from overtime_confirmation_versions where id=? and employee_id=?",
+                (rs,n) -> rs.getObject(1,LocalDate.class),confirmation,employee).stream().findFirst()
+                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy xác nhận OT của nhân viên."));
+    }
+
+    public Source lockSource(long employee, long confirmation) {
+        return jdbc.query("""
+                select c.id,d.id,c.window_id,p.id,p.credit_minutes_per_ot_minute,c.confirmed_seconds,c.confirmed_at
+                from overtime_confirmation_versions c
+                join overtime_request_details d on d.id=c.detail_id and d.current_confirmation_no=c.version_no
+                join workflow_requests w on w.id=d.request_id and w.status in ('APPROVED','COMPLETED')
+                join overtime_approvals a on a.request_id=w.id
+                join compensatory_policies p on p.id=d.compensatory_policy_id and p.effective_period @> c.work_date
+                where c.id=? and c.employee_id=? and c.outcome_status='CONFIRMED'
+                  and c.compensation_outcome='COMPENSATORY_LEAVE' and c.confirmed_seconds>0
+                  and p.approved_at<=c.confirmed_at
+                  and not exists(select from overtime_issues i where i.detail_id=d.id and i.blocking and i.resolved_at is null)
+                  and not exists(select from overtime_unconfirmation_events e where e.detail_id=d.id and e.confirmation_no=c.version_no)
+                for update of d for share of w,p
+                """,(rs,n) -> new Source(rs.getLong(1),rs.getLong(2),rs.getLong(3),rs.getLong(4),
+                rs.getBigDecimal(5),rs.getBigDecimal(6),rs.getTimestamp(7).toInstant()),confirmation,employee)
+                .stream().findFirst().orElseThrow(() -> new ConflictException("OT chưa có nguồn nghỉ bù ổn định và hợp lệ."));
+    }
+
+    public BigDecimal posted(long detail) {
+        return jdbc.queryForObject("""
+                select coalesce(sum(l.delta_seconds),0) from compensatory_leave_ledger l
+                join overtime_postings p on p.id=l.posting_id where p.detail_id=?
+                """,BigDecimal.class,detail);
+    }
+
+    public Optional<Receipt> replay(long employee, long actor, Credit input, String key) {
+        return jdbc.query("""
+                select posting_id,confirmation_id,entry_no,delta_seconds,available_after::numeric*60+remainder_after,
+                  employee_id=? and actor_id=? and confirmation_id=? and evidence_asset_id=? and reason=? as matches
+                from compensatory_leave_ledger where idempotency_key=?
+                """,(rs,n) -> {
+            if (!rs.getBoolean(6)) throw new ConflictException("Mã lệnh đã được dùng cho giao dịch khác.");
+            return new Receipt(rs.getLong(1),rs.getLong(2),rs.getLong(3),rs.getBigDecimal(4),rs.getBigDecimal(5));
+        },employee,actor,input.confirmationId(),input.evidenceAssetId(),input.reason().trim(),key).stream().findFirst();
+    }
+
+    public Head lock(long employee, Long creator) {
+        if (creator!=null) jdbc.update("""
+                insert into compensatory_leave_accounts(employee_id,created_by_id) values (?,?)
+                on conflict(employee_id) do nothing
+                """,employee,creator);
+        if (jdbc.queryForList("select employee_id from compensatory_leave_accounts where employee_id=? for update",
+                Long.class,employee).isEmpty()) throw new ConflictException("Chưa có quỹ nghỉ bù.");
+        return jdbc.query("""
+                select entry_no,available_after,remainder_after from compensatory_leave_ledger
+                where employee_id=? order by entry_no desc limit 1
+                """,(rs,n) -> new Head(rs.getLong(1),rs.getLong(2),rs.getBigDecimal(3)),employee)
+                .stream().findFirst().orElse(new Head(0,0,BigDecimal.ZERO));
+    }
+
+    public long grant(Source s, long employee, long actor, Credit input, String key, Instant at) {
+        return jdbc.queryForObject("""
+                insert into overtime_postings(confirmation_id,detail_id,employee_id,window_id,compensation_type,
+                    confirmed_seconds,posting_kind,actor_id,posted_at,reason,evidence_asset_id,idempotency_key)
+                values (?,?,?,?,'COMPENSATORY_LEAVE',?,'GRANT',?,?,?,?,?) returning id
+                """,Long.class,s.confirmation(),s.detail(),employee,s.window(),s.confirmedSeconds(),actor,
+                Timestamp.from(at),input.reason().trim(),input.evidenceAssetId(),key);
+    }
+
+    public record Entry(long employee, long actor, String kind, BigDecimal delta, String reason, Instant at,
+                        String key, Long request, UUID workflow, Long asset, Source source, Long posting) {}
+
+    public void append(Head head, Entry entry) {
+        var after = head.seconds().add(entry.delta());
+        if (after.signum()<0) throw new ConflictException("Không đủ quỹ nghỉ bù cho các ca đã chọn.");
+        var parts = after.divideAndRemainder(MINUTE);
+        if (parts[0].compareTo(BigDecimal.valueOf(Long.MAX_VALUE))>0)
+            throw new ConflictException("Quỹ vượt giới hạn lưu trữ. Cần kiểm tra tỷ lệ quy đổi.");
+        long minutes = parts[0].longValueExact()-head.minutes();
+        var s = entry.source();
+        jdbc.update("""
+                insert into compensatory_leave_ledger(employee_id,entry_no,entry_kind,minutes,available_before,
+                   remainder_before,remainder_after,posting_id,confirmation_id,confirmed_seconds,window_id,
+                   comp_policy_id,credit_minutes_per_ot_minute,actor_id,recorded_at,reason,evidence_asset_id,
+                   idempotency_key,leave_request_id,workflow_key)
+                values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,entry.employee(),head.number()+1,entry.kind(),minutes,head.minutes(),head.remainder(),parts[1],
+                entry.posting(),s==null ? null : s.confirmation(),s==null ? null : s.confirmedSeconds(),
+                s==null ? null : s.window(),s==null ? null : s.policy(),s==null ? null : s.rate(),entry.actor(),
+                Timestamp.from(entry.at()),entry.reason(),entry.asset(),entry.key(),entry.request(),entry.workflow());
+    }
+
+    public BigDecimal duration(long request, long employee) {
+        var value = jdbc.queryForObject("""
+                select sum(extract(epoch from (r.end_time-r.start_time))) from leave_request_days d
+                join scheduled_shifts s on s.id=d.scheduled_shift_id join shift_revisions r on r.id=s.shift_revision_id
+                where d.request_id=? and d.employee_id=?
+                """,BigDecimal.class,request,employee);
+        if (value==null || value.signum()<=0) throw new ConflictException("Thiếu thời lượng ca nghỉ bù.");
+        return value;
+    }
+
+    public Optional<BigDecimal> reservation(long employee, long request) {
+        return jdbc.query("""
+                select -delta_seconds from compensatory_leave_ledger where employee_id=? and leave_request_id=?
+                    and entry_kind='RESERVE'
+                """,(rs,n) -> rs.getBigDecimal(1),employee,request).stream().findFirst();
+    }
+
+    public Balance balance(long employee) {
+        return jdbc.queryForObject("""
+                select coalesce(sum(l.delta_seconds),0),
+                    coalesce(-sum(l.delta_seconds) filter(where l.entry_kind='RESERVE' and w.status='PENDING'),0),
+                    coalesce(-sum(l.delta_seconds) filter(where l.entry_kind='RESERVE' and w.status='APPROVED'),0)
+                from compensatory_leave_ledger l left join workflow_requests w on w.id=l.leave_request_id
+                where l.employee_id=?
+                """,(rs,n) -> new Balance(employee,rs.getBigDecimal(1),rs.getBigDecimal(2),rs.getBigDecimal(3)),employee);
+    }
+}

@@ -5,6 +5,7 @@ import com.peoplebase.api.leave.dto.LeavePolicyDtos.*;
 import com.peoplebase.api.leave.dto.LeaveBalanceDtos.*;
 import com.peoplebase.api.leave.dto.LeaveRequestDtos.*;
 import com.peoplebase.api.leave.dto.LeaveWorkflowDtos;
+import com.peoplebase.api.leave.dto.CompensatoryLeaveDtos.Credit;
 import com.peoplebase.api.leave.dto.LeaveWorkflowDtos.Operation;
 import com.peoplebase.api.leave.dto.LeaveWorkflowDtos.Result;
 import com.peoplebase.api.leave.entity.LeaveType;
@@ -57,6 +58,8 @@ class LeavePolicyIntegrationTests {
     @Autowired LeaveBalanceService balances;
     @Autowired LeaveRequestService requests;
     @Autowired LeaveWorkflowService workflow;
+    @Autowired CompensatoryLeaveService comp;
+    @Autowired com.peoplebase.api.overtime.repository.CompensatoryLeaveRepository compLedger;
     @Autowired LeaveAssignmentService assignments;
     @Autowired TestClock clock;
     @Autowired Flyway flyway;
@@ -809,6 +812,226 @@ class LeavePolicyIntegrationTests {
         mvc.perform(post(path).with(user(owner)).contentType("application/json").content(body))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CANCELLED"));
         assertThat(id("select count(*) from leave_balance_transactions where employee_id=?",employee)).isZero();
+    }
+
+    // Seed only OT-owned facts through the real V4/V7/V9 constraints. This is not an OT engine.
+    private long confirmedOvertime(long employee, int seconds, BigDecimal rate) {
+        long schedule = id("select schedule_id from employee_schedule_assignments where employee_id=?",employee);
+        long assignment = id("select id from employee_schedule_assignments where employee_id=?",employee);
+        long settings = id("select id from organization_settings where revision=1");
+        long evidence = evidence();
+        long policy = id("""
+                insert into overtime_policies(code,revision_no,name,effective_from,backdate_days,confirmation_deadline_minutes,
+                    max_details,normal_day_limit_minutes,scheduled_day_off_limit_minutes,holiday_limit_minutes,
+                    week_limit_minutes,attendance_cycle_limit_minutes,approved_by_id,approved_at)
+                values (?,1,'OT',DATE '2020-01-01',0,60,1,240,480,480,600,1200,?,TIMESTAMPTZ '2020-01-01 00:00Z') returning id
+                """,code(),ownerId);
+        long compPolicy = id("""
+                insert into compensatory_policies(code,revision_no,day_context,effective_from,
+                    credit_minutes_per_ot_minute,approved_by_id,approved_at,evidence_asset_id)
+                values (?,1,'NORMAL_WORKING_DAY',DATE '2020-01-01',?,?,TIMESTAMPTZ '2020-01-01 00:00Z',?) returning id
+                """,code(),rate,ownerId,evidence);
+        long window = id("""
+                insert into overtime_windows(policy_id,schedule_id,day_context,compensation_type,start_time,end_time,compensatory_policy_id)
+                values (?,?,'NORMAL_WORKING_DAY','COMPENSATORY_LEAVE','18:00','22:00',?) returning id
+                """,policy,schedule,compPolicy);
+        long cycle = id("""
+                insert into attendance_cycles(code,revision_no,start_day,end_month_offset,effective_from,
+                    organization_settings_id,business_timezone,created_by_id)
+                values (?,1,1,0,DATE '2020-01-01',?,'Asia/Ho_Chi_Minh',?) returning id
+                """,code(),settings,ownerId);
+        long link = id("insert into attendance_cycle_schedules(cycle_id,schedule_id,effective_from) values (?,?,DATE '2020-01-01') returning id",
+                cycle,schedule);
+        long period = id("insert into attendance_periods(cycle_id,start_date,end_date,created_by_id) values (?,DATE '2030-01-01',DATE '2030-01-31',?) returning id",
+                cycle,ownerId);
+        long requester = id("select id from user_accounts where username=?",member());
+        return new org.springframework.transaction.support.TransactionTemplate(transactionManager).execute(tx -> {
+            long request = id("""
+                    insert into workflow_requests(request_code,request_type,requester_id,target_employee_id,reason)
+                    values (?,'OVERTIME',?,?,'OT fixture') returning id
+                    """,code(),requester,employee);
+            jdbc.update("insert into overtime_requests(request_id,employee_id,policy_id,max_details,compensation_type) values (?,?,?,1,'COMPENSATORY_LEAVE')",
+                    request,employee,policy);
+            long detail = id("""
+                    insert into overtime_request_details(request_id,employee_id,work_date,detail_no,policy_id,max_details,
+                        compensation_type,compensatory_policy_id,schedule_assignment_id,schedule_id,day_context,
+                        window_id,window_start,window_end,settings_id,business_timezone,requested_start,requested_end)
+                    values (?,?,DATE '2030-01-01',1,?,1,'COMPENSATORY_LEAVE',?,?,?,'NORMAL_WORKING_DAY',
+                        ?,'18:00','22:00',?,'Asia/Ho_Chi_Minh','18:00','22:00') returning id
+                    """,request,employee,policy,compPolicy,assignment,schedule,window,settings);
+            long permission = id("select id from permissions where code='overtime.approve'");
+            long task = id("""
+                    insert into approval_tasks(request_id,step_no,step_code,required_permission_id,assigned_to_id,
+                        routing_business_date,assigned_at,status,completed_at)
+                    values (?,1,'OT',?,?,DATE '2029-12-31',TIMESTAMPTZ '2029-12-31 00:00Z','APPROVED',
+                        TIMESTAMPTZ '2029-12-31 01:00Z') returning id
+                    """,request,permission,ownerId);
+            jdbc.update("update workflow_requests set status='PENDING',submitted_at=TIMESTAMPTZ '2029-12-31 00:00Z',current_step_no=1,routing_snapshot='{}' where id=?",request);
+            jdbc.update("update overtime_request_details set approved_start=requested_start,approved_end=requested_end where id=?",detail);
+            long decision = id("""
+                    insert into approval_decisions(task_id,request_id,requester_id,request_type,target_employee_id,actor_id,
+                        decision,decided_at,business_date,idempotency_key,permission_id,authority_source,authority_scope,authorization_snapshot)
+                    values (?,?,?,'OVERTIME',?,?,'APPROVE',TIMESTAMPTZ '2029-12-31 01:00Z',DATE '2029-12-31',
+                        ?,?,'SYSTEM_OWNER','ORGANIZATION','{}') returning id
+                    """,task,request,requester,employee,ownerId,code(),permission);
+            jdbc.update("update workflow_requests set status='APPROVED',decided_at=TIMESTAMPTZ '2029-12-31 01:00Z',current_step_no=null where id=?",request);
+            jdbc.update("insert into overtime_approvals(request_id,employee_id,decision_id,approved_at) values (?,?,?,TIMESTAMPTZ '2029-12-31 01:00Z')",
+                    request,employee,decision);
+            long confirmation = id("""
+                    insert into overtime_confirmation_versions(detail_id,version_no,employee_id,work_date,schedule_id,window_id,
+                        compensation_outcome,day_context,approved_period,period_id,cycle_id,cycle_schedule_id,outcome_status,
+                        confirmed_start,confirmed_end,confirmed_by_id,confirmed_at,reason,adjustment_asset_id)
+                    select id,1,employee_id,work_date,schedule_id,window_id,compensation_type,day_context,approved_span,
+                        ?,?,?,'CONFIRMED',lower(approved_span),lower(approved_span)+? * interval '1 second',?,
+                        TIMESTAMPTZ '2030-01-01 16:00Z','HR fixture',? from overtime_request_details where id=? returning id
+                    """,period,cycle,link,seconds,ownerId,evidence,detail);
+            jdbc.update("""
+                    update overtime_request_details set confirmation_status='CONFIRMED',last_confirmation_no=1,
+                        current_confirmation_no=1,current_actual_period=(select confirmed_period from overtime_confirmation_versions where id=?)
+                    where id=?
+                    """,confirmation,detail);
+            return confirmation;
+        });
+    }
+
+    private long compEmployee() {
+        long employee = employee(true);
+        shifts(employee,true,YEAR,TODAY,TODAY.plusDays(1));
+        return employee;
+    }
+
+    private Credit credit(long employee, int seconds, BigDecimal rate) {
+        return new Credit(UUID.randomUUID(),confirmedOvertime(employee,seconds,rate),evidence(),"confirmed OT");
+    }
+
+    @Test void compUsesExactSecondsAndReturnsOriginalReservation() {
+        long employee = compEmployee();
+        var input = credit(employee,9601,new BigDecimal("1.5"));
+        var receipt = comp.credit(employee,input,OWNER);
+        assertThat(receipt.availableSeconds()).isEqualByComparingTo("14401.5");
+        assertThat(comp.credit(employee,input,OWNER).postingId()).isEqualTo(receipt.postingId());
+        assertThatThrownBy(() -> comp.credit(employee,new Credit(UUID.randomUUID(),input.confirmationId(),
+                input.evidenceAssetId(),"again"),OWNER)).isInstanceOf(ConflictException.class);
+        var leave = submit(requests.save(employee,null,draft(Type.COMPENSATORY_LEAVE,
+                new Detail(TODAY.plusDays(1),Unit.MORNING_SHIFT)),OWNER));
+        assertThat(comp.balance(employee,OWNER).availableSeconds()).isEqualByComparingTo("1.5");
+        assertThat(comp.balance(employee,OWNER).pendingSeconds()).isEqualByComparingTo("14400");
+        String reviewer = authorized("leave.approve_hr");
+        var ready = route(leave,reviewer);
+        var approved = workflow.act(employee,leave.id(),action(ready.version(),Operation.APPROVE),reviewer);
+        assertThat(comp.balance(employee,OWNER).usedSeconds()).isEqualByComparingTo("14400");
+        assertThat(comp.balance(employee,OWNER).availableSeconds()).isEqualByComparingTo("1.5");
+        var cancel = workflow.act(employee,leave.id(),action(approved.version(),Operation.REQUEST_CANCEL),OWNER);
+        workflow.act(employee,cancel.workflowId(),action(cancel.version(),Operation.APPROVE),authorized("leave.cancel_approve"));
+        assertThat(comp.balance(employee,OWNER).availableSeconds()).isEqualByComparingTo("14401.5");
+        assertThat(comp.balance(employee,OWNER).usedSeconds()).isZero();
+        assertThat(compLedger.findEntries(employee)).extracting(e -> e.getEntryKind()).containsExactly("CREDIT","RESERVE","CONSUME","REFUND");
+        assertThat(id("select count(*) from leave_balance_transactions where employee_id=?",employee)).isZero();
+    }
+
+    @Test void compOneSecondShortCannotSubmit() {
+        long employee = compEmployee();
+        var input = credit(employee,14399,BigDecimal.ONE);
+        assertThatThrownBy(() -> comp.credit(employee,input,member())).isInstanceOf(AccessDeniedException.class);
+        comp.credit(employee,input,OWNER);
+        var request = requests.save(employee,null,draft(Type.COMPENSATORY_LEAVE,new Detail(TODAY,Unit.AFTERNOON_SHIFT)),OWNER);
+        assertThatThrownBy(() -> submit(request)).isInstanceOf(ConflictException.class);
+        assertThat(comp.balance(employee,OWNER).availableSeconds()).isEqualByComparingTo("14399");
+        assertThat(id("select count(*) from approval_tasks where request_id=?",request.id())).isZero();
+    }
+
+    @Test void compExactFundingReleasedAfterWithdrawal() {
+        long employee = compEmployee();
+        comp.credit(employee,credit(employee,14400,BigDecimal.ONE),OWNER);
+        var pending = submit(requests.save(employee,null,draft(Type.COMPENSATORY_LEAVE,new Detail(TODAY,Unit.MORNING_SHIFT)),OWNER));
+        assertThat(comp.balance(employee,OWNER).availableSeconds()).isZero();
+        workflow.act(employee,pending.id(),action(pending.version(),Operation.WITHDRAW),OWNER);
+        assertThat(comp.balance(employee,OWNER).availableSeconds()).isEqualByComparingTo("14400");
+        assertThat(compLedger.findEntry(employee,3L).orElseThrow().getEntryKind()).isEqualTo("RELEASE");
+    }
+
+    @Test void compSubMinuteHttpRetryScopeAndInputOwnership() throws Exception {
+        long employee = compEmployee();
+        var input = credit(employee,1,BigDecimal.ONE);
+        String path = "/api/leave/employees/"+employee+"/compensatory-balance";
+        String body = """
+                {"requestKey":"%s","confirmationId":%d,"evidenceAssetId":%d,"reason":"confirmed OT"}
+                """.formatted(input.requestKey(),input.confirmationId(),input.evidenceAssetId());
+        mvc.perform(post(path+"/credits").with(user(OWNER)).contentType("application/json")
+                .content(body.replace("}",",\"minutes\":999}"))).andExpect(status().isBadRequest());
+        for (int attempt=0;attempt<2;attempt++)
+            mvc.perform(post(path+"/credits").with(user(OWNER)).contentType("application/json").content(body))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.creditedSeconds").value(1));
+        mvc.perform(get(path).with(user(authorized("leave.administer_balance")))).andExpect(status().isForbidden());
+        mvc.perform(get(path).with(user(authorized("leave.view_compensatory"))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.availableSeconds").value(1));
+        var row = compLedger.findEntry(employee,1L).orElseThrow();
+        assertThat(row.getMinutes()).isZero();
+        assertThat(row.getDeltaSeconds()).isEqualByComparingTo("1");
+        assertThat(row.getRemainderAfter()).isEqualByComparingTo("1");
+        assertThat(id("select count(*) from overtime_postings where confirmation_id=?",input.confirmationId())).isOne();
+    }
+
+    @Test void compRejectReturnsBothShiftsWithoutAnnualFund() {
+        long employee = compEmployee();
+        comp.credit(employee,credit(employee,14400,BigDecimal.TWO),OWNER);
+        var pending = submit(requests.save(employee,null,draft(Type.COMPENSATORY_LEAVE,new Detail(TODAY,Unit.DAY)),OWNER));
+        assertThat(comp.balance(employee,OWNER).pendingSeconds()).isEqualByComparingTo("28800");
+        String actor = authorized("leave.approve_hr","leave.reject");
+        var ready = route(pending,actor);
+        workflow.act(employee,pending.id(),action(ready.version(),Operation.REJECT),actor);
+        assertThat(comp.balance(employee,OWNER).availableSeconds()).isEqualByComparingTo("28800");
+        assertThat(comp.balance(employee,OWNER).pendingSeconds()).isZero();
+        assertThat(id("select count(*) from leave_entitlements where employee_id=?",employee)).isZero();
+    }
+
+    @Test void compUnavailableOrWrongEmployeeSourceNeverCreatesBalance() {
+        long employee = compEmployee();
+        var input = credit(employee,3600,BigDecimal.ONE);
+        long other = compEmployee();
+        assertThatThrownBy(() -> comp.credit(other,input,OWNER)).isInstanceOf(ResourceNotFoundException.class);
+        jdbc.update("""
+                insert into overtime_issues(detail_id,employee_id,code,blocking,details,created_by_id)
+                select detail_id,employee_id,'ELIGIBILITY',true,'reconcile source',? from overtime_confirmation_versions where id=?
+                """,ownerId,input.confirmationId());
+        assertThatThrownBy(() -> comp.credit(employee,input,OWNER)).isInstanceOf(ConflictException.class);
+        assertThat(id("select count(*) from compensatory_leave_accounts where employee_id in (?,?)",employee,other)).isZero();
+    }
+
+    @Test void compRacingCreditsPostOnlyOneGrant() throws Exception {
+        long employee = compEmployee();
+        var first = credit(employee,60,BigDecimal.ONE);
+        var second = new Credit(UUID.randomUUID(),first.confirmationId(),first.evidenceAssetId(),"again");
+        var start = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var attempts = List.of(first,second).stream().map(c -> pool.submit(() -> {
+                start.await();
+                try { comp.credit(employee,c,OWNER); return true; }
+                catch (ConflictException expected) { return false; }
+            })).toList();
+            start.countDown();
+            assertThat(List.of(attempts.getFirst().get(10,TimeUnit.SECONDS),attempts.getLast().get(10,TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(true,false);
+        }
+        assertThat(comp.balance(employee,OWNER).availableSeconds()).isEqualByComparingTo("60");
+        assertThat(id("select count(*) from overtime_postings where employee_id=?",employee)).isOne();
+    }
+
+    @Test void compCreditCommitFailureRollsBackAccountPostingAndLedger() {
+        long employee = compEmployee();
+        var input = credit(employee,3600,BigDecimal.ONE);
+        jdbc.execute("""
+                create function test_comp_commit() returns trigger language plpgsql as $$
+                begin if NEW.action='LEAVE_COMPENSATORY_CREDIT' and NEW.reason='COMP_FAIL'
+                    then raise exception 'ROLLBACK_COMP'; end if;
+                return NEW; end $$
+                """);
+        jdbc.execute("create constraint trigger test_comp_commit after insert on audit_logs deferrable initially deferred for each row execute function test_comp_commit()");
+        var fail = new Credit(input.requestKey(),input.confirmationId(),input.evidenceAssetId(),"COMP_FAIL");
+        assertThatThrownBy(() -> comp.credit(employee,fail,OWNER)).hasStackTraceContaining("ROLLBACK_COMP");
+        assertThat(id("select count(*) from overtime_postings where employee_id=?",employee)).isZero();
+        assertThat(id("select count(*) from compensatory_leave_accounts where employee_id=?",employee)).isZero();
+        assertThat(compLedger.findEntries(employee)).isEmpty();
     }
 
     private void activate() {

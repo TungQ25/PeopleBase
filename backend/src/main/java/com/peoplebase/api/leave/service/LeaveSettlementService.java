@@ -24,6 +24,7 @@ class LeaveSettlementService {
     private final JdbcTemplate jdbc;
     private final EntityManager em;
     private final LeaveBalanceTransactionRepository ledger;
+    private final CompensatoryLeaveService compensatory;
 
     @Transactional(propagation=Propagation.MANDATORY)
     public void settle(long request, long employee, long actor, Command input, Kind kind) {
@@ -34,6 +35,10 @@ class LeaveSettlementService {
                 order by y.year_start for update of y
                 """,(rs,n) -> new Reserve(rs.getLong(1),rs.getLong(2),rs.getBigDecimal(3),
                 rs.getObject(4,LocalDate.class)),request,employee);
+        if (reserves.isEmpty()) {
+            compensatory.settle(request,employee,actor,input,kind);
+            return;
+        }
         for (var reserve : reserves) {
             var amount = kind==Kind.CONSUME ? BigDecimal.ZERO : reserve.amount();
             long target = reserve.year();
