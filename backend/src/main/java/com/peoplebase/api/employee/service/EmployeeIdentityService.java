@@ -74,7 +74,7 @@ public class EmployeeIdentityService {
 
     public record SettingsDateContext(Long settingsId, String timezone) {}
 
-    private OrganizationSettings settingsForDate(LocalDate date, Instant approvedBy) {
+    public OrganizationSettings settingsForDate(LocalDate date, Instant approvedBy) {
         return entityManager.createQuery("""
                 select s from OrganizationSettings s where s.approvedAt <= :time
                     and s.effectiveFrom <= :date and (s.effectiveTo is null or s.effectiveTo > :date)
@@ -96,6 +96,9 @@ public class EmployeeIdentityService {
     }
 
     public void assignIdentity(Employee employee, Instant time) {
+        if (employee.getId() != null || employee.getEmployeeCode() != null || employee.getCompanyEmail() != null) {
+            throw new ConflictException("Employee identity is already assigned.");
+        }
         OrganizationSettings settings = settingsAt(time);
         // Serialize same-name allocation across requests using the effective settings revision.
         entityManager.refresh(settings, LockModeType.PESSIMISTIC_WRITE);
@@ -103,6 +106,14 @@ public class EmployeeIdentityService {
             throw new BusinessRuleException("Cấu hình tổ chức đã thay đổi. Vui lòng thực hiện lại.");
         }
 
+        var policy = namingPolicy(settings);
+        allocate(employee, policy.prefix(), policy.digits(), policy.pattern(), policy.domain());
+    }
+
+    public record NamingPolicy(String prefix, int digits, String pattern, String domain) {}
+
+    /** Use the same contract when saving Settings and consuming an approved revision. */
+    public NamingPolicy namingPolicy(OrganizationSettings settings) {
         Map<String, Object> codeFormat = settings.getEmployeeCodeFormat();
         Map<String, Object> emailRule = settings.getEmailNamingRule();
         String domain = settings.getEmailDomain();
@@ -114,7 +125,25 @@ public class EmployeeIdentityService {
             throw new BusinessRuleException("Cần cấu hình sinh mã và email công ty hợp lệ đã được phê duyệt.");
         }
 
-        long sequence = employees.nextEmployeeCode();
+        String normalized = domain.strip().toLowerCase(Locale.ROOT);
+        if (normalized.length() > 98 || !normalized.matches("[a-z0-9.-]+")
+                || java.util.Arrays.stream(normalized.split("\\.", -1))
+                    .anyMatch(label -> label.isEmpty() || label.length() > 63 || label.startsWith("-") || label.endsWith("-"))
+                || !validator.validateValue(Employee.class, "companyEmail", "a.b@" + normalized).isEmpty()) {
+            throw new BusinessRuleException("Invalid company email domain.");
+        }
+        return new NamingPolicy(prefix, digits, pattern, normalized);
+    }
+
+    private void allocate(Employee employee, String prefix, int digits, String pattern, String emailDomain) {
+        long sequence;
+        try {
+            sequence = employees.nextEmployeeCode();
+        } catch (org.springframework.dao.DataAccessException failure) {
+            if (failure.getMostSpecificCause() instanceof java.sql.SQLException sql && "2200H".equals(sql.getSQLState()))
+                throw new ConflictException("Employee code sequence exhausted.");
+            throw failure;
+        }
         String code = prefix + String.format(Locale.ROOT, "%0" + digits + "d", sequence);
         if (code.length() > 30) {
             throw new BusinessRuleException("Dãy số hiện tại vượt độ dài cấu hình mã nhân viên.");
@@ -126,12 +155,8 @@ public class EmployeeIdentityService {
             throw new BusinessRuleException("Tên nhân viên không phù hợp với quy tắc tạo email đang cấu hình.");
         }
         String local = pattern.equals("FIRST_DOT_LAST") ? first + "." + last : last + "." + first;
-        String emailDomain = domain.strip().toLowerCase(Locale.ROOT);
-        // Keep room for the suffix and for the existing account username column.
+        // The validated domain leaves at least one character in the account username.
         int localLimit = Math.min(64, 99 - emailDomain.length());
-        if (localLimit < 1) {
-            throw new BusinessRuleException("Tên miền công ty quá dài.");
-        }
         local = shorten(local, localLimit);
         String email = local + "@" + emailDomain;
         if (employees.existsByCompanyEmail(email)) {
@@ -140,6 +165,9 @@ public class EmployeeIdentityService {
                 throw new BusinessRuleException("Tên miền công ty không còn đủ chỗ cho hậu tố email.");
             }
             email = shorten(local, localLimit - suffix.length()) + suffix + "@" + emailDomain;
+            if (employees.existsByCompanyEmail(email)) {
+                throw new ConflictException("Company email already allocated. Retry in a new transaction.");
+            }
         }
         if (!validator.validateValue(Employee.class, "companyEmail", email).isEmpty()) {
             throw new BusinessRuleException("Cấu hình tổ chức không sinh được email công ty hợp lệ.");
@@ -148,7 +176,7 @@ public class EmployeeIdentityService {
         employee.setCompanyEmail(email);
     }
 
-    private OrganizationSettings settingsAt(Instant time) {
+    public OrganizationSettings settingsAt(Instant time) {
         return effectiveSettings(time)
                 .orElseThrow(() -> new BusinessRuleException("Chưa có cấu hình tổ chức được phê duyệt và có hiệu lực."));
     }
@@ -172,6 +200,7 @@ public class EmployeeIdentityService {
     }
 
     private String emailPart(String value) {
+        if (value == null) return "";
         return Normalizer.normalize(value.toLowerCase(Locale.ROOT).replace('đ', 'd'), Normalizer.Form.NFD)
                 .replaceAll("[^a-z0-9]", "");
     }
