@@ -1092,6 +1092,9 @@ class OvertimePolicyIntegrationTests {
                 .andExpect(jsonPath("$.days[0].workDate").value(date.toString()))
                 .andExpect(jsonPath("$.days[0].reasons[0]").value("OVERTIME_BLOCKED"))
                 .andExpect(jsonPath("$.days[0].issueIds.length()").value(0));
+        mvc.perform(get("/api/attendance/periods/{period}/finalization-readiness",period).with(user(OWNER)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.ready").value(false))
+                .andExpect(jsonPath("$.reasons").value(org.hamcrest.Matchers.hasItem("OVERTIME_BLOCKED")));
     }
 
     @Test void benefitsRequireStableSourcesAndWholeRequestCorrection() throws Exception {

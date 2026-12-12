@@ -115,7 +115,7 @@ public class AttendanceExceptionService {
         long period = periods.getFirst();
         jdbc.queryForList("select id from payroll_periods where period_span @> cast(? as date) order by id for share",
                 Long.class, date);
-        if (corrections.locked(date, period))
+        if (corrections.locked(date, period, ctx.employeeId()))
             throw new ConflictException("Kỳ công hoặc dữ liệu lương đã khóa.");
         return period;
     }
