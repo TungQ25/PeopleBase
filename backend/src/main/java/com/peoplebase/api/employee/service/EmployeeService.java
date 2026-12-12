@@ -63,16 +63,22 @@ public class EmployeeService {
 
     @Transactional(readOnly = true)
     public DirectoryPage getAll(Long departmentId, EmployeeStatus status, String search, int page, int size, Authentication actor) {
+        return getAll(departmentId, null, status, search, page, size, actor);
+    }
+
+    @Transactional(readOnly = true)
+    public DirectoryPage getAll(Long departmentId, Long teamId, EmployeeStatus status, String search, int page, int size, Authentication actor) {
         var access = authorization.access(actor.getName());
         if (!access.has("employee.view")) throw AuthorizationService.denied();
         Specification<Employee> scope = authorization.employeeScope(access, "employee.view", "employee.view_protected");
         if (status != null) scope = scope.and((e, q, cb) -> cb.equal(e.get("status"), status));
-        if (departmentId != null) {
+        if (departmentId != null || teamId != null) {
             scope = scope.and((e, q, cb) -> {
                 var sub = q.subquery(Long.class);
                 var a = sub.from(EmployeeAssignment.class);
                 sub.select(a.get("id")).where(cb.equal(a.get("employee"), e),
-                        cb.equal(a.get("department").get("id"), departmentId),
+                        departmentId == null ? cb.conjunction() : cb.equal(a.get("department").get("id"), departmentId),
+                        teamId == null ? cb.conjunction() : cb.equal(a.get("team").get("id"), teamId),
                         cb.lessThanOrEqualTo(a.get("effectiveFrom"), access.date()),
                         cb.or(cb.isNull(a.get("effectiveTo")), cb.greaterThan(a.get("effectiveTo"), access.date())));
                 return cb.exists(sub);

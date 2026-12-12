@@ -20,6 +20,7 @@ const routePermissions = {
     { permission: "organization.view", scopes: organizationScope },
     { permission: "employee.create" },
   ],
+  organizationDetail: [{ permission: "organization.view", scopes: nonSelfScopes }],
   access: [{ permission: "role.view", scopes: organizationScope }],
   employees: [{ permission: "employee.view" }],
   addEmployee: [{ permission: "employee.create", scopes: nonSelfScopes }],

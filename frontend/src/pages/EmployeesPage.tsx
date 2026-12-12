@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { departmentApi, employeeApi } from "../api/peoplebase";
 import { errorMessage } from "../api/client";
 import {
@@ -22,6 +22,7 @@ import { employeeStatuses } from "../utils/employee";
 
 export function EmployeesPage() {
   const { account } = useAuth();
+  const [unitParams, setUnitParams] = useSearchParams();
   const [page, setPage] = useState(0);
   const [total, setTotal] = useState(0);
   const [employees, setEmployees] = useState<Employee[]>([]);
@@ -29,20 +30,33 @@ export function EmployeesPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
-  const [departmentId, setDepartmentId] = useState("");
+  const departmentId = unitParams.get("departmentId") || "";
+  const teamId = unitParams.get("teamId") || "";
+  const invalidUnitFilter = [departmentId, teamId].some(value => value &&
+    (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value))));
+  function setDepartmentId(value: string) {
+    setUnitParams(previous => {
+      const next = new URLSearchParams(previous);
+      if (value) next.set("departmentId", value); else next.delete("departmentId");
+      next.delete("teamId");
+      return next;
+    }, { replace: true });
+  }
   const [status, setStatus] = useState<EmployeeStatus | "">("");
   const showDepartmentFilter = canOpenRoute(account?.grants, "departments");
   const selectedDepartment = showDepartmentFilter && departmentId ? Number(departmentId) : undefined;
+  const selectedTeam = teamId ? Number(teamId) : undefined;
   useEffect(() => {
     let live = true;
     const timer = window.setTimeout(() => {
-      employeeApi.list({ departmentId: selectedDepartment, status: status || undefined, search, page })
+      if (invalidUnitFilter) {setError("Invalid organization filter."); setEmployees([]); setTotal(0); setLoading(false); return;}
+      employeeApi.list({ departmentId: selectedDepartment, teamId: selectedTeam, status: status || undefined, search, page })
         .then((result) => { if (live) { setEmployees(result.items); setTotal(result.total); } })
         .catch((failure) => { if (live) setError(errorMessage(failure)); })
         .finally(() => { if (live) setLoading(false); });
     }, 180);
     return () => { live = false; window.clearTimeout(timer); };
-  }, [selectedDepartment, status, search, page]);
+  }, [selectedDepartment, selectedTeam, invalidUnitFilter, status, search, page]);
   useEffect(() => {
     if (!showDepartmentFilter) return;
     let live = true;
@@ -67,6 +81,10 @@ export function EmployeesPage() {
         }
       />
       {error && <Alert onClose={() => setError("")}>{error}</Alert>}
+      {teamId && !invalidUnitFilter && <Alert type="info">Team filter applied. <button className="text-button" onClick={() => {
+        setLoading(true); setError(""); setPage(0);
+        setUnitParams(previous => {const next = new URLSearchParams(previous); next.delete("teamId"); return next;}, {replace: true});
+      }}>Clear team filter</button></Alert>}
       <section className="panel list-panel">
         <div className="list-toolbar">
           <div className="search-box search-wide">
@@ -117,7 +135,7 @@ export function EmployeesPage() {
             <strong>{total}</strong> employee
             {total === 1 ? "" : "s"}
           </span>
-          {(search || departmentId || status) && (
+          {(search || departmentId || teamId || status) && (
             <button
               className="text-button"
               onClick={() => {
@@ -139,7 +157,7 @@ export function EmployeesPage() {
             icon="employees"
             title="No employees found"
             description={
-              search || departmentId || status
+              search || departmentId || teamId || status
                 ? "Try changing your search or filters."
                 : "Add your first employee to start building the directory."
             }

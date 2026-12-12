@@ -60,9 +60,11 @@ export const departmentApi = {
   update: (
     id: number,
     payload: Pick<Department, "code" | "name" | "description">,
+    revision: string,
   ) =>
-    request<Department>(`/api/departments/${id}`, {
+    request<Department>(`/api/organization/departments/${id}`, {
       method: "PUT",
+      headers: { "If-Match": `"${revision}"` },
       body: JSON.stringify(payload),
     }),
   updateStatus: (id: number, active: boolean) =>
@@ -88,9 +90,11 @@ export const positionApi = {
   update: (
     id: number,
     payload: Pick<Position, "code" | "name" | "description" | "responsibilities">,
+    revision: string,
   ) =>
-    request<Position>(`/api/positions/${id}`, {
+    request<Position>(`/api/organization/positions/${id}`, {
       method: "PUT",
+      headers: { "If-Match": `"${revision}"` },
       body: JSON.stringify(payload),
     }),
   updateStatus: (id: number, active: boolean) =>
@@ -100,11 +104,22 @@ export const positionApi = {
     }),
 };
 
+export const organizationApi = {
+  createTeam: (departmentId: number, payload: {code: string; name: string; description: string | null}, revision: string) => request<{id:number;revision:string}>(`/api/organization/departments/${departmentId}/teams`,{method:"POST",headers:{"If-Match":`"${revision}"`},body:JSON.stringify(payload)}),
+  updateTeam: (departmentId: number, id: number, payload: {name: string; description: string | null}, revision: string) => request<{id:number;revision:string}>(`/api/organization/departments/${departmentId}/teams/${id}`,{method:"PUT",headers:{"If-Match":`"${revision}"`},body:JSON.stringify(payload)}),
+  deactivationCheck: (path: string) => request<import("../types").OrganizationDeactivationCheck>(`/api/organization${path}/deactivation-check`),
+  deactivate: (path: string, reason: string, revision: string) => request<{id:number;active:boolean;revision:string}>(`/api/organization${path}/deactivate`,{method:"POST",headers:{"If-Match":`"${revision}"`},body:JSON.stringify({reason,confirmed:true})}),
+  departments: () => request<import("../types").OrganizationDepartmentEntry[]>("/api/organization/departments"),
+  department: (id: number) => request<import("../types").OrganizationDepartmentDetail>(`/api/organization/departments/${id}`),
+  team: (departmentId: number, teamId: number) => request<import("../types").OrganizationTeamDetail>(`/api/organization/departments/${departmentId}/teams/${teamId}`),
+};
+
 export const employeeApi = {
-  list: (filters?: { departmentId?: number; status?: EmployeeStatus; search?: string; page?: number }) => {
+  list: (filters?: { departmentId?: number; teamId?: number; status?: EmployeeStatus; search?: string; page?: number }) => {
     const params = new URLSearchParams();
     if (filters?.departmentId)
       params.set("departmentId", String(filters.departmentId));
+    if (filters?.teamId) params.set("teamId", String(filters.teamId));
     if (filters?.status) params.set("status", filters.status);
     if (filters?.search) params.set("search", filters.search);
     if (filters?.page) params.set("page", String(filters.page));

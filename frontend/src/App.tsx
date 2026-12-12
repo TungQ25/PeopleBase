@@ -8,6 +8,7 @@ import { ProtectedRoute, PermissionRoute, NavigationRoute } from "./routes/Guard
 import { LoginPage } from "./pages/LoginPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { OrganizationPage } from "./pages/OrganizationPage";
+import { OrganizationDetailPage } from "./pages/OrganizationDetailPage";
 import { EmployeesPage } from "./pages/EmployeesPage";
 import { EmployeeFormPage } from "./pages/EmployeeFormPage";
 import { EmployeeDetailPage } from "./pages/EmployeeDetailPage";
@@ -46,6 +47,9 @@ function App() {
               element={<NavigationRoute id="positions"><OrganizationPage key="positions" kind="position" /></NavigationRoute>}
             />
             <Route path="profile" element={<NavigationRoute id="profile"><ProfilePage /></NavigationRoute>} />
+            <Route path="departments/:id" element={<NavigationRoute id="departments" permission="organizationDetail"><OrganizationDetailPage key="department-detail" kind="department" /></NavigationRoute>} />
+            <Route path="departments/:id/teams/:teamId" element={<NavigationRoute id="departments" permission="organizationDetail"><OrganizationDetailPage key="team-detail" kind="department" /></NavigationRoute>} />
+            <Route path="positions/:id" element={<NavigationRoute id="positions"><OrganizationDetailPage key="position-detail" kind="position" /></NavigationRoute>} />
             <Route path="change-password" element={<AccountPasswordPage mode="change" />} />
             <Route path="access" element={<NavigationRoute id="roles"><AccessPage /></NavigationRoute>} />
             {["new","catalog","matrix","scopes","audit",":id",":id/edit",":id/permissions"].map(path => <Route key={path} path={`access/${path}`} element={<NavigationRoute id="roles"><AccessPage /></NavigationRoute>} />)}

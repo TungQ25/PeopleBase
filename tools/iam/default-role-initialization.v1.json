@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 1,
+  "id": "ORG-02/default-role-initialization-v2",
+  "permissionTemplate": "ORG-02/approved-defaults-v3",
+  "migration": "V36__team_management_permissions.sql",
+  "roles": [
+    {
+      "code": "HR_SPECIALIST",
+      "name": "HR Specialist",
+      "scope": "ORGANIZATION",
+      "active": true,
+      "permissionCount": 9
+    },
+    {
+      "code": "HR_MANAGER",
+      "name": "HR Manager",
+      "scope": "ORGANIZATION",
+      "active": true,
+      "permissionCount": 20
+    },
+    {
+      "code": "CB_SPECIALIST",
+      "name": "C&B Specialist",
+      "scope": "ORGANIZATION",
+      "active": false,
+      "permissionCount": 0
+    },
+    {
+      "code": "FINANCE",
+      "name": "Finance",
+      "scope": "ORGANIZATION",
+      "active": false,
+      "permissionCount": 0
+    }
+  ],
+  "futureModuleScope": "Provisional initialization only; inactive with no business grants until separate Owner approval.",
+  "provenance": "BASE-01 Role identities; ORG-02 Owner-approved Team capabilities; FLYWAY_ORG_02 only on proven unused pristine initialization.",
+  "execution": "Fresh pristine initialization yields approved41. Existing/customized/revoked runtime policy is preserved; use reviewed IAM reconciliation, never a startup reconciler."
+}

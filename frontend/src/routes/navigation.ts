@@ -115,9 +115,12 @@ export function visibleNavigation(grants: readonly EffectiveGrant[] | undefined,
 
 export function navigationTitle(pathname: string, grants: readonly EffectiveGrant[] | undefined, context?: NavigationContext | null) {
   if (pathname === "/change-password") return "Change Password";
-  return navigationItems.filter(item => navigationState(grants, item, undefined, context) === "enabled" &&
+  const item = navigationItems.filter(item => navigationState(grants, item, undefined, context) === "enabled" &&
       (pathname === item.to || pathname.startsWith(item.to + "/")))
-    .sort((a, b) => b.to.length - a.to.length)[0]?.label ?? "PeopleBase";
+    .sort((a, b) => b.to.length - a.to.length)[0];
+  if (item?.id === "departments" && /^\/departments\/\d+/.test(pathname)) return "Department Detail & Teams";
+  if (item?.id === "positions" && /^\/positions\/\d+$/.test(pathname)) return "Position Detail";
+  return item?.label ?? "PeopleBase";
 }
 
 export function navigationBreadcrumb(id: string): string[] {
@@ -138,6 +141,10 @@ export function postLoginPath(from: unknown, grants: readonly EffectiveGrant[] |
   if (["/dashboard", "/change-password"].includes(path)) return from;
   const item = navigationItems.find(entry => entry.to === path);
   if (item && navigationState(grants, item, undefined, context, preview) === "enabled") return from;
+  const departments = navigationItems.find(entry => entry.id === "departments")!;
+  if (/^\/departments\/[1-9]\d*(?:\/teams\/[1-9]\d*)?$/.test(path) && navigationState(grants, departments, "organizationDetail", context, preview) === "enabled") return from;
+  const positions = navigationItems.find(entry => entry.id === "positions")!;
+  if (/^\/positions\/[1-9]\d*$/.test(path) && navigationState(grants, positions, undefined, context, preview) === "enabled") return from;
   const employees = navigationItems.find(entry => entry.id === "employees")!;
   if (path === "/employees/new" && navigationState(grants, employees, "addEmployee", context, preview) === "enabled") return from;
   if (/^\/employees\/\d+(\/edit)?$/.test(path) && navigationState(grants, employees, undefined, context, preview) === "enabled" &&

@@ -29,11 +29,12 @@ public class EmployeeController {
 
     @GetMapping
     public EmployeeService.DirectoryPage getAll(@RequestParam(required = false) Long departmentId,
+            @RequestParam(required = false) @Positive Long teamId,
             @RequestParam(required = false) EmployeeStatus status,
             @RequestParam(required = false) @Size(max = 150) String search,
             @RequestParam(defaultValue = "0") @Min(0) int page,
             @RequestParam(defaultValue = "25") @Min(1) @Max(100) int size, Authentication actor) {
-        return employees.getAll(departmentId, status, search, page, size, actor);
+        return employees.getAll(departmentId, teamId, status, search, page, size, actor);
     }
 
     @GetMapping("/types")

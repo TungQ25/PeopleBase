@@ -2220,3 +2220,18 @@ tbody tr:hover {
     padding-right: 17px;
   }
 }
+/* UI-15–17 organization catalogs and their read-only hierarchy. */
+.org-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 16px; margin-bottom: 20px; }
+.org-summary .panel { padding: 18px; color: var(--muted); }
+.org-summary strong { display: block; margin-top: 8px; color: var(--text); font-size: 1.15rem; overflow-wrap: anywhere; }
+.org-section { padding: 22px; margin-bottom: 20px; }
+.org-section h2 { margin-bottom: 18px; }
+.org-breadcrumb { margin-bottom: 18px; color: var(--muted); overflow-wrap: anywhere; }
+.org-information { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 20px; margin: 0 0 20px; }
+.org-information dt { color: var(--muted); font-size: .875rem; }
+.org-information dd { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.org-pagination { display: flex; gap: 12px; align-items: center; justify-content: flex-end; padding: 14px 0; flex-wrap: wrap; }
+.org-pagination > span:first-child { margin-right: auto; color: var(--muted); }
+@media (max-width: 560px) { .org-section { padding: 16px; } .org-summary { grid-template-columns: 1fr; } }
+.org-confirm { display: flex; align-items: center; gap: 10px; margin: 16px 0; }
+.org-confirm input[type="checkbox"] { width: 18px; min-height: 18px; height: 18px; flex: 0 0 auto; }

@@ -23,6 +23,7 @@ public class PositionService {
 
     private final PositionRepository positionRepository;
     private final AuthorizationService authorization;
+    private final OrganizationMutationSupport mutations;
 
     @Transactional(readOnly = true)
     public List<PositionResponse> getAll(Boolean active, String username) {
@@ -40,25 +41,41 @@ public class PositionService {
     }
 
     public PositionResponse create(PositionCreateRequest request, String username) {
-        authorization.requireOrganization(authorization.access(username), "position.create");
+        var access = authorization.access(username);
+        authorization.requireOrganization(access, "position.create");
+        mutations.lockPositions();
         Position position = new Position();
         apply(position, request.code(), request.name(), request.description(), request.responsibilities(), null);
         position.setActive(true);
-        return toResponse(positionRepository.save(position));
+        positionRepository.saveAndFlush(position);
+        mutations.audit(access, "POSITION_CREATE", position, java.util.Map.of());
+        return toResponse(position);
     }
 
     public PositionResponse update(Long id, PositionUpdateRequest request, String username) {
+        return update(id, request, username, null);
+    }
+
+    public PositionResponse update(Long id, PositionUpdateRequest request, String username, String expectedRevision) {
         requireUpdate(id, username);
+        mutations.lockPositions();
         Position position = getEntity(id);
+        mutations.refresh(position, expectedRevision);
+        var before = OrganizationMutationSupport.snapshot(position);
         apply(position, request.code(), request.name(), request.description(), request.responsibilities(), id);
+        mutations.audit(authorization.access(username), "POSITION_UPDATE", position, before);
         return toResponse(position);
     }
 
+    /** Bare status writes cannot bypass the approved reason/confirmation/revision command. */
     public PositionResponse updateStatus(Long id, boolean active, String username) {
+        return updateStatus(id, active, username, null);
+    }
+
+    public PositionResponse updateStatus(Long id, boolean active, String username, String expectedRevision) {
         requireUpdate(id, username);
-        Position position = getEntity(id);
-        position.setActive(active);
-        return toResponse(position);
+        throw new com.peoplebase.api.common.exception.BusinessRuleException(
+                "Use the deactivation command with reason, confirmation and current revision. Reactivation is unavailable.");
     }
 
     private void requireCatalog(String username) {
@@ -109,7 +126,8 @@ public class PositionService {
                 position.getResponsibilities(),
                 position.isActive(),
                 position.getCreatedAt(),
-                position.getUpdatedAt()
+                position.getUpdatedAt(),
+                OrganizationMutationSupport.revision(position)
         );
     }
 }

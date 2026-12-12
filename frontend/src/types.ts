@@ -67,6 +67,7 @@ export interface Department {
   active: boolean;
   hrDepartment: boolean;
   canUpdate: boolean;
+  revision: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -78,9 +79,18 @@ export interface Position {
   description: string | null;
   responsibilities: string | null;
   active: boolean;
+  revision: string;
   createdAt: string;
   updatedAt: string;
 }
+
+export interface OrganizationManager { state: "ASSIGNED" | "UNASSIGNED" | "NOT_AUTHORIZED"; employeeId: number | null; name: string | null }
+export interface OrganizationEmployee { id: number; code: string; name: string; position: string; managementLevel: string; status: string }
+export interface OrganizationTeam { id: number; code: string; name: string; description: string | null; active: boolean; departmentId: number; version: number; manager: OrganizationManager; employeeCount: number | null; revision: string; canUpdate: boolean }
+export interface OrganizationDepartmentEntry { department: Department; manager: OrganizationManager; employeeCount: number | null; teamCount: number }
+export interface OrganizationDepartmentDetail { department: Department; asOf: string; manager: OrganizationManager; employeeCount: number | null; teams: OrganizationTeam[]; employees: OrganizationEmployee[]; canCreateTeam: boolean }
+export interface OrganizationDeactivationCheck {kind: "DEPARTMENT" | "TEAM" | "POSITION"; id: number; name: string; active: boolean; revision: string; activeTeams: number; currentEmployees: number; futureEmployees: number; currentManagers: number; futureManagers: number; allowed: boolean}
+export interface OrganizationTeamDetail { team: OrganizationTeam; asOf: string; employees: OrganizationEmployee[] }
 
 export type ManagementLevel = "EMPLOYEE" | "TEAM_MANAGER" | "DEPARTMENT_MANAGER" | "CEO";
 export type ReportingProfile = "HR_SPECIALIST";

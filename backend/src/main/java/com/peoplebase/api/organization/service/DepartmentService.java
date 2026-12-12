@@ -23,6 +23,8 @@ public class DepartmentService {
 
     private final DepartmentRepository departmentRepository;
     private final AuthorizationService authorization;
+    private final OrganizationMutationSupport mutations;
+    private final jakarta.persistence.EntityManager em;
 
     @Transactional(readOnly = true)
     public List<DepartmentResponse> getAll(Boolean active, String username) {
@@ -49,26 +51,40 @@ public class DepartmentService {
     public DepartmentResponse create(DepartmentCreateRequest request, String username) {
         var access = authorization.access(username);
         authorization.requireOrganization(access, "department.create");
+        mutations.lockDepartments();
         Department department = new Department();
         apply(department, request.code(), request.name(), request.description(), null);
         department.setActive(true);
-        return toResponse(departmentRepository.save(department), access);
+        departmentRepository.saveAndFlush(department);
+        mutations.audit(access, "DEPARTMENT_CREATE", department, java.util.Map.of());
+        return toResponse(department, access);
     }
 
     public DepartmentResponse update(Long id, DepartmentUpdateRequest request, String username) {
+        return update(id, request, username, null);
+    }
+
+    public DepartmentResponse update(Long id, DepartmentUpdateRequest request, String username, String expectedRevision) {
         var access = authorization.access(username);
         if (!canUpdate(access, id)) throw AuthorizationService.denied();
+        mutations.lockDepartments();
         Department department = getEntity(id);
+        mutations.refresh(department, expectedRevision);
+        var before = OrganizationMutationSupport.snapshot(department);
         apply(department, request.code(), request.name(), request.description(), id);
+        mutations.audit(access, "DEPARTMENT_UPDATE", department, before);
         return toResponse(department, access);
     }
 
+    /** Bare status writes cannot bypass the approved reason/confirmation/revision command. */
     public DepartmentResponse updateStatus(Long id, boolean active, String username) {
-        var access = authorization.access(username);
-        if (!canUpdate(access, id)) throw AuthorizationService.denied();
-        Department department = getEntity(id);
-        department.setActive(active);
-        return toResponse(department, access);
+        return updateStatus(id, active, username, null);
+    }
+
+    public DepartmentResponse updateStatus(Long id, boolean active, String username, String expectedRevision) {
+        if (!canUpdate(authorization.access(username), id)) throw AuthorizationService.denied();
+        throw new com.peoplebase.api.common.exception.BusinessRuleException(
+                "Use the deactivation command with reason, confirmation and current revision. Reactivation is unavailable.");
     }
 
     private boolean globalCatalog(AuthorizationService.Access access) {
@@ -126,7 +142,8 @@ public class DepartmentService {
                 department.isHrDepartment(),
                 department.getCreatedAt(),
                 department.getUpdatedAt(),
-                canUpdate(access, department.getId())
+                canUpdate(access, department.getId()),
+                OrganizationMutationSupport.revision(department)
         );
     }
 }

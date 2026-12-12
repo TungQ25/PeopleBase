@@ -1,10 +1,34 @@
 # PeopleBase approved-default rollout
 
+## Current Owner-approved defaults (ORG-02)
+
+The executable template is now `ORG-02/approved-defaults-v3`: 41 approved links, HR_SPECIALIST/9 and HR_MANAGER/20. Only `team.create` and `team.update` were added to HR_MANAGER/ORGANIZATION; existing approved defaults remain intact. CB_SPECIALIST/FINANCE stay inactive without permissions. Team read uses `organization.view`; deactivation uses the corresponding update capability.
+
+`V36__team_management_permissions.sql` inserts missing Team codes without modifying existing codes/activation. Only proven unused, pristine BASE-initialized policy receives default links: no Accounts/RoleGrants/audit history, exact seeded Role metadata and link history. Existing/customized/revoked runtime Role policy is preserved. No startup reconciler restores permissions.
+
+After catalog integration, an unchanged existing approved39 runtime has an expected reviewed IAM delta of two HR_MANAGER links. Inspect customized/revoked configurations explicitly; never apply a plan just to force defaults. Extra legitimate permissions and metadata remain preserved. Changed template hashes invalidate old plans/receipts; keep historical receipts with their original template version.
+
+The source keeps V20 for Schedule Generation and V32–V34 for Attendance, Leave and Overtime. For a new database, `V35__default_authorization_policy.sql` initializes the 39 approved links before V36 adds the two Team links.
+
+Check Flyway history before upgrading an existing database. Earlier environments recorded Default Policy at V20 or V32, and the Organization fixture used V33 for Team. Those versions now identify different migrations. Such databases need a separate upgrade plan before startup. Do not edit applied history or checksums. The earlier V1–V33 fixture results do not cover the V1–V36 sequence.
+
+## Historical default initialization (BASE-01)
+
+BASE-01 accepted `V20__default_authorization_policy.sql` as one-time initialization of approved39. BASE-02 records its Docker acceptance; applied history is preserved. The paragraphs below describe historical BASE-01 behavior, while the ORG-02 section above defines the current executable defaults and initialization metadata.
+
+The separate [Role initialization manifest](default-role-initialization.v1.json) describes four default identities: HR_SPECIALIST (active/ORGANIZATION/9), HR_MANAGER (active/ORGANIZATION/18), CB_SPECIALIST and FINANCE (inactive/ORGANIZATION/0). The two inactive future-module Roles have provisional scope only, with no approved business grants. They are not added to the executable grant template. The classified matrix retains its 39 APPROVED, 27 PROPOSED and 76 UNRESOLVED cells; this manifest does not approve future-module cells.
+
+V20 validates catalog/Level/Role prerequisites and existing history before policy mutation, and runs atomically in PostgreSQL. Only a proven untouched V3 policy without prior Role use receives the 29 new links. Complete approved39 configurations retain metadata, custom Roles, extra permissions and legitimate delegation; only absent conflict-free inactive identities are added. Missing/partial/revoked/conflicting policy fails closed for controlled IAM reconciliation. No startup seeder restores permissions on restart. Flyway history and `FLYWAY_BASE_01` provenance on new rows record initialization without a fabricated business actor or audit event.
+
+The tool remains responsible for controlled reconciliation: dry-run, reviewed apply, audit and delta rollback. It inspects only HR grant defaults, tolerates inactive CB_SPECIALIST/FINANCE, never activates or grants them, accepts catalogs larger than59, and produces a no-op for approved39 on a seeded database. UI-35/36 configure runtime policy; UI-34 manages Account Role Grants; AuthorizationService resolves effective access.
+
+Do not use a rollout plan to undo a Flyway migration. IAM rollback restores only its own proven API deltas; it cannot remove seeded identities or migration history. Never delete Flyway rows, alter checksums, or assume empty Role identities can be physically removed. Existing operational approvals below remain target/plan-specific and historical; a new deployment/reconciliation needs its own target preflight and authorization.
+
 This tool prepares and applies only the approved subset in `approved-template.v1.json`. The complete proposal is `default-permission-matrix.v1.json`: PROPOSED, UNRESOLVED and NOT_GRANTED cells are never executable instructions. NOT_GRANTED does not revoke a legitimate existing grant.
 
 No database driver or SQL writer is used. The tool calls the existing authenticated Role and Management Level APIs. Backend remains the authorization authority. Default source templates never assign a Role to an Account, mutate Employee/Assignment/catalog/migrations, activate an inactive Role, or remove a non-template Permission.
 
-IAM-02 updates the executable template to `IAM-02/approved-defaults-v2`: **39 approved cells** (12 Management Level links, HR_SPECIALIST 9, HR_MANAGER 18). The JSON filenames and schemaVersion remain v1; policy version, template ID and content hash change. The matrix also retains 27 PROPOSED and 76 UNRESOLVED cells, which are not executable. Protected Employee rights are excluded from HR defaults; existing legitimate delegation remains untouched. CB_SPECIALIST and FINANCE are not created.
+IAM-02 updates the executable template to `IAM-02/approved-defaults-v2`: **39 approved cells** (12 Management Level links, HR_SPECIALIST 9, HR_MANAGER 18). The JSON filenames and schemaVersion remain v1; policy version, template ID and content hash change. The matrix also retains 27 PROPOSED and 76 UNRESOLVED cells, which are not executable. Protected Employee rights are excluded from HR defaults; existing legitimate delegation remains untouched. The IAM Rollout Tool does not create CB_SPECIALIST or FINANCE; BASE-01 Flyway initialization owns those inactive identities.
 
 IAM-02 has applied the Owner-approved live plan to Native Development `localhost:5432/peoplebase`, schema public, through `http://localhost:8080`: V12/59 active permissions, 12 Level links, HR_SPECIALIST9 and HR_MANAGER18 at ORGANIZATION (27 RolePermission links). Three committed API operations added 29 links; a fresh live dry-run is a no-op. No Account/Employee/Assignment/RoleGrant was created or assigned. Receipt: `.tmp/iam02/development-apply-receipt.json`; actual rollout and approval are recorded in `docs/reports/IAM-02_DEVELOPMENT_PERMISSION_ROLLOUT_REPORT.md`. Production was not changed. This target-specific approval does not authorize another target or a changed live plan. Offline diffs remain review-only and cannot be applied.
 

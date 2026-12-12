@@ -51,6 +51,14 @@ Profile `local` để trống cả hai thuộc tính `app.bootstrap.admin.userna
 
 Employee operations có CCCD cần `APP_EMPLOYEE_PII_KEY`: Base64 của **đúng 32 byte** ngẫu nhiên, riêng cho Docker và độc lập JWT/limiter. Nếu chưa có, provision qua private runtime configuration/secret manager trước khi tạo Employee, lưu bản sao phục hồi an toàn và giữ ổn định khi database còn ciphertext. Không lấy key từ Native5432, không tự thay key của dữ liệu đã mã hóa. Startup/health thành công không chứng minh prerequisite PII đã đủ.
 
+## Default Authorization initialization — BASE-01
+
+Flyway V20 khởi tạo một lần Approved Default Permission Matrix; developer không cần chạy IAM Rollout Tool để seed database mới. V1–V19 giữ nguyên nội dung/checksum; Schedule Catalog dùng V19, Account Reset Password giữ V12. Sau đầy đủ V1–V20: catalog68 active, 4 fixed Management Levels/12 links (8 mandatory SELF), HR_SPECIALIST active/ORG/9, HR_MANAGER active/ORG/18, CB_SPECIALIST và FINANCE inactive/ORG/0. Tổng Role Permission links27, approved links39. Scope của hai inactive future-module Roles chỉ để khởi tạo, chưa cấp quyền nghiệp vụ. Không có Account Role Grant hoặc Owner/Employee do seed tạo.
+
+V20 chỉ thêm grants vào baseline V19 chưa seed đã chứng minh nguyên trạng V3. Database đã có approved39 giữ cấu hình, metadata và legitimate delegation; chỉ bổ sung inactive Role identities còn thiếu khi không có conflict/provenance bất thường. Partial/customized/conflicting policy không đủ bằng chứng sẽ fail closed trước ghi dữ liệu, xử lý bằng IAM reconciliation. Restart không khôi phục quyền đã thu hồi sau seed.
+
+**BASE-01 chỉ chuẩn bị source/artifact; Docker15432 vẫn phải được kiểm tra trước deployment.** Chưa chạy Backend từ source mới trên development khi chưa review identity/V19 checksums, backup, policy preflight, secrets và kế hoạch startup trong [BASE-01 report](docs/reports/BASE-01_BASELINE_AUTHORIZATION_SEED_REPORT.md). Native5432 là historical accepted target, không đồng bộ hoặc migrate trong task này. Runtime policy tiếp tục quản trị qua UI-35/36; Account Role Grants qua UI-34; IAM Tool dành cho reconciliation có dry-run/apply/audit/rollback được duyệt.
+
 ## Chuyển từ Development containers cũ
 
 Kiểm tra đúng Docker context và project trước khi khởi động local:
