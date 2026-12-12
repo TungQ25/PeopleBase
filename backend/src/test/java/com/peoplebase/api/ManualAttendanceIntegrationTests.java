@@ -572,9 +572,10 @@ class ManualAttendanceIntegrationTests {
     void periodFinalizeUpgradePreservesLegacySealWithoutInventingRuns() {
         assertThat(jdbc.queryForObject("select current_database()", String.class))
                 .isEqualTo("peoplebase_manual_entry_test");
-        var earlier = Flyway.configure().dataSource(jdbc.getDataSource()).target("37").cleanDisabled(false).load();
+        var earlier = Flyway.configure().dataSource(jdbc.getDataSource()).target("36").cleanDisabled(false).load();
         earlier.clean();
         earlier.migrate();
+        assertThat(earlier.info().current().getVersion().getVersion()).isEqualTo("36");
         seedOrganization();
         var f = fixture(false, false, false);
         long period = missingPeriod(f);
@@ -589,6 +590,7 @@ class ManualAttendanceIntegrationTests {
                 period);
         var before = jdbc.queryForMap("select * from attendance_period_versions where id=?", version);
         assertThat(flyway.migrate().migrationsExecuted).isOne();
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("37");
         flyway.validate();
         assertThat(flyway.migrate().migrationsExecuted).isZero();
         assertThat(jdbc.queryForMap("select * from attendance_period_versions where id=?", version)).isEqualTo(before);
