@@ -117,6 +117,8 @@ class ManualAttendanceIntegrationTests {
     }
 
     @Autowired ManualAttendanceService manual;
+    @Autowired AttendanceExceptionFoundation exceptions;
+    @Autowired com.peoplebase.api.attendance.repository.AssignmentIssueRepository issueRows;
     @Autowired MissingAttendanceRequestRepository missingRequests;
     @Autowired MissingAttendanceService missing;
     @Autowired MissingAttendanceWorkflowService missingWorkflow;
@@ -193,6 +195,8 @@ class ManualAttendanceIntegrationTests {
                         ManualAttendanceRevisionService.VOID_PROTECTED,
                         MissingAttendanceService.CREATE,
                         MissingAttendanceService.APPROVE,
+                        AttendanceExceptionFoundation.RESOLVE,
+                        AttendanceExceptionFoundation.PROTECTED,
                         AttendanceReadService.PROTECTED)) {
             assertThat(
                             count(
@@ -212,6 +216,76 @@ class ManualAttendanceIntegrationTests {
                                     permission))
                     .isZero();
         }
+    }
+
+    @Test
+    void exceptionFoundationLocksExactBaseResultAndRejectsResolvedIssue() {
+        Fixture f = fixture(true, true, false);
+        var in = manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        long issue = id("select id from attendance_issues where calculation_run_id=? and code='INCOMPLETE'",
+                in.calculation().runId());
+        var row = issueRows.findById(issue).orElseThrow();
+        var ctx = tx().execute(status -> exceptions.lockCalculationIssue(f.employee(), issue, OWNER));
+        assertThat(ctx.sourceType()).isEqualTo(SourceType.BASE);
+        assertThat(ctx.workDate()).isEqualTo(DAY);
+        assertThat(ctx.runId()).isEqualTo(in.calculation().runId()).isEqualTo(row.getCalculationRunId());
+        assertThat(ctx.resultId()).isNotNull().isEqualTo(row.getCalculationResultId());
+        assertThat(ctx.logId()).isNull();
+        assertThat(ctx.actorId()).isEqualTo(ownerId);
+        assertThat(ctx.grant().source()).isEqualTo("SYSTEM_OWNER");
+        assertThat(count("select count(*) from attendance_issues where id=? and blocking and state='OPEN'", issue)).isOne();
+        long other = joined(LocalDate.of(2020,1,1), departmentId, teamId);
+        assertThatThrownBy(() -> tx().execute(status -> exceptions.lockCalculationIssue(other, issue, OWNER)))
+                .isInstanceOf(ResourceNotFoundException.class);
+        manual.create(f.employee(), input(CHECK_OUT, 12, 0, 0), OWNER);
+        assertThatThrownBy(() -> tx().execute(status -> exceptions.lockCalculationIssue(f.employee(), issue, OWNER)))
+                .isInstanceOf(ConflictException.class);
+    }
+
+    @Test
+    void exceptionFoundationKeepsCorrectedRunDistinctFromSupersededBase() {
+        Fixture f = fixture(true, true, false);
+        var in = manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        long original = id("select id from attendance_issues where calculation_run_id=? and code='INCOMPLETE'",
+                in.calculation().runId());
+        readerCorrection(f);
+        assertThatThrownBy(() -> tx().execute(status -> exceptions.lockCalculationIssue(f.employee(), original, OWNER)))
+                .isInstanceOf(ConflictException.class);
+        var run = calculations.calculate(f.employee(), new CalculateRequest(DAY, "Reconcile"), OWNER);
+        long issue = id("select id from attendance_issues where source_reconciliation_run_id=? and code='INCOMPLETE'",
+                run.id());
+        var row = issueRows.findById(issue).orElseThrow();
+        var ctx = tx().execute(status -> exceptions.lockCalculationIssue(f.employee(), issue, OWNER));
+        assertThat(ctx.sourceType()).isEqualTo(SourceType.CORRECTED);
+        assertThat(ctx.runId()).isEqualTo(run.id()).isEqualTo(row.getSourceReconciliationRunId());
+        assertThat(ctx.resultId()).isNotNull().isEqualTo(row.getSourceReconciliationResultId());
+        assertThat(row.getCalculationRunId()).isNull();
+    }
+
+    @Test
+    void exceptionFoundationRequiresScopedActionAndProtectedGrantForLog() {
+        Fixture f = fixture(true, true, false);
+        var raw = manual.create(f.employee(), input(CHECK_IN, 10, 0, 0), OWNER);
+        long issue = id("select id from attendance_issues where log_id=? and code='UNMATCHED'", raw.id());
+        String actor = member();
+        grant(actor, "SELF", AttendanceExceptionFoundation.RESOLVE);
+        grant(actor, "ORGANIZATION", AttendanceReadService.VIEW);
+        assertThatThrownBy(() -> tx().execute(status -> exceptions.lockCalculationIssue(f.employee(), issue, actor)))
+                .isInstanceOf(AccessDeniedException.class);
+        jdbc.update("""
+                update employee_assignments set management_level='CEO',department_id=null,team_id=null,
+                effective_to=? where employee_id=?
+                """, DAY, f.employee());
+        placement(f.employee(), "EMPLOYEE", departmentId, teamId, DAY, null);
+        long role = grant(actor, "ORGANIZATION", AttendanceExceptionFoundation.RESOLVE);
+        assertThatThrownBy(() -> tx().execute(status -> exceptions.lockCalculationIssue(f.employee(), issue, actor)))
+                .isInstanceOf(AccessDeniedException.class);
+        long extra = grant(actor, "ORGANIZATION", AttendanceExceptionFoundation.PROTECTED);
+        var ctx = tx().execute(status -> exceptions.lockCalculationIssue(f.employee(), issue, actor));
+        assertThat(ctx.logId()).isEqualTo(raw.id());
+        assertThat(ctx.resultId()).isNull();
+        assertThat(ctx.grant().roleId()).isEqualTo(role);
+        assertThat(ctx.protectedGrant().roleId()).isEqualTo(extra);
     }
 
     @Test
