@@ -57,14 +57,20 @@ public class LeaveBalanceService {
         var actor = guard.access(username, ADMIN);
         if (!auth.canEmployee(actor, ADMIN, PROTECTED, employee, start)) throw AuthorizationService.denied();
         var account = load(employee, start, false);
-        BigDecimal earned = ZERO, carried = ZERO, adjusted = ZERO, pending = ZERO;
+        BigDecimal earned = ZERO, carried = ZERO, adjusted = ZERO, pending = ZERO, used = ZERO;
+        var outcomes = journal.outcomes(account.id());
         for (var row : account.rows()) {
             if (!auth.canEmployee(actor, ADMIN, PROTECTED, employee, row.getBusinessDate())) throw AuthorizationService.denied();
             switch (row.getTransactionKind()) {
                 case ACCRUAL -> earned = earned.add(row.getDays());
-                case CARRY_FORWARD -> carried = carried.add(row.getDays());
+                case CARRY_FORWARD, PRIOR_YEAR_RELEASE -> carried = carried.add(row.getDays());
                 case ADJUSTMENT -> adjusted = adjusted.add(row.getDays());
-                case RESERVE -> pending = pending.subtract(row.getDays());
+                case RESERVE -> {
+                    String outcome = outcomes.get(row.getId().getEntryNo());
+                    if (outcome==null) pending = pending.subtract(row.getDays());
+                    else if ("CONSUME".equals(outcome)) used = used.subtract(row.getDays());
+                }
+                case RELEASE, CANCELLATION_REFUND -> { /* Matched against the reserve above. */ }
                 case REVERSAL -> {
                     if (row.getReversesKind() == ACCRUAL) earned = earned.add(row.getDays());
                     else adjusted = adjusted.add(row.getDays());
@@ -78,7 +84,7 @@ public class LeaveBalanceService {
         }
         boolean closed = journal.closed(account.id());
         return new Balance(account.id(), start, account.year().getNextYearStart(), earned, carried, adjusted,
-                closed ? ZERO : pending, closed ? pending : ZERO, account.available(), closed, issues);
+                closed ? ZERO : pending, closed ? pending : ZERO, used, account.available(), closed, issues);
     }
 
     public Decision execute(Long employee, LocalDate start, @NotNull @Valid Command input, String username) {

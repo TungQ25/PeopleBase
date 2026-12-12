@@ -39,6 +39,15 @@ public class LeaveBalanceJournal {
                 json.writeValueAsString(request), result.outcome(), result.entryNo(), result.available());
     }
 
+    public Map<Long,String> outcomes(Long id) {
+        Map<Long,String> result = new HashMap<>();
+        jdbc.query("""
+                select reserve_no, case when bool_or(kind='REFUND') then 'REFUND' else min(kind) end
+                from leave_reservation_settlements where source_id=? group by reserve_no
+                """, rs -> { result.put(rs.getLong(1),rs.getString(2)); }, id);
+        return result;
+    }
+
     public boolean closed(Long id) {
         return Boolean.TRUE.equals(jdbc.queryForObject(
                 "select exists(select from leave_year_transfers where source_id=?)", Boolean.class, id));

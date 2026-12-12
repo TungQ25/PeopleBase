@@ -144,7 +144,7 @@ public class LeaveRequestService {
         return header.stream().findFirst().orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy đơn nghỉ."));
     }
 
-    private List<Slot> stored(Long id) {
+    List<Slot> stored(Long id) {
         return jdbc.query("""
                 select work_date,slot,scheduled_shift_id from leave_request_days where request_id=?
                 order by work_date,case slot when 'MORNING_SHIFT' then 1 else 2 end

@@ -42,6 +42,6 @@ public final class LeaveBalanceDtos {
     public record Issue(String operation, LocalDate basisDate, String code) {}
     public record Balance(long entitlementId, LocalDate yearStart, LocalDate nextYearStart,
             BigDecimal entitled, BigDecimal carryForward, BigDecimal adjustment, BigDecimal pending,
-            BigDecimal priorYearPendingReserve, BigDecimal available,
+            BigDecimal priorYearPendingReserve, BigDecimal used, BigDecimal available,
             boolean closed, List<Issue> issues) {}
 }

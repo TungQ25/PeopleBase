@@ -74,6 +74,11 @@ class LeaveRequestSources {
 
     List<Slot> resolve(Long employee, Access actor, BusinessDateContext now, List<Detail> details,
                        Set<String> warnings) {
+        return resolve(employee,actor,now,details,warnings,null);
+    }
+
+    List<Slot> resolve(Long employee, Access actor, BusinessDateContext now, List<Detail> details,
+                       Set<String> warnings, Long ownRequest) {
         var target = em.find(Employee.class, employee);
         em.refresh(target);
         if (target.getStatus()!=EmployeeStatus.ACTIVE || target.getActualJoinDate()==null
@@ -86,7 +91,7 @@ class LeaveRequestSources {
         var slots = new ArrayList<Slot>();
         for (var date : details.stream().map(Detail::date).distinct().sorted().toList()) {
             dates.lock(date);
-            authorize(actor,employee,date);
+            if (ownRequest==null) authorize(actor,employee,date);
             var assignment = organization.effectiveAssignment(employee,date);
             if (assignment==null || assignment.getManagementLevel()==ManagementLevel.CEO
                     || target.getTerminationDate()!=null && date.isAfter(target.getTerminationDate())
@@ -104,16 +109,17 @@ class LeaveRequestSources {
                 throw new ConflictException("Ngày nghỉ trùng thời gian tạm nghỉ hoặc nguồn lịch đã được hiệu chỉnh.");
             var settings = calendar.lockSettingsAt(date,clock);
             for (var detail : details) {
-                if (date.equals(detail.date())) slots.add(resolveSlot(employee,detail,settings.settingsId(),warnings));
+                if (date.equals(detail.date())) slots.add(resolveSlot(employee,detail,settings.settingsId(),warnings,ownRequest));
             }
         }
         return slots;
     }
 
-    private Slot resolveSlot(Long employee, Detail detail, Long settings, Set<String> warnings) {
+    private Slot resolveSlot(Long employee, Detail detail, Long settings, Set<String> warnings, Long ownRequest) {
         var matches = jdbc.query("""
                 select s.id, exists(select from leave_request_days d where d.employee_id=s.employee_id
-                    and d.work_date=s.work_date and d.slot=s.slot and d.blocks_overlap) occupied,
+                    and d.work_date=s.work_date and d.slot=s.slot and d.blocks_overlap
+                    and d.request_id is distinct from cast(? as bigint)) occupied,
                     exists(select from attendance_periods p join attendance_cycle_schedules cs on cs.cycle_id=p.cycle_id
                         where cs.schedule_id=s.schedule_id and cs.effective_period @> s.work_date
                         and p.period_span @> s.work_date and p.state='FINALIZED') sealed,
@@ -133,7 +139,7 @@ class LeaveRequestSources {
                 throw new ConflictException("Ca đã có đơn nghỉ, trùng OT đã duyệt hoặc kỳ công đã chốt.");
             if (rs.getInt("ot")==1) warnings.add("OVERTIME_DRAFT_OR_PENDING");
             return new Slot(detail,rs.getLong("id"));
-        },employee,detail.date(),detail.unit().name(),settings);
+        },ownRequest,employee,detail.date(),detail.unit().name(),settings);
         if (matches.isEmpty()) throw new BusinessRuleException("Không có ca làm việc hợp lệ cho ngày nghỉ đã chọn.");
         return matches.getFirst();
     }

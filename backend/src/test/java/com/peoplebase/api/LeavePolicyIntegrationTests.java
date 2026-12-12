@@ -4,6 +4,9 @@ import com.peoplebase.api.common.exception.*;
 import com.peoplebase.api.leave.dto.LeavePolicyDtos.*;
 import com.peoplebase.api.leave.dto.LeaveBalanceDtos.*;
 import com.peoplebase.api.leave.dto.LeaveRequestDtos.*;
+import com.peoplebase.api.leave.dto.LeaveWorkflowDtos;
+import com.peoplebase.api.leave.dto.LeaveWorkflowDtos.Operation;
+import com.peoplebase.api.leave.dto.LeaveWorkflowDtos.Result;
 import com.peoplebase.api.leave.entity.LeaveType;
 import com.peoplebase.api.leave.service.*;
 import java.math.BigDecimal;
@@ -53,6 +56,7 @@ class LeavePolicyIntegrationTests {
     @Autowired LeavePolicyService policies;
     @Autowired LeaveBalanceService balances;
     @Autowired LeaveRequestService requests;
+    @Autowired LeaveWorkflowService workflow;
     @Autowired LeaveAssignmentService assignments;
     @Autowired TestClock clock;
     @Autowired Flyway flyway;
@@ -402,7 +406,7 @@ class LeavePolicyIntegrationTests {
     private void shifts(long employee, boolean afternoon, LocalDate... days) {
         long department = id("insert into departments(code,name) values (?,?) returning id",code(),code());
         long team = id("insert into teams(code,name,department_id) values (?,?,?) returning id",code(),code(),department);
-        placement(employee,"EMPLOYEE",department,team,LocalDate.of(2020,1,1),null);
+        if (employee!=hrHead) placement(employee,"EMPLOYEE",department,team,LocalDate.of(2020,1,1),null);
         long schedule = id("insert into work_schedules(code,revision_no,name,created_by_id) values (?,1,'annual',?) returning id",code(),ownerId);
         long settings = id("select id from organization_settings where revision=1");
         long assignment = id("insert into employee_schedule_assignments(employee_id,schedule_id,effective_from,created_by_id,reason) values (?,?,DATE '2020-01-01',?,'test') returning id",employee,schedule,ownerId);
@@ -620,6 +624,191 @@ class LeavePolicyIntegrationTests {
         assertThat(id("select assigned_to_id from approval_tasks where request_id=? and step_no=1",sent.id()))
                 .isEqualTo(id("select id from user_accounts where employee_id=?",m2));
         assertThat(id("select count(*) from approval_tasks where request_id=? and status='WAITING'",sent.id())).isOne();
+        var next = workflow.act(employee,sent.id(),action(sent.version(),Operation.APPROVE),username);
+        assertThat(next.status()).isEqualTo("PENDING_HR_APPROVAL");
+        assertThat(id("select count(*) from leave_approval_evidence where request_id=?",sent.id())).isZero();
+        var finalActor = authorized("leave.approve_hr");
+        var dispatcher = authorized("leave.reroute");
+        var assigned = workflow.act(employee,sent.id(),new LeaveWorkflowDtos.Command(UUID.randomUUID(),next.version(),
+                Operation.REROUTE,id("select id from user_accounts where username=?",finalActor),"cover"),dispatcher);
+        var approved = workflow.act(employee,sent.id(),action(assigned.version(),Operation.APPROVE),finalActor);
+        assertThat(approved.status()).isEqualTo("APPROVED");
+        assertThat(id("select count(*) from approval_decisions where request_id=?",sent.id())).isEqualTo(2);
+    }
+
+    private String authorized(String... permissions) {
+        var actor = member();
+        for (var permission : permissions) grant(actor,"ORGANIZATION",permission);
+        return actor;
+    }
+
+    private LeaveWorkflowDtos.Command action(long version, Operation operation) {
+        return new LeaveWorkflowDtos.Command(UUID.randomUUID(),version,operation,null,"test action");
+    }
+
+    private Result route(RequestView pending, String approver) {
+        var dispatcher = authorized("leave.reroute");
+        long account = id("select id from user_accounts where username=?",approver);
+        return workflow.act(pending.employeeId(),pending.id(),new LeaveWorkflowDtos.Command(
+                UUID.randomUUID(),pending.version(),Operation.REROUTE,account,"cover vacancy"),dispatcher);
+    }
+
+    private RequestView annual(LocalDate day) {
+        long employee = newFund();
+        shifts(employee,true,day);
+        var p = policies.create(new PolicyCreate(code(),"leave",TODAY,BigDecimal.ONE,new BigDecimal("1.5"),"test"),OWNER);
+        assignments.assign(employee,new Assign(p.id(),null,TODAY,"initial"),OWNER);
+        recordBalance(employee,new Adjust(UUID.randomUUID(),TODAY,BigDecimal.TWO,evidence(),"credit"));
+        return submit(requests.save(employee,null,draft(Type.ANNUAL_LEAVE,new Detail(day,Unit.DAY)),OWNER));
+    }
+
+    @Test void approveThenCancelOnlyThroughSeparateAuthorizedDecision() {
+        var pending = annual(TODAY.plusDays(1));
+        var employee = pending.employeeId();
+        var approver = authorized("leave.approve_hr","leave.reject");
+        var ready = route(pending,approver);
+        var decision = action(ready.version(),Operation.APPROVE);
+        assertThatThrownBy(() -> workflow.act(employee,pending.id(),decision,OWNER)).isInstanceOf(AccessDeniedException.class);
+        var approved = workflow.act(employee,pending.id(),decision,approver);
+        assertThat(approved.status()).isEqualTo("APPROVED");
+        assertThat(workflow.act(employee,pending.id(),decision,approver)).isEqualTo(approved);
+        assertThat(id("select count(*) from approval_decisions where request_id=? and authority_source='ROLE' and role_grant_id is not null",pending.id())).isOne();
+        var balance = balances.balance(employee,YEAR,OWNER);
+        assertThat(balance.used()).isEqualByComparingTo("1");
+        assertThat(balance.available()).isEqualByComparingTo("1");
+        assertThat(balance.pending()).isZero();
+        assertThatThrownBy(() -> workflow.act(employee,pending.id(),action(approved.version(),Operation.WITHDRAW),OWNER))
+                .isInstanceOf(ConflictException.class);
+        var cancel = workflow.act(employee,pending.id(),action(approved.version(),Operation.REQUEST_CANCEL),OWNER);
+        assertThat(cancel.status()).isEqualTo("PENDING_CANCELLATION_APPROVAL");
+        var reviewer = authorized("leave.cancel_approve","leave.reject");
+        var refused = workflow.act(employee,cancel.workflowId(),action(cancel.version(),Operation.REJECT),reviewer);
+        assertThat(refused.originalStatus()).isEqualTo("APPROVED");
+        assertThat(balances.balance(employee,YEAR,OWNER).used()).isEqualByComparingTo("1");
+        var retry = workflow.act(employee,pending.id(),action(refused.originalVersion(),Operation.REQUEST_CANCEL),OWNER);
+        var refund = workflow.act(employee,retry.workflowId(),action(retry.version(),Operation.APPROVE),reviewer);
+        assertThat(refund.originalStatus()).isEqualTo("CANCELLED");
+        assertThat(balances.balance(employee,YEAR,OWNER).used()).isZero();
+        assertThat(balances.balance(employee,YEAR,OWNER).available()).isEqualByComparingTo("2");
+        assertThat(id("select count(*) from leave_approval_evidence where request_id in (?,?)",pending.id(),retry.workflowId())).isEqualTo(2);
+        assertThat(id("select count(*) from leave_request_days where request_id=? and blocks_overlap",pending.id())).isZero();
+    }
+
+    @Test void rejectChecksPermissionAndReleasesOnce() {
+        var pending = annual(TODAY);
+        var actor = authorized("leave.approve_hr");
+        var ready = route(pending,actor);
+        var reject = action(ready.version(),Operation.REJECT);
+        assertThatThrownBy(() -> workflow.act(pending.employeeId(),pending.id(),reject,actor)).isInstanceOf(AccessDeniedException.class);
+        grant(actor,"ORGANIZATION","leave.reject");
+        var rejected = workflow.act(pending.employeeId(),pending.id(),reject,actor);
+        assertThat(rejected.status()).isEqualTo("REJECTED");
+        assertThat(workflow.act(pending.employeeId(),pending.id(),reject,actor)).isEqualTo(rejected);
+        assertThat(balances.balance(pending.employeeId(),YEAR,OWNER).available()).isEqualByComparingTo("2");
+        assertThat(id("select count(*) from leave_balance_transactions where related_leave_request_id=? and transaction_kind='RELEASE'",pending.id())).isOne();
+    }
+
+    @Test void withdrawLatePendingAcrossYearUsesOnlyRemainingFrozenCap() {
+        var pending = annual(TODAY);
+        var employee = pending.employeeId();
+        var next = YEAR.plusYears(1);
+        balances.execute(employee,next,new Open(UUID.randomUUID(),"next"),OWNER);
+        clock.day = next;
+        balances.execute(employee,next,new Carry(UUID.randomUUID(),"carry"),OWNER);
+        assertThat(balances.balance(employee,next,OWNER).carryForward()).isEqualByComparingTo("1");
+        balances.execute(employee,next,new Adjust(UUID.randomUUID(),next,BigDecimal.ONE.negate(),evidence(),"correction"),OWNER);
+        var cancel = action(pending.version(),Operation.WITHDRAW);
+        assertThatThrownBy(() -> workflow.act(employee,pending.id(),cancel,authorized("leave.create_for_others")))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThat(workflow.act(employee,pending.id(),cancel,OWNER).status()).isEqualTo("CANCELLED");
+        assertThat(balances.balance(employee,YEAR,OWNER).priorYearPendingReserve()).isZero();
+        assertThat(balances.balance(employee,next,OWNER).carryForward()).isEqualByComparingTo("1.5");
+        assertThat(balances.balance(employee,next,OWNER).available()).isEqualByComparingTo("0.5");
+    }
+
+    @Test void cancellationCannotCrossShiftStart() {
+        var pending = annual(TODAY);
+        var actor = authorized("leave.approve_hr");
+        var ready = route(pending,actor);
+        var approved = workflow.act(pending.employeeId(),pending.id(),action(ready.version(),Operation.APPROVE),actor);
+        var cancel = workflow.act(pending.employeeId(),pending.id(),action(approved.version(),Operation.REQUEST_CANCEL),OWNER);
+        clock.time = LocalTime.of(8,0);
+        assertThatThrownBy(() -> workflow.act(pending.employeeId(),cancel.workflowId(),action(cancel.version(),Operation.APPROVE),
+                authorized("leave.cancel_approve"))).isInstanceOf(ConflictException.class);
+        assertThat(balances.balance(pending.employeeId(),YEAR,OWNER).used()).isEqualByComparingTo("1");
+    }
+
+    @Test void competingDecisionsSettleExactlyOnce() throws Exception {
+        var pending = annual(TODAY);
+        var actor = authorized("leave.approve_hr","leave.reject");
+        var ready = route(pending,actor);
+        var start = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var attempts = List.of(Operation.APPROVE,Operation.REJECT).stream().map(op -> pool.submit(() -> {
+                start.await();
+                try { workflow.act(pending.employeeId(),pending.id(),action(ready.version(),op),actor); return true; }
+                catch (ConflictException expected) { return false; }
+            })).toList();
+            start.countDown();
+            assertThat(List.of(attempts.getFirst().get(10,TimeUnit.SECONDS),attempts.getLast().get(10,TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(true,false);
+        }
+        assertThat(id("select count(*) from approval_decisions where request_id=?",pending.id())).isOne();
+        assertThat(id("select count(*) from leave_reservation_settlements where request_id=?",pending.id())).isOne();
+        assertThat(balances.balance(pending.employeeId(),YEAR,OWNER).pending()).isZero();
+    }
+
+    @Test void hrHeadRequiresBothCeoPermissionsAndProtectedScope() {
+        shifts(hrHead,false,TODAY);
+        var username = code().toLowerCase(Locale.ROOT)+"@peoplebase.test";
+        jdbc.update("insert into user_accounts(username,account_type,employee_id,status,password_hash,activated_at,password_changed_at) values (?,'MEMBER',?,'ACTIVE','fixture-hash',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)", username,ceo);
+        grant(username,"ORGANIZATION","leave.approve_manager");
+        grant(username,"ORGANIZATION","leave.approve_hr");
+        long protectedRole = grant(username,"ORGANIZATION","leave.approve_protected");
+        var sent = submit(requests.save(hrHead,null,draft(Type.UNPAID_LEAVE,new Detail(TODAY,Unit.MORNING_SHIFT)),OWNER));
+        assertThat(id("select count(*) from approval_tasks where request_id=? and step_code='CEO_MANAGER_HR'",sent.id())).isOne();
+        var action = action(sent.version(),Operation.APPROVE);
+        jdbc.update("update account_roles set valid_to=CURRENT_TIMESTAMP,revoked_by_id=? where role_id=?",ownerId,protectedRole);
+        assertThatThrownBy(() -> workflow.act(hrHead,sent.id(),action,username)).isInstanceOf(AccessDeniedException.class);
+        grant(username,"ORGANIZATION","leave.approve_protected");
+        assertThat(workflow.act(hrHead,sent.id(),action,username).status()).isEqualTo("APPROVED");
+        assertThat(id("select count(*) from approval_decisions where request_id=? and protected_permission_id is not null",sent.id())).isOne();
+    }
+
+    @Test void decisionAuditFailureRollsBackReleaseAndTask() {
+        var pending = annual(TODAY);
+        var actor = authorized("leave.approve_hr","leave.reject");
+        var ready = route(pending,actor);
+        jdbc.execute("""
+                create function test_leave_decision_commit() returns trigger language plpgsql as $$
+                begin if NEW.action='LEAVE_REJECT' and NEW.reason='DECISION_FAIL'
+                    then raise exception 'ROLLBACK_DECISION'; end if;
+                return NEW; end $$
+                """);
+        jdbc.execute("create constraint trigger test_leave_decision_commit after insert on audit_logs deferrable initially deferred for each row execute function test_leave_decision_commit()");
+        var fail = new LeaveWorkflowDtos.Command(UUID.randomUUID(),ready.version(),Operation.REJECT,null,"DECISION_FAIL");
+        assertThatThrownBy(() -> workflow.act(pending.employeeId(),pending.id(),fail,actor)).hasStackTraceContaining("ROLLBACK_DECISION");
+        assertThat(id("select count(*) from approval_tasks where request_id=? and status='PENDING'",pending.id())).isOne();
+        assertThat(id("select count(*) from approval_decisions where request_id=?",pending.id())).isZero();
+        assertThat(id("select count(*) from leave_workflow_commands where request_key=?",fail.requestKey())).isZero();
+        assertThat(balances.balance(pending.employeeId(),YEAR,OWNER).pending()).isEqualByComparingTo("1");
+        assertThat(balances.balance(pending.employeeId(),YEAR,OWNER).available()).isEqualByComparingTo("1");
+    }
+
+    @Test void targetWithdrawsDelegatedDraftViaHttp() throws Exception {
+        String owner = member();
+        long employee = id("select employee_id from user_accounts where username=?",owner);
+        shifts(employee,false,TODAY);
+        var draft = requests.save(employee,null,draft(Type.UNPAID_LEAVE,new Detail(TODAY,Unit.MORNING_SHIFT)),OWNER);
+        String path = "/api/leave/employees/"+employee+"/requests/"+draft.id()+"/actions";
+        String body = """
+                {"requestKey":"%s","expectedVersion":%d,"operation":"WITHDRAW","reason":"withdraw"}
+                """.formatted(UUID.randomUUID(),draft.version());
+        mvc.perform(post(path).with(user(member())).contentType("application/json").content(body))
+                .andExpect(status().isForbidden());
+        mvc.perform(post(path).with(user(owner)).contentType("application/json").content(body))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CANCELLED"));
+        assertThat(id("select count(*) from leave_balance_transactions where employee_id=?",employee)).isZero();
     }
 
     private void activate() {

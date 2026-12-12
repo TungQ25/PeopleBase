@@ -109,7 +109,10 @@ INSERT INTO permissions(code,name,module,active) VALUES
     ('leave.request_protected','Tạo đơn nghỉ cho đối tượng được bảo vệ','leave',true),
     ('leave.approve_manager','Duyệt nghỉ bước quản lý','leave',true),
     ('leave.approve_hr','Duyệt nghỉ bước nhân sự','leave',true),
-    ('leave.approve_protected','Duyệt đơn nghỉ cho đối tượng được bảo vệ','leave',true);
+    ('leave.approve_protected','Duyệt đơn nghỉ cho đối tượng được bảo vệ','leave',true),
+    ('leave.cancel_request','Đề nghị hủy đơn nghỉ đã duyệt','leave',true),
+    ('leave.cancel_approve','Quyết định đề nghị hủy đơn nghỉ','leave',true),
+    ('leave.reroute','Điều phối lại bước duyệt nghỉ','leave',true);
 
 CREATE TABLE leave_request_commands (
     request_key UUID PRIMARY KEY,
@@ -132,6 +135,8 @@ ALTER TABLE leave_balance_transactions DROP CONSTRAINT ck_leave_ledger_operation
         (transaction_kind IN ('ACCRUAL','ADJUSTMENT','REVERSAL') AND carry_source_id IS NULL)
         OR (transaction_kind='CARRY_FORWARD' AND carry_source_id IS NOT NULL AND days>0 AND related_leave_request_id IS NULL)
         OR (transaction_kind='RESERVE' AND carry_source_id IS NULL AND related_leave_request_id IS NOT NULL AND days<0)
+        OR (transaction_kind IN ('RELEASE','PRIOR_YEAR_RELEASE','CANCELLATION_REFUND')
+            AND carry_source_id IS NULL AND related_leave_request_id IS NOT NULL AND days>0)
     );
 CREATE UNIQUE INDEX uk_leave_reserve_year ON leave_balance_transactions(related_leave_request_id,entitlement_id)
     WHERE transaction_kind='RESERVE';
@@ -231,10 +236,6 @@ BEGIN
     ) THEN
         RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'Approved Leave can only cancel with approved cancellation evidence';
     END IF;
-    IF OLD.status='PENDING' AND OLD.request_type='LEAVE'
-        AND EXISTS (SELECT FROM leave_requests WHERE request_id=OLD.id AND leave_type_code='ANNUAL_LEAVE') THEN
-        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Annual decision requires its settlement protocol';
-    END IF;
     IF NEW.status = 'APPROVED' AND OLD.status <> 'PENDING' THEN
         RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'Leave approval requires a submitted request';
     END IF;
@@ -247,7 +248,8 @@ BEGIN
             RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'Submitted Leave requires at least one scheduled half-day';
         END IF;
         IF leave_code <> 'UNPAID_LEAVE' AND NOT
-            (leave_code='ANNUAL_LEAVE' AND OLD.status='DRAFT' AND NEW.status='PENDING') THEN
+            (leave_code='ANNUAL_LEAVE' AND ((OLD.status='DRAFT' AND NEW.status='PENDING')
+              OR (OLD.status='PENDING' AND NEW.status='APPROVED'))) THEN
             RAISE EXCEPTION USING ERRCODE = '0A000',
                 MESSAGE = 'OPERATIONAL_POSTING_HOLD: balance-tracked Leave requires its funded submission and posting protocol';
         END IF;
@@ -274,3 +276,115 @@ BEGIN
     END IF;
     RETURN NEW;
 END $$;
+
+CREATE TABLE leave_workflow_commands (
+    request_key UUID PRIMARY KEY,
+    workflow_id BIGINT NOT NULL REFERENCES workflow_requests(id),
+    actor_id BIGINT NOT NULL REFERENCES user_accounts(id),
+    operation VARCHAR(30) NOT NULL CHECK (operation IN ('APPROVE','REJECT','WITHDRAW','REQUEST_CANCEL','REROUTE')),
+    payload JSONB NOT NULL,
+    result JSONB NOT NULL,
+    recorded_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_leave_workflow_commands ON leave_workflow_commands(workflow_id);
+CREATE TRIGGER leave_workflow_command_immutable BEFORE UPDATE OR DELETE ON leave_workflow_commands
+    FOR EACH ROW EXECUTE FUNCTION employee_history_immutable();
+CREATE TRIGGER leave_workflow_command_no_truncate BEFORE TRUNCATE ON leave_workflow_commands
+    FOR EACH STATEMENT EXECUTE FUNCTION employee_history_immutable();
+
+-- A conversion to Used is not a second debit. A capped release may have a zero credit.
+CREATE TABLE leave_reservation_settlements (
+    source_id BIGINT NOT NULL,
+    reserve_no BIGINT NOT NULL,
+    request_id BIGINT NOT NULL REFERENCES leave_requests(request_id),
+    kind VARCHAR(12) NOT NULL CHECK (kind IN ('CONSUME','RELEASE','REFUND')),
+    request_key UUID NOT NULL REFERENCES leave_workflow_commands(request_key) DEFERRABLE INITIALLY DEFERRED,
+    credit_id BIGINT,
+    credit_no BIGINT,
+    credited NUMERIC NOT NULL CHECK (credited>=0 AND credited<'Infinity'::numeric),
+    PRIMARY KEY(source_id,reserve_no,kind),
+    UNIQUE(credit_id,credit_no),
+    FOREIGN KEY(source_id,reserve_no) REFERENCES leave_balance_transactions(entitlement_id,entry_no),
+    FOREIGN KEY(credit_id,credit_no) REFERENCES leave_balance_transactions(entitlement_id,entry_no) MATCH FULL,
+    CHECK ((credited=0)=(credit_id IS NULL))
+);
+CREATE UNIQUE INDEX uk_leave_reservation_outcome ON leave_reservation_settlements(source_id,reserve_no)
+    WHERE kind<>'REFUND';
+CREATE INDEX idx_leave_settlement_request ON leave_reservation_settlements(request_id);
+CREATE TRIGGER leave_settlement_immutable BEFORE UPDATE OR DELETE ON leave_reservation_settlements
+    FOR EACH ROW EXECUTE FUNCTION employee_history_immutable();
+CREATE TRIGGER leave_settlement_no_truncate BEFORE TRUNCATE ON leave_reservation_settlements
+    FOR EACH STATEMENT EXECUTE FUNCTION employee_history_immutable();
+
+CREATE FUNCTION validate_leave_settlement() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+DECLARE
+    original leave_balance_transactions%ROWTYPE;
+    transfer leave_year_transfers%ROWTYPE;
+    due NUMERIC;
+    destination BIGINT;
+    expected_kind TEXT;
+    final_state TEXT;
+BEGIN
+    SELECT * INTO STRICT original FROM leave_balance_transactions
+        WHERE entitlement_id=NEW.source_id AND entry_no=NEW.reserve_no;
+    SELECT status INTO final_state FROM workflow_requests WHERE id=NEW.request_id;
+    IF original.transaction_kind<>'RESERVE' OR original.related_leave_request_id IS DISTINCT FROM NEW.request_id
+        OR (NEW.kind='CONSUME' AND final_state<>'APPROVED')
+        OR (NEW.kind='RELEASE' AND final_state NOT IN ('REJECTED','CANCELLED'))
+        OR (NEW.kind='REFUND' AND (final_state<>'CANCELLED' OR NOT EXISTS (
+            SELECT FROM leave_reservation_settlements WHERE source_id=NEW.source_id AND reserve_no=NEW.reserve_no AND kind='CONSUME')))
+        OR NOT EXISTS (
+            SELECT FROM leave_workflow_commands cmd WHERE cmd.request_key=NEW.request_key AND
+            ((NEW.kind='CONSUME' AND cmd.workflow_id=NEW.request_id AND cmd.operation='APPROVE')
+             OR (NEW.kind='RELEASE' AND cmd.workflow_id=NEW.request_id AND cmd.operation IN ('REJECT','WITHDRAW'))
+             OR (NEW.kind='REFUND' AND cmd.operation='APPROVE' AND EXISTS (
+                SELECT FROM leave_approval_evidence e WHERE e.request_id=cmd.workflow_id AND e.original_leave_request_id=NEW.request_id))))
+    THEN RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Invalid leave settlement origin'; END IF;
+
+    due:=CASE WHEN NEW.kind='CONSUME' THEN 0 ELSE -original.days END;
+    destination:=NEW.source_id;
+    expected_kind:=CASE WHEN NEW.kind='REFUND' THEN 'CANCELLATION_REFUND' ELSE 'RELEASE' END;
+    SELECT * INTO transfer FROM leave_year_transfers WHERE source_id=NEW.source_id FOR UPDATE;
+    IF FOUND AND NEW.kind<>'CONSUME' THEN
+        destination:=transfer.target_id;
+        expected_kind:='PRIOR_YEAR_RELEASE';
+        due:=least(due,transfer.cap-transfer.transferred-coalesce((
+            SELECT sum(credited) FROM leave_reservation_settlements
+            WHERE source_id=NEW.source_id AND credit_id=destination AND request_key<>NEW.request_key),0));
+    END IF;
+    IF NEW.credited<>due OR (due>0 AND NOT EXISTS (
+        SELECT FROM leave_balance_transactions l JOIN leave_workflow_commands c ON c.request_key=NEW.request_key
+        WHERE l.entitlement_id=destination AND NEW.credit_id=destination AND l.entry_no=NEW.credit_no
+          AND l.days=due AND l.related_leave_request_id=NEW.request_id AND l.transaction_kind=expected_kind
+          AND l.actor_id=c.actor_id
+    )) THEN RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Incorrect leave settlement amount'; END IF;
+    RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER leave_settlement_integrity AFTER INSERT ON leave_reservation_settlements
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION validate_leave_settlement();
+
+CREATE FUNCTION require_leave_settlement() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+DECLARE expected TEXT;
+BEGIN
+    IF TG_TABLE_NAME='leave_balance_transactions' THEN
+        IF NOT EXISTS(SELECT FROM leave_reservation_settlements WHERE credit_id=NEW.entitlement_id AND credit_no=NEW.entry_no)
+        THEN RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Unlinked leave credit'; END IF;
+    ELSE
+        expected:=CASE WHEN OLD.status='APPROVED' THEN 'REFUND' WHEN NEW.status='APPROVED' THEN 'CONSUME' ELSE 'RELEASE' END;
+        IF EXISTS(SELECT FROM leave_requests WHERE request_id=NEW.id AND leave_type_code='ANNUAL_LEAVE') AND
+           (NOT EXISTS(SELECT FROM leave_balance_transactions WHERE related_leave_request_id=NEW.id AND transaction_kind='RESERVE')
+            OR EXISTS(SELECT FROM leave_balance_transactions l WHERE l.related_leave_request_id=NEW.id AND l.transaction_kind='RESERVE'
+                AND NOT EXISTS(SELECT FROM leave_reservation_settlements s WHERE s.source_id=l.entitlement_id
+                    AND s.reserve_no=l.entry_no AND s.kind=expected)))
+        THEN RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Incomplete annual leave settlement'; END IF;
+    END IF;
+    RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER leave_credit_linked AFTER INSERT ON leave_balance_transactions
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+    WHEN (NEW.transaction_kind IN ('RELEASE','PRIOR_YEAR_RELEASE','CANCELLATION_REFUND'))
+    EXECUTE FUNCTION require_leave_settlement();
+CREATE CONSTRAINT TRIGGER leave_outcome_settled AFTER UPDATE ON workflow_requests
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+    WHEN (NEW.request_type='LEAVE' AND OLD.status IN ('PENDING','APPROVED') AND NEW.status<>OLD.status)
+    EXECUTE FUNCTION require_leave_settlement();
