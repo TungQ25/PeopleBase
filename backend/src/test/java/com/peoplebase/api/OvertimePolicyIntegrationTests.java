@@ -1,5 +1,8 @@
 package com.peoplebase.api;
 
+import com.peoplebase.api.overtime.dto.OvertimeRequestDtos.*;
+import com.peoplebase.api.overtime.service.OvertimeRequestService;
+
 import com.peoplebase.api.overtime.dto.OvertimePolicyDtos.*;
 import com.peoplebase.api.overtime.enums.*;
 import java.math.BigDecimal;
@@ -60,6 +63,7 @@ class OvertimePolicyIntegrationTests {
     }
 
     @Autowired OvertimePolicyService policies;
+    @Autowired OvertimeRequestService requests;
     @Autowired JdbcTemplate jdbc;
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
@@ -269,6 +273,246 @@ class OvertimePolicyIntegrationTests {
         assertThatThrownBy(() -> policies.publish(input(code(),null,START,limit,List.of(),paid(id,18,22)),OWNER))
                 .isInstanceOf(ConstraintViolationException.class);
         assertThat(count("select count(*) from overtime_windows where schedule_id=?",id)).isZero();
+    }
+
+    private record Target(long id, String username, long schedule) {}
+
+    private Target target(boolean contract) {
+        return target(contract,START);
+    }
+
+    private Target target(boolean contract,LocalDate effectiveFrom) {
+        String username = member();
+        long employee = count("select employee_id from user_accounts where username=?",username);
+        long department = count("insert into departments(code,name) values (?,?) returning id",code(),code());
+        long team = count("insert into teams(code,name,department_id) values (?,?,?) returning id",code(),code(),department);
+        long position = count("insert into positions(code,name) values (?,?) returning id",code(),code());
+        jdbc.update("""
+                insert into employee_assignments(employee_id,department_id,team_id,position_id,management_level,effective_from,reason,provenance)
+                values (?,?,?,?,'EMPLOYEE',DATE '2020-01-01','fixture','INITIAL_ONBOARDING')
+                """,employee,department,team,position);
+        if (contract) {
+            long id = count("""
+                    insert into contracts(contract_code,employee_id,contract_type,start_date,updated_by_id)
+                    values (?,?,'INDEFINITE_TERM',DATE '2020-01-01',?) returning id
+                    """,code(),employee,ownerId);
+            jdbc.update("""
+                    update contracts set status='ACTIVE',signed_date=DATE '2020-01-01',finalized_by_id=?,
+                        finalized_at=current_timestamp-interval '1 minute',version=version+1 where id=?
+                    """,ownerId,id);
+        }
+        long schedule = schedule();
+        jdbc.update("""
+                insert into employee_schedule_assignments(employee_id,schedule_id,effective_from,created_by_id,reason)
+                values (?,?,DATE '2020-01-01',?,'fixture')
+                """,employee,schedule,ownerId);
+        long cycle = count("""
+                insert into attendance_cycles(code,revision_no,start_day,end_month_offset,effective_from,
+                    organization_settings_id,business_timezone,created_by_id)
+                select ?,1,1,0,DATE '2020-01-01',id,business_timezone,? from organization_settings where revision=1 returning id
+                """,code(),ownerId);
+        jdbc.update("insert into attendance_cycle_schedules(cycle_id,schedule_id,effective_from) values (?,?,DATE '2020-01-01')",
+                cycle,schedule);
+        var conversion = new Conversion(SCHEDULED_DAY_OFF,BigDecimal.ONE,asset());
+        policies.publish(input(code(),null,effectiveFrom,STANDARD,List.of(conversion),
+                new Window(schedule,SCHEDULED_DAY_OFF,PAID,LocalTime.of(6,0),LocalTime.of(22,0),BigDecimal.TWO),
+                new Window(schedule,SCHEDULED_DAY_OFF,COMPENSATORY_LEAVE,LocalTime.of(6,0),LocalTime.of(22,0),null),
+                new Window(schedule,HOLIDAY,PAID,LocalTime.of(6,0),LocalTime.of(22,0),BigDecimal.TEN),
+                paid(schedule,6,22)),OWNER);
+        return new Target(employee,username,schedule);
+    }
+
+    private Detail hours(LocalDate date,int from,int to) {
+        return new Detail(date,LocalTime.of(from,0),LocalTime.of(to,0));
+    }
+
+    private Draft draft(Detail... details) {
+        return new Draft(UUID.randomUUID(),null,PAID,"support",List.of(details));
+    }
+
+    private RequestView submit(RequestView draft) {
+        return requests.submit(draft.employeeId(),draft.id(),new Submit(UUID.randomUUID(),draft.version()),OWNER);
+    }
+
+    @Test void draftEditSubmitFreezesChoiceAndRetriesWithoutASecondTask() {
+        var t = target(true);
+        var input = draft(hours(START,6,8),hours(START,8,9));
+        var first = requests.save(t.id(),null,input,OWNER);
+        assertThat(requests.save(t.id(),null,input,OWNER)).isEqualTo(first);
+        assertThat(first.status()).isEqualTo("DRAFT");
+        assertThat(first.details().getFirst().dayContext()).isEqualTo(SCHEDULED_DAY_OFF);
+        var edit = new Draft(UUID.randomUUID(),first.version(),COMPENSATORY_LEAVE,"time off",input.details());
+        var changed = requests.save(t.id(),first.id(),edit,OWNER);
+        assertThat(changed.version()).isGreaterThan(first.version());
+        assertThatThrownBy(() -> requests.submit(t.id(),first.id(),new Submit(UUID.randomUUID(),first.version()),OWNER))
+                .isInstanceOf(ConflictException.class);
+        var command = new Submit(UUID.randomUUID(),changed.version());
+        var pending = requests.submit(t.id(),changed.id(),command,OWNER);
+        assertThat(requests.submit(t.id(),changed.id(),command,OWNER)).isEqualTo(pending);
+        assertThat(pending.compensationType()).isEqualTo(COMPENSATORY_LEAVE);
+        assertThat(pending.status()).isEqualTo("PENDING_APPROVAL");
+        assertThat(count("select count(*) from approval_tasks where request_id=? and status='PENDING'",pending.id())).isOne();
+        assertThat(count("select count(*) from overtime_request_details where request_id=? and blocks_overlap",pending.id())).isEqualTo(2);
+        assertThatThrownBy(() -> requests.save(t.id(),pending.id(),new Draft(UUID.randomUUID(),pending.version(),
+                PAID,"late",input.details()),OWNER)).isInstanceOf(ConflictException.class);
+    }
+
+    @Test void requestHttpSeparatesSelfAndDelegatedPermissions() throws Exception {
+        var t = target(true);
+        var url = "/api/overtime/employees/"+t.id()+"/requests";
+        var body = json.writeValueAsString(draft(hours(START,18,20)));
+        mvc.perform(post(url).contentType("application/json").content(body)).andExpect(status().isUnauthorized());
+        mvc.perform(post(url).with(user(t.username())).contentType("application/json").content(body))
+                .andExpect(status().isForbidden());
+        grant(t.username(),"SELF","overtime.create");
+        mvc.perform(post(url).with(user(t.username())).contentType("application/json")
+                .content("{\"policyId\":1,"+body.substring(1))).andExpect(status().isBadRequest());
+        mvc.perform(post(url).with(user(t.username())).contentType("application/json").content(body))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.status").value("DRAFT"));
+        var delegate = member();
+        grant(delegate,"ORGANIZATION","overtime.create");
+        assertThatThrownBy(() -> requests.save(t.id(),null,draft(hours(START,18,20)),delegate))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(delegate,"ORGANIZATION","overtime.create_for_others");
+        var saved = requests.save(t.id(),null,draft(hours(START,18,20)),delegate);
+        assertThatThrownBy(() -> submit(saved)).isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test void rejectsMissingContractInvalidTimesAndDuplicateDetails() {
+        var missing = target(false);
+        assertThatThrownBy(() -> requests.save(missing.id(),null,draft(hours(START,18,20)),OWNER))
+                .isInstanceOf(ConflictException.class);
+        var t = target(true);
+        for (var invalid : List.of(draft(hours(START,21,1)),draft(hours(START,18,23)),
+                draft(hours(START,6,8),hours(START,7,9)),draft(hours(START,6,7),hours(START,7,8),
+                        hours(START,8,9),hours(START,9,10)),
+                draft(new Detail(START,LocalTime.of(6,0),LocalTime.of(6,14))))) {
+            assertThatThrownBy(() -> requests.save(t.id(),null,invalid,OWNER)).isInstanceOf(BusinessRuleException.class);
+        }
+        assertThat(count("select count(*) from overtime_requests where employee_id=?",t.id())).isZero();
+    }
+
+    @Test void pendingTimeCountsOnceAndOverlappingDraftDoesNotReserve() {
+        var t = target(true);
+        submit(requests.save(t.id(),null,draft(hours(START,6,10)),OWNER));
+        var overlap = requests.save(t.id(),null,draft(hours(START,9,11)),OWNER);
+        assertThat(overlap.warnings()).contains("OVERTIME_OVERLAP");
+        assertThatThrownBy(() -> submit(overlap)).isInstanceOf(ConflictException.class);
+        var overLimit = requests.save(t.id(),null,draft(hours(START,10,15)),OWNER);
+        assertThatThrownBy(() -> submit(overLimit)).isInstanceOf(ConflictException.class).hasMessageContaining("hạn mức");
+        submit(requests.save(t.id(),null,draft(hours(START,10,14)),OWNER));
+        assertThat(count("select count(*) from overtime_request_details where employee_id=? and blocks_overlap",t.id())).isEqualTo(2);
+    }
+
+    @Test void simultaneousSubmitsDoNotDoubleBook() throws Exception {
+        var t = target(true);
+        var first = requests.save(t.id(),null,draft(hours(START,18,20)),OWNER);
+        var second = requests.save(t.id(),null,draft(hours(START,19,21)),OWNER);
+        var latch = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var attempts = List.of(first,second).stream().map(d -> pool.submit(() -> {
+                latch.await();
+                try { submit(d); return true; } catch (ConflictException expected) { return false; }
+            })).toList();
+            latch.countDown();
+            assertThat(List.of(attempts.getFirst().get(10,TimeUnit.SECONDS),attempts.getLast().get(10,TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(true,false);
+        }
+    }
+
+    @Test void workingHoursAreHalfOpenAndSundayHolidayChangesRequireDraftRefresh() {
+        var t = target(true);
+        var monday = START.plusWeeks(1).with(java.time.DayOfWeek.MONDAY);
+        long shift = count("insert into shifts(code,name,slot) values (?,'morning','MORNING_SHIFT') returning id",code());
+        jdbc.update("""
+                insert into shift_revisions(shift_id,revision_no,effective_from,start_time,end_time,checkin_from,
+                    checkin_to,checkout_from,checkout_to,late_grace_minutes,early_grace_minutes,created_by_id)
+                values (?,1,DATE '2020-01-01','08:00','12:00','07:30','08:30','11:30','12:30',0,0,?)
+                """,shift,ownerId);
+        jdbc.update("insert into work_schedule_days(schedule_id,weekday,slot,shift_id) values (?,1,'MORNING_SHIFT',?)",
+                t.schedule(),shift);
+        assertThatThrownBy(() -> requests.save(t.id(),null,draft(hours(monday,7,9)),OWNER))
+                .isInstanceOf(BusinessRuleException.class).hasMessageContaining("trùng ca");
+        var regular = submit(requests.save(t.id(),null,draft(hours(monday,6,8),hours(monday,12,14)),OWNER));
+        assertThat(regular.details().getFirst().dayContext()).isEqualTo(NORMAL_WORKING_DAY);
+        var sunday = monday.plusDays(6);
+        var input = draft(hours(sunday,10,11));
+        var original = requests.save(t.id(),null,input,OWNER);
+        assertThat(original.details().getFirst().dayContext()).isEqualTo(SCHEDULED_DAY_OFF);
+        jdbc.update("""
+                insert into work_calendar_days(calendar_date,day_type,name,created_by_id)
+                values (?,'PUBLIC_HOLIDAY','fixture',?)
+                """,sunday,ownerId);
+        assertThatThrownBy(() -> submit(original)).isInstanceOf(ConflictException.class).hasMessageContaining("thay đổi");
+        var edited = requests.save(t.id(),original.id(),new Draft(UUID.randomUUID(),original.version(),
+                PAID,"updated",input.details()),OWNER);
+        assertThat(submit(edited).details().getFirst().dayContext()).isEqualTo(HOLIDAY);
+    }
+
+    @Test void weeklyLimitIncludesEveryCandidateOnceAndResetsOnMonday() {
+        var t = target(true);
+        var monday = START.plusWeeks(4).with(java.time.DayOfWeek.MONDAY);
+        submit(requests.save(t.id(),null,draft(hours(monday,6,14)),OWNER));
+        var more = requests.save(t.id(),null,draft(hours(monday.plusDays(1),6,7),hours(monday.plusDays(6),6,8)),OWNER);
+        assertThatThrownBy(() -> submit(more)).isInstanceOf(ConflictException.class).hasMessageContaining("hạn mức");
+        submit(requests.save(t.id(),null,draft(hours(monday.plusDays(6),6,8)),OWNER));
+        submit(requests.save(t.id(),null,draft(hours(monday.plusDays(7),6,14)),OWNER));
+    }
+
+    @Test void cycleLimitsApplyBeforeOpeningAndSeparatelyFromCalendarMonth() {
+        var t = target(true);
+        var day = START.plusMonths(3).withDayOfMonth(1);
+        var limits = new Limits(240,480,480,600,60,2400,12000,null);
+        var old = policies.list(START,null,OWNER).stream().filter(p -> p.windows().stream()
+                .anyMatch(w -> w.window().scheduleId()==t.schedule())).findFirst().orElseThrow();
+        policies.publish(input(old.code(),old.id(),day,limits,List.of(),
+                new Window(t.schedule(),SCHEDULED_DAY_OFF,PAID,LocalTime.of(6,0),LocalTime.of(22,0),BigDecimal.ONE)),OWNER);
+        submit(requests.save(t.id(),null,draft(hours(day,6,7)),OWNER));
+        var more = requests.save(t.id(),null,draft(hours(day.plusDays(10),6,7)),OWNER);
+        assertThatThrownBy(() -> submit(more)).isInstanceOf(ConflictException.class).hasMessageContaining("hạn mức");
+        submit(requests.save(t.id(),null,draft(hours(day.plusMonths(1),6,7)),OWNER));
+    }
+
+    @Test void deferredSubmitFailureLeavesEditableDraftAndNoTask() {
+        var t = target(true);
+        var draft = requests.save(t.id(),null,draft(hours(START,18,20)),OWNER);
+        var command = new Submit(UUID.randomUUID(),draft.version());
+        jdbc.execute("""
+                create function fail_ot_submit() returns trigger language plpgsql as $$
+                begin if NEW.action='OVERTIME_REQUEST_SUBMIT' then raise exception 'SUBMIT_ROLLBACK'; end if;
+                return NEW; end $$
+                """);
+        jdbc.execute("create constraint trigger fail_ot_submit after insert on audit_logs deferrable initially deferred for each row execute function fail_ot_submit()");
+        try {
+            assertThatThrownBy(() -> requests.submit(t.id(),draft.id(),command,OWNER)).hasStackTraceContaining("SUBMIT_ROLLBACK");
+        } finally {
+            jdbc.execute("drop trigger fail_ot_submit on audit_logs");
+        }
+        assertThat(count("select count(*) from approval_tasks where request_id=?",draft.id())).isZero();
+        assertThat(count("select count(*) from overtime_request_commands where request_key=?",command.requestKey())).isZero();
+        assertThat(count("select count(*) from overtime_request_details where request_id=? and blocks_overlap",draft.id())).isZero();
+        assertThat(requests.submit(t.id(),draft.id(),command,OWNER).status()).isEqualTo("PENDING_APPROVAL");
+    }
+
+    @Test void submittedTimeUsesCurrentBusinessDateAndBackdateBoundary() {
+        var today = LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"));
+        var t = target(true,today);
+        long prior = count("""
+                insert into overtime_policies(code,revision_no,name,effective_from,effective_to,backdate_days,
+                    confirmation_deadline_minutes,max_details,normal_day_limit_minutes,scheduled_day_off_limit_minutes,
+                    holiday_limit_minutes,week_limit_minutes,attendance_cycle_limit_minutes,approved_by_id,approved_at)
+                values (?,1,'historical',?,?,2,90,3,240,480,480,600,1200,?,current_timestamp-interval '10 days') returning id
+                """,code(),today.minusDays(10),today,ownerId);
+        jdbc.update("""
+                insert into overtime_windows(policy_id,schedule_id,day_context,compensation_type,start_time,end_time,paid_multiplier)
+                values (?,?,'SCHEDULED_DAY_OFF','PAID','06:00','22:00',2)
+                """,prior,t.schedule());
+        var day = draft(hours(today,6,7));
+        var view = requests.save(t.id(),null,day,OWNER);
+        assertThat(submit(view).status()).isEqualTo("PENDING_APPROVAL");
+        submit(requests.save(t.id(),null,draft(hours(today.minusDays(2),6,7)),OWNER));
+        assertThatThrownBy(() -> requests.save(t.id(),null,draft(hours(today.minusDays(3),6,7)),OWNER))
+                .isInstanceOf(BusinessRuleException.class);
     }
 
     private String member() {

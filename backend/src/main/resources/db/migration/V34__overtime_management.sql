@@ -54,3 +54,38 @@ BEGIN
 END $$;
 CREATE TRIGGER ot_conversion_closure AFTER UPDATE ON compensatory_policies
     FOR EACH ROW EXECUTE FUNCTION guard_ot_conversion_closure();
+
+INSERT INTO permissions(code,name,module,active) VALUES
+    ('overtime.create_for_others','Tạo đơn làm thêm giờ thay nhân viên','overtime',true),
+    ('overtime.request_protected','Lập đơn làm thêm giờ cho đối tượng được bảo vệ','overtime',true);
+
+CREATE TABLE overtime_request_commands (
+    request_key uuid PRIMARY KEY,
+    actor_id bigint NOT NULL REFERENCES user_accounts(id),
+    request_id bigint NOT NULL REFERENCES overtime_requests(request_id),
+    operation varchar(10) NOT NULL CHECK (operation IN ('CREATE','EDIT','SUBMIT')),
+    payload jsonb NOT NULL,
+    result jsonb NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_ot_command_request ON overtime_request_commands(request_id);
+CREATE TRIGGER ot_request_command_history BEFORE UPDATE OR DELETE ON overtime_request_commands
+    FOR EACH ROW EXECUTE FUNCTION employee_history_immutable();
+CREATE TRIGGER ot_request_command_no_truncate BEFORE TRUNCATE ON overtime_request_commands
+    FOR EACH STATEMENT EXECUTE FUNCTION employee_history_immutable();
+
+-- V33 maps historical corrections to effective shifts. V8 alone has only original shifts.
+DO $$
+BEGIN
+    IF to_regclass('leave_workflow_slots') IS NOT NULL THEN
+        EXECUTE 'CREATE VIEW overtime_leave_intervals AS
+                 SELECT employee_id,status,leave_span FROM leave_workflow_slots';
+    ELSE
+        CREATE VIEW overtime_leave_intervals AS
+        SELECT d.employee_id,w.status,tstzrange((d.work_date+r.start_time) AT TIME ZONE s.business_timezone,
+               (d.work_date+r.end_time) AT TIME ZONE s.business_timezone,'[)') AS leave_span
+        FROM leave_request_days d JOIN workflow_requests w ON w.id=d.request_id
+        JOIN scheduled_shifts s ON s.id=d.scheduled_shift_id JOIN shift_revisions r ON r.id=s.shift_revision_id
+        WHERE w.status IN ('DRAFT','PENDING','APPROVED');
+    END IF;
+END $$;
