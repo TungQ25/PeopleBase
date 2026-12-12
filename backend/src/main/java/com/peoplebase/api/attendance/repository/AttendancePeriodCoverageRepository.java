@@ -57,8 +57,30 @@ public class AttendancePeriodCoverageRepository {
                 select employee_id from attendance_issues where period_id=?
                 union
                 select employee_id from attendance_version_results where period_id=?
+                union
+                select employee_id from attendance_finalized_days where period_id=?
                 order by employee_id
-                """, Long.class, period, period);
+                """, Long.class, period, period, period);
+    }
+
+    public void lockPublicationSources(long period) {
+        jdbc.queryForList("""
+                select v.id from attendance_period_versions v where v.period_id=? and not v.sealed
+                order by v.id for update
+                """, Long.class, period);
+        jdbc.queryForList("""
+                select w.id from payroll_periods w join attendance_periods p on p.period_span && w.period_span
+                where p.id=? order by w.id for share of w
+                """, Long.class, period);
+    }
+
+    public int capture(long period, long version) {
+        return jdbc.update("""
+                insert into attendance_finalized_days(period_version_id,period_id,cycle_id,employee_id,work_date,
+                    schedule_id,inclusion_id,assignment_id,correction_id,settings_id,base_run_id,corrected_run_id)
+                select ?,p.id,p.cycle_id,s.* from attendance_periods p
+                cross join lateral attendance_publication_sources(p.id) s where p.id=?
+                """, version, period);
     }
 
     public record OvertimeBlocker(long employeeId, LocalDate date) {}

@@ -15,14 +15,14 @@ class AttendanceReadinessChecks {
     private final ScheduleSourceCorrectionService corrections;
 
     List<DayBlockers> blockers(long employee, long period, Long cycle, List<Map<String,Object>> days,
-                               Function<LocalDate,String> timezone, Map<LocalDate,Boolean> locks) {
+                               Function<LocalDate,String> timezone) {
         var blocked = new ArrayList<DayBlockers>();
         for (var day : days) {
             var value = day.get("work_date");
             var date = value instanceof LocalDate d ? d : ((java.sql.Date) value).toLocalDate();
             var flags = new ArrayList<String>();
             if (!Objects.equals(cycle, day.get("cycle_id"))) flags.add("CYCLE_NOT_COVERED");
-            if (locks.computeIfAbsent(date, d -> corrections.locked(d, period))) flags.add("LOCKED_SOURCE");
+            if (corrections.locked(date, period, employee)) flags.add("LOCKED_SOURCE");
             if (Boolean.TRUE.equals(day.get("ot_blocked"))) flags.add("OVERTIME_BLOCKED");
             if (Boolean.TRUE.equals(day.get("leave_conflict"))) flags.add("LEAVE_ATTENDANCE_CONFLICT");
             var ids = (String) day.get("issue_ids");

@@ -14,6 +14,7 @@ import com.peoplebase.api.attendance.dto.AttendanceExceptionDtos.ReviewRequest;
 import com.peoplebase.api.attendance.dto.AttendanceCycleDtos.*;
 import com.peoplebase.api.attendance.dto.AttendancePeriodDtos.CreateRequest;
 import com.peoplebase.api.attendance.dto.AttendancePeriodDtos.StartReview;
+import com.peoplebase.api.attendance.dto.AttendancePeriodDtos.FinalizeRequest;
 import com.peoplebase.api.attendance.dto.AttendancePolicyDtos.*;
 import com.peoplebase.api.attendance.dto.AttendanceReadDtos.*;
 import com.peoplebase.api.attendance.dto.ManualAttendanceDtos.*;
@@ -175,6 +176,10 @@ class ManualAttendanceIntegrationTests {
         flyway.validate();
         assertThat(flyway.info().applied()).hasSize(MigrationBaseline.COUNT);
         assertThat(flyway.migrate().migrationsExecuted).isZero();
+        seedOrganization();
+    }
+
+    private void seedOrganization() {
         clock.time.set(NOW);
         ownerId =
                 id(
@@ -508,20 +513,224 @@ class ManualAttendanceIntegrationTests {
                 .isOne();
     }
 
+    private long reviewOneDay(long schedule) {
+        long period = id("""
+                insert into attendance_periods(cycle_id,start_date,end_date,created_by_id)
+                select cycle_id,?,?,? from attendance_cycle_schedules where schedule_id=? returning id
+                """, DAY, DAY, ownerId, schedule);
+        periodService.review(period, new StartReview(0L, "First"), OWNER);
+        return period;
+    }
+
+    @ParameterizedTest
+    @EnumSource(SourceType.class)
+    void periodFinalizePinsExactRunAndProtectsPublishedDays(SourceType source) throws Exception {
+        var f = fixture(true, true, false);
+        long schedule = f.schedule();
+        if (source == SourceType.CORRECTED) {
+            var correction = readerCorrection(f);
+            schedule = id("select schedule_id from schedule_source_corrections where id=?", correction.id());
+        }
+        long period = reviewOneDay(schedule);
+        var request = new FinalizeRequest(1L, "Close day");
+        String path = "/api/attendance/periods/" + period + "/finalize";
+        var actor = member();
+        grant(actor, "ORGANIZATION", Action.MANAGE.permission);
+        String body = json.writeValueAsString(request);
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", Action.FINALIZE.permission);
+        manual.create(f.employee(), input(CHECK_IN, 8, 0, 1), OWNER);
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isConflict());
+        var out = manual.create(f.employee(), input(CHECK_OUT, 12, 0, 0), OWNER);
+        assertThat(periodReadiness.read(period, OWNER).ready()).isTrue();
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.state").value("FINALIZED"))
+                .andExpect(jsonPath("$.version").value(2)).andExpect(jsonPath("$.currentFinalizedVersionNo").value(1))
+                .andExpect(jsonPath("$.employeeDayCount").value(1));
+        String run = source == SourceType.BASE ? "base_run_id" : "corrected_run_id";
+        String table = source == SourceType.BASE ? "attendance_calculation_results" : "schedule_source_reconciliation_results";
+        assertThat(id("select " + run + " from attendance_finalized_days where period_id=?", period))
+                .isEqualTo(out.calculation().runId());
+        assertThat(id("select normal_working_seconds from " + table + " where run_id=?", out.calculation().runId()))
+                .isEqualTo(14399L);
+        assertThat(count("""
+                select count(*) from attendance_period_versions v join audit_logs a on a.entity_id=v.period_id
+                where v.period_id=? and v.sealed and a.action='ATTENDANCE_PERIOD_FINALIZED'
+                and a.actor_id=v.finalized_by_id and a.reason='Close day'
+                """, period)).isOne();
+        assertThatThrownBy(() -> jdbc.update("delete from attendance_finalized_days where period_id=?", period))
+                .hasStackTraceContaining("immutable");
+        assertThatThrownBy(() -> manual.create(f.employee(), input(CHECK_IN, 9, 0, 0), OWNER))
+                .isInstanceOf(ConflictException.class);
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isConflict());
+    }
+
+    @Test
+    void periodFinalizeUpgradePreservesLegacySealWithoutInventingRuns() {
+        assertThat(jdbc.queryForObject("select current_database()", String.class))
+                .isEqualTo("peoplebase_manual_entry_test");
+        var earlier = Flyway.configure().dataSource(jdbc.getDataSource()).target("37").cleanDisabled(false).load();
+        earlier.clean();
+        earlier.migrate();
+        seedOrganization();
+        var f = fixture(false, false, false);
+        long period = missingPeriod(f);
+        jdbc.update("update attendance_periods set state='REVIEWING',version=1 where id=?", period);
+        long version = id("""
+                insert into attendance_period_versions(period_id,version_no,reviewed_by_id,reviewed_at,created_by_id)
+                values (?,1,?,CURRENT_TIMESTAMP,?) returning id
+                """, period, ownerId, ownerId);
+        jdbc.update("update attendance_period_versions set finalized_by_id=?,finalized_at=CURRENT_TIMESTAMP where id=?",
+                ownerId, version);
+        jdbc.update("update attendance_periods set state='FINALIZED',current_finalized_version_no=1,version=2 where id=?",
+                period);
+        var before = jdbc.queryForMap("select * from attendance_period_versions where id=?", version);
+        assertThat(flyway.migrate().migrationsExecuted).isOne();
+        flyway.validate();
+        assertThat(flyway.migrate().migrationsExecuted).isZero();
+        assertThat(jdbc.queryForMap("select * from attendance_period_versions where id=?", version)).isEqualTo(before);
+        assertThat(count("select count(*) from attendance_finalized_days")).isZero();
+        assertThat(periodReadiness.read(period, OWNER).blockedEmployees().getFirst().days().getFirst().reasons())
+                .contains("LOCKED_SOURCE");
+    }
+
+    @Test
+    void periodFinalizeNeedsItsOwnProtectedGrantAndChecksEndDate() {
+        var f = fixture(true, true, false);
+        jdbc.update("""
+                update employee_assignments set management_level='CEO',department_id=null,team_id=null
+                where employee_id=?
+                """, f.employee());
+        clock.time.set(at(DAY, 23, 50, 0));
+        long period = reviewOneDay(f.schedule());
+        calculations.calculate(f.employee(), new CalculateRequest(DAY, "No punches"), OWNER);
+        var actor = member();
+        grant(actor, "ORGANIZATION", Action.FINALIZE.permission);
+        grant(actor, "ORGANIZATION", Action.MANAGE.protectedPermission);
+        var request = new FinalizeRequest(1L, "Close");
+        assertThatThrownBy(() -> periodService.finalizePeriod(period, request, actor))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(actor, "ORGANIZATION", Action.FINALIZE.protectedPermission);
+        clock.time.set(at(DAY, 23, 59, 59));
+        assertThat(periodReadiness.read(period, OWNER).reasons()).containsExactly("PERIOD_NOT_ENDED");
+        assertThatThrownBy(() -> periodService.finalizePeriod(period, request, actor))
+                .isInstanceOf(ConflictException.class);
+        endDay();
+        assertThat(periodService.finalizePeriod(period, request, actor).state()).isEqualTo(State.FINALIZED);
+    }
+
+    @Test
+    void periodFinalizeRollsBackAtCommitAndDoesNotTrustOldReadiness() {
+        var f = fixture(true, true, false);
+        long period = reviewOneDay(f.schedule());
+        var request = new FinalizeRequest(1L, "Publish");
+        calculations.calculate(f.employee(), new CalculateRequest(DAY, "No punches"), OWNER);
+        assertThat(periodReadiness.read(period, OWNER).ready()).isTrue();
+        assertThatThrownBy(() -> tx().executeWithoutResult(s -> {
+            periodService.finalizePeriod(period, request, OWNER);
+            jdbc.update("""
+                    insert into attendance_issues(period_id,employee_id,code,blocking,details,created_by_id)
+                    values (?,?,'PENDING_CORRECTION',true,'Late issue',?)
+                    """, period, f.employee(), ownerId);
+        })).hasStackTraceContaining("Attendance publication requires current evidence and audit");
+        assertThat(count("select count(*) from attendance_periods where state='REVIEWING' and version=1")).isOne();
+        assertThat(count("select count(*) from attendance_period_versions where sealed")).isZero();
+        assertThat(count("select count(*) from attendance_finalized_days")).isZero();
+        assertThat(count("select count(*) from audit_logs where action='ATTENDANCE_PERIOD_FINALIZED'")).isZero();
+        manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        assertThatThrownBy(() -> periodService.finalizePeriod(period, request, OWNER))
+                .isInstanceOf(ConflictException.class);
+        manual.create(f.employee(), input(CHECK_OUT, 12, 0, 0), OWNER);
+        assertThatThrownBy(() -> periodService.finalizePeriod(period, new FinalizeRequest(0L, "Stale"), OWNER))
+                .isInstanceOf(ConflictException.class);
+        assertThat(periodService.finalizePeriod(period, request, OWNER).version()).isEqualTo(2);
+    }
+
+    @Test
+    void periodFinalizeWaitsForManualChangeAndIncludesOffDaysWithoutInventingRuns() throws Exception {
+        var f = fixture(true, true, false);
+        long period = missingPeriod(f);
+        clock.time.set(at(DAY.plusDays(7), 0, 0, 0));
+        for (int i = 0; i < 6; i++)
+            calculations.calculate(f.employee(), new CalculateRequest(DAY.plusDays(i), "Week"), OWNER);
+        periodService.review(period, new StartReview(0L, "Week review"), OWNER);
+        var request = new FinalizeRequest(1L, "Week close");
+        assertThat(periodReadiness.read(period, OWNER).ready()).isTrue();
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var retry = tx().execute(s -> {
+                manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+                int pid = jdbc.queryForObject("select pg_backend_pid()", Integer.class);
+                var waiting = pool.submit(() -> catchThrowable(() -> periodService.finalizePeriod(period, request, OWNER)));
+                try {
+                    awaitBlocked(pid);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
+                }
+                return waiting;
+            });
+            assertThat(retry.get(10, TimeUnit.SECONDS)).isInstanceOf(ConflictException.class);
+        }
+        assertThat(count("select count(*) from attendance_finalized_days")).isZero();
+        manual.create(f.employee(), input(CHECK_OUT, 12, 0, 0), OWNER);
+        var result = periodService.finalizePeriod(period, request, OWNER);
+        assertThat(result.employeeDayCount()).isEqualTo(7);
+        assertThat(count("select count(*) from attendance_finalized_days where base_run_id is not null")).isEqualTo(6);
+        assertThat(count("""
+                select count(*) from attendance_finalized_days
+                where work_date=? and base_run_id is null and corrected_run_id is null
+                """, DAY.plusDays(6))).isOne();
+    }
+
+    @Test
+    void periodFinalizeSerializesManualWriterAndAllowsSeparateCycleOnSameDate() throws Exception {
+        var f = fixture(true, true, false);
+        clock.time.set(NOW);
+        long other = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        long schedule = schedule(f.shift());
+        var cycle = cycles.create(new CycleCreateRequest(code(), (short) 6, (short) 6, (short) 0, DAY, null,
+                List.of(new InclusionCreateRequest(schedule, DAY, null)), "Parallel cycle"), OWNER);
+        assignments.create(other, new AssignmentCreateRequest(schedule, DAY, "Parallel"), OWNER);
+        generation.generate(other, new GenerateRequest(DAY, DAY.plusDays(1), "Generate"), OWNER);
+        endDay();
+        long period = reviewOneDay(f.schedule());
+        calculations.calculate(f.employee(), new CalculateRequest(DAY, "Absence"), OWNER);
+        var request = new FinalizeRequest(1L, "Close");
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var retry = tx().execute(s -> {
+                periodService.finalizePeriod(period, request, OWNER);
+                int pid = jdbc.queryForObject("select pg_backend_pid()", Integer.class);
+                var waiting = pool.submit(() -> catchThrowable(() ->
+                        manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER)));
+                try {
+                    awaitBlocked(pid);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
+                }
+                return waiting;
+            });
+            assertThat(retry.get(10, TimeUnit.SECONDS)).isInstanceOf(ConflictException.class);
+        }
+        assertThat(count("select count(*) from attendance_logs")).isZero();
+        var created = periodService.create(new CreateRequest(cycle.id(), DAY, "Parallel"), OWNER);
+        manual.create(other, input(CHECK_IN, 8, 0, 0), OWNER);
+        manual.create(other, input(CHECK_OUT, 12, 0, 0), OWNER);
+        periodService.review(created.id(), new StartReview(0L, "Review"), OWNER);
+        periodService.finalizePeriod(created.id(), request, OWNER);
+        assertThat(count("select count(distinct employee_id) from attendance_finalized_days")).isEqualTo(2);
+    }
+
     @Test
     void periodReviewOfReopenedPeriodPreservesPublishedVersion() {
-        long period = openPeriod(fixture(false, false, false));
-        periodService.review(period, new StartReview(0L, "First"), OWNER);
-        // Publication and reopening are SQL fixtures until the downstream commands exist.
-        tx().executeWithoutResult(s -> {
-            jdbc.update("""
-                    update attendance_period_versions set finalized_by_id=?,finalized_at=reviewed_at
-                    where period_id=? and version_no=1
-                    """, ownerId, period);
-            jdbc.update("""
-                    update attendance_periods set state='FINALIZED',current_finalized_version_no=1,version=2 where id=?
-                    """, period);
-        });
+        var f = fixture(true, true, false);
+        long period = reviewOneDay(f.schedule());
+        calculations.calculate(f.employee(), new CalculateRequest(DAY, "No punches"), OWNER);
+        periodService.finalizePeriod(period, new FinalizeRequest(1L, "Publish"), OWNER);
+        // Reopening alone remains a SQL fixture.
         assertThatThrownBy(() -> periodService.review(period, new StartReview(2L, "Skip reopen"), OWNER))
                 .isInstanceOf(ConflictException.class);
         var sealed = jdbc.queryForMap("select * from attendance_period_versions where period_id=?", period);

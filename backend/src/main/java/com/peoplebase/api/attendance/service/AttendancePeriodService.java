@@ -31,6 +31,7 @@ public class AttendancePeriodService {
     private final AttendancePeriodFoundation foundation;
     private final AttendanceCycleRepository cycles;
     private final AttendancePeriodRepository periods;
+    private final AttendancePeriodReadinessService readiness;
     private final AttendancePeriodCoverageRepository coverage;
     private final CycleRepairSourceRepository sources;
     private final ScheduleAssignmentEmployeeLock employeeLock;
@@ -47,7 +48,7 @@ public class AttendancePeriodService {
         var cycle = cycles.findById(id).orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy chu kỳ công."));
         var start = request.startDate();
         var end = endDate(cycle, start);
-        var scope = lockCoverage(id, start, end, null, username, actor);
+        var scope = lockCoverage(id, start, end, null, username, actor, Action.MANAGE);
         if (!end.equals(endDate(scope.cycle(), start)))
             throw new ConflictException("Cấu hình chu kỳ đã thay đổi.");
         for (var day : scope.days()) {
@@ -75,7 +76,7 @@ public class AttendancePeriodService {
         long actor = foundation.lockActor(username, Action.MANAGE);
         var initial = periods.findById(id).orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy kỳ công."));
         var scope = lockCoverage(initial.getCycleId(), initial.getStartDate(), initial.getEndDate(),
-                id, username, actor);
+                id, username, actor, Action.MANAGE);
         var row = scope.header();
         AttendancePeriodFoundation.requireVersion(row, request.expectedVersion());
         var previous = row.getState();
@@ -106,10 +107,46 @@ public class AttendancePeriodService {
         return new Reviewed(id, period.getState(), period.getVersion(), next, last, actor, at);
     }
 
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Finalized finalizePeriod(long id, @Valid @NotNull FinalizeRequest request, String username) {
+        if (id <= 0) throw new BusinessRuleException("ID kỳ công phải lớn hơn 0.");
+        long actor = foundation.lockActor(username, Action.FINALIZE);
+        var initial = periods.findById(id).orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy kỳ công."));
+        var scope = lockCoverage(initial.getCycleId(), initial.getStartDate(), initial.getEndDate(),
+                id, username, actor, Action.FINALIZE);
+        var row = scope.header();
+        AttendancePeriodFoundation.requireVersion(row, request.expectedVersion());
+        if (row.getState() != AttendancePeriod.State.REVIEWING)
+            throw new ConflictException("Chỉ có thể chốt kỳ đang rà soát.");
+        var period = periods.findById(id).orElseThrow();
+        var at = scope.business().checkedAt().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+        var check = readiness.forPublication(period, at, username, actor);
+        if (!check.ready() || check.employeeCount() != scope.employeeCount())
+            throw new ConflictException("Kỳ công chưa đủ điều kiện chốt. Vui lòng kiểm tra lại các ngày bị chặn.");
+        int next = row.getCurrentFinalizedVersionNo() == null ? 1 : Math.incrementExact(row.getCurrentFinalizedVersionNo());
+        var draft = periods.findVersion(id, next).orElseThrow(() -> new ConflictException("Thiếu phiên bản rà soát."));
+        if (coverage.capture(id, draft.getId()) != scope.days().size())
+            throw new ConflictException("Phạm vi ngày công đã thay đổi.");
+        draft.setFinalizedById(actor);
+        draft.setFinalizedAt(at);
+        em.flush(); // V7 requires REVIEWING while sealing, then publication of the next number.
+        period.setCurrentFinalizedVersionNo(next);
+        period.setState(AttendancePeriod.State.FINALIZED);
+        em.flush();
+        audit(period, scope, "ATTENDANCE_PERIOD_FINALIZED", request.reason(), Map.of(
+                "previousState", row.getState().name(), "previousVersion", Long.toString(row.getVersion()),
+                "version", period.getVersion().toString(), "versionNo", Integer.toString(next),
+                "periodVersionId", draft.getId().toString(), "finalizedAt", at.toString(),
+                "reviewedById", draft.getReviewedById().toString(), "reviewedAt", draft.getReviewedAt().toString()));
+        return new Finalized(id, period.getState(), period.getVersion(), draft.getId(), next, actor, at,
+                scope.employeeCount(), scope.days().size());
+    }
+
     private record Scope(AttendanceCycle cycle, List<Day> days, int employeeCount,
                          Authority auth, BusinessDateContext business, AttendancePeriodRepository.LockedPeriod header) {}
 
-    private Scope lockCoverage(long id, LocalDate start, LocalDate end, Long periodId, String username, long actor) {
+    private Scope lockCoverage(long id, LocalDate start, LocalDate end, Long periodId, String username, long actor,
+                               Action action) {
         var days = coverage.days(id, start, end);
         List<Long> linked = periodId == null ? List.of() : coverage.linkedEmployees(periodId);
         var employees = java.util.stream.Stream.concat(days.stream().map(Day::employeeId), linked.stream())
@@ -121,6 +158,10 @@ public class AttendancePeriodService {
         coverage.lockCycle(id);
         var header = periodId == null ? null : periods.lockHeader(periodId)
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy kỳ công."));
+        if (action == Action.FINALIZE) {
+            coverage.lockPublicationSources(periodId);
+            start.datesUntil(end.plusDays(1)).forEach(date -> businessTime.lockSettingsAt(date, clock));
+        }
         em.clear();
         var current = cycles.findById(id).orElseThrow();
         var business = businessTime.lockBusinessDate(clock);
@@ -131,7 +172,7 @@ public class AttendancePeriodService {
         days.forEach(d -> targets.add(new Target(d.employeeId(), d.date())));
         for (long employee : linked)
             start.datesUntil(end.plusDays(1)).forEach(date -> targets.add(new Target(employee, date)));
-        var auth = foundation.authorize(username, actor, Action.MANAGE, targets);
+        var auth = foundation.authorize(username, actor, action, targets);
         return new Scope(current, days, employees.size(), auth, business, header);
     }
 

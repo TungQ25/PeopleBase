@@ -31,4 +31,10 @@ public class AttendancePeriodController {
     public Reviewed review(@PathVariable long id, @Valid @RequestBody StartReview request, Authentication actor) {
         return periods.review(id, request, actor.getName());
     }
+
+    @PostMapping("/{id}/finalize")
+    public Finalized finalizePeriod(@PathVariable long id, @Valid @RequestBody FinalizeRequest request,
+                                    Authentication actor) {
+        return periods.finalizePeriod(id, request, actor.getName());
+    }
 }

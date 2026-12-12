@@ -32,6 +32,18 @@ public final class AttendancePeriodDtos {
     public record Reviewed(long id, State state, long version, int reviewVersionNo,
                            Integer currentFinalizedVersionNo, long reviewedById, Instant reviewedAt) {}
 
+    public record FinalizeRequest(@NotNull @PositiveOrZero Long expectedVersion,
+                                  @NotBlank @Size(max = 2000) String reason) {
+        @JsonAnySetter
+        public void rejectUnknown(String field, Object value) {
+            throw new IllegalArgumentException("Trường không được hỗ trợ: " + field);
+        }
+    }
+
+    public record Finalized(long id, State state, long version, long periodVersionId,
+                            int currentFinalizedVersionNo, long finalizedById, Instant finalizedAt,
+                            int employeeCount, int employeeDayCount) {}
+
     public record EmployeeBlockers(long employeeId, List<AttendanceExceptionDtos.DayBlockers> days) {}
 
     public record Readiness(long periodId, State state, long version, LocalDate startDate, LocalDate endDate,

@@ -107,7 +107,7 @@ public class AttendanceReadService {
         if (!end.isBefore(ctx.observedAt.atZone(zone(ctx.setting(end).timezone())).toLocalDate()))
             reasons.add("PERIOD_NOT_ENDED");
         var blocked = checks.blockers(employee, period, number(header.get("cycle_id")), days,
-                date -> ctx.setting(date).timezone(), new HashMap<>());
+                date -> ctx.setting(date).timezone());
         return new FinalizationReadiness(employee, period, state, start, end, ctx.observedAt,
                 reasons.isEmpty() && blocked.isEmpty(), List.copyOf(reasons), List.copyOf(blocked));
     }

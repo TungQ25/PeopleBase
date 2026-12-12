@@ -77,6 +77,8 @@ public class ScheduleSourceCorrectionService {
         if (revision != request.expectedRevisionNo()) throw stale();
         var business = businessTime.lockBusinessDate(clock);
         var day = checkedDay(employee, request.workDate(), username);
+        // A replacement can move the day into a different cycle. Keep the global guard here.
+        guardGlobalConsumers(request.workDate());
         var impact = guardConsumers(employee, request.workDate(), day.settings().timezone());
         var slots = replacement(request.replacementScheduleId(), request.workDate());
         var inclusion =
@@ -146,7 +148,7 @@ public class ScheduleSourceCorrectionService {
     private enum SourceUse { SCHEDULE, BASE_EVIDENCE, REVISION, MISSING_APPLICATION }
 
     void guardExceptionCorrection(Long employee, LocalDate date, String timezone, long period) {
-        if (hasConsumers(employee, date, SourceUse.REVISION) || locked(date, period))
+        if (hasConsumers(employee, date, SourceUse.REVISION) || locked(date, period, employee))
             throw new ConflictException("Cần đối soát nguồn phụ thuộc trước khi điều chỉnh chấm công.");
         invalidations.capture(employee, date, timezone);
     }
@@ -514,13 +516,13 @@ union select schedule_id from current_schedule_source_corrections where work_dat
             throw new ConflictException(
                     "Nguồn đã có Missing Attendance/Leave/OT/Payroll consumer; cần luồng"
                         + " approval/đối soát tương ứng trước correction.");
-        guardGlobalConsumers(date);
+        if (locked(date, null, employee)) throw lockedSource();
         return invalidations.capture(employee, date, timezone);
     }
 
     // Only the missing-request writer may process separate events on the same day.
     boolean canApplyMissing(Long employee, LocalDate date, long period) {
-        return !hasConsumers(employee, date, SourceUse.MISSING_APPLICATION) && !locked(date, period);
+        return !hasConsumers(employee, date, SourceUse.MISSING_APPLICATION) && !locked(date, period, employee);
     }
 
     private boolean hasConsumers(Long employee, LocalDate date, SourceUse use) {
@@ -550,17 +552,30 @@ select (exists(select 1 from leave_schedule_dependencies where employee_id=:empl
     }
 
     private void guardGlobalConsumers(LocalDate date) {
-        if (locked(date, null))
-            throw new ConflictException(
+        if (locked(date, null, null)) throw lockedSource();
+    }
+
+    private ConflictException lockedSource() {
+        return new ConflictException(
                     "Ngày nằm trong Attendance/Payroll đã khóa; cần reopen/đối soát trước"
                             + " correction.");
     }
 
-    boolean locked(LocalDate date, Long reopenedPeriod) {
+    boolean locked(LocalDate date, Long reopenedPeriod, Long employee) {
         return (Boolean)
                 em.createNativeQuery(
                                 """
 select exists(select 1 from attendance_periods p where p.period_span @> cast(:date as date)
+    and (cast(:employee as bigint) is null
+        or not exists(select from attendance_finalized_days d join attendance_period_versions v
+            on v.id=d.period_version_id where d.period_id=p.id and v.version_no=p.current_finalized_version_no)
+        or exists(select from attendance_finalized_days d where d.period_id=p.id
+            and d.employee_id=:employee and d.work_date=:date)
+        or not exists(select from employee_schedule_assignments a
+            left join current_schedule_source_corrections c on c.employee_id=a.employee_id and c.work_date=:date
+            join attendance_cycle_schedules s on s.schedule_id=coalesce(c.schedule_id,a.schedule_id)
+                and s.effective_period @> cast(:date as date)
+            where a.employee_id=:employee and a.effective_period @> cast(:date as date) and s.cycle_id<>p.cycle_id))
     and (p.state='FINALIZED' or exists(select 1 from attendance_period_versions v where v.period_id=p.id and v.sealed
         and not exists(select from attendance_period_reopens r where p.id=cast(:reopened as bigint)
             and p.state in ('REOPENED','REVIEWING') and r.period_id=p.id
@@ -571,6 +586,7 @@ select exists(select 1 from attendance_periods p where p.period_span @> cast(:da
                                 Boolean.class)
                         .setParameter("date", date)
                         .setParameter("reopened", reopenedPeriod)
+                        .setParameter("employee", employee)
                         .getSingleResult();
     }
 

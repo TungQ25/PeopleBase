@@ -31,7 +31,17 @@ public class AttendancePeriodReadinessService {
         var actor = authorization.access(username);
         if (!actor.has(Action.VIEW.permission)) throw AuthorizationService.denied();
         var period = periods.findById(id).orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy kỳ công."));
-        var now = clock.instant();
+        return evaluate(period, clock.instant(), username, actor.accountId(), Action.VIEW);
+    }
+
+    // Join the caller's transaction. Never reuse an earlier GET snapshot to authorize publication.
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Readiness forPublication(AttendancePeriod period, Instant now, String username, long actorId) {
+        return evaluate(period, now, username, actorId, Action.FINALIZE);
+    }
+
+    private Readiness evaluate(AttendancePeriod period, Instant now, String username, long actorId, Action action) {
+        long id = period.getId();
         var start = period.getStartDate();
         var end = period.getEndDate();
         var cycle = period.getCycleId();
@@ -44,7 +54,7 @@ public class AttendancePeriodReadinessService {
         // As for employee readiness, issues and source history can span the entire period.
         var dates = start.datesUntil(end.plusDays(1)).toList();
         var targets = employees.stream().flatMap(e -> dates.stream().map(d -> new Target(e, d))).toList();
-        foundation.authorize(username, actor.accountId(), Action.VIEW, targets);
+        foundation.authorize(username, actorId, action, targets);
 
         var zones = new HashMap<LocalDate,String>();
         for (var date : dates) {
@@ -64,13 +74,12 @@ public class AttendancePeriodReadinessService {
         if (!ot.isEmpty()) reasons.add("OVERTIME_BLOCKED");
         if (!coverage.blockingIssueIds(id).isEmpty()) reasons.add("OPEN_ISSUES");
 
-        var locks = new HashMap<LocalDate,Boolean>();
         var blocked = new ArrayList<EmployeeBlockers>();
         for (long employee : employees) {
             var rows = exceptions.days(Map.of("employee", employee, "from", start, "to", end.plusDays(1),
                     "period", id, "cycle", cycle, "now", Timestamp.from(now)));
             if (rows.isEmpty()) reasons.add("UNRESOLVED_MEMBERSHIP");
-            var failures = checks.blockers(employee, id, cycle, rows, zones::get, locks);
+            var failures = checks.blockers(employee, id, cycle, rows, zones::get);
             if (!failures.isEmpty()) blocked.add(new EmployeeBlockers(employee, failures));
         }
         return new Readiness(id, period.getState(), period.getVersion(), start, end, now,
