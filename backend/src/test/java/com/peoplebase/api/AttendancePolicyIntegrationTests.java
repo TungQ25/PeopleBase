@@ -39,6 +39,7 @@ import java.util.concurrent.atomic.AtomicReference;
 @SpringBootTest(
         properties = {
             "spring.docker.compose.enabled=false",
+            "app.leave.activation.enabled=false",
             "spring.jpa.hibernate.ddl-auto=validate",
             "spring.jpa.show-sql=false",
             "logging.level.org.hibernate.SQL=WARN",
@@ -153,7 +154,7 @@ values (1,3,DATE '2020-01-01',DATE '2040-01-01',?,TIMESTAMPTZ '2020-01-01 00:00Z
                         "select to_jsonb(p)::text from attendance_policy_versions p where id=?",
                         String.class,
                         policy);
-        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(1);
+        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(MigrationBaseline.COUNT - 31);
         flyway.validate();
         assertThat(flyway.migrate().migrationsExecuted).isZero();
         assertThat(

@@ -59,6 +59,7 @@ import java.util.concurrent.atomic.AtomicReference;
 @SpringBootTest(
         properties = {
             "spring.docker.compose.enabled=false",
+            "app.leave.activation.enabled=false",
             "spring.jpa.hibernate.ddl-auto=validate",
             "spring.jpa.show-sql=false",
             "logging.level.org.hibernate.SQL=WARN",
