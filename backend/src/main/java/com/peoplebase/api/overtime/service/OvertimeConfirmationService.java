@@ -31,6 +31,7 @@ public class OvertimeConfirmationService {
     private final JdbcTemplate jdbc;
     private final OvertimeRequestService requests;
     private final OvertimeCalculationService calculations;
+    private final OvertimeRequestSources sources;
     private final OvertimeApprovalAuthority authority;
     private final UserAccountRepository accounts;
     private final AuthorizationService auth;
@@ -74,6 +75,7 @@ public class OvertimeConfirmationService {
         if (!previous.isEmpty()) return previous.getFirst();
         if (d.deadline()==null || d.last()!=input.expectedVersion() || reopen!=(d.current()!=null))
             throw new ConflictException("Trạng thái hoặc phiên bản xác nhận OT đã thay đổi.");
+        if (input.operation()==CONFIRM) sources.requireWorkedDay(employee,d.date());
         if (input.operation()!=CONFIRM && (input.start()!=null || input.end()!=null || reopen && input.evidenceAssetId()!=null))
             throw new BusinessRuleException("Dữ liệu không phù hợp với thao tác xác nhận.");
         var periods = jdbc.query("""

@@ -74,21 +74,9 @@ CREATE TRIGGER ot_request_command_history BEFORE UPDATE OR DELETE ON overtime_re
 CREATE TRIGGER ot_request_command_no_truncate BEFORE TRUNCATE ON overtime_request_commands
     FOR EACH STATEMENT EXECUTE FUNCTION employee_history_immutable();
 
--- V33 maps historical corrections to effective shifts. V8 alone has only original shifts.
-DO $$
-BEGIN
-    IF to_regclass('leave_workflow_slots') IS NOT NULL THEN
-        EXECUTE 'CREATE VIEW overtime_leave_intervals AS
-                 SELECT employee_id,status,leave_span FROM leave_workflow_slots';
-    ELSE
-        CREATE VIEW overtime_leave_intervals AS
-        SELECT d.employee_id,w.status,tstzrange((d.work_date+r.start_time) AT TIME ZONE s.business_timezone,
-               (d.work_date+r.end_time) AT TIME ZONE s.business_timezone,'[)') AS leave_span
-        FROM leave_request_days d JOIN workflow_requests w ON w.id=d.request_id
-        JOIN scheduled_shifts s ON s.id=d.scheduled_shift_id JOIN shift_revisions r ON r.id=s.shift_revision_id
-        WHERE w.status IN ('DRAFT','PENDING','APPROVED');
-    END IF;
-END $$;
+-- V33 maps historical corrections to the effective shifts.
+CREATE VIEW overtime_leave_intervals AS
+    SELECT employee_id,status,leave_span FROM leave_workflow_slots;
 
 INSERT INTO permissions(code,name,module,active) VALUES
     ('overtime.approve_protected','Duyệt đơn OT cho đối tượng được bảo vệ','overtime',true),
@@ -223,14 +211,8 @@ CREATE TRIGGER immutable BEFORE UPDATE OR DELETE ON overtime_calculations
 CREATE TRIGGER no_truncate BEFORE TRUNCATE ON overtime_calculations
     FOR EACH STATEMENT EXECUTE FUNCTION employee_history_immutable();
 
-DO $$ BEGIN
-    IF to_regclass('attendance_calculation_runs') IS NOT NULL THEN
-        ALTER TABLE overtime_calculations ADD FOREIGN KEY(attendance_run_id,employee_id)
-            REFERENCES attendance_calculation_runs(id,employee_id);
-    ELSE
-        ALTER TABLE overtime_calculations ADD CONSTRAINT ot_requires_base_attendance CHECK(false);
-    END IF;
-END $$;
+ALTER TABLE overtime_calculations ADD FOREIGN KEY(attendance_run_id,employee_id)
+    REFERENCES attendance_calculation_runs(id,employee_id);
 
 CREATE FUNCTION validate_overtime_calculation() RETURNS TRIGGER LANGUAGE plpgsql AS $$
 DECLARE
@@ -410,6 +392,25 @@ END $$;
 CREATE CONSTRAINT TRIGGER check_ot_compensation_request AFTER INSERT ON overtime_confirmation_versions
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_ot_compensation_request();
 
+-- A later resignation does not rewrite the original approval or block employee deactivation.
+CREATE VIEW overtime_resignation_exceptions AS
+    SELECT r.request_id AS resignation_id,d.request_id,d.id AS detail_id,d.work_date,r.approved_last_working_date
+    FROM resignation_requests r JOIN workflow_requests h ON h.id=r.request_id AND h.status IN ('APPROVED','COMPLETED')
+    JOIN overtime_request_details d ON d.employee_id=r.target_employee_id
+    JOIN workflow_requests w ON w.id=d.request_id AND w.status IN ('APPROVED','COMPLETED')
+    WHERE d.work_date>r.approved_last_working_date AND d.confirmation_status<>'CONFIRMED_NO_OVERTIME';
+
+CREATE FUNCTION check_overtime_resignation() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+    IF EXISTS (SELECT FROM overtime_resignation_exceptions WHERE resignation_id=NEW.id) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Reconcile OT after last working date before completing resignation';
+    END IF;
+    RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER check_overtime_resignation AFTER INSERT OR UPDATE ON workflow_requests
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+    WHEN (NEW.request_type='RESIGNATION' AND NEW.status='COMPLETED') EXECUTE FUNCTION check_overtime_resignation();
+
 CREATE VIEW overtime_benefit_sources AS
 SELECT d.request_id,d.id AS detail_id,d.employee_id,d.work_date,d.policy_id,d.day_context,
     v.id AS confirmation_id,v.version_no,v.calculation_id,v.confirmed_seconds,v.compensation_outcome,
@@ -418,6 +419,7 @@ SELECT d.request_id,d.id AS detail_id,d.employee_id,d.work_date,d.policy_id,d.da
     v.confirmed_seconds*p.credit_minutes_per_ot_minute AS credit_seconds,
     g.id AS posting_id,r.id AS reversal_id,
     EXISTS(SELECT FROM overtime_issues i WHERE i.detail_id=d.id AND i.blocking AND i.resolved_at IS NULL)
+        OR EXISTS(SELECT FROM overtime_resignation_exceptions x WHERE x.detail_id=d.id)
         OR EXISTS(SELECT FROM workflow_issues i WHERE i.request_id=d.request_id AND i.blocking AND i.state='OPEN') AS blocked
 FROM overtime_request_details d JOIN workflow_requests h ON h.id=d.request_id AND h.status IN ('APPROVED','COMPLETED')
 JOIN overtime_confirmation_versions v ON v.detail_id=d.id AND v.version_no=d.current_confirmation_no
@@ -428,7 +430,6 @@ LEFT JOIN overtime_postings r ON r.reverses_posting_id=g.id;
 
 CREATE FUNCTION overtime_live_calculation(source BIGINT) RETURNS BOOLEAN LANGUAGE plpgsql STABLE AS $$
 BEGIN
-    IF to_regclass('current_attendance_calculations') IS NULL THEN RETURN false; END IF;
     RETURN EXISTS(SELECT FROM overtime_calculations c JOIN current_attendance_calculations a
         ON a.id=c.attendance_run_id WHERE c.id=source);
 END $$;
@@ -461,7 +462,7 @@ CREATE VIEW overtime_period_blockers AS
         AND (b.confirmation_id IS NULL OR b.period_id<>p.id OR b.blocked OR NOT overtime_live_calculation(b.calculation_id)
             OR EXISTS(SELECT FROM attendance_issues i WHERE i.employee_id=d.employee_id AND i.state='OPEN'
                 AND i.code IN ('UNMATCHED','UNSCHEDULED_ATTENDANCE') AND (i.period_id=p.id
-                    OR (to_jsonb(i)->>'calculation_run_id')::bigint=c.attendance_run_id OR EXISTS(
+                    OR i.calculation_run_id=c.attendance_run_id OR EXISTS(
                     SELECT FROM attendance_log_matches m WHERE m.log_id=i.log_id AND m.overtime_detail_id=d.id))));
 
 CREATE FUNCTION guard_ot_finalization() RETURNS TRIGGER LANGUAGE plpgsql AS $$
@@ -487,18 +488,13 @@ CREATE TRIGGER check_paid_ot_capture BEFORE INSERT ON payroll_source_references
 -- V33 stores fractional minutes as exact seconds and links adjustments to the credited entry.
 CREATE FUNCTION overtime_credit_net(target BIGINT) RETURNS NUMERIC LANGUAGE plpgsql STABLE AS $$
 BEGIN
-    IF EXISTS(SELECT FROM pg_attribute WHERE attrelid='compensatory_leave_ledger'::regclass
-        AND attname='adjustment_source_no' AND NOT attisdropped) THEN
-        RETURN (WITH RECURSIVE entries AS (
+    RETURN (WITH RECURSIVE entries AS (
             SELECT l.employee_id,l.entry_no,l.delta_seconds FROM compensatory_leave_ledger l
                 JOIN overtime_postings p ON p.id=l.posting_id WHERE p.detail_id=target
             UNION
             SELECT a.employee_id,a.entry_no,a.delta_seconds FROM compensatory_leave_ledger a
                 JOIN entries e ON a.employee_id=e.employee_id AND a.adjustment_source_no=e.entry_no
         ) SELECT coalesce(sum(delta_seconds),0) FROM entries);
-    END IF;
-    RETURN (SELECT coalesce(sum(l.minutes::numeric*60),0) FROM compensatory_leave_ledger l
-        JOIN overtime_postings p ON p.id=l.posting_id WHERE p.detail_id=target);
 END $$;
 
 CREATE VIEW overtime_leave_proposals AS

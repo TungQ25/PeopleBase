@@ -1,6 +1,9 @@
 package com.peoplebase.api;
 
 import com.peoplebase.api.overtime.dto.OvertimeCompensationDtos;
+import com.peoplebase.api.attendance.service.ManualAttendanceService;
+import com.peoplebase.api.attendance.dto.ManualAttendanceDtos.CreateManualLogRequest;
+import com.peoplebase.api.attendance.enums.AttendanceEventType;
 import static com.peoplebase.api.overtime.dto.OvertimeCompensationDtos.Operation.*;
 
 import com.peoplebase.api.overtime.dto.OvertimeConfirmationDtos;
@@ -300,7 +303,7 @@ class OvertimePolicyIntegrationTests {
     }
 
     private Target target(boolean contract,LocalDate effectiveFrom,boolean hrHead) {
-        String username = member();
+        String username = member(true);
         long employee = count("select employee_id from user_accounts where username=?",username);
         long department = count("insert into departments(code,name,is_hr_department) values (?,?,?) returning id",code(),code(),hrHead);
         long team = count("insert into teams(code,name,department_id) values (?,?,?) returning id",code(),code(),department);
@@ -309,6 +312,8 @@ class OvertimePolicyIntegrationTests {
                 insert into employee_assignments(employee_id,department_id,team_id,position_id,management_level,effective_from,reason,provenance)
                 values (?,?,?,?,?,DATE '2020-01-01','fixture','INITIAL_ONBOARDING')
                 """,employee,department,team,position,hrHead?"DEPARTMENT_MANAGER":"EMPLOYEE");
+        employees.confirmJoin(employee,LocalDate.of(2020,1,1),"OT onboarding",null,
+                org.springframework.security.authentication.UsernamePasswordAuthenticationToken.authenticated(OWNER,"",List.of()));
         if (hrHead) jdbc.update("""
                 insert into manager_assignments(manager_id,department_id,management_level,effective_from,effective_to)
                 values (?,?,'DEPARTMENT_MANAGER',?,?)
@@ -530,7 +535,6 @@ class OvertimePolicyIntegrationTests {
         assertThatThrownBy(() -> calculations.calculate(t.id(),past.id(),detail,OWNER))
                 .isInstanceOf(ConflictException.class);
         assertThat(count("select count(*) from overtime_calculations where detail_id=?",detail)).isZero();
-        if (!jdbc.queryForObject("select to_regclass('current_attendance_calculations') is not null",Boolean.class)) return;
         attendancePolicy();
         base(detail,1);
         var missing = calculations.calculate(t.id(),past.id(),detail,OWNER);
@@ -749,7 +753,11 @@ class OvertimePolicyIntegrationTests {
     @Test void approvedResignationBlocksApprovalAndCreatesOneAuditedIssue() {
         var t = target(true);
         var pending = pending(t);
-        var last = START.minusDays(1);
+        resign(t,START.minusDays(1));
+        checkBlockedApproval(t,pending);
+    }
+
+    private void resign(Target t,LocalDate last) {
         new org.springframework.transaction.support.TransactionTemplate(transactionManager).executeWithoutResult(tx -> {
             long id = count("""
                     insert into workflow_requests(request_code,request_type,requester_id,target_employee_id,reason)
@@ -760,8 +768,36 @@ class OvertimePolicyIntegrationTests {
             jdbc.update("""
                     update workflow_requests set status='APPROVED',submitted_at=current_timestamp-interval '1 hour',
                         routing_snapshot='{}',decided_at=current_timestamp,effective_date=? where id=?
-                    """,START,id);
+                    """,last.plusDays(1),id);
         });
+    }
+
+    @Test void resignationAfterApprovalBlocksPositiveTimeEvenWithRecalculatedEvidence() {
+        var today = LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"));
+        var date = today.minusDays(1);
+        var t = historical(today);
+        var past = submit(requests.save(t.id(),null,draft(hours(date,18,20)),OWNER));
+        var actor = reviewer();
+        workflow.act(t.id(),past.id(),action(past.version(),APPROVE),actor);
+        grant(actor,"ORGANIZATION","overtime.confirm");
+        resign(t,date.minusDays(1));
+        assertThat(queries.request(t.id(),past.id(),OWNER).details().getFirst().resignationConflict()).isTrue();
+        long detail = past.details().getFirst().id();
+        attendancePolicy();
+        period(t,date);
+        base(detail,1);
+        long calc = calculations.calculate(t.id(),past.id(),detail,OWNER).calculationId();
+        var from = date.atTime(18,0).atZone(java.time.ZoneId.of("Asia/Ho_Chi_Minh")).toInstant();
+        var input = new OvertimeConfirmationDtos.Command(UUID.randomUUID(),CONFIRM,0,calc,from,from.plusSeconds(600),
+                asset(count("select id from user_accounts where username=?",actor)),"late evidence");
+        assertThatThrownBy(() -> confirmations.act(t.id(),past.id(),detail,input,actor))
+                .isInstanceOf(ConflictException.class).hasMessageContaining("không đủ điều kiện");
+        var zero = new OvertimeConfirmationDtos.Command(UUID.randomUUID(),CONFIRM_NO_OVERTIME,0,calc,null,null,null,"no work");
+        confirmations.act(t.id(),past.id(),detail,zero,actor);
+        assertThat(queries.request(t.id(),past.id(),OWNER).details().getFirst().resignationConflict()).isFalse();
+    }
+
+    private void checkBlockedApproval(Target t,RequestView pending) {
         var reviewer = reviewer();
         var blocked = workflow.act(t.id(),pending.id(),action(pending.version(),APPROVE),reviewer);
         assertThat(blocked.issueId()).isNotNull();
@@ -847,11 +883,6 @@ class OvertimePolicyIntegrationTests {
                 .isInstanceOf(ConflictException.class);
         assertThat(count("select count(*) from overtime_confirmation_deadlines where detail_id=? and effective_status='OVERDUE_CONFIRMATION'",detail)).isOne();
         period(t,date);
-        if (!jdbc.queryForObject("select to_regclass('current_attendance_calculations') is not null",Boolean.class)) {
-            assertThatThrownBy(() -> confirmations.act(t.id(),past.id(),detail,invalid,actor))
-                    .isInstanceOf(ConflictException.class);
-            return;
-        }
         attendancePolicy();
         base(detail,1);
         long calc = calculations.calculate(t.id(),past.id(),detail,OWNER).calculationId();
@@ -910,10 +941,6 @@ class OvertimePolicyIntegrationTests {
         workflow.act(t.id(),past.id(),action(past.version(),APPROVE),actor);
         long detail = count("select id from overtime_request_details where request_id=?",past.id());
         grant(actor,"ORGANIZATION","overtime.confirm");
-        if (!jdbc.queryForObject("select to_regclass('current_attendance_calculations') is not null",Boolean.class)) {
-            assertThatThrownBy(() -> calculations.calculate(t.id(),past.id(),detail,OWNER)).isInstanceOf(ConflictException.class);
-            return;
-        }
         attendancePolicy();
         period(t,date);
         var start = date.atTime(18,7,1).atZone(java.time.ZoneId.of("Asia/Ho_Chi_Minh")).toInstant();
@@ -958,6 +985,9 @@ class OvertimePolicyIntegrationTests {
 
     @Autowired com.peoplebase.api.overtime.service.OvertimeCompensationService compensation;
 
+    @Autowired com.peoplebase.api.leave.service.CompensatoryLeaveService leaveCredit;
+    @Autowired ManualAttendanceService manual;
+
     @Test void benefitsRequireStableSourcesAndWholeRequestCorrection() throws Exception {
         var today = LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"));
         var date = today.minusDays(1);
@@ -971,16 +1001,16 @@ class OvertimePolicyIntegrationTests {
         grant(actor,"ORGANIZATION","overtime.post_paid");
         assertThatThrownBy(() -> compensation.act(t.id(),past.id(),invalid,actor)).isInstanceOf(ConflictException.class);
         assertThat(compensation.read(t.id(),past.id(),OWNER).benefits()).isEmpty();
-        if (!jdbc.queryForObject("select to_regclass('current_attendance_calculations') is not null",Boolean.class)) return;
         grant(actor,"ORGANIZATION","overtime.confirm");
         grant(actor,"ORGANIZATION","overtime.correct_compensation");
         attendancePolicy();
         period(t,date);
         var start = date.atTime(18,7,1).atZone(java.time.ZoneId.of("Asia/Ho_Chi_Minh")).toInstant();
-        punch(t.id(),"CHECK_IN",start);
-        punch(t.id(),"CHECK_OUT",start.plusSeconds(6500));
+        manual.create(t.id(),new CreateManualLogRequest(date,AttendanceEventType.CHECK_IN,start,
+                "OT check in",code(),null),OWNER);
+        manual.create(t.id(),new CreateManualLogRequest(date,AttendanceEventType.CHECK_OUT,start.plusSeconds(6500),
+                "OT check out",code(),null),OWNER);
         var details = jdbc.queryForList("select id from overtime_request_details where request_id=? order by detail_no",Long.class,past.id());
-        base(details.getFirst(),1);
         for (long detail : details) {
             long calc = calculations.calculate(t.id(),past.id(),detail,OWNER).calculationId();
             confirmations.act(t.id(),past.id(),detail,new OvertimeConfirmationDtos.Command(
@@ -988,6 +1018,10 @@ class OvertimePolicyIntegrationTests {
         }
         var ids = compensation.read(t.id(),past.id(),OWNER).benefits().stream()
                 .map(OvertimeCompensationDtos.Benefit::confirmationId).toList();
+        assertThatThrownBy(() -> manual.create(t.id(),new CreateManualLogRequest(date,AttendanceEventType.CHECK_OUT,
+                start.plusSeconds(6600),"late evidence",code(),null),OWNER))
+                .isInstanceOf(ConflictException.class).hasMessageContaining("consumer");
+        assertThat(count("select count(*) from attendance_logs where employee_id=?",t.id())).isEqualTo(2);
         var post = new OvertimeCompensationDtos.Command(UUID.randomUUID(),POST_PAID,List.of(ids.getFirst()),null,null,"post");
         jdbc.execute("""
                 create function fail_ot_paid() returns trigger language plpgsql as $$
@@ -1048,6 +1082,13 @@ class OvertimePolicyIntegrationTests {
         assertThat(count("select count(*) from overtime_request_details where request_id=? and compensation_type='PAID'",past.id())).isEqualTo(2);
         mvc.perform(get("/api/overtime/employees/{employee}/requests/{request}/compensation",t.id(),past.id())
                 .with(user(OWNER))).andExpect(status().isOk()).andExpect(jsonPath("$.benefits[0].version").value(2));
+        var credit = new com.peoplebase.api.leave.dto.CompensatoryLeaveDtos.Credit(UUID.randomUUID(),
+                corrected.benefits().getFirst().confirmationId(),asset(),"HR confirmation");
+        var receipt = leaveCredit.credit(t.id(),credit,OWNER);
+        assertThat(receipt.creditedSeconds()).isEqualByComparingTo("4768.5");
+        assertThat(leaveCredit.credit(t.id(),credit,OWNER).postingId()).isEqualTo(receipt.postingId());
+        assertThat(compensation.read(t.id(),past.id(),OWNER).benefits().getFirst().creditDeltaSeconds()).isZero();
+        assertThat(count("select count(*) from compensatory_leave_ledger where employee_id=?",t.id())).isOne();
     }
 
     @Autowired com.peoplebase.api.overtime.service.OvertimeQueryService queries;
@@ -1112,15 +1153,20 @@ class OvertimePolicyIntegrationTests {
         assertThat(queries.history(t.id(),hidden.id(),reader).events()).hasSize(2);
     }
 
-    private String member() {
+    @Autowired com.peoplebase.api.employee.service.EmployeeService employees;
+
+    private String member() { return member(false); }
+
+    private String member(boolean pending) {
         String unique = code();
         long employee = jdbc.queryForObject("""
                 insert into employees(employee_code,company_email,first_name,last_name,date_of_birth,gender,
                     personal_email,phone,address,cccd_ciphertext,cccd_fingerprint,employee_type_id,hire_date,actual_join_date,status)
                 values (?,?,'Synthetic','Schedule',DATE '1990-01-01','OTHER','fixture@personal.test','0123','Synthetic',
                     decode(repeat('00',29),'hex'),?,(select id from employee_types where code='REGULAR'),
-                    DATE '2020-01-01',DATE '2020-01-01','ACTIVE') returning id
-                """, Long.class, unique, unique.toLowerCase() + "@peoplebase.test", UUID.randomUUID().toString().replace("-", "").repeat(2));
+                    DATE '2020-01-01',cast(? as date),?) returning id
+                """, Long.class, unique, unique.toLowerCase() + "@peoplebase.test", UUID.randomUUID().toString().replace("-", "").repeat(2),
+                pending?null:LocalDate.of(2020,1,1),pending?"PENDING_ONBOARDING":"ACTIVE");
         String username = unique.toLowerCase() + "@peoplebase.test";
         jdbc.update("""
                 insert into user_accounts(username,account_type,employee_id,status,password_hash,activated_at,password_changed_at)

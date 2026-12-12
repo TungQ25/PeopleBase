@@ -134,6 +134,24 @@ class OvertimeRequestSources {
         return new Resolved(policy,lines,List.copyOf(warnings));
     }
 
+    // Recheck the day worked, not the employee's status on the later HR review date.
+    void requireWorkedDay(long employee, LocalDate date) {
+        var target = em.find(Employee.class,employee);
+        em.refresh(target);
+        var last = lifecycle.approvedLastWorkingDates(employee);
+        if (target.getActualJoinDate()==null || date.isBefore(target.getActualJoinDate())
+                || target.getOnboardingClosedAt()!=null || "CONTRACTOR".equals(target.getEmployeeType().getCode())
+                || target.getTerminationDate()!=null && date.isAfter(target.getTerminationDate())
+                || last.size()>1 || last.stream().anyMatch(x -> x.getLastWorkingDate()==null
+                    || date.isAfter(x.getLastWorkingDate())) || lifecycle.hasUnpublishedPlan(employee,date))
+            throw new Ineligible("Ngày OT không đủ điều kiện xác nhận giờ làm thực tế.");
+        placement(employee,date);
+        var assigned = assignment(employee,date);
+        schedules.lockAll(List.of(assigned.schedule()));
+        dates.lock(date);
+        day(employee,date,assigned);
+    }
+
     private void placement(long employee, LocalDate date) {
         var placement = organization.effectiveAssignment(employee,date);
         if (placement==null || placement.getManagementLevel()==ManagementLevel.CEO)

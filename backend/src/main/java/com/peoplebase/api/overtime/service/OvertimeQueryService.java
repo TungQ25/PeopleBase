@@ -101,6 +101,7 @@ public class OvertimeQueryService {
                 select d.*,t.deadline,t.effective_status,c.id as calculation_id,c.exception_code,
                     lower(c.calculated_span) as calculated_start,upper(c.calculated_span) as calculated_end,
                     c.id is not null and not overtime_live_calculation(c.id) as stale,
+                    exists(select from overtime_resignation_exceptions x where x.detail_id=d.id) as resignation_conflict,
                     v.id as confirmation_id,v.confirmed_start,v.confirmed_end,v.confirmed_seconds,
                     v.compensation_outcome,v.window_id as effective_window
                 from overtime_request_details d
@@ -119,7 +120,7 @@ public class OvertimeQueryService {
                 r.getString("effective_status"),instant(r,"deadline"),r.getInt("last_confirmation_no"),
                 r.getObject("current_confirmation_no",Integer.class),r.getObject("calculation_id",Long.class),
                 instant(r,"calculated_start"),instant(r,"calculated_end"),r.getString("exception_code"),r.getBoolean("stale"),
-                r.getObject("confirmation_id",Long.class),instant(r,"confirmed_start"),instant(r,"confirmed_end"),
+                r.getBoolean("resignation_conflict"),r.getObject("confirmation_id",Long.class),instant(r,"confirmed_start"),instant(r,"confirmed_end"),
                 r.getBigDecimal("confirmed_seconds"),r.getString("compensation_outcome"),r.getObject("effective_window",Long.class)),id);
         var issues = issues(id);
         return jdbc.queryForObject("""

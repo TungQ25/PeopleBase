@@ -17,7 +17,7 @@ public final class OvertimeQueryDtos {
                          LocalTime requestedStart, LocalTime requestedEnd, LocalTime approvedStart, LocalTime approvedEnd,
                          String confirmationStatus, Instant deadline, int lastVersion, Integer currentVersion,
                          Long calculationId, Instant calculatedStart, Instant calculatedEnd, String calculationException,
-                         boolean stale, Long confirmationId, Instant confirmedStart, Instant confirmedEnd,
+                         boolean stale, boolean resignationConflict, Long confirmationId, Instant confirmedStart, Instant confirmedEnd,
                          BigDecimal confirmedSeconds, String effectiveType, Long effectiveWindowId) {}
     public record Issue(String source, long id, Long detailId, String code, boolean blocking, String reason,
                         Instant createdAt, Long resolvedBy, Instant resolvedAt, String resolutionReason) {}
