@@ -9,7 +9,7 @@ import java.time.Instant;
 public final class AttendanceExceptionDtos {
     private AttendanceExceptionDtos() {}
 
-    public enum ReviewAction { ACKNOWLEDGED_NO_ACTION, ACCEPT_AS_INCOMPLETE, ATTENDANCE_CORRECTION }
+    public enum ReviewAction { ACKNOWLEDGED_NO_ACTION, ACCEPT_AS_INCOMPLETE, ATTENDANCE_CORRECTION, MATCHED_TO_OVERTIME }
 
     public record ReviewRequest(@NotNull ReviewAction resolution, @NotBlank @Size(max = 2000) String reason) {}
 

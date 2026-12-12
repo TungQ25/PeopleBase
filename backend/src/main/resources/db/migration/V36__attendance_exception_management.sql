@@ -126,6 +126,32 @@ where i.blocking and i.state='OPEN'
         and i.source_reconciliation_result_id is null));
 
 -- Only manual reviews with an exact source, period and matching audit may use this path.
+-- V34 certifies each intersection. Only the union for the very same pair and
+-- BASE run may cover the session. Do not bridge gaps or count overlaps twice.
+CREATE VIEW attendance_overtime_coverage AS
+SELECT i.id AS issue_id,
+       CASE WHEN i.log_id=mi.log_id
+            THEN (array_agg(mi.id ORDER BY lower(c.calculated_span)))[1]
+            ELSE (array_agg(mo.id ORDER BY upper(c.calculated_span) DESC))[1] END AS match_id,
+       string_agg(c.id::text,',' ORDER BY lower(c.calculated_span)) AS calculation_ids,
+       string_agg(d.id::text,',' ORDER BY lower(c.calculated_span)) AS detail_ids
+FROM attendance_issues i
+JOIN current_attendance_calculations r ON r.id=i.calculation_run_id AND r.employee_id=i.employee_id
+JOIN overtime_calculations c ON c.attendance_run_id=r.id AND c.employee_id=r.employee_id
+JOIN overtime_request_details d ON d.id=c.detail_id AND d.employee_id=r.employee_id
+    AND d.work_date=r.work_date AND d.schedule_id=r.schedule_id
+    AND d.schedule_assignment_id=r.schedule_assignment_id AND d.settings_id=r.organization_settings_id
+    AND d.business_timezone=r.business_timezone AND d.approved_span @> c.calculated_span
+JOIN workflow_requests w ON w.id=d.request_id AND w.status IN ('APPROVED','COMPLETED')
+JOIN attendance_log_matches mi ON mi.id=c.in_match_id AND mi.overtime_detail_id=d.id
+JOIN attendance_log_matches mo ON mo.id=c.out_match_id AND mo.overtime_detail_id=d.id
+WHERE i.code IN ('UNMATCHED','UNSCHEDULED_ATTENDANCE') AND i.log_id IN (mi.log_id,mo.log_id)
+  AND mi.match_status='MATCHED_TO_OVERTIME' AND mo.match_status='MATCHED_TO_OVERTIME'
+  AND mi.overtime_covered_period=c.calculated_span AND mo.overtime_covered_period=c.calculated_span
+GROUP BY i.id,mi.log_id,mo.log_id,mi.event_at,mo.event_at
+HAVING range_agg(c.calculated_span)=tstzmultirange(tstzrange(mi.event_at,mo.event_at,'[)'))
+   AND sum(upper(c.calculated_span)-lower(c.calculated_span))=mo.event_at-mi.event_at;
+
 CREATE FUNCTION valid_attendance_review(prior attendance_issues, reviewed attendance_issues)
 RETURNS boolean LANGUAGE sql AS $$
     SELECT prior.state='OPEN' AND reviewed.state='RESOLVED'
@@ -142,19 +168,26 @@ RETURNS boolean LANGUAGE sql AS $$
                 AND a.after_data->'values'->>'sourceType'=v.source_type
             WHERE v.issue_id=prior.id AND (prior.period_id IS NULL OR prior.period_id=p.id)
               AND ((reviewed.resolution='ACCEPT_AS_INCOMPLETE' AND v.code='INCOMPLETE' AND p.state='REVIEWING')
+                OR (reviewed.resolution='MATCHED_TO_OVERTIME' AND v.source_type='BASE'
+                    AND p.state IN ('OPEN','REVIEWING','REOPENED') AND EXISTS (
+                        SELECT FROM attendance_overtime_coverage ot
+                        WHERE ot.issue_id=prior.id AND ot.match_id=reviewed.overtime_match_id
+                          AND a.after_data->'values'->>'overtimeMatchId'=ot.match_id::text
+                          AND a.after_data->'values'->>'overtimeCalculationIds'=ot.calculation_ids
+                          AND a.after_data->'values'->>'overtimeDetailIds'=ot.detail_ids))
                 OR (reviewed.resolution='ATTENDANCE_CORRECTION' AND v.code='LEAVE_ATTENDANCE_CONFLICT'
                     AND p.state IN ('OPEN','REVIEWING','REOPENED'))
                 OR (reviewed.resolution IN ('ACKNOWLEDGED_NO_ACTION','ATTENDANCE_CORRECTION') AND v.code IN ('UNMATCHED','UNSCHEDULED_ATTENDANCE')
                     AND p.state IN ('OPEN','REVIEWING','REOPENED')))
         )
     FROM (SELECT ARRAY['state','resolution','resolution_reason','resolved_by_id','resolved_at',
-        'leave_source_type','overtime_match_status'] AS fields) f
+        'leave_source_type','overtime_match_status','overtime_match_id'] AS fields) f
 $$;
 
 CREATE OR REPLACE FUNCTION protect_calculation_issue() RETURNS TRIGGER LANGUAGE plpgsql AS $$
 BEGIN
     IF OLD.calculation_run_id IS NOT NULL AND (TG_OP='DELETE' OR to_jsonb(NEW) IS DISTINCT FROM to_jsonb(OLD)) THEN
-        IF TG_OP='UPDATE' AND NEW.resolution IN ('ACCEPT_AS_INCOMPLETE','ACKNOWLEDGED_NO_ACTION','ATTENDANCE_CORRECTION')
+        IF TG_OP='UPDATE' AND NEW.resolution IN ('ACCEPT_AS_INCOMPLETE','ACKNOWLEDGED_NO_ACTION','ATTENDANCE_CORRECTION','MATCHED_TO_OVERTIME')
             AND valid_attendance_review(OLD, NEW) THEN RETURN NEW; END IF;
         IF TG_OP='DELETE' OR NEW.state<>'RESOLVED' OR NEW.resolution<>'SOURCE_RESOLVED'
             OR (to_jsonb(NEW)-ARRAY['state','resolution','resolution_reason','resolved_by_id','resolved_at','leave_source_type','overtime_match_status'])

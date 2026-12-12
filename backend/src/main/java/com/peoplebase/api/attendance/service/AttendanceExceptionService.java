@@ -2,6 +2,7 @@ package com.peoplebase.api.attendance.service;
 
 import com.peoplebase.api.attendance.dto.AttendanceCalculationDtos.CalculateRequest;
 import com.peoplebase.api.attendance.dto.AttendanceExceptionDtos.*;
+import com.peoplebase.api.attendance.dto.AttendanceReadDtos.SourceType;
 import com.peoplebase.api.attendance.entity.AttendanceIssue.Code;
 import com.peoplebase.api.attendance.service.AttendanceExceptionFoundation.Context;
 import com.peoplebase.api.audit.entity.AuditLog;
@@ -49,13 +50,14 @@ public class AttendanceExceptionService {
         var periods = lockPeriods(ctx, username, accept);
         long period = periods.get(ctx.workDate());
         String reason = request.reason().strip();
+        var overtime = action == ReviewAction.MATCHED_TO_OVERTIME ? overtimeCoverage(ctx) : null;
         var now = jdbc.queryForObject("select clock_timestamp()", Timestamp.class);
-        audit(ctx, period, action, reason, now);
+        audit(ctx, period, action, reason, now, overtime);
         int updated = jdbc.update("""
                 update attendance_issues set state='RESOLVED', resolution=?, resolution_reason=?,
-                    resolved_by_id=?, resolved_at=?
+                    resolved_by_id=?, resolved_at=?, overtime_match_id=?
                 where id=? and employee_id=? and state='OPEN' and blocking
-                """, action.name(), reason, ctx.actorId(), now, issue, employee);
+                """, action.name(), reason, ctx.actorId(), now, overtime == null ? null : overtime.matchId(), issue, employee);
         if (updated != 1) throw new ConflictException("Ngoại lệ đã thay đổi.");
         if (correction) {
             periods.forEach((date, id) -> recalculate(ctx, date, id, reason, username));
@@ -118,7 +120,30 @@ public class AttendanceExceptionService {
         return period;
     }
 
-    private void audit(Context ctx, long period, ReviewAction action, String reason, Timestamp now) {
+    private record OvertimeCoverage(long matchId, String calculations, String details) {}
+
+    private OvertimeCoverage overtimeCoverage(Context ctx) {
+        if (ctx.sourceType() != SourceType.BASE)
+            throw new ConflictException("OT chỉ hỗ trợ lần tính BASE khớp lịch đã duyệt.");
+        // Employee and period locks are held. Re-read coverage after waiting for the OT sources.
+        jdbc.queryForList("""
+                select d.id from overtime_calculations c
+                join overtime_request_details d on d.id=c.detail_id
+                join workflow_requests w on w.id=d.request_id
+                join attendance_log_matches m on m.id in (c.in_match_id,c.out_match_id)
+                where c.attendance_run_id=? and c.employee_id=? and m.log_id=?
+                order by w.id,d.id for share of w,d
+                """, Long.class, ctx.runId(), ctx.employeeId(), ctx.logId());
+        var rows = jdbc.query("""
+                select match_id,calculation_ids,detail_ids from attendance_overtime_coverage where issue_id=?
+                """, (rs, n) -> new OvertimeCoverage(rs.getLong(1), rs.getString(2), rs.getString(3)), ctx.issueId());
+        if (rows.size() != 1)
+            throw new ConflictException("Cần bằng chứng OT đã duyệt bao phủ trọn khoảng vào/ra của lần tính hiện hành.");
+        return rows.getFirst();
+    }
+
+    private void audit(Context ctx, long period, ReviewAction action, String reason, Timestamp now,
+                       OvertimeCoverage overtime) {
         var facts = new HashMap<String, String>();
         facts.put("employeeId", Long.toString(ctx.employeeId()));
         facts.put("periodId", Long.toString(period));
@@ -131,6 +156,11 @@ public class AttendanceExceptionService {
         if (ctx.logId() != null) facts.put("logId", ctx.logId().toString());
         facts.put("grant", ctx.grant().toString());
         if (ctx.protectedGrant() != null) facts.put("protectedGrant", ctx.protectedGrant().toString());
+        if (overtime != null) {
+            facts.put("overtimeMatchId", Long.toString(overtime.matchId()));
+            facts.put("overtimeCalculationIds", overtime.calculations());
+            facts.put("overtimeDetailIds", overtime.details());
+        }
         facts.put("state", "RESOLVED");
         facts.put("resolution", action.name());
         var actor = em.getReference(UserAccount.class, ctx.actorId());

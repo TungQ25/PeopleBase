@@ -74,6 +74,47 @@ class OvertimePolicyIntegrationTests {
         properties.add("spring.datasource.password", () -> "");
     }
 
+    @Test void attendanceReviewRejectsStaleCalculationAndUsesOnlyCurrentMatch() throws Exception {
+        var today = LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"));
+        var date = today.minusDays(1);
+        var t = historical(today);
+        var past = submit(requests.save(t.id(),null,draft(hours(date,18,20)),OWNER));
+        workflow.act(t.id(),past.id(),action(past.version(),APPROVE),reviewer());
+        attendancePolicy();
+        period(t,date);
+        long detail = count("select id from overtime_request_details where request_id=?",past.id());
+        var start = date.atTime(18,0).atZone(java.time.ZoneId.of("Asia/Ho_Chi_Minh")).toInstant();
+        var in = manual.create(t.id(),new CreateManualLogRequest(date,AttendanceEventType.CHECK_IN,start,
+                "OT start",code(),null),OWNER);
+        manual.create(t.id(),new CreateManualLogRequest(date,AttendanceEventType.CHECK_OUT,start.plusSeconds(7200),
+                "OT end",code(),null),OWNER);
+        var previous = calculations.calculate(t.id(),past.id(),detail,OWNER);
+        assertThat(previous.exceptionCode()).isNull();
+        String open = "select id from attendance_issues where log_id=? and state='OPEN'";
+        long oldIssue = count(open,in.id());
+        manual.create(t.id(),new CreateManualLogRequest(date,AttendanceEventType.CHECK_IN,start.plusSeconds(9000),
+                "Separate evidence",code(),null),OWNER);
+        long issue = count(open,in.id());
+        assertThat(issue).isNotEqualTo(oldIssue);
+        String actor = member();
+        grant(actor,"ORGANIZATION","attendance.resolve_exception");
+        reviewOvertime(t,oldIssue,actor).andExpect(status().isConflict());
+        reviewOvertime(t,issue,actor).andExpect(status().isConflict());
+        var current = calculations.calculate(t.id(),past.id(),detail,OWNER);
+        assertThat(current.attendanceRunId()).isNotEqualTo(previous.attendanceRunId());
+        assertThatThrownBy(() -> jdbc.update("""
+                update attendance_issues set state='RESOLVED',resolution='MATCHED_TO_OVERTIME',
+                    resolved_by_id=?,resolved_at=clock_timestamp(),resolution_reason='No audit',
+                    overtime_match_id=(select in_match_id from overtime_calculations where id=?) where id=?
+                """,ownerId,current.calculationId(),issue))
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+        reviewOvertime(t,issue,actor).andExpect(status().isOk());
+        assertThat(count("""
+                select count(*) from attendance_issues i join overtime_calculations c on c.in_match_id=i.overtime_match_id
+                where i.id=? and c.id=? and i.calculation_run_id=c.attendance_run_id
+                """,issue,current.calculationId())).isOne();
+    }
+
     @Autowired OvertimePolicyService policies;
     @Autowired OvertimeRequestService requests;
     @Autowired OvertimeWorkflowService workflow;
@@ -987,6 +1028,61 @@ class OvertimePolicyIntegrationTests {
 
     @Autowired com.peoplebase.api.leave.service.CompensatoryLeaveService leaveCredit;
     @Autowired ManualAttendanceService manual;
+
+    private org.springframework.test.web.servlet.ResultActions reviewOvertime(Target target, long issue, String actor)
+            throws Exception {
+        return mvc.perform(post("/api/attendance/employees/{employee}/exceptions/{issue}/review",target.id(),issue)
+                .with(user(actor)).contentType("application/json")
+                .content("""
+                        {"resolution":"MATCHED_TO_OVERTIME","reason":"Reconciled approved interval"}
+                        """));
+    }
+
+    @Test void attendanceReviewRequiresCompleteCoverageAndDoesNotConfirmOt() throws Exception {
+        var today = LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"));
+        var date = today.minusDays(1);
+        var t = historical(today);
+        var past = submit(requests.save(t.id(),null,draft(hours(date,18,19),hours(date,19,20)),OWNER));
+        workflow.act(t.id(),past.id(),action(past.version(),APPROVE),reviewer());
+        attendancePolicy();
+        period(t,date);
+        var start = date.atTime(18,7,1).atZone(java.time.ZoneId.of("Asia/Ho_Chi_Minh")).toInstant();
+        var in = manual.create(t.id(),new CreateManualLogRequest(date,AttendanceEventType.CHECK_IN,start,
+                "OT check in",code(),null),OWNER);
+        var out = manual.create(t.id(),new CreateManualLogRequest(date,AttendanceEventType.CHECK_OUT,start.plusSeconds(6500),
+                "OT check out",code(),null),OWNER);
+        String open = "select id from attendance_issues where employee_id=? and log_id=? and state='OPEN'";
+        long first = count(open,t.id(),in.id()), last = count(open,t.id(),out.id());
+        reviewOvertime(t,first,t.username()).andExpect(status().isForbidden());
+        reviewOvertime(t,first,OWNER).andExpect(status().isConflict());
+        var details = jdbc.queryForList("select id from overtime_request_details where request_id=? order by detail_no",
+                Long.class,past.id());
+        var left = calculations.calculate(t.id(),past.id(),details.getFirst(),OWNER);
+        assertThat(left.exceptionCode()).isEqualTo("PARTIAL_COVERAGE");
+        reviewOvertime(t,first,OWNER).andExpect(status().isConflict());
+        assertThat(count("select count(*) from attendance_issues where id in (?,?) and state='OPEN' and blocking",
+                first,last)).isEqualTo(2);
+        var right = calculations.calculate(t.id(),past.id(),details.getLast(),OWNER);
+        reviewOvertime(t,first,OWNER).andExpect(status().isOk()).andExpect(jsonPath("$.resolution").value("MATCHED_TO_OVERTIME"));
+        reviewOvertime(t,first,OWNER).andExpect(status().isConflict());
+        assertThat(count(open,t.id(),out.id())).isEqualTo(last);
+        reviewOvertime(t,last,OWNER).andExpect(status().isOk());
+        assertThat(count("""
+                select count(*) from attendance_issues i join attendance_log_matches m on m.id=i.overtime_match_id
+                where i.log_id=m.log_id and i.state='RESOLVED' and i.resolution='MATCHED_TO_OVERTIME'
+                  and ((i.id=? and m.overtime_detail_id=?) or (i.id=? and m.overtime_detail_id=?))
+                """,first,left.detailId(),last,right.detailId())).isEqualTo(2);
+        assertThat(count("""
+                select count(*) from audit_logs where entity_type='AttendanceIssue' and entity_id in (?,?)
+                  and action='MATCHED_TO_OVERTIME' and after_data->'values'->>'overtimeCalculationIds'=?
+                """,first,last,left.calculationId()+","+right.calculationId())).isEqualTo(2);
+        assertThat(count("select count(*) from overtime_issues where id in (?,?) and resolved_at is null",
+                left.issueId(),right.issueId())).isEqualTo(2);
+        assertThat(count("select count(*) from overtime_confirmation_versions where detail_id in (?,?)",
+                left.detailId(),right.detailId())).isZero();
+        assertThat(count("select count(*) from overtime_period_blockers where detail_id in (?,?)",
+                left.detailId(),right.detailId())).isEqualTo(2);
+    }
 
     @Test void benefitsRequireStableSourcesAndWholeRequestCorrection() throws Exception {
         var today = LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"));
