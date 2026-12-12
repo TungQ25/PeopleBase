@@ -92,7 +92,7 @@ class FoundationPersistenceTests {
 
     @Test
     void validatesFoundationMappingsAgainstBaselineAndSchedulePermissionMigration() {
-        assertThat(flyway.info().applied()).hasSize(32);
+        assertThat(flyway.info().applied()).hasSize(34);
         assertThat(factory.getMetamodel().getEntities()).hasSize(18);
         assertThat(factory.getMetamodel().entity(EmployeeStatusPeriod.class)
                 .getAttribute("status").getJavaType()).isEqualTo(EmployeePeriodStatus.class);

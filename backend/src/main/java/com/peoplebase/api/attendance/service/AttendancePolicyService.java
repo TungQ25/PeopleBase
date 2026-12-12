@@ -200,6 +200,8 @@ select distinct d from (
                                 """
 select exists(select 1 from attendance_results where work_date >= cast(? as date)
     and (cast(? as date) is null or work_date < cast(? as date)))
+or exists(select 1 from attendance_calculation_runs where work_date >= cast(? as date)
+    and (cast(? as date) is null or work_date < cast(? as date)))
 or exists(select 1 from schedule_source_reconciliations where work_date >= cast(? as date)
     and (cast(? as date) is null or work_date < cast(? as date)))
 or exists(select 1 from missing_attendance_requests m join scheduled_shifts s on s.id=m.scheduled_shift_id
@@ -208,6 +210,9 @@ or exists(select 1 from attendance_periods p join attendance_period_versions v o
     where v.sealed and p.period_span && daterange(cast(? as date),cast(? as date),'[)'))
 """,
                                 Boolean.class,
+                                from,
+                                to,
+                                to,
                                 from,
                                 to,
                                 to,

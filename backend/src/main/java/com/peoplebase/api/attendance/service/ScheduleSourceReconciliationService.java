@@ -1,8 +1,11 @@
 package com.peoplebase.api.attendance.service;
 
+import static com.peoplebase.api.attendance.service.AttendanceCalculationEngine.instant;
+
 import com.peoplebase.api.attendance.dto.ScheduleReconciliationDtos.*;
 import com.peoplebase.api.attendance.dto.ScheduledShiftPreviewDtos.*;
 import com.peoplebase.api.attendance.repository.*;
+import com.peoplebase.api.attendance.service.AttendanceCalculationEngine.Input;
 import com.peoplebase.api.audit.entity.AuditLog;
 import com.peoplebase.api.auth.entity.UserAccount;
 import com.peoplebase.api.auth.enums.AccountType;
@@ -23,7 +26,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.*;
 import org.springframework.validation.annotation.Validated;
 
-import java.math.BigDecimal;
 import java.time.*;
 import java.util.*;
 
@@ -37,6 +39,7 @@ public class ScheduleSourceReconciliationService {
     public static final String VIEW = "attendance.view_schedule_reconciliation";
     public static final String VIEW_PROTECTED = "attendance.view_schedule_reconciliation_protected";
     private final JdbcTemplate jdbc;
+    private final AttendanceCalculationEngine engine;
     private final EntityManager em;
     private final UserAccountRepository accounts;
     private final AuthorizationService authorization;
@@ -54,9 +57,39 @@ public class ScheduleSourceReconciliationService {
             LocalDate date,
             @NotNull @Valid ReconcileRequest request,
             String username) {
+        return reconcileAuthorized(employee, date, request, username, RECONCILE, PROTECTED, true);
+    }
+
+    // Called only inside an Attendance command transaction; permission codes never come from JSON.
+    Reconciliation reconcileForAttendance(
+            Long employee,
+            LocalDate date,
+            ReconcileRequest request,
+            String username,
+            String permission,
+            String protectedPermission) {
+        return reconcileAuthorized(
+                employee, date, request, username, permission, protectedPermission, false);
+    }
+
+    private Reconciliation reconcileAuthorized(
+            Long employee,
+            LocalDate date,
+            ReconcileRequest request,
+            String username,
+            String permission,
+            String protectedPermission,
+            boolean organizationOnly) {
         finite(date);
         accounts.lockByType(AccountType.SYSTEM_OWNER).orElseThrow(AuthorizationService::denied);
-        var access = authorize(employee, date, username, RECONCILE, PROTECTED);
+        var access =
+                authorizeCommand(
+                        employee,
+                        date,
+                        username,
+                        permission,
+                        protectedPermission,
+                        organizationOnly);
         employeeLock.lock(employee);
         corrections.lockEmployeeSources(List.of(employee));
         var ids =
@@ -85,9 +118,10 @@ public class ScheduleSourceReconciliationService {
                                 employee,
                                 new PreviewRequest(date, date.plusDays(1)),
                                 username,
-                                RECONCILE,
-                                PROTECTED,
-                                false)
+                                permission,
+                                protectedPermission,
+                                false,
+                                organizationOnly)
                         .days()
                         .getFirst();
         if (!correction.equals(day.sourceCorrectionId())) throw stale();
@@ -143,7 +177,8 @@ public class ScheduleSourceReconciliationService {
                         key);
         if (!existing.isEmpty()) {
             var result = read(existing.getFirst());
-            authorizeEvidenceDates(result, username, RECONCILE, PROTECTED);
+            authorizeEvidenceDates(
+                    result, username, permission, protectedPermission, organizationOnly);
             return result;
         }
 
@@ -152,7 +187,14 @@ public class ScheduleSourceReconciliationService {
                 logs.stream()
                         .map(l -> l.at().atZone(ZoneId.of(day.settings().timezone())).toLocalDate())
                         .distinct()
-                        .toList()) authorize(employee, inputDate, username, RECONCILE, PROTECTED);
+                        .toList())
+            authorizeCommand(
+                    employee,
+                    inputDate,
+                    username,
+                    permission,
+                    protectedPermission,
+                    organizationOnly);
         if (logs.stream()
                 .anyMatch(l -> !l.voided() && !l.excluded() && l.at().isAfter(clock.instant())))
             throw new ConflictException("Evidence có thời điểm tương lai; chưa thể đối soát.");
@@ -164,8 +206,8 @@ public class ScheduleSourceReconciliationService {
                                 : day.contexts().contains("TEMPORARILY_INACTIVE")
                                         ? "TEMPORARY_INACTIVE"
                                         : null;
-        var matches = match(logs, day, cover);
-        var results = calculate(day, matches, cover);
+        var matches = engine.match(logs, day, cover);
+        var results = engine.calculate(day, matches, cover);
         int revision =
                 jdbc.queryForObject(
                         "select coalesce(max(revision_no),0)+1 from schedule_source_reconciliations"
@@ -247,6 +289,9 @@ values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) returning id
                 jdbc.queryForList(
                         """
 select issue_id from pending_schedule_source_reconciliation where employee_id=? and work_date=?
+union select i.id from attendance_issues i join attendance_calculation_runs r on r.id=i.calculation_run_id
+where r.employee_id=? and r.work_date=? and i.state='OPEN'
+and exists(select 1 from schedule_source_invalidations v where v.calculation_run_id=r.id)
 union select i.id from attendance_issues i join schedule_source_reconciliations r on r.id=i.source_reconciliation_run_id
 where r.employee_id=? and r.work_date=? and r.id<>? and i.state='OPEN'
 union select i.id from attendance_issues i where i.employee_id=? and i.state='OPEN'
@@ -255,6 +300,8 @@ and i.source_reconciliation_run_id is null and (
     or (i.code in ('UNMATCHED','UNSCHEDULED_ATTENDANCE') and exists(select 1 from schedule_source_reconciliation_matches m where m.run_id=? and m.log_id=i.log_id))) order by 1
 """,
                         Long.class,
+                        employee,
+                        date,
                         employee,
                         date,
                         employee,
@@ -278,7 +325,8 @@ and i.source_reconciliation_run_id is null and (
                     access.accountId(),
                     issue);
         }
-        authorize(employee, date, username, RECONCILE, PROTECTED);
+        authorizeCommand(
+                employee, date, username, permission, protectedPermission, organizationOnly);
         var after = businessTime.lockBusinessDate(clock);
         if (!business.settingsId().equals(after.settingsId())
                 || !business.date().equals(after.date())) throw stale();
@@ -361,6 +409,15 @@ and i.source_reconciliation_run_id is null and (
 
     private void authorizeEvidenceDates(
             Reconciliation run, String username, String permission, String protectedPermission) {
+        authorizeEvidenceDates(run, username, permission, protectedPermission, true);
+    }
+
+    private void authorizeEvidenceDates(
+            Reconciliation run,
+            String username,
+            String permission,
+            String protectedPermission,
+            boolean organizationOnly) {
         String timezone =
                 jdbc.queryForObject(
                         "select business_timezone from schedule_source_corrections where id=?",
@@ -371,11 +428,14 @@ and i.source_reconciliation_run_id is null and (
                         .map(m -> m.eventAt().atZone(ZoneId.of(timezone)).toLocalDate())
                         .distinct()
                         .toList())
-            authorize(run.employeeId(), inputDate, username, permission, protectedPermission);
+            authorizeCommand(
+                    run.employeeId(),
+                    inputDate,
+                    username,
+                    permission,
+                    protectedPermission,
+                    organizationOnly);
     }
-
-    private record Input(
-            Long id, Long revision, String type, Instant at, boolean voided, boolean excluded) {}
 
     private List<Input> inputs(Long correction) {
         return jdbc.query(
@@ -389,148 +449,6 @@ and i.source_reconciliation_run_id is null and (
                                 rs.getBoolean("voided"),
                                 rs.getBoolean("excluded")),
                 correction);
-    }
-
-    private List<Match> match(List<Input> logs, DayPreview day, String cover) {
-        ZoneId zone = ZoneId.of(day.settings().timezone());
-        List<Match> matches = new ArrayList<>();
-        for (var l : logs) {
-            String status;
-            String slot = null;
-            if (l.voided()) status = "VOIDED";
-            else if (l.excluded()) status = "EXCLUDED";
-            else if (!l.at().atZone(zone).toLocalDate().equals(day.workDate()))
-                status = "OUT_OF_DAY";
-            else if (cover != null || day.candidates().isEmpty()) status = "UNSCHEDULED_ATTENDANCE";
-            else {
-                var candidates =
-                        day.candidates().stream()
-                                .filter(
-                                        c -> {
-                                            var r = c.revision();
-                                            var from =
-                                                    l.type().equals("CHECK_IN")
-                                                            ? r.checkinFrom()
-                                                            : r.checkoutFrom();
-                                            var to =
-                                                    l.type().equals("CHECK_IN")
-                                                            ? r.checkinTo()
-                                                            : r.checkoutTo();
-                                            return !l.at().isBefore(
-                                                                    instant(
-                                                                            day.workDate(),
-                                                                            from,
-                                                                            zone))
-                                                    && !l.at().isAfter(
-                                                                    instant(
-                                                                            day.workDate(),
-                                                                            to,
-                                                                            zone));
-                                        })
-                                .toList();
-                if (candidates.size() > 1)
-                    throw new ConflictException("Matching window có ambiguity; không tự chọn ca.");
-                status = candidates.isEmpty() ? "UNMATCHED" : "MATCHED";
-                if (!candidates.isEmpty()) slot = candidates.getFirst().slot().name();
-            }
-            matches.add(new Match(l.id(), l.revision(), l.type(), l.at(), status, slot));
-        }
-        return List.copyOf(matches);
-    }
-
-    private List<Result> calculate(DayPreview day, List<Match> matches, String cover) {
-        ZoneId zone = ZoneId.of(day.settings().timezone());
-        List<Result> results = new ArrayList<>();
-        for (int i = 0; i < day.candidates().size(); i++)
-            for (int j = i + 1; j < day.candidates().size(); j++) {
-                var a = day.candidates().get(i).revision();
-                var b = day.candidates().get(j).revision();
-                if (a.startTime().isBefore(b.endTime()) && b.startTime().isBefore(a.endTime()))
-                    throw new ConflictException(
-                            "Khung làm việc của các ca chồng lấn; cần sửa nguồn trước khi tính phút"
-                                    + " bình thường.");
-            }
-        for (var c : day.candidates()) {
-            var in =
-                    matches.stream()
-                            .filter(
-                                    m ->
-                                            c.slot().name().equals(m.slot())
-                                                    && m.eventType().equals("CHECK_IN"))
-                            .min(Comparator.comparing(Match::eventAt).thenComparing(Match::logId))
-                            .orElse(null);
-            var out =
-                    matches.stream()
-                            .filter(
-                                    m ->
-                                            c.slot().name().equals(m.slot())
-                                                    && m.eventType().equals("CHECK_OUT"))
-                            .max(Comparator.comparing(Match::eventAt).thenComparing(Match::logId))
-                            .orElse(null);
-            if (in != null && out != null && in.eventAt().isAfter(out.eventAt()))
-                throw new ConflictException(
-                        "CHECK_OUT trước CHECK_IN; cần correction evidence trước khi tính lại.");
-            var r = c.revision();
-            Instant start = instant(day.workDate(), r.startTime(), zone),
-                    end = instant(day.workDate(), r.endTime(), zone);
-            BigDecimal late = in == null ? BigDecimal.ZERO : seconds(start, in.eventAt());
-            BigDecimal early = out == null ? BigDecimal.ZERO : seconds(out.eventAt(), end);
-            BigDecimal normal = BigDecimal.ZERO;
-            if (in != null && out != null)
-                normal =
-                        seconds(
-                                in.eventAt().isAfter(start) ? in.eventAt() : start,
-                                out.eventAt().isBefore(end) ? out.eventAt() : end);
-            String completion =
-                    in == null && out == null
-                            ? "NO_ATTENDANCE"
-                            : in != null && out != null ? "COMPLETE" : "INCOMPLETE";
-            results.add(
-                    new Result(
-                            c.slot().name(),
-                            r.id(),
-                            cover == null ? "REQUIRED" : "NOT_REQUIRED",
-                            completion,
-                            cover != null
-                                    ? "NOT_REQUIRED"
-                                    : completion.equals("COMPLETE")
-                                            ? "ATTENDED"
-                                            : completion.equals("INCOMPLETE")
-                                                    ? "INCOMPLETE"
-                                                    : "ABSENT",
-                            cover,
-                            in == null ? null : in.logId(),
-                            out == null ? null : out.logId(),
-                            in == null ? null : in.eventAt(),
-                            out == null ? null : out.eventAt(),
-                            late,
-                            early,
-                            cover == null
-                                    && late.compareTo(
-                                                    BigDecimal.valueOf(r.lateGraceMinutes() * 60L))
-                                            > 0,
-                            cover == null
-                                    && early.compareTo(
-                                                    BigDecimal.valueOf(r.earlyGraceMinutes() * 60L))
-                                            > 0,
-                            normal));
-        }
-        return List.copyOf(results);
-    }
-
-    private static Instant instant(LocalDate d, LocalTime t, ZoneId z) {
-        var local = LocalDateTime.of(d, t);
-        var offsets = z.getRules().getValidOffsets(local);
-        if (offsets.size() != 1)
-            throw new ConflictException(
-                    "Giờ ca rơi vào timezone gap/overlap; cần cấu hình rõ trước đối soát.");
-        return local.toInstant(offsets.getFirst());
-    }
-
-    private static BigDecimal seconds(Instant from, Instant to) {
-        return to.isAfter(from)
-                ? BigDecimal.valueOf(Duration.between(from, to).toNanos(), 9)
-                : BigDecimal.ZERO;
     }
 
     private void issue(
@@ -639,8 +557,18 @@ and (i.source_reconciliation_result_id in (select id from schedule_source_reconc
             String username,
             String permission,
             String protectedPermission) {
+        return authorizeCommand(employee, date, username, permission, protectedPermission, true);
+    }
+
+    private AuthorizationService.Access authorizeCommand(
+            Long employee,
+            LocalDate date,
+            String username,
+            String permission,
+            String protectedPermission,
+            boolean organizationOnly) {
         var access = authorization.access(username);
-        authorization.requireOrganization(access, permission);
+        if (organizationOnly) authorization.requireOrganization(access, permission);
         if (!authorization.canEmployee(access, permission, protectedPermission, employee, date))
             throw AuthorizationService.denied();
         return access;

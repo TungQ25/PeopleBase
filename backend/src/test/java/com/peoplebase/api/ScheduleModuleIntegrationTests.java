@@ -8,6 +8,7 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
+import com.peoplebase.api.attendance.dto.AttendanceCalculationDtos.*;
 import com.peoplebase.api.attendance.dto.AttendanceCycleDtos.*;
 import com.peoplebase.api.attendance.dto.CycleConfigurationRepairDtos.*;
 import com.peoplebase.api.attendance.dto.CycleCoverageDtos.*;
@@ -123,6 +124,7 @@ class ScheduleModuleIntegrationTests {
     @Autowired ScheduleSourceHistoryService sourceHistory;
     @Autowired ScheduleSourceReconciliationService reconciliation;
     @Autowired AttendancePolicyService attendancePolicies;
+    @Autowired AttendanceCalculationService calculations;
     @Autowired ScheduleAssignmentService assignments;
     @Autowired AttendanceCycleService cycles;
     @Autowired CycleConfigurationRepairService repairs;
@@ -153,6 +155,8 @@ class ScheduleModuleIntegrationTests {
         for (String permission :
                 List.of(
                         ScheduleGenerationService.GENERATE,
+                        AttendanceCalculationService.CALCULATE,
+                        AttendanceCalculationService.PROTECTED,
                         ScheduleGenerationService.GENERATE_PROTECTED,
                         ScheduleChangeService.MANAGE_PROTECTED,
                         WorkCalendarAdjustmentService.MANAGE_PROTECTED,
@@ -1560,7 +1564,11 @@ class ScheduleModuleIntegrationTests {
                 .isEqualTo(1);
         ensurePolicy();
         clock.set(date.plusDays(1).atStartOfDay(ZoneId.of("Asia/Ho_Chi_Minh")).toInstant());
-        var correctionSource=corrected.corrections().stream().filter(c->c.employeeId().equals(f.employee())).findFirst().orElseThrow();
+        var correctionSource =
+                corrected.corrections().stream()
+                        .filter(c -> c.employeeId().equals(f.employee()))
+                        .findFirst()
+                        .orElseThrow();
         var recalculated =
                 reconciliation.reconcile(
                         f.employee(),
@@ -2851,26 +2859,954 @@ from scheduled_shifts where id=? returning id
         long base = generation.generate(f.employee(), request(f), OWNER).shifts().getFirst().id();
         long replacement = schedule(shiftId);
         addCycle(replacement, f.from(), f.to());
-        var correction = sourceCorrections.correct(f.employee(),
-                new CorrectSourceRequest(f.from(), 0, List.of(base), replacement, "Policy source regression"), OWNER);
+        var correction =
+                sourceCorrections.correct(
+                        f.employee(),
+                        new CorrectSourceRequest(
+                                f.from(),
+                                0,
+                                List.of(base),
+                                replacement,
+                                "Policy source regression"),
+                        OWNER);
         ensurePolicy();
         clock.set(f.from().plusDays(1).atStartOfDay(ZoneId.of("Asia/Ho_Chi_Minh")).toInstant());
-        var result = reconciliation.reconcile(f.employee(), f.from(), new ReconcileRequest(correction.id(), "Policy source regression"), OWNER);
-        long policy = id("select policy_id from schedule_source_reconciliations where id=?", result.id());
-        String inputKey = jdbc.queryForObject("select input_key from schedule_source_reconciliations where id=?", String.class, result.id());
+        var result =
+                reconciliation.reconcile(
+                        f.employee(),
+                        f.from(),
+                        new ReconcileRequest(correction.id(), "Policy source regression"),
+                        OWNER);
+        long policy =
+                id("select policy_id from schedule_source_reconciliations where id=?", result.id());
+        String inputKey =
+                jdbc.queryForObject(
+                        "select input_key from schedule_source_reconciliations where id=?",
+                        String.class,
+                        result.id());
+        Fixture normal = calculationFixture();
+        var normalRun = calculate(normal);
+        String normalKey =
+                jdbc.queryForObject(
+                        "select input_key from attendance_calculation_runs where id=?",
+                        String.class,
+                        normalRun.id());
 
         clock.set(f.from().minusDays(1).atStartOfDay(ZoneId.of("Asia/Ho_Chi_Minh")).toInstant());
-        assertThatThrownBy(() -> attendancePolicies.revise(policy,
-                new com.peoplebase.api.attendance.dto.AttendancePolicyDtos.PolicyWriteRequest((short) 5, f.from(), null, "Consumed date"), OWNER))
+        assertThatThrownBy(
+                        () ->
+                                attendancePolicies.revise(
+                                        policy,
+                                        new com.peoplebase.api.attendance.dto.AttendancePolicyDtos
+                                                .PolicyWriteRequest(
+                                                (short) 5, f.from(), null, "Consumed date"),
+                                        OWNER))
                 .isInstanceOf(ConflictException.class);
-        assertThat(jdbc.queryForObject("select effective_to from attendance_policy_versions where id=?", LocalDate.class, policy)).isNull();
+        assertThat(
+                        jdbc.queryForObject(
+                                "select effective_to from attendance_policy_versions where id=?",
+                                LocalDate.class,
+                                policy))
+                .isNull();
 
-        var next = attendancePolicies.revise(policy,
-                new com.peoplebase.api.attendance.dto.AttendancePolicyDtos.PolicyWriteRequest((short) 5, LocalDate.of(9000, 1, 1), null, "Prospective policy"), OWNER);
+        var next =
+                attendancePolicies.revise(
+                        policy,
+                        new com.peoplebase.api.attendance.dto.AttendancePolicyDtos
+                                .PolicyWriteRequest(
+                                (short) 5, LocalDate.of(9000, 1, 1), null, "Prospective policy"),
+                        OWNER);
         assertThat(next.revisionNo()).isEqualTo(2);
-        assertThat(jdbc.queryForObject("select schedule_reconciliation_input_key(?)", String.class, correction.id())).isEqualTo(inputKey);
-        assertThat(reconciliation.current(f.employee(), f.from(), OWNER).id()).isEqualTo(result.id());
-        assertThat(reconciliation.history(f.employee(), f.from(), f.from().plusDays(1), OWNER)).anyMatch(r -> r.id().equals(result.id()));
+        assertThat(
+                        jdbc.queryForObject(
+                                "select attendance_calculation_input_key(?,cast(? as"
+                                        + " date),'Asia/Ho_Chi_Minh')",
+                                String.class,
+                                normal.employee(),
+                                normal.from()))
+                .isEqualTo(normalKey);
+        assertThat(
+                        count(
+                                "select count(*) from current_attendance_calculations where id=?",
+                                normalRun.id()))
+                .isEqualTo(1);
+        assertThat(
+                        jdbc.queryForObject(
+                                "select schedule_reconciliation_input_key(?)",
+                                String.class,
+                                correction.id()))
+                .isEqualTo(inputKey);
+        assertThat(reconciliation.current(f.employee(), f.from(), OWNER).id())
+                .isEqualTo(result.id());
+        assertThat(reconciliation.history(f.employee(), f.from(), f.from().plusDays(1), OWNER))
+                .anyMatch(r -> r.id().equals(result.id()));
+    }
+
+    @Test
+    void baseCalculationSelectsEarliestInLatestOutAndPreservesFractionalMinutes() {
+        Fixture f = calculationFixture();
+        long in = raw(f.employee(), f.from(), "CHECK_IN", 8, 5, 30);
+        raw(f.employee(), f.from(), "CHECK_IN", 8, 10, 0);
+        raw(f.employee(), f.from(), "CHECK_OUT", 11, 50, 0);
+        long out = raw(f.employee(), f.from(), "CHECK_OUT", 12, 0, 0);
+        var result = calculate(f);
+        assertThat(result.sourceType()).isEqualTo("BASE");
+        assertThat(result.current()).isTrue();
+        assertThat(result.matches()).hasSize(4);
+        var slot = result.results().getFirst();
+        assertThat(slot.inLogId()).isEqualTo(in);
+        assertThat(slot.outLogId()).isEqualTo(out);
+        assertThat(slot.lateSeconds()).isEqualByComparingTo("330");
+        assertThat(slot.normalWorkingSeconds()).isEqualByComparingTo("14070");
+        assertThat(slot.lateViolation()).isTrue();
+        assertThat(slot.presence()).isEqualTo("ATTENDED");
+        assertThat(
+                        count(
+                                "select count(*) from attendance_results where employee_id=?",
+                                f.employee()))
+                .isZero();
+        assertThat(
+                        count(
+                                "select count(*) from audit_logs where"
+                                        + " action='ATTENDANCE_CALCULATED' and entity_id=?",
+                                result.id()))
+                .isEqualTo(1);
+        assertThat(calculate(f).id()).isEqualTo(result.id());
+        assertThat(
+                        count(
+                                "select count(*) from attendance_calculation_runs where"
+                                        + " employee_id=?",
+                                f.employee()))
+                .isEqualTo(1);
+    }
+
+    @Test
+    void baseIncompleteRecalculationResolvesOldIssueAndKeepsBothVersions() {
+        Fixture f = calculationFixture();
+        raw(f.employee(), f.from(), "CHECK_IN", 8, 0, 0);
+        var first = calculate(f);
+        assertThat(first.results().getFirst().presence()).isEqualTo("INCOMPLETE");
+        assertThat(first.blockingIssueIds()).hasSize(1);
+        raw(f.employee(), f.from(), "CHECK_OUT", 12, 0, 0);
+        assertThat(
+                        count(
+                                "select count(*) from current_attendance_calculations where id=?",
+                                first.id()))
+                .isZero();
+        var second = calculate(f);
+        assertThat(second.revisionNo()).isEqualTo(2);
+        assertThat(second.results().getFirst().presence()).isEqualTo("ATTENDED");
+        assertThat(second.blockingIssueIds()).isEmpty();
+        assertThat(
+                        count(
+                                "select count(*) from attendance_calculation_results where run_id"
+                                        + " in (?,?)",
+                                first.id(),
+                                second.id()))
+                .isEqualTo(2);
+        assertThat(
+                        count(
+                                "select count(*) from attendance_calculation_resolutions where"
+                                        + " issue_id=? and run_id=?",
+                                first.blockingIssueIds().getFirst(),
+                                second.id()))
+                .isEqualTo(1);
+        assertThat(
+                        count(
+                                "select count(*) from attendance_issues where id=? and"
+                                        + " state='RESOLVED'",
+                                first.blockingIssueIds().getFirst()))
+                .isEqualTo(1);
+    }
+
+    @Test
+    void absenceRequiresAFinishedShiftAndPendingDoesNotPublishAResult() {
+        Fixture f = calculationFixture();
+        clock.set(at(f.from(), 9, 0, 0).toInstant());
+        var pending = calculate(f);
+        assertThat(pending.status()).isEqualTo("PENDING_SHIFT_END");
+        assertThat(pending.id()).isNull();
+        assertThat(pending.results()).isEmpty();
+        assertThat(
+                        count(
+                                "select count(*) from attendance_calculation_runs where"
+                                        + " employee_id=?",
+                                f.employee()))
+                .isZero();
+        clock.set(at(f.from(), 12, 0, 0).toInstant());
+        assertThat(calculate(f).results().getFirst().presence()).isEqualTo("ABSENT");
+    }
+
+    @Test
+    void pendingCalculationMatchesActualLogWithoutClaimingAbsence() {
+        Fixture f = calculationFixture();
+        long log = raw(f.employee(), f.from(), "CHECK_IN", 8, 0, 0);
+        clock.set(at(f.from(), 9, 0, 0).toInstant());
+        var pending = calculate(f);
+        assertThat(pending.matches()).extracting(Match::logId).containsExactly(log);
+        assertThat(pending.matches().getFirst().status()).isEqualTo("MATCHED");
+        assertThat(pending.results()).isEmpty();
+        assertThat(count("select count(*) from attendance_logs where id=?", log)).isEqualTo(1);
+    }
+
+    @Test
+    void unmatchedLogDoesNotCreateFalseAttendanceAndSundayRemainsUnscheduled() {
+        Fixture f = calculationFixture();
+        raw(f.employee(), f.from(), "CHECK_IN", 7, 0, 0);
+        var result = calculate(f);
+        assertThat(result.matches().getFirst().status()).isEqualTo("UNMATCHED");
+        assertThat(result.results().getFirst().presence()).isEqualTo("ABSENT");
+        assertThat(result.blockingIssueIds()).hasSize(1);
+        LocalDate sunday = f.from().plusDays(6);
+        raw(f.employee(), sunday, "CHECK_IN", 8, 0, 0);
+        clock.set(at(sunday.plusDays(1), 0, 0, 0).toInstant());
+        var off =
+                calculations.calculate(
+                        f.employee(), new CalculateRequest(sunday, "Off-day evidence"), OWNER);
+        assertThat(off.matches().getFirst().status()).isEqualTo("UNSCHEDULED_ATTENDANCE");
+        assertThat(off.results()).isEmpty();
+        assertThat(off.blockingIssueIds()).hasSize(1);
+    }
+
+    @Test
+    void holidayHasNoObligationAndActualLogsRemainUnscheduledEvidence() {
+        Fixture f = fixture(true);
+        calendars.create(
+                new CreateCalendarDayRequest(
+                        f.from(), PUBLIC_HOLIDAY, "Synthetic holiday", "Holiday calculation"),
+                OWNER);
+        generation.generate(f.employee(), request(f), OWNER);
+        ensurePolicy();
+        raw(f.employee(), f.from(), "CHECK_IN", 8, 0, 0);
+        clock.set(at(f.from().plusDays(1), 0, 0, 0).toInstant());
+        var result = calculate(f);
+        assertThat(result.results().getFirst().presence()).isEqualTo("NOT_REQUIRED");
+        assertThat(result.results().getFirst().normalWorkingSeconds()).isEqualByComparingTo("0");
+        assertThat(result.matches().getFirst().status()).isEqualTo("UNSCHEDULED_ATTENDANCE");
+    }
+
+    @Test
+    void latestVoidedManualRevisionNeverFallsBackToRawInput() {
+        Fixture f = calculationFixture();
+        long in = raw(f.employee(), f.from(), "CHECK_IN", 8, 0, 0);
+        raw(f.employee(), f.from(), "CHECK_OUT", 12, 0, 0);
+        var first = calculate(f);
+        jdbc.update(
+                "insert into"
+                    + " attendance_log_revisions(log_id,revision_no,event_at,is_voided,actor_id,reason)"
+                    + " values (?,1,?,true,?,'Voided fixture')",
+                in,
+                at(f.from(), 8, 0, 0),
+                ownerId);
+        var second = calculate(f);
+        assertThat(second.matches())
+                .anyMatch(
+                        m ->
+                                m.logId().equals(in)
+                                        && m.status().equals("VOIDED")
+                                        && m.logRevisionId() != null);
+        assertThat(second.results().getFirst().inLogId()).isNull();
+        assertThat(second.results().getFirst().presence()).isEqualTo("INCOMPLETE");
+        assertThat(
+                        count(
+                                "select count(*) from attendance_calculation_results where run_id=?"
+                                        + " and presence='ATTENDED'",
+                                first.id()))
+                .isEqualTo(1);
+    }
+
+    @Test
+    void movedManualEvidenceStaysInOldDayLineageAndIsCalculatedOnNewDay() {
+        Fixture f = calculationFixture();
+        raw(f.employee(), f.from(), "CHECK_IN", 8, 0, 0);
+        long out = raw(f.employee(), f.from(), "CHECK_OUT", 12, 0, 0);
+        var first = calculate(f);
+        LocalDate next = f.from().plusDays(1);
+        jdbc.update(
+                "insert into"
+                    + " attendance_log_revisions(log_id,revision_no,event_at,is_voided,actor_id,reason)"
+                    + " values (?,1,?,false,?,'Moved fixture')",
+                out,
+                at(next, 12, 0, 0),
+                ownerId);
+        clock.set(at(next.plusDays(1), 0, 0, 0).toInstant());
+        var old = calculate(f);
+        var newer =
+                calculations.calculate(
+                        f.employee(),
+                        new CalculateRequest(next, "Moved input recalculation"),
+                        OWNER);
+        assertThat(old.matches())
+                .anyMatch(m -> m.logId().equals(out) && m.status().equals("OUT_OF_DAY"));
+        assertThat(old.results().getFirst().presence()).isEqualTo("INCOMPLETE");
+        assertThat(newer.results().getFirst().outLogId()).isEqualTo(out);
+        assertThat(newer.results().getFirst().presence()).isEqualTo("INCOMPLETE");
+        assertThat(
+                        count(
+                                "select count(*) from attendance_calculation_matches where"
+                                        + " run_id=?",
+                                first.id()))
+                .isEqualTo(2);
+    }
+
+    @Test
+    void baseCalculationIsInvalidatedByCorrectionAndOnlyRealReconciliationResolvesIssues() {
+        Fixture f = fixture(true);
+        long replacement = schedule(shiftId);
+        addCycle(replacement, f.from(), f.to());
+        generation.generate(f.employee(), request(f), OWNER);
+        ensurePolicy();
+        raw(f.employee(), f.from(), "CHECK_IN", 8, 0, 0);
+        clock.set(at(f.from().plusDays(1), 0, 0, 0).toInstant());
+        var first = calculate(f);
+        long base =
+                id(
+                        "select id from scheduled_shifts where employee_id=? and work_date=?",
+                        f.employee(),
+                        f.from());
+        var correction =
+                sourceCorrections.correct(
+                        f.employee(),
+                        new CorrectSourceRequest(
+                                f.from(),
+                                0,
+                                List.of(base),
+                                replacement,
+                                "Correct calculated base source"),
+                        OWNER);
+        assertThat(
+                        count(
+                                "select count(*) from current_attendance_calculations where id=?",
+                                first.id()))
+                .isZero();
+        assertThat(
+                        count(
+                                "select count(*) from schedule_source_invalidations where"
+                                        + " calculation_run_id=?",
+                                first.id()))
+                .isEqualTo(1);
+        var corrected = calculate(f);
+        assertThat(corrected.sourceType()).isEqualTo("CORRECTED");
+        assertThat(corrected.sourceCorrectionId()).isEqualTo(correction.id());
+        assertThat(
+                        count(
+                                "select count(*) from attendance_issues where id=? and"
+                                        + " state='RESOLVED'",
+                                first.blockingIssueIds().getFirst()))
+                .isEqualTo(1);
+        assertThat(
+                        count(
+                                "select count(*) from pending_schedule_source_reconciliation where"
+                                        + " employee_id=?",
+                                f.employee()))
+                .isZero();
+        raw(f.employee(), f.from(), "CHECK_OUT", 12, 0, 0);
+        assertThat(calculate(f).results().getFirst().presence()).isEqualTo("ATTENDED");
+    }
+
+    @Test
+    void selfCalculationDoesNotNeedOrganizationOrScheduleReaderGrantAndCannotTargetCoworker()
+            throws Exception {
+        Fixture f = calculationFixture();
+        String actor = calculationActor(f.employee());
+        grant(actor, "SELF", AttendanceCalculationService.CALCULATE);
+        assertThat(
+                        calculations
+                                .calculate(
+                                        f.employee(),
+                                        new CalculateRequest(f.from(), "Self calculation"),
+                                        actor)
+                                .id())
+                .isNotNull();
+        Fixture other = calculationFixture();
+        assertThatThrownBy(
+                        () ->
+                                calculations.calculate(
+                                        other.employee(),
+                                        new CalculateRequest(other.from(), "Wrong self scope"),
+                                        actor))
+                .isInstanceOf(AccessDeniedException.class);
+        mvc.perform(
+                        get(
+                                        "/api/attendance/employees/{id}/scheduled-shifts/effective",
+                                        f.employee())
+                                .with(user(actor))
+                                .param("from", f.from().toString())
+                                .param("to", f.to().toString()))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void correctedCalculationHonorsSelfGrantWithoutExpandingLegacyReconciliationGrant()
+            throws Exception {
+        Fixture f = fixture(true);
+        long replacement = schedule(shiftId);
+        addCycle(replacement, f.from(), f.to());
+        generation.generate(f.employee(), request(f), OWNER);
+        ensurePolicy();
+        clock.set(at(f.from().plusDays(1), 0, 0, 0).toInstant());
+        long base =
+                id(
+                        "select id from scheduled_shifts where employee_id=? and work_date=?",
+                        f.employee(),
+                        f.from());
+        var correction =
+                sourceCorrections.correct(
+                        f.employee(),
+                        new CorrectSourceRequest(
+                                f.from(),
+                                0,
+                                List.of(base),
+                                replacement,
+                                "Scoped correction calculation"),
+                        OWNER);
+        String actor = calculationActor(f.employee());
+        grant(actor, "SELF", AttendanceCalculationService.CALCULATE);
+        assertThat(
+                        calculations
+                                .calculate(
+                                        f.employee(),
+                                        new CalculateRequest(
+                                                f.from(), "Scoped corrected calculation"),
+                                        actor)
+                                .sourceType())
+                .isEqualTo("CORRECTED");
+        mvc.perform(
+                        post(
+                                        "/api/attendance/employees/{id}/scheduled-shifts/corrections/reconcile",
+                                        f.employee())
+                                .with(user(actor))
+                                .param("workDate", f.from().toString())
+                                .contentType("application/json")
+                                .content(
+                                        json.writeValueAsString(
+                                                new ReconcileRequest(
+                                                        correction.id(), "No legacy grant"))))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void pendingCorrectedShiftKeepsSourceIssuesOpenAndDoesNotPublishAbsence() {
+        Fixture f = fixture(true);
+        var extended =
+                catalogs.createShift(
+                        new ShiftCreateRequest(
+                                code(),
+                                "Extended fixture",
+                                MORNING_SHIFT,
+                                LocalDate.of(2020, 1, 1),
+                                null,
+                                LocalTime.of(8, 0),
+                                LocalTime.of(13, 0),
+                                LocalTime.of(7, 30),
+                                LocalTime.of(8, 30),
+                                LocalTime.of(12, 30),
+                                LocalTime.of(13, 30),
+                                (short) 0,
+                                (short) 0,
+                                "Correction pending fixture"),
+                        OWNER);
+        long replacement = schedule(extended.id());
+        addCycle(replacement, f.from(), f.to());
+        generation.generate(f.employee(), request(f), OWNER);
+        ensurePolicy();
+        clock.set(at(f.from(), 12, 15, 0).toInstant());
+        var first = calculate(f);
+        long base =
+                id(
+                        "select id from scheduled_shifts where employee_id=? and work_date=?",
+                        f.employee(),
+                        f.from());
+        sourceCorrections.correct(
+                f.employee(),
+                new CorrectSourceRequest(
+                        f.from(), 0, List.of(base), replacement, "Changed end time"),
+                OWNER);
+        var pending = calculate(f);
+        assertThat(pending.sourceType()).isEqualTo("CORRECTED");
+        assertThat(pending.status()).isEqualTo("PENDING_SHIFT_END");
+        assertThat(pending.results()).isEmpty();
+        assertThat(pending.blockingIssueIds()).hasSize(1);
+        assertThat(
+                        count(
+                                "select count(*) from current_attendance_calculations where id=?",
+                                first.id()))
+                .isZero();
+        assertThat(
+                        count(
+                                "select count(*) from schedule_source_reconciliations where"
+                                        + " employee_id=?",
+                                f.employee()))
+                .isZero();
+        assertThat(
+                        count(
+                                "select count(*) from pending_schedule_source_reconciliation where"
+                                        + " employee_id=?",
+                                f.employee()))
+                .isEqualTo(1);
+    }
+
+    @Test
+    void calculationPermissionAndScopeCannotBeCombinedAcrossGrantsAndProtectedTargetIsSeparate() {
+        Fixture f = calculationFixture();
+        String actor = member();
+        grant(actor, "SELF", AttendanceCalculationService.CALCULATE);
+        grant(actor, "ORGANIZATION", "attendance.view");
+        assertThatThrownBy(
+                        () ->
+                                calculations.calculate(
+                                        f.employee(),
+                                        new CalculateRequest(f.from(), "Split scope"),
+                                        actor))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(actor, "ORGANIZATION", AttendanceCalculationService.CALCULATE);
+        jdbc.update(
+                "update employee_assignments set effective_to=? where employee_id=?",
+                f.from(),
+                f.employee());
+        placement(f.employee(), "CEO", null, null, f.from(), f.from().plusDays(1));
+        placement(f.employee(), "EMPLOYEE", departmentId, teamId, f.from().plusDays(1), null);
+        assertThatThrownBy(
+                        () ->
+                                calculations.calculate(
+                                        f.employee(),
+                                        new CalculateRequest(f.from(), "Protected"),
+                                        actor))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(actor, "ORGANIZATION", AttendanceCalculationService.PROTECTED);
+        assertThat(
+                        calculations
+                                .calculate(
+                                        f.employee(),
+                                        new CalculateRequest(f.from(), "Protected allowed"),
+                                        actor)
+                                .id())
+                .isNotNull();
+    }
+
+    @Test
+    void calculationApiValidatesAuthenticationUnknownFieldsFutureAndCommittedResponse()
+            throws Exception {
+        Fixture f = calculationFixture();
+        String endpoint = "/api/attendance/employees/" + f.employee() + "/calculations";
+        mvc.perform(post(endpoint).contentType("application/json").content("{}"))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(post(endpoint).with(user(OWNER)).contentType("application/json").content("{}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fieldErrors.workDate").exists());
+        mvc.perform(
+                        post(endpoint)
+                                .with(user(OWNER))
+                                .contentType("application/json")
+                                .content(
+                                        "{\"workDate\":\""
+                                                + f.from()
+                                                + "\",\"reason\":\"x\",\"actorId\":1}"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(
+                        post(endpoint)
+                                .with(user(OWNER))
+                                .contentType("application/json")
+                                .content(
+                                        json.writeValueAsString(
+                                                new CalculateRequest(
+                                                        f.from(), "Committed API calculation"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.sourceType").value("BASE"))
+                .andExpect(jsonPath("$.current").value(true));
+        clock.set(NOW);
+        mvc.perform(
+                        post(endpoint)
+                                .with(user(OWNER))
+                                .contentType("application/json")
+                                .content(
+                                        json.writeValueAsString(
+                                                new CalculateRequest(f.from(), "Future"))))
+                .andExpect(status().isConflict());
+    }
+
+    @Test
+    void calculationMissingConsumerHoldDoesNotCreatePartialResult() {
+        Fixture f = calculationFixture();
+        long shift =
+                id(
+                        "select id from scheduled_shifts where employee_id=? and work_date=?",
+                        f.employee(),
+                        f.from());
+        missingRequest(f.employee(), shift, f.from());
+        assertThatThrownBy(() -> calculate(f)).isInstanceOf(ConflictException.class);
+        assertThat(
+                        count(
+                                "select count(*) from attendance_calculation_runs where"
+                                        + " employee_id=?",
+                                f.employee()))
+                .isZero();
+    }
+
+    @Test
+    void calculationNeedsMaterializedBaseAndRejectsFutureEvidence() {
+        Fixture unmaterialized = fixture(true);
+        ensurePolicy();
+        clock.set(at(unmaterialized.from().plusDays(1), 0, 0, 0).toInstant());
+        assertThatThrownBy(() -> calculate(unmaterialized)).isInstanceOf(ConflictException.class);
+        clock.set(NOW);
+        Fixture f = calculationFixture();
+        raw(f.employee(), f.from(), "CHECK_IN", 8, 0, 0);
+        clock.set(at(f.from(), 7, 59, 0).toInstant());
+        assertThatThrownBy(() -> calculate(f)).isInstanceOf(ConflictException.class);
+        assertThat(count("select count(*) from attendance_logs where employee_id=?", f.employee()))
+                .isEqualTo(1);
+    }
+
+    @Test
+    void concurrentCalculationReplaysOneRealRunAndOneAudit() throws Exception {
+        Fixture f = calculationFixture();
+        raw(f.employee(), f.from(), "CHECK_IN", 8, 0, 0);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var start = new CountDownLatch(1);
+            Callable<Long> command =
+                    () -> {
+                        start.await();
+                        return calculate(f).id();
+                    };
+            var first = pool.submit(command);
+            var second = pool.submit(command);
+            start.countDown();
+            assertThat(first.get(20, TimeUnit.SECONDS)).isEqualTo(second.get(20, TimeUnit.SECONDS));
+        }
+        assertThat(
+                        count(
+                                "select count(*) from attendance_calculation_runs where"
+                                        + " employee_id=?",
+                                f.employee()))
+                .isEqualTo(1);
+        assertThat(
+                        count(
+                                "select count(*) from audit_logs a join attendance_calculation_runs"
+                                        + " r on r.id=a.entity_id where"
+                                        + " a.action='ATTENDANCE_CALCULATED' and r.employee_id=?",
+                                f.employee()))
+                .isEqualTo(1);
+    }
+
+    @Test
+    void deferredCalculationAuditFailureRollsBackNewRunResultsAndOldIssueResolution() {
+        Fixture f = calculationFixture();
+        raw(f.employee(), f.from(), "CHECK_IN", 8, 0, 0);
+        var first = calculate(f);
+        raw(f.employee(), f.from(), "CHECK_OUT", 12, 0, 0);
+        jdbc.execute(
+                "create function test_calculation_audit_failure() returns trigger language plpgsql"
+                    + " as $$ begin if NEW.action='ATTENDANCE_CALCULATED' and"
+                    + " NEW.reason='FAIL_CALC_COMMIT' then raise exception using"
+                    + " errcode='23514',message='CALC_TEST_COMMIT_FAILURE'; end if; return NEW; end"
+                    + " $$");
+        jdbc.execute(
+                "create constraint trigger test_calculation_audit_failure after insert on"
+                        + " audit_logs deferrable initially deferred for each row execute function"
+                        + " test_calculation_audit_failure()");
+        try {
+            assertThatThrownBy(
+                            () ->
+                                    calculations.calculate(
+                                            f.employee(),
+                                            new CalculateRequest(f.from(), "FAIL_CALC_COMMIT"),
+                                            OWNER))
+                    .hasStackTraceContaining("CALC_TEST_COMMIT_FAILURE");
+            assertThat(
+                            count(
+                                    "select count(*) from attendance_calculation_runs where"
+                                            + " employee_id=?",
+                                    f.employee()))
+                    .isEqualTo(1);
+            assertThat(
+                            count(
+                                    "select count(*) from attendance_calculation_results where"
+                                            + " run_id=?",
+                                    first.id()))
+                    .isEqualTo(1);
+            assertThat(
+                            count(
+                                    "select count(*) from attendance_issues where id=? and"
+                                            + " state='OPEN'",
+                                    first.blockingIssueIds().getFirst()))
+                    .isEqualTo(1);
+            assertThat(
+                            count(
+                                    "select count(*) from attendance_calculation_resolutions where"
+                                            + " issue_id=?",
+                                    first.blockingIssueIds().getFirst()))
+                    .isZero();
+        } finally {
+            jdbc.execute("drop trigger test_calculation_audit_failure on audit_logs");
+            jdbc.execute("drop function test_calculation_audit_failure()");
+        }
+    }
+
+    @Test
+    void calculationHistoryIsImmutableAndIncompleteNativeRunCannotCommit() {
+        Fixture f = calculationFixture();
+        raw(f.employee(), f.from(), "CHECK_IN", 8, 0, 0);
+        var first = calculate(f);
+        assertThatThrownBy(
+                        () ->
+                                jdbc.update(
+                                        "update attendance_calculation_runs set reason='Rewritten'"
+                                                + " where id=?",
+                                        first.id()))
+                .isInstanceOf(RuntimeException.class);
+        assertThatThrownBy(
+                        () ->
+                                jdbc.update(
+                                        "delete from attendance_calculation_results where run_id=?",
+                                        first.id()))
+                .isInstanceOf(RuntimeException.class);
+        assertThatThrownBy(() -> jdbc.execute("truncate attendance_calculation_matches"))
+                .isInstanceOf(RuntimeException.class);
+        raw(f.employee(), f.from(), "CHECK_OUT", 12, 0, 0);
+        assertThatThrownBy(
+                        () ->
+                                tx().execute(
+                                                status -> {
+                                                    jdbc.update(
+                                                            """
+insert into attendance_calculation_runs(employee_id,work_date,revision_no,schedule_assignment_id,schedule_id,organization_settings_id,business_timezone,
+    policy_id,input_key,match_count,result_count,evaluated_at,actor_id,reason)
+select employee_id,work_date,revision_no+1,schedule_assignment_id,schedule_id,organization_settings_id,business_timezone,policy_id,
+    attendance_calculation_input_key(employee_id,work_date,business_timezone),0,0,evaluated_at,actor_id,'Incomplete native fixture' from attendance_calculation_runs where id=?
+""",
+                                                            first.id());
+                                                    return null;
+                                                }))
+                .hasStackTraceContaining("ATTENDANCE_CALCULATION_INCOMPLETE_OR_STALE");
+        assertThat(
+                        count(
+                                "select count(*) from attendance_calculation_runs where"
+                                        + " employee_id=?",
+                                f.employee()))
+                .isEqualTo(1);
+    }
+
+    @Test
+    void baseCalculationReReadsEvidenceCommittedWhileWaitingForOwnerLock() throws Exception {
+        Fixture f = calculationFixture();
+        raw(f.employee(), f.from(), "CHECK_IN", 8, 0, 0);
+        try (var pool = Executors.newSingleThreadExecutor();
+                var connection = jdbc.getDataSource().getConnection()) {
+            connection.setAutoCommit(false);
+            int pid;
+            try (var s = connection.createStatement();
+                    var rows =
+                            s.executeQuery(
+                                    "select pg_backend_pid() from user_accounts where"
+                                            + " account_type='SYSTEM_OWNER' for update")) {
+                assertThat(rows.next()).isTrue();
+                pid = rows.getInt(1);
+            }
+            var future = pool.submit(() -> calculate(f));
+            try {
+                assertBlockedBy(pid);
+                try (var s =
+                        connection.prepareStatement(
+                                "insert into"
+                                    + " attendance_logs(employee_id,source,event_type,event_at,actor_id,reason,idempotency_key)"
+                                    + " values (?,'MANUAL','CHECK_OUT',?,?,'Concurrent source"
+                                    + " fixture',?)")) {
+                    s.setLong(1, f.employee());
+                    s.setTimestamp(2, at(f.from(), 12, 0, 0));
+                    s.setLong(3, ownerId);
+                    s.setString(4, code());
+                    s.executeUpdate();
+                }
+            } finally {
+                connection.commit();
+            }
+            var result = future.get(20, TimeUnit.SECONDS);
+            assertThat(result.matches()).hasSize(2);
+            assertThat(result.results().getFirst().presence()).isEqualTo("ATTENDED");
+            assertThat(result.current()).isTrue();
+        }
+    }
+
+    @Test
+    void calculationCannotUseRoleRevokedWhileWaitingForOwnerLock() throws Exception {
+        Fixture f = calculationFixture();
+        String actor = member();
+        long role = grant(actor, "ORGANIZATION", AttendanceCalculationService.CALCULATE);
+        try (var pool = Executors.newSingleThreadExecutor();
+                var connection = jdbc.getDataSource().getConnection()) {
+            connection.setAutoCommit(false);
+            int pid;
+            try (var s = connection.createStatement();
+                    var rows =
+                            s.executeQuery(
+                                    "select pg_backend_pid() from user_accounts where"
+                                            + " account_type='SYSTEM_OWNER' for update")) {
+                assertThat(rows.next()).isTrue();
+                pid = rows.getInt(1);
+            }
+            var future =
+                    pool.submit(
+                            () ->
+                                    catchThrowable(
+                                            () ->
+                                                    calculations.calculate(
+                                                            f.employee(),
+                                                            new CalculateRequest(
+                                                                    f.from(),
+                                                                    "Revoked calculation"),
+                                                            actor)));
+            try {
+                assertBlockedBy(pid);
+                try (var s =
+                        connection.prepareStatement(
+                                "update account_roles set"
+                                        + " valid_to=CURRENT_TIMESTAMP,revoked_by_id=? where"
+                                        + " role_id=?")) {
+                    s.setLong(1, ownerId);
+                    s.setLong(2, role);
+                    s.executeUpdate();
+                }
+            } finally {
+                connection.commit();
+            }
+            assertThat(future.get(20, TimeUnit.SECONDS)).isInstanceOf(AccessDeniedException.class);
+        }
+        assertThat(
+                        count(
+                                "select count(*) from attendance_calculation_runs where"
+                                        + " employee_id=?",
+                                f.employee()))
+                .isZero();
+    }
+
+    @Test
+    void baseHolidayAfterApprovedLwdKeepsHolidaySourceWithoutCreatingObligation() {
+        Fixture f = fixture(true);
+        LocalDate date = f.from().plusDays(2), lwd = f.from().plusDays(1);
+        calendars.create(
+                new CreateCalendarDayRequest(
+                        date, PUBLIC_HOLIDAY, "Retained holiday", "Holiday before LWD source"),
+                OWNER);
+        generation.generate(f.employee(), request(f), OWNER);
+        ensurePolicy();
+        // Approved Lifecycle source is a fixture; no Lifecycle apply engine is claimed.
+        tx().executeWithoutResult(
+                        status -> {
+                            long source =
+                                    id(
+                                            "insert into"
+                                                + " workflow_requests(request_code,request_type,requester_id,target_employee_id,reason)"
+                                                + " values (?,'RESIGNATION',?,?,'Approved LWD"
+                                                + " fixture') returning id",
+                                            code(),
+                                            ownerId,
+                                            f.employee());
+                            jdbc.update(
+                                    "insert into"
+                                        + " resignation_requests(request_id,target_employee_id,proposed_last_working_date,approved_last_working_date)"
+                                        + " values (?,?,?,?)",
+                                    source,
+                                    f.employee(),
+                                    lwd,
+                                    lwd);
+                            jdbc.update(
+                                    "update workflow_requests set"
+                                        + " status='APPROVED',submitted_at=CURRENT_TIMESTAMP-interval"
+                                        + " '1 hour',routing_snapshot='{}',decided_at=CURRENT_TIMESTAMP,effective_date=?"
+                                        + " where id=?",
+                                    date,
+                                    source);
+                        });
+        clock.set(at(date.plusDays(1), 0, 0, 0).toInstant());
+        var result =
+                calculations.calculate(
+                        f.employee(),
+                        new CalculateRequest(date, "Historical retained holiday"),
+                        OWNER);
+        assertThat(result.results().getFirst().presence()).isEqualTo("NOT_REQUIRED");
+        assertThat(result.results().getFirst().coveringReason()).isEqualTo("AFTER_APPROVED_LWD");
+        assertThat(result.results().getFirst().normalWorkingSeconds()).isEqualByComparingTo("0");
+        assertThat(
+                        count(
+                                "select count(*) from attendance_calculation_results where run_id=?"
+                                    + " and is_holiday",
+                                result.id()))
+                .isEqualTo(1);
+    }
+
+    @Test
+    void nativeCalculationCannotInventAfterLwdCoverWithoutApprovedSource() {
+        Fixture f = calculationFixture();
+        var first = calculate(f);
+        long log = raw(f.employee(), f.from(), "CHECK_IN", 7, 0, 0);
+        assertThatThrownBy(
+                        () ->
+                                tx().execute(
+                                                status -> {
+                                                    long run =
+                                                            id(
+                                                                    """
+insert into attendance_calculation_runs(employee_id,work_date,revision_no,schedule_assignment_id,schedule_id,organization_settings_id,business_timezone,
+    policy_id,input_key,match_count,result_count,evaluated_at,actor_id,reason)
+select employee_id,work_date,revision_no+1,schedule_assignment_id,schedule_id,organization_settings_id,business_timezone,policy_id,
+    attendance_calculation_input_key(employee_id,work_date,business_timezone),1,1,evaluated_at,actor_id,'Invalid cover fixture' from attendance_calculation_runs where id=? returning id
+""",
+                                                                    first.id());
+                                                    jdbc.update(
+                                                            "insert into"
+                                                                + " attendance_calculation_matches(run_id,employee_id,log_id,event_type,event_at,voided,excluded,status)"
+                                                                + " values"
+                                                                + " (?,?,?,'CHECK_IN',?,false,false,'UNMATCHED')",
+                                                            run,
+                                                            f.employee(),
+                                                            log,
+                                                            at(f.from(), 7, 0, 0));
+                                                    jdbc.update(
+                                                            """
+insert into attendance_calculation_results(run_id,employee_id,work_date,slot,shift_revision_id,scheduled_shift_id,schedule_id,is_holiday,
+    requirement,completion,presence,covering_reason,late_seconds,early_leave_seconds,late_violation,early_leave_violation,normal_working_seconds)
+select ?,employee_id,work_date,slot,shift_revision_id,scheduled_shift_id,schedule_id,is_holiday,
+    'NOT_REQUIRED','NO_ATTENDANCE','NOT_REQUIRED','AFTER_APPROVED_LWD',0,0,false,false,0 from attendance_calculation_results where run_id=?
+""",
+                                                            run,
+                                                            first.id());
+                                                    return null;
+                                                }))
+                .hasStackTraceContaining("ATTENDANCE_CALCULATION_COVER_SOURCE_INVALID");
+        assertThat(
+                        count(
+                                "select count(*) from attendance_calculation_runs where"
+                                    + " employee_id=?",
+                                f.employee()))
+                .isEqualTo(1);
+    }
+
+    private Fixture calculationFixture() {
+        Fixture f = fixture(true);
+        generation.generate(f.employee(), request(f), OWNER);
+        ensurePolicy();
+        clock.set(at(f.from().plusDays(1), 0, 0, 0).toInstant());
+        return f;
+    }
+
+    private Calculation calculate(Fixture f) {
+        return calculations.calculate(
+                f.employee(),
+                new CalculateRequest(f.from(), "Synthetic Attendance calculation"),
+                OWNER);
+    }
+
+    private String calculationActor(long employee) {
+        String username = code().toLowerCase(Locale.ROOT) + "@peoplebase.test";
+        jdbc.update(
+                "insert into"
+                    + " user_accounts(username,account_type,employee_id,status,password_hash,activated_at,password_changed_at)"
+                    + " values"
+                    + " (?,'MEMBER',?,'ACTIVE','fixture',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
+                username,
+                employee);
+        return username;
     }
 
     private void ensurePolicy() {
@@ -2947,7 +3883,7 @@ from scheduled_shifts where id=? returning id
         assertThat(
                         count(
                                 "select count(*) from scheduled_shifts where employee_id=? and"
-                                    + " work_date=?",
+                                        + " work_date=?",
                                 f.employee(),
                                 f.from()))
                 .isEqualTo(1);
@@ -3051,7 +3987,7 @@ from scheduled_shifts where id=? returning id
         assertThat(
                         count(
                                 "select count(*) from schedule_source_reconciliations where"
-                                    + " correction_id=?",
+                                        + " correction_id=?",
                                 correction.id()))
                 .isZero();
     }
@@ -3095,7 +4031,7 @@ from scheduled_shifts where id=? returning id
         assertThat(
                         count(
                                 "select count(*) from schedule_source_invalidations where"
-                                    + " correction_id=? and reconciliation_run_id=?",
+                                        + " correction_id=? and reconciliation_run_id=?",
                                 next.id(),
                                 first.id()))
                 .isEqualTo(1);
@@ -3258,7 +4194,7 @@ from scheduled_shifts where id=? returning id
         assertThat(
                         count(
                                 "select count(*) from schedule_source_corrections where"
-                                    + " employee_id=?",
+                                        + " employee_id=?",
                                 coworker))
                 .isZero();
     }
@@ -3424,7 +4360,7 @@ from scheduled_shifts where id=? returning id
         return username;
     }
 
-    private void grant(String username, String scope, String permission) {
+    private long grant(String username, String scope, String permission) {
         long role =
                 id(
                         "insert into roles(code,name,default_scope) values (?,'Synthetic role',?)"
@@ -3443,6 +4379,7 @@ from scheduled_shifts where id=? returning id
                 role,
                 ownerId,
                 username);
+        return role;
     }
 
     private long[] counts() {
