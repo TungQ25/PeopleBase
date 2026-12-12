@@ -21,6 +21,12 @@ public final class LeaveRequestDtos {
     }
 
     public record Detail(@NotNull LocalDate date, @NotNull Unit unit) implements Input {}
+    public record Correction(@NotNull UUID requestKey, @NotNull @PositiveOrZero Long expectedRevision,
+                             @NotNull @Positive Long sourceShiftId, @NotNull @Valid Detail replacement,
+                             @NotNull @Positive Long evidenceAssetId, @NotBlank @Size(max=2000) String reason)
+            implements Input {}
+    public record Revision(long revision, long beforeShiftId, long afterShiftId, Detail before, Detail after,
+                           java.time.Instant recordedAt) {}
     public record Draft(@NotNull UUID requestKey, @PositiveOrZero Long expectedVersion,
             @NotNull Type leaveType, @NotBlank @Size(max=2000) String reason,
             @NotEmpty @Size(max=124) List<@NotNull @Valid Detail> details) implements Input {}

@@ -79,13 +79,22 @@ class LeaveRequestSources {
 
     List<Slot> resolve(Long employee, Access actor, BusinessDateContext now, List<Detail> details,
                        Set<String> warnings, Long ownRequest) {
+        return resolve(employee,actor,now,details,warnings,ownRequest,false);
+    }
+
+    Slot historical(Long employee, Access actor, BusinessDateContext now, Detail detail, Long request) {
+        return resolve(employee,actor,now,List.of(detail),new HashSet<>(),request,true).getFirst();
+    }
+
+    private List<Slot> resolve(Long employee, Access actor, BusinessDateContext now, List<Detail> details,
+                               Set<String> warnings, Long ownRequest, boolean historical) {
         var target = em.find(Employee.class, employee);
         em.refresh(target);
-        if (target.getStatus()!=EmployeeStatus.ACTIVE || target.getActualJoinDate()==null
+        if ((!historical && target.getStatus()!=EmployeeStatus.ACTIVE) || target.getActualJoinDate()==null
                 || target.getActualJoinDate().isAfter(now.date()) || target.getOnboardingClosedAt()!=null)
             throw new ConflictException("Nhân viên không đủ điều kiện đăng ký nghỉ.");
         var current = organization.effectiveAssignment(employee,now.date());
-        if (current==null || current.getManagementLevel()==ManagementLevel.CEO)
+        if (!historical && (current==null || current.getManagementLevel()==ManagementLevel.CEO))
             throw new ConflictException("Thiếu phân công hợp lệ hoặc nhân viên là CEO.");
         var last = lifecycle.approvedLastWorkingDates(employee);
         var slots = new ArrayList<Slot>();
@@ -94,6 +103,7 @@ class LeaveRequestSources {
             if (ownRequest==null) authorize(actor,employee,date);
             var assignment = organization.effectiveAssignment(employee,date);
             if (assignment==null || assignment.getManagementLevel()==ManagementLevel.CEO
+                    || historical && date.isBefore(target.getActualJoinDate())
                     || target.getTerminationDate()!=null && date.isAfter(target.getTerminationDate())
                     || last.size()>1 || last.stream().anyMatch(x -> x.getLastWorkingDate()==null || date.isAfter(x.getLastWorkingDate()))
                     || lifecycle.hasUnpublishedPlan(employee,date))
@@ -117,7 +127,7 @@ class LeaveRequestSources {
 
     private Slot resolveSlot(Long employee, Detail detail, Long settings, Set<String> warnings, Long ownRequest) {
         var matches = jdbc.query("""
-                select s.id, exists(select from leave_request_days d where d.employee_id=s.employee_id
+                select s.id, exists(select from leave_current_days d where d.employee_id=s.employee_id
                     and d.work_date=s.work_date and d.slot=s.slot and d.blocks_overlap
                     and d.request_id is distinct from cast(? as bigint)) occupied,
                     exists(select from attendance_periods p join attendance_cycle_schedules cs on cs.cycle_id=p.cycle_id

@@ -20,5 +20,6 @@ public final class LeaveQueryDtos {
     public record Event(long workflowId, String operation, String status, long version, Instant recordedAt) {}
     public record Cancellation(long id, String status, long version) {}
     public record History(Summary request, String reason, List<Shift> shifts,
-                          List<Cancellation> cancellations, List<Event> events) {}
+                          List<Cancellation> cancellations, List<Event> events,
+                          List<LeaveRequestDtos.Revision> corrections, List<Shift> effectiveShifts) {}
 }

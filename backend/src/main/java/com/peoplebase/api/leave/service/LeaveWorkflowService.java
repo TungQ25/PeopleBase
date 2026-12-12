@@ -168,13 +168,17 @@ public class LeaveWorkflowService {
                 """,Timestamp.class,original);
         if (start==null || !now.checkedAt().isBefore(start.toInstant()))
             throw new ConflictException("Đơn đã bắt đầu. Cần thực hiện hiệu chỉnh có đối soát.");
+        requireUnconsumed(original);
+    }
+
+    void requireUnconsumed(long original) {
         if (Boolean.TRUE.equals(jdbc.queryForObject("""
                 select exists(select from attendance_results where approved_leave_request_id=?)
                   or exists(select from payroll_source_references where leave_request_id=?)
                   or exists(select from kpi_evidence where leave_request_id=?)
                   or exists(select from overtime_issues where leave_request_id=?)
-                  or exists(select from attendance_issues where leave_request_id=? and state='OPEN')
-                  or exists(select from leave_request_days d join scheduled_shifts s on s.id=d.scheduled_shift_id
+                  or exists(select from attendance_issues where leave_request_id=?)
+                  or exists(select from leave_current_days d join scheduled_shifts s on s.id=d.scheduled_shift_id
                      join attendance_cycle_schedules cs on cs.schedule_id=s.schedule_id and cs.effective_period @> d.work_date
                      join attendance_periods p on p.cycle_id=cs.cycle_id and p.period_span @> d.work_date
                      where d.request_id=? and p.state='FINALIZED')

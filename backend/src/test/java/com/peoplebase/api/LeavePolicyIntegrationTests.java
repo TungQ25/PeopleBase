@@ -72,7 +72,7 @@ class LeavePolicyIntegrationTests {
     @BeforeAll void setup() {
         assertThat(jdbc.queryForObject("select current_database()", String.class)).isEqualTo("peoplebase_leave_policy_test");
         flyway.validate();
-        assertThat(flyway.info().applied()).hasSize(32);
+        assertThat(flyway.info().applied()).hasSize(MigrationBaseline.COUNT);
         assertThat(flyway.migrate().migrationsExecuted).isZero();
         assertThat(id("select count(*) from permissions where code like 'leave.manage_%' and active")).isEqualTo(3);
         for (String table : List.of("role_permissions", "management_level_permissions"))
@@ -1187,6 +1187,86 @@ class LeavePolicyIntegrationTests {
                 .andExpect(jsonPath("$.events[5].status").value("APPROVED"))
                 .andExpect(jsonPath("$.events[0].payload").doesNotExist())
                 .andExpect(jsonPath("$.events[0].requestKey").doesNotExist());
+    }
+
+    @Autowired LeaveCorrectionService corrections;
+
+    @Test void historicalCorrectionKeepsOriginalAndMovesOnlyEffectiveSlot() throws Exception {
+        long employee = employee(true);
+        shifts(employee,true,TODAY,TODAY.plusDays(1));
+        var pending = submit(requests.save(employee,null,draft(Type.UNPAID_LEAVE,new Detail(TODAY,Unit.MORNING_SHIFT)),OWNER));
+        var reviewer = authorized("leave.approve_hr");
+        var ready = route(pending,reviewer);
+        workflow.act(employee,pending.id(),action(ready.version(),Operation.APPROVE),reviewer);
+        long original = id("select scheduled_shift_id from leave_request_days where request_id=?",pending.id());
+        var input = new Correction(UUID.randomUUID(),0L,original,new Detail(TODAY.plusDays(1),Unit.AFTERNOON_SHIFT),evidence(),"move");
+        assertThatThrownBy(() -> corrections.correct(employee,pending.id(),input,OWNER)).isInstanceOf(BusinessRuleException.class);
+        clock.day = TODAY.plusDays(2);
+        assertThatThrownBy(() -> corrections.correct(employee,pending.id(),input,reviewer)).isInstanceOf(AccessDeniedException.class);
+        var result = corrections.correct(employee,pending.id(),input,OWNER);
+        assertThat(corrections.correct(employee,pending.id(),input,OWNER)).isEqualTo(result);
+        assertThat(id("select scheduled_shift_id from leave_request_days where request_id=?",pending.id())).isEqualTo(original);
+        assertThat(id("select scheduled_shift_id from leave_effective_slots where request_id=?",pending.id())).isEqualTo(result.afterShiftId());
+        mvc.perform(get("/api/leave/employees/"+employee+"/requests/"+pending.id()).with(user(OWNER)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.corrections[0].revision").value(1))
+                .andExpect(jsonPath("$.effectiveShifts[0].scheduledShiftId").value(result.afterShiftId()))
+                .andExpect(jsonPath("$.shifts[0].scheduledShiftId").value(original));
+        var reverse = new Correction(UUID.randomUUID(),1L,result.afterShiftId(),result.before(),evidence(),"undo");
+        assertThat(corrections.correct(employee,pending.id(),reverse,OWNER).afterShiftId()).isEqualTo(original);
+        assertThatThrownBy(() -> corrections.correct(employee,pending.id(),new Correction(UUID.randomUUID(),0L,
+                original,input.replacement(),input.evidenceAssetId(),"stale"),OWNER)).isInstanceOf(ConflictException.class);
+        assertThat(id("select count(*) from leave_shift_corrections where request_id=?",pending.id())).isEqualTo(2);
+    }
+
+    @Test void compAdjustmentReversesFractionExactlyOnce() {
+        long employee = compEmployee();
+        var credit = comp.credit(employee,credit(employee,9601,new BigDecimal("1.5")),OWNER);
+        var debit = new com.peoplebase.api.leave.dto.CompensatoryLeaveDtos.Adjustment(UUID.randomUUID(),
+                credit.entryNo(),new BigDecimal("-0.75"),evidence(),"reconcile");
+        assertThatThrownBy(() -> comp.adjust(employee,debit,member())).isInstanceOf(AccessDeniedException.class);
+        var row = comp.adjust(employee,debit,OWNER);
+        assertThat(row.availableSeconds()).isEqualByComparingTo("14400.75");
+        assertThat(comp.adjust(employee,debit,OWNER).entryNo()).isEqualTo(row.entryNo());
+        var undo = new com.peoplebase.api.leave.dto.CompensatoryLeaveDtos.Adjustment(UUID.randomUUID(),
+                row.entryNo(),new BigDecimal("0.75"),evidence(),"reverse");
+        assertThat(comp.adjust(employee,undo,OWNER).availableSeconds()).isEqualByComparingTo("14401.5");
+        assertThatThrownBy(() -> comp.adjust(employee,new com.peoplebase.api.leave.dto.CompensatoryLeaveDtos.Adjustment(
+                UUID.randomUUID(),row.entryNo(),undo.deltaSeconds(),undo.evidenceAssetId(),"again"),OWNER))
+                .isInstanceOf(ConflictException.class);
+    }
+
+    @Test void competingAnnualCorrectionsKeepOneRevisionAndFundedAmount() throws Exception {
+        long employee = newFund();
+        shifts(employee,true,TODAY,TODAY.plusDays(1));
+        assignments.assign(employee,new Assign(policy().id(),null,TODAY,"annual"),OWNER);
+        recordBalance(employee,new Adjust(UUID.randomUUID(),TODAY,BigDecimal.TWO,evidence(),"fund"));
+        var pending = submit(requests.save(employee,null,draft(Type.ANNUAL_LEAVE,new Detail(TODAY,Unit.MORNING_SHIFT)),OWNER));
+        var reviewer = authorized("leave.approve_hr");
+        var ready = route(pending,reviewer);
+        workflow.act(employee,pending.id(),action(ready.version(),Operation.APPROVE),reviewer);
+        long original = id("select scheduled_shift_id from leave_request_days where request_id=?",pending.id());
+        clock.day = TODAY.plusDays(2);
+        long asset = evidence();
+        var start = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var attempts = List.of(Unit.MORNING_SHIFT,Unit.AFTERNOON_SHIFT).stream().map(unit -> pool.submit(() -> {
+                start.await();
+                try {
+                    corrections.correct(employee,pending.id(),new Correction(UUID.randomUUID(),0L,original,
+                            new Detail(TODAY.plusDays(1),unit),asset,"correct"),OWNER);
+                    return true;
+                } catch (ConflictException expected) { return false; }
+            })).toList();
+            start.countDown();
+            assertThat(List.of(attempts.getFirst().get(10,TimeUnit.SECONDS),attempts.getLast().get(10,TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(true,false);
+        }
+        assertThat(id("select correction_revision from leave_effective_slots where request_id=?",pending.id())).isOne();
+        assertThat(id("select count(distinct work_date) from leave_schedule_dependencies where employee_id=?",employee)).isEqualTo(2);
+        assertThat(balances.balance(employee,YEAR,OWNER).used()).isEqualByComparingTo("0.5");
+        assertThat(balances.balance(employee,YEAR,OWNER).available()).isEqualByComparingTo("1.5");
+        assertThatThrownBy(() -> jdbc.update("delete from leave_shift_corrections where request_id=?",pending.id()))
+                .isInstanceOf(org.springframework.dao.DataAccessException.class);
     }
 
     private void activate() {

@@ -498,12 +498,147 @@ CREATE CONSTRAINT TRIGGER comp_request_workflow_guard AFTER UPDATE ON workflow_r
         AND NOT (OLD.status='DRAFT' AND NEW.status='CANCELLED'))
     EXECUTE FUNCTION guard_comp_leave_outcome();
 
--- The registered shift is the historical source, never the latest roster revision.
+-- The approved snapshot remains immutable. Only the effective mapping moves.
+CREATE TABLE leave_current_days (
+    request_id bigint NOT NULL,
+    employee_id bigint NOT NULL,
+    original_shift_id bigint NOT NULL,
+    scheduled_shift_id bigint NOT NULL,
+    work_date date NOT NULL,
+    slot varchar(20) NOT NULL,
+    blocks_overlap boolean NOT NULL,
+    working boolean GENERATED ALWAYS AS (false) STORED,
+    PRIMARY KEY(request_id,original_shift_id),
+    UNIQUE(request_id,employee_id,scheduled_shift_id),
+    UNIQUE(request_id,employee_id,work_date,slot,scheduled_shift_id),
+    FOREIGN KEY(request_id,employee_id,original_shift_id)
+        REFERENCES leave_request_days(request_id,employee_id,scheduled_shift_id) ON DELETE CASCADE,
+    FOREIGN KEY(scheduled_shift_id,employee_id,work_date,slot,working)
+        REFERENCES scheduled_shifts(id,employee_id,work_date,slot,is_holiday),
+    FOREIGN KEY(request_id,blocks_overlap) REFERENCES workflow_requests(id,leave_blocks_overlap) ON UPDATE CASCADE
+);
+INSERT INTO leave_current_days
+SELECT request_id,employee_id,scheduled_shift_id,scheduled_shift_id,work_date,slot,blocks_overlap FROM leave_request_days;
+CREATE UNIQUE INDEX uk_leave_current_slot ON leave_current_days(employee_id,work_date,slot) WHERE blocks_overlap;
+DROP INDEX uk_leave_day_occupied_slot;
+
+CREATE FUNCTION register_leave_day() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO leave_current_days VALUES
+        (NEW.request_id,NEW.employee_id,NEW.scheduled_shift_id,NEW.scheduled_shift_id,NEW.work_date,NEW.slot,NEW.blocks_overlap);
+    RETURN NULL;
+END $$;
+CREATE TRIGGER register_leave_day AFTER INSERT ON leave_request_days FOR EACH ROW EXECUTE FUNCTION register_leave_day();
+CREATE TRIGGER current_leave_identity BEFORE UPDATE OF request_id,employee_id,original_shift_id ON leave_current_days
+    FOR EACH ROW WHEN (ROW(OLD.request_id,OLD.employee_id,OLD.original_shift_id)
+        IS DISTINCT FROM ROW(NEW.request_id,NEW.employee_id,NEW.original_shift_id))
+    EXECUTE FUNCTION employee_history_immutable();
+CREATE TRIGGER current_leave_no_truncate BEFORE TRUNCATE ON leave_current_days
+    FOR EACH STATEMENT EXECUTE FUNCTION employee_history_immutable();
+
+ALTER TABLE attendance_results DROP CONSTRAINT fk_attendance_result_leave_day,
+    ADD CONSTRAINT fk_attendance_result_leave_day FOREIGN KEY(approved_leave_request_id,employee_id,scheduled_shift_id)
+        REFERENCES leave_current_days(request_id,employee_id,scheduled_shift_id) ON DELETE RESTRICT;
+ALTER TABLE attendance_issues DROP CONSTRAINT fk_attendance_issue_leave_day,
+    ADD CONSTRAINT fk_attendance_issue_leave_day FOREIGN KEY(leave_request_id,employee_id,scheduled_shift_id)
+        REFERENCES leave_current_days(request_id,employee_id,scheduled_shift_id) ON DELETE RESTRICT;
+ALTER TABLE overtime_issues DROP CONSTRAINT fk_ot_issue_leave_day,
+    ADD CONSTRAINT fk_ot_issue_leave_day FOREIGN KEY(leave_request_id,employee_id,leave_shift_id)
+        REFERENCES leave_current_days(request_id,employee_id,scheduled_shift_id) ON DELETE RESTRICT;
+DO $$
+DECLARE old_fk name;
+BEGIN
+    SELECT conname INTO STRICT old_fk FROM pg_constraint WHERE conrelid='payroll_source_references'::regclass
+        AND confrelid='leave_request_days'::regclass;
+    EXECUTE format('ALTER TABLE payroll_source_references DROP CONSTRAINT %I',old_fk);
+END $$;
+ALTER TABLE payroll_source_references ADD CONSTRAINT fk_payroll_current_leave
+    FOREIGN KEY(leave_request_id,employee_id,work_date,slot,scheduled_shift_id)
+    REFERENCES leave_current_days(request_id,employee_id,work_date,slot,scheduled_shift_id);
+
+CREATE TABLE leave_shift_corrections (
+    request_id bigint NOT NULL,
+    revision bigint NOT NULL CHECK(revision>0),
+    request_key uuid NOT NULL UNIQUE,
+    original_shift_id bigint NOT NULL,
+    before_shift_id bigint NOT NULL REFERENCES scheduled_shifts(id),
+    after_shift_id bigint NOT NULL REFERENCES scheduled_shifts(id),
+    actor_id bigint NOT NULL REFERENCES user_accounts(id),
+    reason varchar(2000) NOT NULL CHECK(btrim(reason)<>''),
+    evidence_asset_id bigint NOT NULL REFERENCES document_assets(id),
+    recorded_at timestamptz NOT NULL,
+    PRIMARY KEY(request_id,revision),
+    FOREIGN KEY(request_id,original_shift_id) REFERENCES leave_current_days(request_id,original_shift_id),
+    CHECK(before_shift_id<>after_shift_id)
+);
+CREATE TRIGGER leave_correction_history BEFORE UPDATE OR DELETE ON leave_shift_corrections
+    FOR EACH ROW EXECUTE FUNCTION employee_history_immutable();
+CREATE TRIGGER leave_correction_no_truncate BEFORE TRUNCATE ON leave_shift_corrections
+    FOR EACH STATEMENT EXECUTE FUNCTION employee_history_immutable();
+
+CREATE FUNCTION apply_leave_correction() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    target bigint;
+BEGIN
+    SELECT target_employee_id INTO STRICT target FROM workflow_requests
+        WHERE id=NEW.request_id AND status='APPROVED' AND request_type='LEAVE' FOR UPDATE;
+    IF NEW.revision<>(SELECT coalesce(max(revision),0)+1 FROM leave_shift_corrections WHERE request_id=NEW.request_id) THEN
+        RAISE EXCEPTION 'Stale Leave revision' USING ERRCODE='23514';
+    END IF;
+    IF NOT EXISTS (
+        SELECT FROM scheduled_shifts a JOIN shift_revisions ar ON ar.id=a.shift_revision_id
+        JOIN scheduled_shifts b ON b.id=NEW.before_shift_id JOIN shift_revisions br ON br.id=b.shift_revision_id
+        JOIN leave_requests l ON l.request_id=NEW.request_id
+        WHERE a.id=NEW.after_shift_id AND a.employee_id=target AND b.employee_id=target
+          AND (a.work_date+ar.start_time) AT TIME ZONE a.business_timezone<=NEW.recorded_at
+          AND (b.work_date+br.start_time) AT TIME ZONE b.business_timezone<=NEW.recorded_at
+          AND (l.leave_type_code<>'COMPENSATORY_LEAVE' OR ar.end_time-ar.start_time=br.end_time-br.start_time)
+          AND (l.leave_type_code<>'ANNUAL_LEAVE' OR EXISTS (SELECT FROM leave_entitlements e
+              WHERE e.employee_id=target AND e.leave_year @> a.work_date AND e.leave_year @> b.work_date))
+    ) THEN RAISE EXCEPTION 'Leave correction cannot change funded units' USING ERRCODE='23514'; END IF;
+    UPDATE leave_current_days d SET scheduled_shift_id=s.id,work_date=s.work_date,slot=s.slot
+    FROM scheduled_shifts s WHERE s.id=NEW.after_shift_id AND s.employee_id=target
+        AND d.request_id=NEW.request_id AND d.original_shift_id=NEW.original_shift_id
+        AND d.scheduled_shift_id=NEW.before_shift_id;
+    IF NOT FOUND THEN RAISE EXCEPTION 'Stale Leave shift' USING ERRCODE='23514'; END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER apply_leave_correction BEFORE INSERT ON leave_shift_corrections
+    FOR EACH ROW EXECUTE FUNCTION apply_leave_correction();
+
+CREATE FUNCTION protect_current_leave_day() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP='DELETE' THEN
+        IF EXISTS (SELECT FROM leave_request_days WHERE request_id=OLD.request_id AND scheduled_shift_id=OLD.original_shift_id)
+           AND NOT EXISTS (SELECT FROM leave_current_days WHERE request_id=OLD.request_id AND original_shift_id=OLD.original_shift_id)
+        THEN RAISE EXCEPTION 'Missing effective Leave shift' USING ERRCODE='23514'; END IF;
+    ELSIF NEW.scheduled_shift_id IS DISTINCT FROM coalesce(
+        (SELECT after_shift_id FROM leave_shift_corrections WHERE request_id=NEW.request_id
+            AND original_shift_id=NEW.original_shift_id ORDER BY revision DESC LIMIT 1),NEW.original_shift_id)
+        AND EXISTS(SELECT FROM leave_current_days WHERE request_id=NEW.request_id AND original_shift_id=NEW.original_shift_id
+                   AND scheduled_shift_id=NEW.scheduled_shift_id)
+    THEN RAISE EXCEPTION 'Effective Leave requires correction evidence' USING ERRCODE='23514';
+    END IF;
+    RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER protect_current_leave_day AFTER INSERT OR UPDATE OR DELETE ON leave_current_days
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION protect_current_leave_day();
+
+CREATE TRIGGER a00_schedule_supersession_guard BEFORE INSERT OR UPDATE ON leave_current_days
+    FOR EACH ROW EXECUTE FUNCTION guard_superseded_schedule_consumer();
+CREATE VIEW leave_schedule_dependencies AS
+SELECT employee_id,work_date FROM leave_request_days
+UNION ALL
+SELECT s.employee_id,s.work_date FROM leave_shift_corrections c JOIN scheduled_shifts s ON s.id=c.after_shift_id;
+
+-- Keep the exact effective revision alongside the pinned shift.
 CREATE VIEW leave_workflow_slots AS
 SELECT d.request_id,d.employee_id,d.work_date,d.slot,d.scheduled_shift_id,l.leave_type_code,w.status,
        tstzrange((d.work_date+r.start_time) AT TIME ZONE s.business_timezone,
-                 (d.work_date+r.end_time) AT TIME ZONE s.business_timezone,'[)') AS leave_span
-FROM leave_request_days d
+                 (d.work_date+r.end_time) AT TIME ZONE s.business_timezone,'[)') AS leave_span,
+       d.original_shift_id,coalesce((SELECT max(revision) FROM leave_shift_corrections c
+           WHERE c.request_id=d.request_id AND c.original_shift_id=d.original_shift_id),0) AS correction_revision
+FROM leave_current_days d
 JOIN leave_requests l USING (request_id,employee_id)
 JOIN workflow_requests w ON w.id=d.request_id
 JOIN scheduled_shifts s ON s.id=d.scheduled_shift_id
@@ -624,3 +759,15 @@ ALTER TABLE payroll_work_credit_results ADD CONSTRAINT ck_leave_unpaid_zero_cred
 INSERT INTO permissions(code,name,module,active) VALUES
     ('leave.view_protected','Tra cứu đơn nghỉ của đối tượng được bảo vệ','leave',true);
 CREATE INDEX idx_leave_employee_history ON leave_requests(employee_id,request_id DESC);
+
+-- Manual corrections reference a credited source or reverse a prior adjustment.
+ALTER TABLE compensatory_leave_ledger
+    ADD COLUMN adjustment_source_no bigint,
+    ADD CONSTRAINT fk_comp_adjustment_source FOREIGN KEY(employee_id,adjustment_source_no)
+        REFERENCES compensatory_leave_ledger(employee_id,entry_no),
+    ADD CONSTRAINT ck_comp_adjustment_source CHECK (adjustment_source_no IS NULL OR
+        (adjustment_source_no<entry_no AND evidence_asset_id IS NOT NULL AND
+         (entry_kind='ADJUSTMENT' OR (entry_kind='REVERSAL' AND reverses_entry_no=adjustment_source_no))));
+INSERT INTO permissions(code,name,module,active) VALUES
+    ('leave.adjust_compensatory','Điều chỉnh và đảo giao dịch quỹ nghỉ bù','leave',true),
+    ('leave.correct_request','Hiệu chỉnh lịch sử đơn nghỉ đã duyệt','leave',true);

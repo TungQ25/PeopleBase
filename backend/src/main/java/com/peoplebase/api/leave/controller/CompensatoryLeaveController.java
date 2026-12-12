@@ -13,6 +13,12 @@ import org.springframework.web.bind.annotation.*;
 public class CompensatoryLeaveController {
     private final CompensatoryLeaveService service;
 
+    @PostMapping("/adjustments")
+    public AdjustmentReceipt adjust(@PathVariable Long employeeId, @Valid @RequestBody Adjustment input,
+                                    Authentication actor) {
+        return service.adjust(employeeId,input,actor.getName());
+    }
+
     @GetMapping
     public Balance balance(@PathVariable Long employeeId, Authentication actor) {
         return service.balance(employeeId,actor.getName());

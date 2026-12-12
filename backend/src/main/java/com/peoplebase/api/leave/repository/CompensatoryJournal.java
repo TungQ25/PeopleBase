@@ -95,6 +95,10 @@ public class CompensatoryJournal {
                         String key, Long request, UUID workflow, Long asset, Source source, Long posting) {}
 
     public void append(Head head, Entry entry) {
+        append(head,entry,null,null);
+    }
+
+    public void append(Head head, Entry entry, Long sourceEntry, Long reversal) {
         var after = head.seconds().add(entry.delta());
         if (after.signum()<0) throw new ConflictException("Không đủ quỹ nghỉ bù cho các ca đã chọn.");
         var parts = after.divideAndRemainder(MINUTE);
@@ -106,12 +110,13 @@ public class CompensatoryJournal {
                 insert into compensatory_leave_ledger(employee_id,entry_no,entry_kind,minutes,available_before,
                    remainder_before,remainder_after,posting_id,confirmation_id,confirmed_seconds,window_id,
                    comp_policy_id,credit_minutes_per_ot_minute,actor_id,recorded_at,reason,evidence_asset_id,
-                   idempotency_key,leave_request_id,workflow_key)
-                values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                   idempotency_key,leave_request_id,workflow_key,adjustment_source_no,reverses_entry_no,reverses_entry_kind)
+                values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,entry.employee(),head.number()+1,entry.kind(),minutes,head.minutes(),head.remainder(),parts[1],
                 entry.posting(),s==null ? null : s.confirmation(),s==null ? null : s.confirmedSeconds(),
                 s==null ? null : s.window(),s==null ? null : s.policy(),s==null ? null : s.rate(),entry.actor(),
-                Timestamp.from(entry.at()),entry.reason(),entry.asset(),entry.key(),entry.request(),entry.workflow());
+                Timestamp.from(entry.at()),entry.reason(),entry.asset(),entry.key(),entry.request(),entry.workflow(),
+                sourceEntry,reversal,reversal==null ? null : "ADJUSTMENT");
     }
 
     public BigDecimal duration(long request, long employee) {

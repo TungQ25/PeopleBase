@@ -2,6 +2,7 @@ package com.peoplebase.api.leave.controller;
 
 import com.peoplebase.api.leave.dto.LeaveRequestDtos.*;
 import com.peoplebase.api.leave.service.LeaveRequestService;
+import com.peoplebase.api.leave.service.LeaveCorrectionService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -13,6 +14,13 @@ import org.springframework.web.bind.annotation.*;
 @RequiredArgsConstructor
 public class LeaveRequestController {
     private final LeaveRequestService service;
+    private final LeaveCorrectionService corrections;
+
+    @PostMapping("/{id}/corrections")
+    public Revision correct(@PathVariable Long employeeId, @PathVariable Long id,
+                            @Valid @RequestBody Correction input, Authentication actor) {
+        return corrections.correct(employeeId,id,input,actor.getName());
+    }
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)

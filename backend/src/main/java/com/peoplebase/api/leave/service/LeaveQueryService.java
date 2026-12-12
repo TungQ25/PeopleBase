@@ -82,7 +82,13 @@ public class LeaveQueryService {
                 ) events order by recorded_at,workflow,4
                 """,(rs,n) -> new Event(rs.getLong(1),rs.getString(2),rs.getString(3),rs.getLong(4),
                         rs.getTimestamp(5).toInstant()),id,id,id);
-        return new History(row.summary(),row.reason(),shifts,cancellations,events);
+        var corrections = jdbc.query(LeaveCorrectionService.HISTORY+" where c.request_id=? order by c.revision",
+                LeaveCorrectionService::revision,id);
+        var effective = jdbc.query("""
+                select work_date,slot,scheduled_shift_id from leave_effective_slots where request_id=?
+                order by work_date,case slot when 'MORNING_SHIFT' then 1 else 2 end
+                """,(rs,n) -> new Shift(rs.getObject(1,LocalDate.class),Unit.valueOf(rs.getString(2)),rs.getLong(3)),id);
+        return new History(row.summary(),row.reason(),shifts,cancellations,events,corrections,effective);
     }
 
     private List<Row> rows(long employee, Filter f, Long before, Long id, int limit) {
@@ -90,9 +96,11 @@ public class LeaveQueryService {
                 select w.id,w.request_code,l.leave_type_code,w.version,w.reason,
                     case when w.status<>'PENDING' then w.status when t.step_code='HR' then 'PENDING_HR_APPROVAL'
                         else 'PENDING_MANAGER_APPROVAL' end as state,
-                    array_agg(d.work_date order by d.work_date) as dates
+                    array_agg(d.work_date order by d.work_date) as dates,
+                    array(select a.work_date from leave_shift_corrections c join scheduled_shifts a
+                        on a.id in (c.before_shift_id,c.after_shift_id) where c.request_id=w.id) as corrected
                 from leave_requests l join workflow_requests w on w.id=l.request_id
-                join leave_request_days d on d.request_id=l.request_id
+                join leave_current_days d on d.request_id=l.request_id
                 left join approval_tasks t on t.request_id=w.id and t.step_no=w.current_step_no
                 where l.employee_id=? and w.id<coalesce(cast(? as bigint),9223372036854775807)
                     and w.id=coalesce(cast(? as bigint),w.id)
@@ -107,7 +115,10 @@ public class LeaveQueryService {
             var summary = new Summary(rs.getLong("id"),rs.getString("request_code"),
                     Type.valueOf(rs.getString("leave_type_code")),rs.getString("state"),rs.getLong("version"),
                     dates.getFirst(),dates.getLast(),BigDecimal.valueOf(dates.size()).divide(BigDecimal.TWO));
-            return new Row(summary,rs.getString("reason"),dates);
+            var history = new ArrayList<>(dates);
+            Arrays.stream((java.sql.Date[])rs.getArray("corrected").getArray())
+                    .map(java.sql.Date::toLocalDate).forEach(history::add);
+            return new Row(summary,rs.getString("reason"),history);
         },employee,before,id,Objects.toString(f.leaveType(),null),Objects.toString(f.status(),null),f.from(),f.to(),limit);
     }
 }
