@@ -120,6 +120,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired MissingAttendanceRequestRepository missingRequests;
     @Autowired MissingAttendanceService missing;
     @Autowired MissingAttendanceWorkflowService missingWorkflow;
+    @Autowired MissingAttendanceQueryService missingQueries;
     @Autowired ManualAttendanceRevisionService revisions;
     @Autowired AttendanceReadService reader;
     @MockitoSpyBean AttendanceReadRepository readRepository;
@@ -679,6 +680,157 @@ class ManualAttendanceIntegrationTests {
         assertThatThrownBy(() -> manual.create(f.employee(), after, OWNER))
                 .isInstanceOf(ConflictException.class);
         assertThat(count("select count(*) from attendance_logs")).isEqualTo(1);
+    }
+
+    @Test
+    void missingQueryPagesByWorkDateAndStatusAndPreservesTerminalHistory() throws Exception {
+        Fixture f = fixture(true, true, false);
+        String self = account(f.employee());
+        grant(self, "SELF", MissingAttendanceService.CREATE);
+        var first = missing.submitSelf(missingInput(f, 8), self);
+        missingWorkflow.act(first.requestId(), workflowCommand(first, Operation.WITHDRAW), self);
+        var second = missing.submitSelf(missingInput(f, 8), self);
+        missingWorkflow.act(second.requestId(), workflowCommand(second, Operation.REJECT), OWNER);
+        var last = missing.submitSelf(missingInput(f, 8), self);
+        String base = "/api/attendance/missing-requests/employees/" + f.employee();
+        String range = "?from=" + DAY + "&to=" + DAY.plusDays(1);
+        String detail = base + "/" + last.requestId();
+        for (String path : List.of(base+range, detail, detail+"/history")) {
+            mvc.perform(get(path)).andExpect(status().isUnauthorized());
+            mvc.perform(get(path).with(user(self))).andExpect(status().isForbidden());
+        }
+        grant(self, "SELF", AttendanceReadService.VIEW);
+        long audits = count("select count(*) from audit_logs");
+        mvc.perform(get(base + range + "&size=1&page=1").with(user(self)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(3))
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].requestId").value(second.requestId()))
+                .andExpect(jsonPath("$.items[0].status").value("REJECTED"))
+                .andExpect(jsonPath("$.items[0].reason").doesNotExist());
+        mvc.perform(get(base + range + "&status=PENDING").with(user(self)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(1))
+                .andExpect(jsonPath("$.items[0].requestId").value(last.requestId()));
+        mvc.perform(get(base + range + "&size=1&page=9").with(user(self)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(3))
+                .andExpect(jsonPath("$.items.length()").value(0));
+        mvc.perform(get(detail).with(user(self))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.pendingTaskId").isNumber())
+                .andExpect(jsonPath("$.reason").value("Missing entry"))
+                .andExpect(jsonPath("$.request.version").value(last.version()));
+        mvc.perform(get(base+"/"+first.requestId()+"/history").with(user(self)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.events[1].action").value("WITHDRAWN"))
+                .andExpect(jsonPath("$.events[1].reason").value("Review missing attendance"));
+        var rejection = missingQueries.history(f.employee(), second.requestId(), self).events().getLast();
+        assertThat(rejection.action()).isEqualTo("REJECTED");
+        assertThat(rejection.actorId()).isEqualTo(ownerId);
+        assertThat(missingQueries.list(f.employee(), DAY.minusDays(1), DAY, null, 0, 10, self).total()).isZero();
+        for (String invalid : List.of("", range+"&page=-1", range+"&size=101", range+"&status=UNKNOWN",
+                "?from="+DAY+"&to="+DAY.plusDays(367)))
+            mvc.perform(get(base+invalid).with(user(self))).andExpect(status().isBadRequest());
+        assertThat(count("select count(*) from audit_logs")).isEqualTo(audits);
+        assertThat(count("select count(*) from attendance_logs")).isZero();
+    }
+
+    @Test
+    void missingQueryChecksTargetOwnershipScopeAndProtectedHistory() throws Exception {
+        Fixture f = fixture(true, true, false);
+        String self = account(f.employee());
+        grant(self, "SELF", MissingAttendanceService.CREATE);
+        var r = missing.submitSelf(missingInput(f, 8), self);
+        String other = member();
+        long otherId = id("select employee_id from user_accounts where username=?", other);
+        grant(other, "SELF", AttendanceReadService.VIEW);
+        grant(other, "ORGANIZATION", MissingAttendanceService.APPROVE);
+        String base = "/api/attendance/missing-requests/employees/";
+        for (String suffix : List.of("", "/history")) {
+            mvc.perform(get(base+f.employee()+"/"+r.requestId()+suffix).with(user(other)))
+                    .andExpect(status().isForbidden());
+            mvc.perform(get(base+otherId+"/"+r.requestId()+suffix).with(user(other)))
+                    .andExpect(status().isNotFound());
+        }
+        grant(other, "ORGANIZATION", AttendanceReadService.VIEW);
+        jdbc.update("""
+                update employee_assignments set management_level='CEO',department_id=null,team_id=null,
+                    effective_to=? where employee_id=?
+                """, DAY, f.employee());
+        placement(f.employee(), "EMPLOYEE", departmentId, teamId, DAY, null);
+        assertThatThrownBy(() -> missingQueries.list(f.employee(), DAY, DAY.plusDays(1), null, 0, 10, other))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> missingQueries.history(f.employee(), r.requestId(), other))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(other, "ORGANIZATION", AttendanceReadService.PROTECTED);
+        assertThat(missingQueries.history(f.employee(), r.requestId(), other).events()).hasSize(1);
+    }
+
+    @Test
+    void missingQueryChecksDepartmentAcrossWholeRangeAndShowsDeferredApproval() {
+        Fixture f = fixture(true, true, false);
+        String self = account(f.employee());
+        grant(self, "SELF", MissingAttendanceService.CREATE);
+        var r = missing.submitSelf(missingInput(f, 8), self);
+        var decision = missingWorkflow.act(r.requestId(), workflowCommand(r, Operation.APPROVE), OWNER);
+        String manager = member();
+        grant(manager, "DEPARTMENT", AttendanceReadService.VIEW);
+        assertThatThrownBy(() -> missingQueries.detail(f.employee(), r.requestId(), manager))
+                .isInstanceOf(AccessDeniedException.class);
+        appointDepartmentManager(manager);
+        var detail = missingQueries.detail(f.employee(), r.requestId(), manager);
+        assertThat(detail.request().status().name()).isEqualTo("APPROVED");
+        assertThat(detail.decisionId()).isEqualTo(decision.decisionId());
+        assertThat(detail.logId()).isNull();
+        assertThat(detail.runId()).isNull();
+        assertThat(missingQueries.history(f.employee(), r.requestId(), manager).events())
+                .extracting(event -> event.action()).containsExactly("SUBMITTED", "APPROVED");
+        long department = id("insert into departments(code,name) values (?,?) returning id", code(), code());
+        long team = id("insert into teams(code,name,department_id) values (?,?,?) returning id",
+                code(), code(), department);
+        jdbc.update("update employee_assignments set effective_to=? where employee_id=?",
+                DAY.plusDays(1), f.employee());
+        placement(f.employee(), "EMPLOYEE", department, team, DAY.plusDays(1), DAY.plusDays(2));
+        placement(f.employee(), "EMPLOYEE", departmentId, teamId, DAY.plusDays(2), null);
+        assertThat(missingQueries.list(f.employee(), DAY, DAY.plusDays(1), null, 0, 10, manager).total()).isOne();
+        assertThatThrownBy(() -> missingQueries.list(f.employee(), DAY, DAY.plusDays(3), null, 0, 10, manager))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThat(count("select count(*) from attendance_logs")).isZero();
+    }
+
+    @Test
+    void missingQueryPinsOriginalRunAndSeparatesIntakeFromApprovalAndApplication() throws Exception {
+        Fixture f = fixture(true, true, false);
+        missingPeriod(f);
+        String hr = member();
+        grant(hr, "ORGANIZATION", MissingAttendanceService.CREATE);
+        long sender = id("select id from user_accounts where username=?", hr);
+        long evidence = asset(sender);
+        Instant received = at(DAY, 9, 0, 0);
+        var r = missing.submitOnBehalf(f.employee(), new OnBehalfRequest(
+                missingInput(f, 8), received, evidence), hr);
+        var approved = missingWorkflow.act(r.requestId(), workflowCommand(r, Operation.APPROVE), OWNER);
+        long original = id("select id from current_attendance_calculations where employee_id=?", f.employee());
+        String self = account(f.employee());
+        grant(self, "SELF", MissingAttendanceService.CREATE);
+        grant(self, "SELF", AttendanceReadService.VIEW);
+        var out = missing.submitSelf(new SelfRequest(UUID.randomUUID(), f.base(), CHECK_OUT,
+                at(DAY, 12, 0, 0), "Missing checkout"), self);
+        missingWorkflow.act(out.requestId(), workflowCommand(out, Operation.APPROVE), OWNER);
+        assertThat(id("select id from current_attendance_calculations where employee_id=?", f.employee()))
+                .isNotEqualTo(original);
+        var detail = missingQueries.detail(f.employee(), r.requestId(), self);
+        assertThat(detail.runId()).isEqualTo(original);
+        assertThat(detail.evidenceAssetId()).isEqualTo(evidence);
+        assertThat(detail.pendingTaskId()).isNull();
+        assertThat(detail.decisionId()).isEqualTo(approved.decisionId());
+        var events = missingQueries.history(f.employee(), r.requestId(), self).events();
+        assertThat(events).extracting(e -> e.action()).containsExactly("RECEIVED", "SUBMITTED", "APPROVED", "APPLIED");
+        assertThat(events.getFirst().occurredAt()).isEqualTo(received);
+        assertThat(events.get(1).actorId()).isEqualTo(sender);
+        assertThat(events.get(2).actorId()).isEqualTo(ownerId);
+        assertThat(events.getLast().runId()).isEqualTo(original);
+        assertThat(events.getLast().logId()).isEqualTo(detail.logId()).isNotNull();
+        var response = mvc.perform(get("/api/attendance/missing-requests/employees/"+f.employee()+"/"+r.requestId()
+                +"/history").with(user(self))).andExpect(status().isOk()).andReturn();
+        assertThat(response.getResponse().getContentAsString())
+                .doesNotContain("requestKey", "storageKey", "authority", "routingSnapshot", "idempotencyKey");
     }
 
     @Test
