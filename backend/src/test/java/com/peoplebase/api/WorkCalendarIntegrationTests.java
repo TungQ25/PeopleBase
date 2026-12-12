@@ -43,12 +43,12 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 /** Fresh disposable PostgreSQL only. Source fixtures exercise guards, not consumer engines. */
-@EnabledIfSystemProperty(named = "calendar.test.url", matches =
-        "jdbc:postgresql://peoplebase-calendar-test:5432/peoplebase_calendar_test")
+@EnabledIfSystemProperty(named = "calendar.test.url", matches = "jdbc:postgresql://(localhost:55444|peoplebase-calendar-test:5432)/peoplebase_calendar_test")
 @SpringBootTest(properties = {
         "spring.docker.compose.enabled=false", "spring.jpa.hibernate.ddl-auto=validate",
         "spring.jpa.show-sql=false", "logging.level.org.hibernate.SQL=WARN",
         "app.security.jwt.secret=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "app.auth.rate-limit.secret=AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
         "app.bootstrap.admin.username=", "app.bootstrap.admin.password="
 })
 @AutoConfigureMockMvc
@@ -78,7 +78,7 @@ class WorkCalendarIntegrationTests {
     @DynamicPropertySource
     static void database(DynamicPropertyRegistry properties) {
         String url = System.getProperty("calendar.test.url", "");
-        if (!url.equals("jdbc:postgresql://peoplebase-calendar-test:5432/peoplebase_calendar_test"))
+        if (!java.util.Set.of("jdbc:postgresql://peoplebase-calendar-test:5432/peoplebase_calendar_test", "jdbc:postgresql://localhost:55444/peoplebase_calendar_test").contains(url))
             throw new IllegalStateException("Requires the dedicated disposable Calendar test database");
         properties.add("spring.datasource.url", () -> url);
         properties.add("spring.datasource.username", () -> "calendar_test");
@@ -105,7 +105,7 @@ class WorkCalendarIntegrationTests {
         assertThat(jdbc.queryForObject("select current_database()", String.class)).isEqualTo("peoplebase_calendar_test");
         assertThat(jdbc.queryForObject("show server_version", String.class)).startsWith("18.4");
         flyway.validate();
-        assertThat(flyway.info().applied()).hasSize(31);
+        assertThat(flyway.info().applied()).hasSize(32);
         assertThat(flyway.migrate().migrationsExecuted).isZero();
         assertThat(count("select count(*) from permissions where code=? and active", PERMISSION)).isEqualTo(1);
         assertThat(count("select count(*) from role_permissions r join permissions p on p.id=r.permission_id where p.code=?", PERMISSION)).isZero();

@@ -38,10 +38,11 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 /** Separate PostgreSQL only. Prospective Lifecycle facts are fixtures, not a Lifecycle apply engine. */
-@EnabledIfSystemProperty(named = "schedule.preview.test.url", matches = "jdbc:postgresql://peoplebase-schedule-preview-test:5432/peoplebase_schedule_preview_test")
+@EnabledIfSystemProperty(named = "schedule.preview.test.url", matches = "jdbc:postgresql://(localhost:55444|peoplebase-schedule-preview-test:5432)/peoplebase_schedule_preview_test")
 @SpringBootTest(properties = {
         "spring.docker.compose.enabled=false", "spring.jpa.hibernate.ddl-auto=validate", "spring.jpa.show-sql=false",
         "logging.level.org.hibernate.SQL=WARN", "app.security.jwt.secret=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "app.auth.rate-limit.secret=AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
         "app.bootstrap.admin.username=", "app.bootstrap.admin.password="
 })
 @AutoConfigureMockMvc
@@ -65,7 +66,7 @@ class ScheduledShiftPreviewIntegrationTests {
     static class TestTime { @Bean @Primary MutableClock previewTestClock() { return new MutableClock(); } }
     @DynamicPropertySource static void database(DynamicPropertyRegistry properties) {
         String url = System.getProperty("schedule.preview.test.url", "");
-        if (!url.equals("jdbc:postgresql://peoplebase-schedule-preview-test:5432/peoplebase_schedule_preview_test"))
+        if (!java.util.Set.of("jdbc:postgresql://peoplebase-schedule-preview-test:5432/peoplebase_schedule_preview_test", "jdbc:postgresql://localhost:55444/peoplebase_schedule_preview_test").contains(url))
             throw new IllegalStateException("Requires disposable schedule preview database");
         properties.add("spring.datasource.url", () -> url); properties.add("spring.datasource.username", () -> "schedule_preview_test");
         properties.add("spring.datasource.password", () -> "");
@@ -89,7 +90,7 @@ class ScheduledShiftPreviewIntegrationTests {
     @BeforeAll void fixtures() {
         assertThat(jdbc.queryForObject("select current_database()", String.class)).isEqualTo("peoplebase_schedule_preview_test");
         assertThat(jdbc.queryForObject("show server_version", String.class)).startsWith("18.4");
-        flyway.validate(); assertThat(flyway.info().applied()).hasSize(31); assertThat(flyway.migrate().migrationsExecuted).isZero();
+        flyway.validate(); assertThat(flyway.info().applied()).hasSize(32); assertThat(flyway.migrate().migrationsExecuted).isZero();
         for (String permission : List.of(ScheduledShiftPreviewService.PREVIEW, ScheduledShiftPreviewService.PREVIEW_PROTECTED)) {
             assertThat(count("select count(*) from permissions where code=? and active", permission)).isEqualTo(1);
             assertThat(count("select count(*) from role_permissions r join permissions p on p.id=r.permission_id where p.code=?", permission)).isZero();

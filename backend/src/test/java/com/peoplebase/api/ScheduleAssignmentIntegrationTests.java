@@ -34,11 +34,12 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 /** Dedicated disposable PostgreSQL. Lifecycle/publication fixtures are source facts, not engine E2E. */
-@EnabledIfSystemProperty(named = "assignment.test.url", matches = "jdbc:postgresql://peoplebase-assignment-test:5432/peoplebase_assignment_test")
+@EnabledIfSystemProperty(named = "assignment.test.url", matches = "jdbc:postgresql://(localhost:55444|peoplebase-assignment-test:5432)/peoplebase_assignment_test")
 @SpringBootTest(properties = {
         "spring.docker.compose.enabled=false", "spring.jpa.hibernate.ddl-auto=validate",
         "spring.jpa.show-sql=false", "logging.level.org.hibernate.SQL=WARN",
         "app.security.jwt.secret=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "app.auth.rate-limit.secret=AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
         "app.bootstrap.admin.username=", "app.bootstrap.admin.password="
 })
 @AutoConfigureMockMvc
@@ -62,7 +63,7 @@ class ScheduleAssignmentIntegrationTests {
     @DynamicPropertySource
     static void database(DynamicPropertyRegistry properties) {
         String url = System.getProperty("assignment.test.url", "");
-        if (!url.equals("jdbc:postgresql://peoplebase-assignment-test:5432/peoplebase_assignment_test"))
+        if (!java.util.Set.of("jdbc:postgresql://peoplebase-assignment-test:5432/peoplebase_assignment_test", "jdbc:postgresql://localhost:55444/peoplebase_assignment_test").contains(url))
             throw new IllegalStateException("Requires the disposable assignment test database");
         properties.add("spring.datasource.url", () -> url);
         properties.add("spring.datasource.username", () -> "assignment_test");
@@ -86,7 +87,7 @@ class ScheduleAssignmentIntegrationTests {
     @BeforeAll void fixtures() {
         assertThat(jdbc.queryForObject("select current_database()", String.class)).isEqualTo("peoplebase_assignment_test");
         assertThat(jdbc.queryForObject("show server_version", String.class)).startsWith("18.4");
-        flyway.validate(); assertThat(flyway.info().applied()).hasSize(31);
+        flyway.validate(); assertThat(flyway.info().applied()).hasSize(32);
         assertThat(flyway.migrate().migrationsExecuted).isZero();
         for (String permission : List.of(MANAGE, PROTECTED)) {
             assertThat(count("select count(*) from permissions where code=? and active", permission)).isEqualTo(1);

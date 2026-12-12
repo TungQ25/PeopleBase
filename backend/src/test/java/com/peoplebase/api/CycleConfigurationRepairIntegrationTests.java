@@ -33,10 +33,11 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 /** Real ASG writer anchors. Lifecycle/Payroll fixtures are facts, not engine E2E. */
-@EnabledIfSystemProperty(named = "cycle.repair.test.url", matches = "jdbc:postgresql://peoplebase-cycle-repair-test:5432/peoplebase_cycle_repair_test")
+@EnabledIfSystemProperty(named = "cycle.repair.test.url", matches = "jdbc:postgresql://(localhost:55444|peoplebase-cycle-repair-test:5432)/peoplebase_cycle_repair_test")
 @SpringBootTest(properties = {
         "spring.docker.compose.enabled=false", "spring.jpa.hibernate.ddl-auto=validate", "spring.jpa.show-sql=false",
         "logging.level.org.hibernate.SQL=WARN", "app.security.jwt.secret=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "app.auth.rate-limit.secret=AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
         "app.bootstrap.admin.username=", "app.bootstrap.admin.password="
 })
 @AutoConfigureMockMvc
@@ -62,7 +63,7 @@ class CycleConfigurationRepairIntegrationTests {
     static class TestTime { @Bean @Primary MutableClock repairTestClock() { return new MutableClock(); } }
     @DynamicPropertySource static void database(DynamicPropertyRegistry properties) {
         String url = System.getProperty("cycle.repair.test.url", "");
-        if (!url.equals("jdbc:postgresql://peoplebase-cycle-repair-test:5432/peoplebase_cycle_repair_test"))
+        if (!java.util.Set.of("jdbc:postgresql://peoplebase-cycle-repair-test:5432/peoplebase_cycle_repair_test", "jdbc:postgresql://localhost:55444/peoplebase_cycle_repair_test").contains(url))
             throw new IllegalStateException("Requires disposable Cycle repair database");
         properties.add("spring.datasource.url", () -> url);
         properties.add("spring.datasource.username", () -> "cycle_repair_test");
@@ -85,7 +86,7 @@ class CycleConfigurationRepairIntegrationTests {
     @BeforeAll void fixtures() {
         assertThat(jdbc.queryForObject("select current_database()", String.class)).isEqualTo("peoplebase_cycle_repair_test");
         assertThat(jdbc.queryForObject("show server_version", String.class)).startsWith("18.4");
-        flyway.validate(); assertThat(flyway.info().applied()).hasSize(31); assertThat(flyway.migrate().migrationsExecuted).isZero();
+        flyway.validate(); assertThat(flyway.info().applied()).hasSize(32); assertThat(flyway.migrate().migrationsExecuted).isZero();
         for (String permission : List.of(REPAIR, PROTECTED)) {
             assertThat(count("select count(*) from permissions where code=? and active", permission)).isEqualTo(1);
             assertThat(count("select count(*) from role_permissions r join permissions p on p.id=r.permission_id where p.code=?", permission)).isZero();
