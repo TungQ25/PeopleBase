@@ -14,6 +14,7 @@ import com.peoplebase.api.attendance.dto.AttendancePolicyDtos.*;
 import com.peoplebase.api.attendance.dto.AttendanceReadDtos.*;
 import com.peoplebase.api.attendance.dto.ManualAttendanceDtos.*;
 import com.peoplebase.api.attendance.dto.MissingAttendanceDtos.SelfRequest;
+import com.peoplebase.api.attendance.dto.MissingAttendanceDtos.OnBehalfRequest;
 import com.peoplebase.api.attendance.dto.ScheduleAssignmentDtos.*;
 import com.peoplebase.api.attendance.dto.ScheduleCatalogDtos.*;
 import com.peoplebase.api.attendance.dto.ScheduleCorrectionDtos.*;
@@ -418,10 +419,7 @@ class ManualAttendanceIntegrationTests {
         assertThat(manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), actor).id()).isNotNull();
     }
 
-    @Test
-    void departmentGrantUsesActualManagementAppointment() {
-        Fixture f = fixture(true, true, false);
-        String actor = member();
+    private void appointDepartmentManager(String actor) {
         long employee = id("select employee_id from user_accounts where username=?", actor);
         jdbc.update(
                 "update employee_assignments set effective_to=DATE '2020-01-02' where"
@@ -440,6 +438,13 @@ class ManualAttendanceIntegrationTests {
                     + " values (?,?,'DEPARTMENT_MANAGER',DATE '2020-01-02')",
                 employee,
                 departmentId);
+    }
+
+    @Test
+    void departmentGrantUsesActualManagementAppointment() {
+        Fixture f = fixture(true, true, false);
+        String actor = member();
+        appointDepartmentManager(actor);
         grant(actor, "DEPARTMENT", ManualAttendanceService.ENTRY);
         assertThat(manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), actor).id()).isNotNull();
         long otherDept =
@@ -670,6 +675,148 @@ class ManualAttendanceIntegrationTests {
         assertThatThrownBy(() -> manual.create(f.employee(), after, OWNER))
                 .isInstanceOf(ConflictException.class);
         assertThat(count("select count(*) from attendance_logs")).isEqualTo(1);
+    }
+
+    @Test
+    void missingHrDepartmentRequiresAppointmentAndCannotDuplicateSelfSubmission() throws Exception {
+        Fixture f = fixture(true, true, false);
+        String hr = member();
+        grant(hr, "DEPARTMENT", MissingAttendanceService.CREATE);
+        var input = new OnBehalfRequest(missingInput(f, 8), at(DAY, 9, 0, 0),
+                asset(id("select id from user_accounts where username=?", hr)));
+        assertThatThrownBy(() -> missing.submitOnBehalf(f.employee(), input, hr))
+                .isInstanceOf(AccessDeniedException.class);
+        appointDepartmentManager(hr);
+        String self = account(f.employee());
+        grant(self, "SELF", MissingAttendanceService.CREATE);
+        var own = missingInput(f, 8);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var start = new CountDownLatch(1);
+            var first = pool.submit(() -> {
+                start.await();
+                return missing.submitOnBehalf(f.employee(), input, hr);
+            });
+            var second = pool.submit(() -> {
+                start.await();
+                return missing.submitSelf(own, self);
+            });
+            start.countDown();
+            int accepted = 0;
+            for (var result : List.of(first, second)) {
+                try {
+                    assertThat(result.get(15, TimeUnit.SECONDS).status()).isEqualTo("PENDING");
+                    accepted++;
+                } catch (ExecutionException ex) {
+                    assertThat(ex.getCause()).isInstanceOf(ConflictException.class)
+                            .hasMessageContaining("Đã có yêu cầu");
+                }
+            }
+            assertThat(accepted).isOne();
+        }
+        assertThat(count("select count(*) from approval_tasks")).isOne();
+        assertThat(count("select count(*) from missing_attendance_requests")).isOne();
+        assertThat(count("select count(*) from audit_logs where action='MISSING_ATTENDANCE_SUBMITTED'")).isOne();
+    }
+
+    @Test
+    void missingHrRecordsActualReceiptForDisabledFormerEmployeeWithoutImpersonation() throws Exception {
+        Fixture f = fixture(true, true, false);
+        String former = account(f.employee());
+        resign(f.employee(), DAY);
+        jdbc.update("update user_accounts set status='DISABLED' where username=?", former);
+        String hr = member();
+        grant(hr, "ORGANIZATION", MissingAttendanceService.CREATE);
+        long actor = id("select id from user_accounts where username=?", hr);
+        long evidence = asset(actor);
+        Instant received = at(DAY.plusDays(3), 23, 59, 59);
+        Instant entered = at(DAY.plusDays(4), 9, 0, 0);
+        clock.time.set(entered);
+        var input = new OnBehalfRequest(missingInput(f, 8), received, evidence);
+        String path = "/api/attendance/missing-requests/employees/" + f.employee();
+        mvc.perform(post(path).with(user(hr)).contentType("application/json")
+                        .content(json.writeValueAsString(input)))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.status").value("PENDING"));
+        var replay = missing.submitOnBehalf(f.employee(), input, hr);
+        assertThat(replay.replayed()).isTrue();
+        assertThat(replay.receivedAt()).isEqualTo(received);
+        assertThat(count("""
+                select count(*) from workflow_requests w join missing_attendance_requests m on m.request_id=w.id
+                join audit_logs a on a.entity_id=w.id and a.action='MISSING_ATTENDANCE_SUBMITTED'
+                where w.id=? and w.requester_id=? and w.target_employee_id=? and w.evidence_asset_id=?
+                and w.submitted_at=? and m.received_at=? and m.intake_source='HR_ON_BEHALF'
+                and a.actor_id=? and a.after_data->'values'->>'evidenceAssetId'=?
+                """, replay.requestId(), actor, f.employee(), evidence, Timestamp.from(entered),
+                Timestamp.from(received), actor, Long.toString(evidence))).isOne();
+        assertThat(count("select count(*) from user_accounts where username=? and status='DISABLED'", former)).isOne();
+        assertThat(count("select count(*) from attendance_logs")).isZero();
+        assertThatThrownBy(() -> missing.submitOnBehalf(f.employee(),
+                new OnBehalfRequest(input.request(), received.minusSeconds(1), evidence), hr))
+                .isInstanceOf(ConflictException.class);
+        assertThatThrownBy(() -> missing.submitOnBehalf(f.employee(),
+                new OnBehalfRequest(input.request(), received, asset(actor)), hr))
+                .isInstanceOf(ConflictException.class);
+    }
+
+    @Test
+    void missingHrRequiresEvidenceAndActualIntakeInsideCutoff() throws Exception {
+        Fixture f = fixture(true, true, false);
+        String hr = member();
+        grant(hr, "ORGANIZATION", MissingAttendanceService.CREATE);
+        long evidence = asset(id("select id from user_accounts where username=?", hr));
+        var request = missingInput(f, 8);
+        Instant received = at(DAY, 9, 0, 0);
+        String path = "/api/attendance/missing-requests/employees/" + f.employee();
+        mvc.perform(post(path).with(user(hr)).contentType("application/json")
+                .content(json.writeValueAsString(new OnBehalfRequest(request, received, null))))
+                .andExpect(status().isBadRequest());
+        assertThatThrownBy(() -> missing.submitOnBehalf(f.employee(),
+                new OnBehalfRequest(request, received, asset(ownerId)), hr))
+                .isInstanceOf(ResourceNotFoundException.class);
+        for (Instant invalid : List.of(at(DAY, 7, 59, 59), at(DAY.plusDays(1), 1, 0, 0))) {
+            assertThatThrownBy(() -> missing.submitOnBehalf(f.employee(),
+                    new OnBehalfRequest(request, invalid, evidence), hr))
+                    .isInstanceOf(BusinessRuleException.class);
+        }
+        clock.time.set(at(DAY.plusDays(4), 9, 0, 0));
+        assertThatThrownBy(() -> missing.submitOnBehalf(f.employee(),
+                new OnBehalfRequest(request, at(DAY.plusDays(4), 0, 0, 0), evidence), hr))
+                .isInstanceOf(BusinessRuleException.class).hasMessageContaining("quá hạn");
+        assertThat(count("select count(*) from missing_attendance_requests")).isZero();
+    }
+
+    @Test
+    void missingHrCannotBorrowScopeTargetSelfOrBypassProtectedTarget() {
+        Fixture f = fixture(true, true, false);
+        String hr = member();
+        String self = account(f.employee());
+        var input = new OnBehalfRequest(missingInput(f, 8), at(DAY, 9, 0, 0),
+                asset(id("select id from user_accounts where username=?", hr)));
+        grant(self, "ORGANIZATION", MissingAttendanceService.CREATE);
+        assertThatThrownBy(() -> missing.submitOnBehalf(f.employee(), input, self))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(hr, "SELF", MissingAttendanceService.CREATE);
+        grant(hr, "ORGANIZATION", AttendanceReadService.VIEW);
+        assertThatThrownBy(() -> missing.submitOnBehalf(f.employee(), input, hr))
+                .isInstanceOf(AccessDeniedException.class);
+        jdbc.update("""
+                update employee_assignments set management_level='CEO',department_id=null,team_id=null,
+                effective_to=? where employee_id=?
+                """, DAY, f.employee());
+        placement(f.employee(), "EMPLOYEE", departmentId, teamId, DAY, null);
+        grant(hr, "ORGANIZATION", MissingAttendanceService.CREATE);
+        assertThatThrownBy(() -> missing.submitOnBehalf(f.employee(), input, hr))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThat(count("select count(*) from workflow_requests")).isZero();
+    }
+
+    @Test
+    void missingHrCannotSubmitAfterApprovedLastWorkingDate() {
+        Fixture f = fixture(true, true, false);
+        resign(f.employee(), DAY.minusDays(1));
+        var input = new OnBehalfRequest(missingInput(f, 8), at(DAY, 9, 0, 0), asset(ownerId));
+        assertThatThrownBy(() -> missing.submitOnBehalf(f.employee(), input, OWNER))
+                .isInstanceOf(ConflictException.class).hasMessageContaining("Lifecycle");
+        assertThat(count("select count(*) from missing_attendance_requests")).isZero();
     }
 
     @Test

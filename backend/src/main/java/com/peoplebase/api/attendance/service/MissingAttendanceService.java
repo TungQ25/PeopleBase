@@ -2,6 +2,7 @@ package com.peoplebase.api.attendance.service;
 
 import com.peoplebase.api.attendance.dto.MissingAttendanceDtos.*;
 import com.peoplebase.api.attendance.dto.ScheduledShiftPreviewDtos.*;
+import com.peoplebase.api.attendance.entity.MissingAttendanceRequest.IntakeSource;
 import com.peoplebase.api.attendance.repository.MissingAttendanceRequestRepository;
 import com.peoplebase.api.attendance.service.AttendanceCalculationEngine.Input;
 import com.peoplebase.api.audit.entity.AuditLog;
@@ -15,6 +16,7 @@ import com.peoplebase.api.employee.service.EmployeeIdentityService;
 import jakarta.persistence.EntityManager;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
 import java.sql.Timestamp;
 import java.time.*;
 import java.time.temporal.ChronoUnit;
@@ -50,21 +52,43 @@ public class MissingAttendanceService {
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Receipt submitSelf(@Valid @NotNull SelfRequest input, String username) {
+        return submit(null, input, null, username);
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Receipt submitOnBehalf(@NotNull @Positive Long employee, @Valid @NotNull OnBehalfRequest hr,
+                                  String username) {
+        return submit(employee, hr.request(), hr, username);
+    }
+
+    private void authorize(AuthorizationService.Access actor, Long employee, boolean onBehalf) {
+        if (employee == null) throw AuthorizationService.denied();
+        if (onBehalf && employee.equals(actor.employeeId())) throw AuthorizationService.denied();
+        if (!onBehalf && !auth.canSelf(actor, CREATE, employee)) throw AuthorizationService.denied();
+        // No protected grant for this action. Never borrow the manual-entry or read grant.
+        if (!auth.canEmployee(actor, CREATE, null, employee, actor.date()))
+            throw AuthorizationService.denied();
+    }
+
+    private Receipt submit(Long target, SelfRequest input, OnBehalfRequest hr, String username) {
         accounts.lockByType(AccountType.SYSTEM_OWNER).orElseThrow(AuthorizationService::denied);
         var actor = auth.access(username);
-        Long employee = actor.employeeId();
-        if (employee == null || !auth.canSelf(actor, CREATE, employee)) throw AuthorizationService.denied();
+        Long employee = hr == null ? actor.employeeId() : target;
+        IntakeSource source = hr == null ? IntakeSource.SELF_SERVICE : IntakeSource.HR_ON_BEHALF;
+        Long evidence = hr == null ? null : hr.evidenceAssetId();
+        authorize(actor, employee, hr != null);
         var account = accounts.lockById(actor.accountId()).orElseThrow(AuthorizationService::denied);
         employeeLock.lock(employee);
         corrections.lockEmployeeSources(List.of(employee));
         var fresh = auth.access(username);
-        if (!fresh.accountId().equals(actor.accountId()) || !auth.canSelf(fresh, CREATE, employee)
-                || !auth.canEmployee(fresh, CREATE, null, employee, fresh.date()))
-            throw AuthorizationService.denied();
+        if (!fresh.accountId().equals(actor.accountId())) throw AuthorizationService.denied();
+        authorize(fresh, employee, hr != null);
 
         String code = "MA-" + input.requestKey();
         String reason = input.reason().strip();
         Instant proposed = input.proposedEventAt();
+        if (hr != null && (hr.receivedAt().getNano() % 1000 != 0 || hr.receivedAt().isBefore(proposed)))
+            throw new BusinessRuleException("Thời điểm tiếp nhận phải từ lúc chấm công và chính xác đến microsecond.");
         if (proposed.getNano() % 1000 != 0)
             throw new BusinessRuleException("Thời điểm chấm công chỉ hỗ trợ đến microsecond.");
         var shift = jdbc.queryForList("""
@@ -80,7 +104,9 @@ public class MissingAttendanceService {
             if (!stored.getTargetEmployeeId().equals(employee) || !w.getRequester().getId().equals(actor.accountId())
                     || !stored.getScheduledShiftId().equals(input.scheduledShiftId())
                     || stored.getEventType() != input.eventType() || !stored.getProposedEventAt().equals(proposed)
-                    || !reason.equals(w.getReason()) || !stored.getIntakeSource().name().equals("SELF_SERVICE"))
+                    || !reason.equals(w.getReason()) || stored.getIntakeSource() != source
+                    || !Objects.equals(evidence, w.getEvidenceAssetId())
+                    || (hr != null && !hr.receivedAt().equals(stored.getReceivedAt())))
                 throw keyConflict();
             return new Receipt(w.getId(), w.getStatus().name(), w.getVersion(), stored.getReceivedAt(), true);
         }
@@ -91,7 +117,14 @@ public class MissingAttendanceService {
         var settings = calendar.lockSettingsAt(date, clock);
         var day = preview.project(employee, new PreviewRequest(date, date.plusDays(1)), username,
                 CREATE, null, false, false).days().getFirst();
-        manual.requireEmployment(employee, day, null);
+        manual.requireEmployment(employee, day, evidence);
+        if (hr != null) {
+            manual.requireEvidence(evidence, fresh);
+            if (!jdbc.queryForObject("""
+                    select exists(select from document_assets where id=? and classification='ATTENDANCE_EVIDENCE')
+                    """, Boolean.class, evidence))
+                throw new ResourceNotFoundException("Chứng từ chấm công không khả dụng.");
+        }
         var cutoff = jdbc.queryForList("""
                 select missing_cutoff_days from attendance_policy_versions
                 where effective_period @> cast(? as date) and approved_at<=? for share
@@ -104,20 +137,30 @@ public class MissingAttendanceService {
                 .orElseThrow(() -> new ConflictException("Thiếu quyền duyệt bổ sung chấm công."));
         var business = calendar.lockBusinessDate(clock);
         Instant now = business.checkedAt().truncatedTo(ChronoUnit.MICROS);
-        MissingAttendanceRules.validateReceipt(date, cutoff.getFirst(), ZoneId.of(settings.timezone()), now, now);
-        return enqueue(input, account, employee, permission, now, business.date());
+        Instant received = hr == null ? now : hr.receivedAt();
+        MissingAttendanceRules.validateReceipt(date, cutoff.getFirst(), ZoneId.of(settings.timezone()), received, now);
+        var current = auth.access(username);
+        if (!current.accountId().equals(account.getId()) || !auth.canEmployee(current, CREATE, null, employee, date))
+            throw AuthorizationService.denied();
+        authorize(current, employee, hr != null);
+        return enqueue(input, account, employee, permission, now, business.date(),
+                new Intake(source, received, evidence));
     }
 
+    private record Intake(IntakeSource source, Instant received, Long evidence) {}
+
     private Receipt enqueue(SelfRequest input, UserAccount account, Long employee, long permission,
-                            Instant now, LocalDate routingDate) {
+                            Instant now, LocalDate routingDate, Intake intake) {
         String reason = input.reason().strip();
         Instant proposed = input.proposedEventAt();
         long id = jdbc.queryForObject("""
-                insert into workflow_requests(request_code,request_type,requester_id,target_employee_id,reason,updated_by_id)
-                values (?,'MISSING_ATTENDANCE',?,?,?,?) returning id
-                """, Long.class, "MA-" + input.requestKey(), account.getId(), employee, reason, account.getId());
+                insert into workflow_requests(request_code,request_type,requester_id,target_employee_id,reason,
+                    updated_by_id,evidence_asset_id)
+                values (?,'MISSING_ATTENDANCE',?,?,?,?,?) returning id
+                """, Long.class, "MA-" + input.requestKey(), account.getId(), employee, reason,
+                account.getId(), intake.evidence());
         if (requests.insertDraftPayload(id, input.scheduledShiftId(), input.eventType().name(),
-                proposed, "SELF_SERVICE", now) != 1) throw new ConflictException("Không thể lưu yêu cầu.");
+                proposed, intake.source().name(), intake.received()) != 1) throw new ConflictException("Không thể lưu yêu cầu.");
         var route = new RoutingSnapshot(1, List.of(new ApprovalStep(1, "MISSING_ATTENDANCE", permission,
                 null, "PERMISSION_QUEUE")), false, null, null, null, null, "MISSING_ATTENDANCE");
         jdbc.update("""
@@ -136,11 +179,14 @@ public class MissingAttendanceService {
         audit.setEntityId(id);
         audit.setReason(reason);
         audit.setOccurredAt(LocalDateTime.ofInstant(now, ZoneOffset.UTC));
-        audit.setAfterData(new AuditData(1, Map.of("scheduledShiftId", input.scheduledShiftId().toString(),
+        var facts = new LinkedHashMap<>(Map.of("scheduledShiftId", input.scheduledShiftId().toString(),
                 "employeeId", employee.toString(), "eventType", input.eventType().name(),
-                "proposedEventAt", proposed.toString(), "source", "SELF_SERVICE", "status", "PENDING")));
+                "proposedEventAt", proposed.toString(), "source", intake.source().name(), "status", "PENDING",
+                "receivedAt", intake.received().toString(), "submittedAt", now.toString()));
+        if (intake.evidence() != null) facts.put("evidenceAssetId", intake.evidence().toString());
+        audit.setAfterData(new AuditData(1, facts));
         em.persist(audit);
-        return new Receipt(id, "PENDING", version, now, false);
+        return new Receipt(id, "PENDING", version, intake.received(), false);
     }
 
     private void requireMissing(Long employee, DayPreview day, SelfRequest input) {

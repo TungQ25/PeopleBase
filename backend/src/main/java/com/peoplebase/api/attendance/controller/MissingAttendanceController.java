@@ -14,6 +14,13 @@ import org.springframework.web.bind.annotation.*;
 public class MissingAttendanceController {
     private final MissingAttendanceService service;
 
+    @PostMapping("/employees/{employeeId}")
+    public ResponseEntity<Receipt> submitOnBehalf(@PathVariable Long employeeId,
+            @RequestBody @Valid OnBehalfRequest request, Authentication actor) {
+        var receipt = service.submitOnBehalf(employeeId, request, actor.getName());
+        return ResponseEntity.status(receipt.replayed() ? HttpStatus.OK : HttpStatus.CREATED).body(receipt);
+    }
+
     @PostMapping
     public ResponseEntity<Receipt> submit(@RequestBody @Valid SelfRequest request, Authentication actor) {
         var receipt = service.submitSelf(request, actor.getName());
