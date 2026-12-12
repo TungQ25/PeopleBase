@@ -116,7 +116,7 @@ public class OvertimeCalculationService {
         return new ConflictException("Cần kết quả chấm công BASE hiện hành khớp nguồn lịch OT.");
     }
 
-    private long current(long detail) {
+    long current(long detail) {
         var ids = jdbc.queryForList("""
                 select r.id from current_attendance_calculations r join overtime_request_details d
                 on r.employee_id=d.employee_id and r.work_date=d.work_date and r.schedule_id=d.schedule_id

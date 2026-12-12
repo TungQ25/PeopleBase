@@ -1,5 +1,8 @@
 package com.peoplebase.api;
 
+import com.peoplebase.api.overtime.dto.OvertimeConfirmationDtos;
+import static com.peoplebase.api.overtime.dto.OvertimeConfirmationDtos.Operation.*;
+
 import com.peoplebase.api.overtime.dto.OvertimeRequestDtos.*;
 import com.peoplebase.api.overtime.service.OvertimeRequestService;
 import com.peoplebase.api.overtime.service.OvertimeWorkflowService;
@@ -104,10 +107,14 @@ class OvertimePolicyIntegrationTests {
     }
 
     private long asset() {
+        return asset(ownerId);
+    }
+
+    private long asset(long uploader) {
         return count("""
                 insert into document_assets(storage_key,sha256,content_type,byte_size,classification,uploaded_by_id,uploaded_at)
                 values (?,repeat('0',64),'application/pdf',123,'INTERNAL',?,current_timestamp-interval '1 minute') returning id
-                """,code(),ownerId);
+                """,code(),uploader);
     }
 
     private Window paid(long schedule, int start, int end) {
@@ -513,10 +520,7 @@ class OvertimePolicyIntegrationTests {
                 .isInstanceOf(ConflictException.class);
         assertThat(count("select count(*) from overtime_calculations where detail_id=?",detail)).isZero();
         if (!jdbc.queryForObject("select to_regclass('current_attendance_calculations') is not null",Boolean.class)) return;
-        jdbc.update("""
-                insert into attendance_policy_versions(revision_no,effective_from,approved_by_id,approved_at)
-                values (1,date '2020-01-01',?,timestamp '2020-01-01')
-                """,ownerId);
+        attendancePolicy();
         base(detail,1);
         var missing = calculations.calculate(t.id(),past.id(),detail,OWNER);
         assertThat(missing.exceptionCode()).isEqualTo("MISSING_OR_OUTSIDE");
@@ -782,6 +786,139 @@ class OvertimePolicyIntegrationTests {
         assertThat(count("select count(*) from approval_decisions where request_id=?",pending.id())).isZero();
         assertThat(count("select count(*) from overtime_request_details where request_id=? and approved_span is not null",pending.id())).isZero();
         assertThat(workflow.act(t.id(),pending.id(),input,reviewer).status()).isEqualTo("APPROVED");
+    }
+
+    @Autowired com.peoplebase.api.overtime.service.OvertimeConfirmationService confirmations;
+
+    @Test void confirmationRequiresIndependenceAndAnApprovedSource() {
+        var t = target(true);
+        var pending = pending(t);
+        long detail = count("select id from overtime_request_details where request_id=?",pending.id());
+        var command = new OvertimeConfirmationDtos.Command(UUID.randomUUID(),CONFIRM,0,1L,null,null,null,"review");
+        for (var user : List.of(OWNER,t.username(),reviewer())) {
+            assertThatThrownBy(() -> confirmations.act(t.id(),pending.id(),detail,command,user))
+                    .isInstanceOf(AccessDeniedException.class);
+        }
+        String independent = member();
+        grant(independent,"ORGANIZATION","overtime.confirm");
+        assertThatThrownBy(() -> confirmations.act(t.id(),pending.id(),detail,command,independent))
+                .isInstanceOf(ConflictException.class);
+    }
+
+    @Test void confirmationHistoryAndControlledCorrection() throws Exception {
+        var today = LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"));
+        var date = today.minusDays(1);
+        var t = historical(today);
+        var past = submit(requests.save(t.id(),null,draft(hours(date,18,20)),OWNER));
+        String actor = reviewer();
+        workflow.act(t.id(),past.id(),action(past.version(),APPROVE),actor);
+        long detail = count("select id from overtime_request_details where request_id=?",past.id());
+        grant(actor,"ORGANIZATION","overtime.confirm");
+        grant(t.username(),"ORGANIZATION","overtime.confirm");
+        var invalid = new OvertimeConfirmationDtos.Command(UUID.randomUUID(),CONFIRM,0,1L,null,null,null,"review");
+        assertThatThrownBy(() -> confirmations.act(t.id(),past.id(),detail,invalid,t.username()))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> confirmations.act(t.id(),past.id(),detail,invalid,actor))
+                .isInstanceOf(ConflictException.class);
+        assertThat(count("select count(*) from overtime_confirmation_deadlines where detail_id=? and effective_status='OVERDUE_CONFIRMATION'",detail)).isOne();
+        period(t,date);
+        if (!jdbc.queryForObject("select to_regclass('current_attendance_calculations') is not null",Boolean.class)) {
+            assertThatThrownBy(() -> confirmations.act(t.id(),past.id(),detail,invalid,actor))
+                    .isInstanceOf(ConflictException.class);
+            return;
+        }
+        attendancePolicy();
+        base(detail,1);
+        long calc = calculations.calculate(t.id(),past.id(),detail,OWNER).calculationId();
+        var zero = new OvertimeConfirmationDtos.Command(UUID.randomUUID(),CONFIRM_NO_OVERTIME,0,calc,null,null,null,"no work");
+        var first = confirmations.act(t.id(),past.id(),detail,zero,actor);
+        assertThat(first.status()).isEqualTo("CONFIRMED_NO_OVERTIME");
+        assertThat(first.overdue()).isTrue();
+        assertThat(count("select count(*) from overtime_issues where detail_id=? and resolved_at is not null",detail)).isOne();
+        assertThatThrownBy(() -> jdbc.update("update overtime_issues set details='rewrite' where detail_id=?",detail))
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+        assertThat(confirmations.act(t.id(),past.id(),detail,zero,actor)).isEqualTo(first);
+        var open = new OvertimeConfirmationDtos.Command(UUID.randomUUID(),UNCONFIRM,1,calc,null,null,null,"review evidence");
+        assertThatThrownBy(() -> confirmations.act(t.id(),past.id(),detail,open,actor)).isInstanceOf(AccessDeniedException.class);
+        grant(actor,"ORGANIZATION","overtime.unconfirm");
+        assertThat(confirmations.act(t.id(),past.id(),detail,open,actor).status()).isEqualTo("OVERDUE_CONFIRMATION");
+        var start = date.atTime(12,0).atZone(java.time.ZoneId.of("Asia/Ho_Chi_Minh")).toInstant();
+        var end = start.plusSeconds(8*3600+1);
+        var missing = new OvertimeConfirmationDtos.Command(UUID.randomUUID(),CONFIRM,1,calc,start,end,null,"adjust");
+        assertThatThrownBy(() -> confirmations.act(t.id(),past.id(),detail,missing,actor)).isInstanceOf(BusinessRuleException.class);
+        long proof = asset(count("select id from user_accounts where username=?",actor));
+        var correction = new OvertimeConfirmationDtos.Command(UUID.randomUUID(),CONFIRM,1,calc,start,end,proof,"adjust");
+        mvc.perform(post("/api/overtime/employees/{employee}/requests/{request}/details/{detail}/confirmations",
+                t.id(),past.id(),detail).with(user(actor)).contentType("application/json").content(json.writeValueAsString(correction)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.version").value(2))
+                .andExpect(jsonPath("$.limitIssueId").isNumber());
+        assertThat(count("select confirmed_seconds from overtime_confirmation_versions where detail_id=? and version_no=2",detail)).isEqualTo(28801);
+        assertThat(count("select count(*) from overtime_confirmation_versions where detail_id=?",detail)).isEqualTo(2);
+        assertThat(count("select count(*) from overtime_unconfirmation_events where detail_id=?",detail)).isOne();
+        assertThat(count("select count(*) from overtime_request_details where id=? and approved_start=time '18:00' and approved_end=time '20:00'",detail)).isOne();
+        assertThat(count("select count(*) from overtime_postings where detail_id=?",detail)).isZero();
+    }
+
+    private void period(Target t,LocalDate date) {
+        jdbc.update("""
+                insert into attendance_periods(cycle_id,start_date,end_date,created_by_id)
+                select cycle_id,?,?,? from attendance_cycle_schedules where schedule_id=?
+                """,date.withDayOfMonth(1),date.withDayOfMonth(date.lengthOfMonth()),ownerId,t.schedule());
+    }
+
+    @Test void calculatedConfirmationIsAtomicAndSerializesConcurrentWriters() throws Exception {
+        var today = LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"));
+        var t = historical(today);
+        var date = today.minusDays(1);
+        var past = submit(requests.save(t.id(),null,draft(hours(date,18,20)),OWNER));
+        String actor = reviewer();
+        workflow.act(t.id(),past.id(),action(past.version(),APPROVE),actor);
+        long detail = count("select id from overtime_request_details where request_id=?",past.id());
+        grant(actor,"ORGANIZATION","overtime.confirm");
+        if (!jdbc.queryForObject("select to_regclass('current_attendance_calculations') is not null",Boolean.class)) {
+            assertThatThrownBy(() -> calculations.calculate(t.id(),past.id(),detail,OWNER)).isInstanceOf(ConflictException.class);
+            return;
+        }
+        attendancePolicy();
+        period(t,date);
+        var start = date.atTime(18,7,1).atZone(java.time.ZoneId.of("Asia/Ho_Chi_Minh")).toInstant();
+        punch(t.id(),"CHECK_IN",start);
+        punch(t.id(),"CHECK_OUT",start.plusSeconds(3601));
+        base(detail,1);
+        long calc = calculations.calculate(t.id(),past.id(),detail,OWNER).calculationId();
+        var input = new OvertimeConfirmationDtos.Command(UUID.randomUUID(),CONFIRM,0,calc,null,null,null,"reviewed");
+        jdbc.execute("""
+                create function fail_ot_confirmation() returns trigger language plpgsql as $$
+                begin if NEW.action='OVERTIME_CONFIRM' then raise exception 'CONFIRM_ROLLBACK'; end if;
+                return new; end $$;
+                """);
+        jdbc.execute("create constraint trigger fail_confirm after insert on audit_logs deferrable initially deferred for each row execute function fail_ot_confirmation()");
+        try {
+            assertThatThrownBy(() -> confirmations.act(t.id(),past.id(),detail,input,actor)).hasStackTraceContaining("CONFIRM_ROLLBACK");
+            assertThat(count("select count(*) from overtime_confirmation_versions where detail_id=?",detail)).isZero();
+            assertThat(count("select count(*) from overtime_confirmation_commands where detail_id=?",detail)).isZero();
+        } finally {
+            jdbc.execute("drop trigger fail_confirm on audit_logs");
+            jdbc.execute("drop function fail_ot_confirmation()");
+        }
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var first = executor.submit(() -> confirmations.act(t.id(),past.id(),detail,input,actor));
+            var second = executor.submit(() -> confirmations.act(t.id(),past.id(),detail,input,actor));
+            assertThat(first.get(10,TimeUnit.SECONDS)).isEqualTo(second.get(10,TimeUnit.SECONDS));
+        }
+        assertThat(count("""
+                select confirmed_seconds from overtime_confirmation_versions where detail_id=?
+                and calculated_period=confirmed_period and adjustment_asset_id is null
+                """,detail)).isEqualTo(3601);
+        var stale = new OvertimeConfirmationDtos.Command(UUID.randomUUID(),CONFIRM,0,calc,null,null,null,"reviewed");
+        assertThatThrownBy(() -> confirmations.act(t.id(),past.id(),detail,stale,actor)).isInstanceOf(ConflictException.class);
+    }
+
+    private void attendancePolicy() {
+        jdbc.update("""
+                insert into attendance_policy_versions(revision_no,effective_from,approved_by_id,approved_at)
+                values (1,date '2020-01-01',?,timestamp '2020-01-01') on conflict do nothing
+                """,ownerId);
     }
 
     private String member() {

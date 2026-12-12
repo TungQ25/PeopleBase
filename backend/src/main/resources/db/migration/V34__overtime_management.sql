@@ -270,3 +270,63 @@ BEGIN
 END $$;
 CREATE TRIGGER validate_overtime_calculation BEFORE INSERT ON overtime_calculations
     FOR EACH ROW EXECUTE FUNCTION validate_overtime_calculation();
+
+INSERT INTO permissions(code,name,module,active) VALUES
+    ('overtime.confirm','Xác nhận giờ OT','overtime',true),
+    ('overtime.unconfirm','Mở lại xác nhận OT','overtime',true),
+    ('overtime.confirm_protected','Xác nhận OT cho đối tượng được bảo vệ','overtime',true),
+    ('overtime.unconfirm_protected','Mở lại OT cho đối tượng được bảo vệ','overtime',true);
+
+-- Derive soft deadlines even on days without any writes.
+CREATE VIEW overtime_confirmation_deadlines AS
+    SELECT d.id AS detail_id, upper(d.approved_span)+make_interval(mins=>p.confirmation_deadline_minutes) AS deadline,
+        CASE WHEN d.current_confirmation_no IS NULL AND
+            statement_timestamp()>=upper(d.approved_span)+make_interval(mins=>p.confirmation_deadline_minutes)
+            THEN 'OVERDUE_CONFIRMATION' ELSE d.confirmation_status END AS effective_status
+    FROM overtime_request_details d JOIN overtime_policies p ON p.id=d.policy_id
+    JOIN workflow_requests w ON w.id=d.request_id WHERE w.status='APPROVED' AND d.approved_span IS NOT NULL;
+
+ALTER TABLE overtime_calculations ADD UNIQUE(id,detail_id);
+ALTER TABLE overtime_confirmation_versions ADD COLUMN calculation_id BIGINT,
+    ADD FOREIGN KEY(calculation_id,detail_id) REFERENCES overtime_calculations(id,detail_id);
+CREATE TABLE overtime_confirmation_commands (
+    request_key UUID PRIMARY KEY,
+    detail_id BIGINT NOT NULL,
+    version_no INTEGER NOT NULL,
+    actor_id BIGINT NOT NULL REFERENCES user_accounts(id),
+    operation VARCHAR(24) NOT NULL CHECK(operation IN ('CONFIRM','CONFIRM_NO_OVERTIME','UNCONFIRM')),
+    payload JSONB NOT NULL,
+    result JSONB NOT NULL,
+    FOREIGN KEY(detail_id,version_no) REFERENCES overtime_confirmation_versions(detail_id,version_no),
+    UNIQUE(detail_id,version_no,operation)
+);
+CREATE TRIGGER immutable BEFORE UPDATE OR DELETE ON overtime_confirmation_commands
+    FOR EACH ROW EXECUTE FUNCTION employee_history_immutable();
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON overtime_confirmation_commands
+    FOR EACH STATEMENT EXECUTE FUNCTION employee_history_immutable();
+
+CREATE FUNCTION check_overtime_confirmation_evidence() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM overtime_calculations c JOIN current_attendance_calculations r ON r.id=c.attendance_run_id
+        JOIN overtime_request_details d ON d.id=c.detail_id JOIN workflow_requests w ON w.id=d.request_id
+        JOIN user_accounts a ON a.id=NEW.confirmed_by_id
+        WHERE c.id=NEW.calculation_id AND c.detail_id=NEW.detail_id
+            AND a.employee_id IS DISTINCT FROM d.employee_id AND a.id<>w.requester_id
+            AND c.in_match_id IS NOT DISTINCT FROM NEW.effective_in_match_id
+            AND c.out_match_id IS NOT DISTINCT FROM NEW.effective_out_match_id
+            AND c.calculated_span IS NOT DISTINCT FROM NEW.calculated_period
+    ) THEN RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Invalid confirmation evidence or actor';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER check_overtime_confirmation_evidence BEFORE INSERT ON overtime_confirmation_versions
+    FOR EACH ROW EXECUTE FUNCTION check_overtime_confirmation_evidence();
+
+-- V9 compares the entire source image, including the stored generated leave_request_type.
+-- PostgreSQL populates generated values after BEFORE triggers, so compare updates AFTER the write.
+DROP TRIGGER overtime_issue_source_history ON overtime_issues;
+CREATE TRIGGER overtime_issue_source_history BEFORE INSERT OR DELETE ON overtime_issues
+    FOR EACH ROW EXECUTE FUNCTION protect_ot_issue_sources();
+CREATE TRIGGER overtime_issue_resolution_history AFTER UPDATE ON overtime_issues
+    FOR EACH ROW EXECUTE FUNCTION protect_ot_issue_sources();
