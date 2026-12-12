@@ -218,6 +218,41 @@ class ManualAttendanceIntegrationTests {
         }
     }
 
+    @ParameterizedTest
+    @EnumSource(SourceType.class)
+    void exceptionTrackingPreservesEvidenceAcrossReplayAndRecalculation(SourceType source) {
+        Fixture f = fixture(true, true, false);
+        boolean corrected = source == SourceType.CORRECTED;
+        if (corrected) readerCorrection(f);
+        var request = new CalculateRequest(DAY, "Check exception sources");
+        calculations.calculate(f.employee(), request, OWNER);
+        assertThat(count("select count(*) from attendance_issues where employee_id=? and state='OPEN' and blocking",
+                f.employee())).isZero();
+
+        manual.create(f.employee(), input(CHECK_IN, 8, 10, 0), OWNER);
+        var extra = manual.create(f.employee(), input(CHECK_IN, 10, 0, 0), OWNER);
+        var run = calculations.calculate(f.employee(), request, OWNER);
+        String key = corrected ? "source_reconciliation_run_id" : "calculation_run_id";
+        String where = " from attendance_issues where " + key + "=? and blocking";
+        assertThat(run.blockingIssueIds()).containsExactlyElementsOf(
+                jdbc.queryForList("select id" + where + " and state='OPEN' order by id", Long.class, run.id()));
+        assertThat(count("select count(*)" + where + " and code='INCOMPLETE' and scheduled_shift_id "
+                + (corrected ? "is null" : "=" + f.base()), run.id())).isOne();
+        assertThat(count("select count(*)" + where + " and code='UNMATCHED' and log_id=? and scheduled_shift_id is null",
+                run.id(), extra.id())).isOne();
+        assertThat(calculations.calculate(f.employee(), request, OWNER).id()).isEqualTo(run.id());
+        assertThat(count("select count(*)" + where, run.id())).isEqualTo(2);
+        assertThat(jdbc.update("insert into attendance_issues(employee_id," + key
+                + ",log_id,code,blocking,details,created_by_id) values (?,?,?,'UNMATCHED',true,'Retry',?)"
+                + " on conflict do nothing", f.employee(), run.id(), extra.id(), ownerId)).isZero();
+
+        manual.create(f.employee(), input(CHECK_OUT, 11, 55, 0), OWNER);
+        var next = calculations.calculate(f.employee(), request, OWNER);
+        assertThat(count("select count(*)" + where + " and state='RESOLVED'", run.id())).isEqualTo(2);
+        assertThat(count("select count(*)" + where + " and state='OPEN' and code='UNMATCHED'", next.id())).isOne();
+        assertThat(reader.current(f.employee(), DAY, DAY.plusDays(1), OWNER)
+                .days().getFirst().openBlockingIssues()).extracting(i -> i.code()).containsExactly("UNMATCHED");
+    }
     @Test
     void exceptionFoundationLocksExactBaseResultAndRejectsResolvedIssue() {
         Fixture f = fixture(true, true, false);

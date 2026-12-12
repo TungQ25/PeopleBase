@@ -231,6 +231,7 @@ values (?,?,?,?,?,?,?,?,?,?) returning id
                         results.size(),
                         request.reason().strip(),
                         access.accountId());
+        var tracker = new AttendanceExceptionTracker(jdbc, employee, access.accountId(), run, correction);
         for (int i = 0; i < logs.size(); i++) {
             var log = logs.get(i);
             var m = matches.get(i);
@@ -249,8 +250,7 @@ values (?,?,?,?,?,?,?,?,?,?)
                     log.excluded(),
                     m.status(),
                     m.slot());
-            if (Set.of("UNMATCHED", "UNSCHEDULED_ATTENDANCE").contains(m.status()))
-                issue(employee, day, run, null, m.logId(), m.status(), access.accountId());
+            tracker.match(m.logId(), m.status());
         }
         for (var r : results) {
             Long result =
@@ -281,8 +281,7 @@ values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) returning id
                             r.lateViolation(),
                             r.earlyLeaveViolation(),
                             r.normalWorkingSeconds());
-            if ("INCOMPLETE".equals(r.presence()))
-                issue(employee, day, run, result, null, "INCOMPLETE", access.accountId());
+            tracker.result(result, r.presence(), null);
         }
         // Resolve only invalidations for this employee/day, including superseded predecessors.
         var pending =
@@ -297,7 +296,7 @@ and exists(select 1 from schedule_source_invalidations v where v.calculation_run
 union select i.id from attendance_issues i join schedule_source_reconciliations r on r.id=i.source_reconciliation_run_id
 where r.employee_id=? and r.work_date=? and r.id<>? and i.state='OPEN'
 union select i.id from attendance_issues i where i.employee_id=? and i.state='OPEN'
-and i.source_reconciliation_run_id is null and (
+and i.source_reconciliation_run_id is null and i.calculation_run_id is null and (
     (i.code='INCOMPLETE' and exists(select 1 from schedule_source_invalidations v where v.result_id=i.result_id and v.employee_id=? and v.work_date=?))
     or (i.code in ('UNMATCHED','UNSCHEDULED_ATTENDANCE') and exists(select 1 from schedule_source_reconciliation_matches m where m.run_id=? and m.log_id=i.log_id))) order by 1
 """,
@@ -455,30 +454,6 @@ and i.source_reconciliation_run_id is null and (
                 correction);
     }
 
-    private void issue(
-            Long employee,
-            DayPreview day,
-            Long run,
-            Long result,
-            Long log,
-            String code,
-            Long actor) {
-        // Each calculated version owns its exceptions; no old evidence or issue is silently waived.
-        jdbc.update(
-                """
-insert into attendance_issues(employee_id,scheduled_shift_id,log_id,source_reconciliation_result_id,source_reconciliation_run_id,code,blocking,details,created_by_id)
-values (?,?,?,?,?,?,true,?,?)
-""",
-                employee,
-                day.storedShifts().getFirst().id(),
-                log,
-                result,
-                run,
-                code,
-                "Source reconciliation=" + run + "; correction=" + day.sourceCorrectionId(),
-                actor);
-    }
-
     Reconciliation read(Long run) {
         var row =
                 jdbc.queryForMap(
@@ -531,12 +506,10 @@ values (?,?,?,?,?,?,true,?,?)
                 jdbc.queryForList(
                         """
 select i.id from attendance_issues i where i.employee_id=? and i.state='OPEN' and i.blocking
-and (i.source_reconciliation_result_id in (select id from schedule_source_reconciliation_results where run_id=?)
-    or i.log_id in (select log_id from schedule_source_reconciliation_matches where run_id=?)) order by i.id
+and i.source_reconciliation_run_id=? order by i.id
 """,
                         Long.class,
                         row.get("employee_id"),
-                        run,
                         run);
         return new Reconciliation(
                 run,

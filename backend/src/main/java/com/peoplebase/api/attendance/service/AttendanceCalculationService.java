@@ -252,6 +252,7 @@ insert into attendance_calculation_runs(employee_id,work_date,revision_no,schedu
                         stamp(evaluated),
                         access.accountId(),
                         request.reason().strip());
+        var tracker = new AttendanceExceptionTracker(jdbc, employee, access.accountId(), run, null);
         for (int i = 0; i < inputs.size(); i++) {
             var input = inputs.get(i);
             var match = matches.get(i);
@@ -271,8 +272,7 @@ values (?,?,?,?,?,?,?,?,?,?,?)
                     match.status(),
                     match.slot(),
                     match.slot() == null ? null : stored.get(match.slot()).id());
-            if (Set.of("UNMATCHED", "UNSCHEDULED_ATTENDANCE").contains(match.status()))
-                issue(employee, run, null, input.id(), match.status(), access.accountId());
+            tracker.match(input.id(), match.status());
         }
         for (var result : results) {
             var shift = stored.get(result.slot());
@@ -305,8 +305,7 @@ insert into attendance_calculation_results(run_id,employee_id,work_date,slot,shi
                             result.lateViolation(),
                             result.earlyLeaveViolation(),
                             result.normalWorkingSeconds());
-            if ("INCOMPLETE".equals(result.presence()))
-                issue(employee, run, id, null, "INCOMPLETE", access.accountId());
+            tracker.result(id, result.presence(), shift.id());
         }
         var oldIssues =
                 jdbc.queryForList(
@@ -315,7 +314,7 @@ select i.id from attendance_issues i where i.employee_id=? and i.state='OPEN' an
     exists(select 1 from attendance_calculation_runs old where old.id=i.calculation_run_id and old.work_date=? and old.id<>?)
     or manual_pending_issue_for_day(i.id,i.employee_id,cast(? as date))
     or (i.code='INCOMPLETE' and exists(select 1 from attendance_results old join attendance_calculation_results n on n.scheduled_shift_id=old.scheduled_shift_id where old.id=i.result_id and n.run_id=?))
-    or (i.calculation_run_id is null and i.code in ('UNMATCHED','UNSCHEDULED_ATTENDANCE') and exists(select 1 from attendance_calculation_matches m where m.run_id=? and m.log_id=i.log_id))) order by i.id
+    or (i.calculation_run_id is null and i.source_reconciliation_run_id is null and i.code in ('UNMATCHED','UNSCHEDULED_ATTENDANCE') and exists(select 1 from attendance_calculation_matches m where m.run_id=? and m.log_id=i.log_id))) order by i.id
 """,
                         Long.class,
                         employee,
@@ -419,20 +418,6 @@ select i.id from attendance_issues i where i.employee_id=? and i.state='OPEN' an
         if (!authorization.canEmployee(access, permission, protectedPermission, employee, date))
             throw AuthorizationService.denied();
         return access;
-    }
-
-    private void issue(Long employee, Long run, Long result, Long log, String code, Long actor) {
-        jdbc.update(
-                "insert into"
-                    + " attendance_issues(employee_id,calculation_run_id,calculation_result_id,log_id,code,blocking,details,created_by_id)"
-                    + " values (?,?,?,?,?,true,?,?)",
-                employee,
-                run,
-                result,
-                log,
-                code,
-                "Attendance calculation=" + run,
-                actor);
     }
 
     Calculation read(Long run) {
