@@ -191,6 +191,8 @@ class ManualAttendanceIntegrationTests {
                         ManualAttendanceRevisionService.EDIT_PROTECTED,
                         ManualAttendanceRevisionService.VOID,
                         ManualAttendanceRevisionService.VOID_PROTECTED,
+                        MissingAttendanceService.CREATE,
+                        MissingAttendanceService.APPROVE,
                         AttendanceReadService.PROTECTED)) {
             assertThat(
                             count(
@@ -692,6 +694,14 @@ class ManualAttendanceIntegrationTests {
         var second = missing.submitSelf(missingInput(f, 8), self);
         missingWorkflow.act(second.requestId(), workflowCommand(second, Operation.REJECT), OWNER);
         var last = missing.submitSelf(missingInput(f, 8), self);
+        assertThat(count("""
+                select count(*) from attendance_issues where code='PENDING_MISSING_ATTENDANCE'
+                and missing_request_id in (?,?) and state='RESOLVED' and resolution='SOURCE_RESOLVED'
+                """, first.requestId(), second.requestId())).isEqualTo(2);
+        assertThat(count("""
+                select count(*) from attendance_issues where code='PENDING_MISSING_ATTENDANCE'
+                and missing_request_id=? and state='OPEN' and blocking
+                """, last.requestId())).isOne();
         String base = "/api/attendance/missing-requests/employees/" + f.employee();
         String range = "?from=" + DAY + "&to=" + DAY.plusDays(1);
         String detail = base + "/" + last.requestId();
@@ -701,6 +711,9 @@ class ManualAttendanceIntegrationTests {
         }
         grant(self, "SELF", AttendanceReadService.VIEW);
         long audits = count("select count(*) from audit_logs");
+        assertThat(reader.current(f.employee(), DAY, DAY.plusDays(1), self)
+                .days().getFirst().openBlockingIssues()).extracting(issue -> issue.code())
+                .containsExactly("PENDING_MISSING_ATTENDANCE");
         mvc.perform(get(base + range + "&size=1&page=1").with(user(self)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(3))
                 .andExpect(jsonPath("$.items.length()").value(1))
@@ -847,6 +860,9 @@ class ManualAttendanceIntegrationTests {
         var command = workflowCommand(in, Operation.APPROVE);
         var first = missingWorkflow.act(in.requestId(), command, approver);
         assertThat(first.status()).isEqualTo("COMPLETED");
+        assertThat(count("""
+                select count(*) from attendance_issues where missing_request_id=? and state='OPEN' and blocking
+                """, out.requestId())).isOne();
         assertThat(missingWorkflow.act(in.requestId(), command, approver)).isEqualTo(first);
         assertThat(missingWorkflow.act(out.requestId(), workflowCommand(out, Operation.APPROVE), approver)
                 .status()).isEqualTo("COMPLETED");
@@ -892,6 +908,10 @@ class ManualAttendanceIntegrationTests {
         var approved = missingWorkflow.act(r.requestId(), workflowCommand(r, Operation.APPROVE), OWNER);
         assertThat(approved.status()).isEqualTo("APPROVED");
         var apply = new WorkflowCommand(UUID.randomUUID(), approved.version(), Operation.APPLY, "Apply after reopen");
+        assertThat(count("""
+                select count(*) from attendance_issues where missing_request_id=? and period_id=?
+                and state='OPEN' and blocking
+                """, r.requestId(), period)).isOne();
         assertThatThrownBy(() -> missingWorkflow.act(r.requestId(), apply, OWNER))
                 .isInstanceOf(ConflictException.class);
         assertThat(count("select count(*) from attendance_logs")).isZero();
@@ -909,6 +929,10 @@ class ManualAttendanceIntegrationTests {
         var result = missingWorkflow.act(r.requestId(), apply, OWNER);
         assertThat(result.status()).isEqualTo("COMPLETED");
         assertThat(result.decisionId()).isEqualTo(approved.decisionId());
+        assertThat(count("""
+                select count(*) from attendance_issues where missing_request_id=? and state='RESOLVED'
+                and resolution='SOURCE_RESOLVED' and resolved_by_id=?
+                """, r.requestId(), ownerId)).isOne();
         assertThat(missingWorkflow.act(r.requestId(), apply, OWNER)).isEqualTo(result);
         assertThat(count("select count(*) from attendance_period_versions where period_id=? and sealed",period)).isOne();
         assertThat(count("select count(*) from attendance_logs where missing_request_id=?",r.requestId())).isOne();
@@ -1013,6 +1037,8 @@ class ManualAttendanceIntegrationTests {
         assertThatThrownBy(() -> missingWorkflow.act(r.requestId(), command, OWNER))
                 .hasStackTraceContaining("fixture_fail_calculation");
         assertThat(count("select count(*) from workflow_requests where status='PENDING' and id=?", r.requestId())).isOne();
+        assertThat(count("select count(*) from attendance_issues where missing_request_id=? and state='OPEN'",
+                r.requestId())).isOne();
         assertThat(count("select count(*) from approval_decisions")).isZero();
         assertThat(count("select count(*) from attendance_logs")).isZero();
         assertThat(count("select count(*) from attendance_calculation_runs")).isZero();

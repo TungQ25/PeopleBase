@@ -10,6 +10,7 @@ import com.peoplebase.api.auth.entity.UserAccount;
 import com.peoplebase.api.auth.enums.AccountType;
 import com.peoplebase.api.auth.repository.UserAccountRepository;
 import com.peoplebase.api.auth.service.AuthorizationService;
+import com.peoplebase.api.auth.service.WorkflowGrantResolver;
 import com.peoplebase.api.common.exception.*;
 import com.peoplebase.api.common.snapshot.Snapshots.*;
 import com.peoplebase.api.employee.service.EmployeeIdentityService;
@@ -35,6 +36,7 @@ public class MissingAttendanceService {
     public static final String CREATE = "attendance.create_missing_request";
     public static final String APPROVE = "attendance.approve_missing_request";
     private final AuthorizationService auth;
+    private final WorkflowGrantResolver grants;
     private final UserAccountRepository accounts;
     private final ScheduleAssignmentEmployeeLock employeeLock;
     private final ScheduleSourceCorrectionService corrections;
@@ -70,6 +72,13 @@ public class MissingAttendanceService {
             throw AuthorizationService.denied();
     }
 
+    private WorkflowGrantResolver.Proof grantForDates(AuthorizationService.Access actor, Long employee, LocalDate date) {
+        var today = auth.employeeAccess(actor, employee, actor.date());
+        var workDay = auth.employeeAccess(actor, employee, date);
+        if (today.protectedTarget() || workDay.protectedTarget()) throw AuthorizationService.denied();
+        return grants.proof(actor, CREATE, List.of(today, workDay));
+    }
+
     private Receipt submit(Long target, SelfRequest input, OnBehalfRequest hr, String username) {
         accounts.lockByType(AccountType.SYSTEM_OWNER).orElseThrow(AuthorizationService::denied);
         var actor = auth.access(username);
@@ -96,7 +105,7 @@ public class MissingAttendanceService {
                 """, input.scheduledShiftId(), employee).stream().findFirst()
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy ca làm việc."));
         LocalDate date = ((java.sql.Date) shift.get("work_date")).toLocalDate();
-        if (!auth.canEmployee(fresh, CREATE, null, employee, date)) throw AuthorizationService.denied();
+        var proof = grantForDates(fresh, employee, date);
         var existing = jdbc.queryForList("select id from workflow_requests where request_code=?", Long.class, code);
         if (!existing.isEmpty()) {
             var stored = requests.findWithWorkflow(existing.getFirst()).orElseThrow(this::keyConflict);
@@ -140,7 +149,7 @@ public class MissingAttendanceService {
         Instant received = hr == null ? now : hr.receivedAt();
         MissingAttendanceRules.validateReceipt(date, cutoff.getFirst(), ZoneId.of(settings.timezone()), received, now);
         var current = auth.access(username);
-        if (!current.accountId().equals(account.getId()) || !auth.canEmployee(current, CREATE, null, employee, date))
+        if (!current.accountId().equals(account.getId()) || !proof.equals(grantForDates(current, employee, date)))
             throw AuthorizationService.denied();
         authorize(current, employee, hr != null);
         return enqueue(input, account, employee, permission, now, business.date(),
@@ -171,6 +180,17 @@ public class MissingAttendanceService {
                 update workflow_requests set status='PENDING',submitted_at=?,routing_snapshot=cast(? as jsonb),
                     current_step_no=1,version=version+1 where id=? returning version
                 """, Long.class, Timestamp.from(now), json.writeValueAsString(route), id);
+        // The shift remains the source even if its period has not been created yet.
+        jdbc.update("""
+                insert into attendance_issues(period_id,employee_id,scheduled_shift_id,missing_request_id,
+                    code,blocking,details,created_by_id)
+                select p.id,s.employee_id,s.id,?,'PENDING_MISSING_ATTENDANCE',true,?,?
+                from scheduled_shifts s
+                left join attendance_cycle_schedules cs on cs.schedule_id=s.schedule_id
+                    and cs.effective_period @> s.work_date
+                left join attendance_periods p on p.cycle_id=cs.cycle_id and p.period_span @> s.work_date
+                where s.id=?
+                """, id, "Missing attendance request #" + id, account.getId(), input.scheduledShiftId());
         var audit = new AuditLog();
         audit.setActor(account);
         audit.setActorUsername(account.getUsername());

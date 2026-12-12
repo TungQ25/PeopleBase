@@ -88,6 +88,15 @@ public class MissingAttendanceWorkflowService {
                 : transition(r, task, actor, proof, cmd, time);
         if (day != null)
             result = applications.applyIfReady(r, day, result, account, time, cmd, apply);
+        // Deferred approval still needs application. Never clear another request's blocker.
+        if (Set.of("CANCELLED", "REJECTED", "COMPLETED").contains(result.status())) {
+            jdbc.update("""
+                    update attendance_issues set state='RESOLVED',resolution='SOURCE_RESOLVED',
+                        resolution_reason=?,resolved_by_id=?,resolved_at=clock_timestamp()
+                    where missing_request_id=? and employee_id=? and code='PENDING_MISSING_ATTENDANCE'
+                        and state='OPEN'
+                    """, cmd.reason().strip(), account.getId(), id, employee);
+        }
         var fresh = auth.access(username);
         if (!actor.accountId().equals(fresh.accountId()) || !proof.equals(authorize(fresh, r, cmd.operation())))
             throw AuthorizationService.denied();
