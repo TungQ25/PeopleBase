@@ -1,5 +1,7 @@
 package com.peoplebase.api.payroll.repository;
 
+import com.peoplebase.api.common.exception.ConflictException;
+import com.peoplebase.api.common.exception.ResourceNotFoundException;
 import java.math.BigDecimal;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -7,7 +9,6 @@ import java.time.LocalDate;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
-import com.peoplebase.api.common.exception.ResourceNotFoundException;
 
 @Repository
 @RequiredArgsConstructor
@@ -45,6 +46,27 @@ public class PayrollInputStore {
                       and (bhxh_amount,bhyt_amount,bhtn_amount,pit_amount,source_note)=(?,?,?,?,?))
                 """, period, employee, period, employee, version, bhxh, bhyt, bhtn, pit, note, actor,
                 Timestamp.from(at), version - 1, bhxh, bhyt, bhtn, pit, note) == 1;
+    }
+
+    // The employee lock serializes recovery across periods, including pending entries and re-uploaded evidence.
+    public boolean advanceRecorded(long employee, long evidence) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                select exists(select from payroll_manual_inputs m
+                    join document_assets original on original.id=m.evidence_asset_id
+                    join document_assets incoming on incoming.id=? and lower(incoming.sha256)=lower(original.sha256)
+                    where m.employee_id=? and m.component_code='ADVANCE_RECOVERY')
+                """, Boolean.class, evidence, employee));
+    }
+
+    public long insertManual(long period, long employee, String component, BigDecimal amount, String note,
+                             Long evidence, String sourceKey, long actor, Instant at) {
+        return jdbc.queryForList("""
+                insert into payroll_manual_inputs(period_id,employee_id,component_code,amount,source_note,
+                    evidence_asset_id,idempotency_key,entered_by_id,entered_at)
+                values (?,?,?,?,?,?,?,?,?) on conflict (idempotency_key) do nothing returning id
+                """, Long.class, period, employee, component, amount, note, evidence, sourceKey, actor,
+                Timestamp.from(at)).stream().findFirst()
+                .orElseThrow(() -> new ConflictException("Khóa nguồn nhập tay đã được sử dụng."));
     }
 
     public boolean matchesManual(long period, long employee, long id, long actor, boolean confirmation) {

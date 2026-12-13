@@ -46,6 +46,7 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import com.peoplebase.api.payroll.dto.PayrollInputDtos.EnterDeductions;
+import com.peoplebase.api.payroll.dto.PayrollInputDtos.EnterManual;
 import com.peoplebase.api.payroll.service.CompensationFoundation;
 import com.peoplebase.api.payroll.service.CompensationEligibility;
 import com.peoplebase.api.payroll.service.CompensationService;
@@ -1930,6 +1931,108 @@ class ManualAttendanceIntegrationTests {
         assertThat(count("select count(*) from payroll_deduction_import_batches")).isOne();
         assertThat(count("select count(*) from payroll_deduction_inputs")).isOne();
         assertThat(count("select count(*) from audit_logs where action='PAYROLL_INPUT_IMPORT'")).isOne();
+    }
+
+    @Test
+    void payrollInputManualApiSecuresAllFourComponentsAndKeepsAmountsOutOfAudit() throws Exception {
+        long period = openSalaryPeriod();
+        long employee = eligibleInputEmployee();
+        String actor = member();
+        long account = id("select id from user_accounts where username=?", actor);
+        long evidence = payrollDecision(account);
+        String path = "/api/payroll/periods/" + period + "/inputs/manual";
+        String example = json.writeValueAsString(new EnterManual(employee, "PROJECT_BONUS", BigDecimal.ONE,
+                "Decision", null, code()));
+        mvc.perform(post(path).contentType("application/json").content(example)).andExpect(status().isUnauthorized());
+        grant(actor, "ORGANIZATION", PayrollInputFoundation.Action.CONFIRM.permission);
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(example))
+                .andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", PayrollInputFoundation.Action.ENTER.permission);
+        for (String invalid : List.of(example.replace("PROJECT_BONUS", "KPI_BONUS"),
+                example.replace("PROJECT_BONUS", "BASE_SALARY"), example.replace("PROJECT_BONUS", "ADVANCE_RECOVERY"),
+                example.replace("PROJECT_BONUS", "OTHER_EARNINGS"), example.replace("Decision", " "),
+                example.replace("{", "{\"confirmed\":true,"))) {
+            mvc.perform(post(path).with(user(actor)).contentType("application/json").content(invalid))
+                    .andExpect(status().isBadRequest());
+        }
+        assertThat(count("select count(*) from payroll_manual_inputs")).isZero();
+        for (String component : List.of("PROJECT_BONUS", "OTHER_EARNINGS", "ADVANCE_RECOVERY", "OTHER_DEDUCTIONS")) {
+            String source = code();
+            Long asset = component.equals("OTHER_DEDUCTIONS") ? null : evidence;
+            var input = new EnterManual(employee, component, new BigDecimal("87654321"), "  Private source  ", asset, source);
+            String body = json.writeValueAsString(input);
+            mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                    .andExpect(status().isCreated()).andExpect(jsonPath("$.length()").value(4))
+                    .andExpect(jsonPath("$.id").isNumber()).andExpect(jsonPath("$.confirmed").value(false))
+                    .andExpect(jsonPath("$.employeeId").value(employee)).andExpect(jsonPath("$.periodId").value(period));
+            mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                    .andExpect(status().isConflict());
+            assertThat(count("""
+                    select count(*) from payroll_manual_inputs m join audit_logs a on a.entity_id=m.id
+                    where m.period_id=? and m.employee_id=? and m.component_code=? and m.amount=87654321
+                    and m.source_note='Private source' and m.idempotency_key=? and m.entered_by_id=? and not m.confirmed
+                    and m.evidence_asset_id is not distinct from ?::bigint and a.entity_type='PayrollManualInput'
+                    and a.actor_id=? and a.action='PAYROLL_INPUT_ENTER' and a.after_data::text not like '%87654321%'
+                    and a.after_data::text not like '%Private source%'
+                    """, period, employee, component, source, account, asset, account)).isOne();
+        }
+        assertThat(count("select count(*) from payroll_manual_inputs")).isEqualTo(4);
+        assertThat(payrollReadiness.read(period, OWNER).blockers()).contains("UNCONFIRMED_MANUAL_INPUT");
+    }
+
+    @Test
+    void payrollInputManualRejectsReusedAdvanceAndSourceAcrossPeriodsAndLockedWrites() {
+        long feb = openSalaryPeriod();
+        long policy = id("select policy_id from payroll_periods where id=?", feb);
+        long march = salaryPeriods.create(new Create("MAR", "2031-03", policy,
+                LocalDate.of(2031, 4, 1), "Next month"), OWNER).id();
+        long employee = eligibleInputEmployee();
+        long evidence = payrollDecision(ownerId);
+        var advance = new EnterManual(employee, "ADVANCE_RECOVERY", BigDecimal.TEN, "Advance", evidence, code());
+        long row = payrollInputs.enterManual(feb, advance, OWNER).id();
+        var copy = new EnterManual(employee, "ADVANCE_RECOVERY", BigDecimal.ONE, "Re-upload", payrollDecision(ownerId), code());
+        assertThatThrownBy(() -> payrollInputs.enterManual(march, copy, OWNER)).isInstanceOf(ConflictException.class);
+        jdbc.update("update payroll_manual_inputs set confirmed_by_id=?,confirmed_at=entered_at where id=?", ownerId, row);
+        assertThatThrownBy(() -> payrollInputs.enterManual(march, copy, OWNER)).isInstanceOf(ConflictException.class);
+        var reused = new EnterManual(employee, "OTHER_DEDUCTIONS", BigDecimal.ONE, "Other", null, advance.sourceKey());
+        assertThatThrownBy(() -> payrollInputs.enterManual(march, reused, OWNER)).isInstanceOf(ConflictException.class);
+        var invalid = new EnterManual(employee, "OTHER_EARNINGS", BigDecimal.ONE, "Wrong", asset(ownerId), code());
+        assertThatThrownBy(() -> payrollInputs.enterManual(march, invalid, OWNER)).isInstanceOf(BusinessRuleException.class);
+        prepareSalarySnapshot(march);
+        var late = new EnterManual(employee, "PROJECT_BONUS", BigDecimal.ONE, "Late", null, code());
+        assertThatThrownBy(() -> payrollInputs.enterManual(march, late, OWNER)).isInstanceOf(ConflictException.class);
+        assertThat(count("select count(*) from payroll_manual_inputs")).isOne();
+    }
+
+    @Test
+    void payrollInputManualRollsBackAndSerializesConcurrentRecovery() throws Exception {
+        long period = openSalaryPeriod();
+        long employee = eligibleInputEmployee();
+        var first = new EnterManual(employee, "ADVANCE_RECOVERY", BigDecimal.TEN, "Advance", payrollDecision(ownerId), code());
+        var retry = new EnterManual(employee, "ADVANCE_RECOVERY", BigDecimal.TEN, "Retry", first.evidenceAssetId(), code());
+        tx().executeWithoutResult(s -> {
+            payrollInputs.enterManual(period, first, OWNER);
+            s.setRollbackOnly();
+        });
+        assertThat(count("select count(*) from payroll_manual_inputs")).isZero();
+        assertThat(count("select count(*) from audit_logs where entity_type='PayrollManualInput'")).isZero();
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var waiting = tx().execute(s -> {
+                payrollInputs.enterManual(period, first, OWNER);
+                int pid = jdbc.queryForObject("select pg_backend_pid()", Integer.class);
+                var other = pool.submit(() -> catchThrowable(() -> payrollInputs.enterManual(period, retry, OWNER)));
+                try {
+                    awaitBlocked(pid);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
+                }
+                return other;
+            });
+            assertThat(waiting.get(10, TimeUnit.SECONDS)).isInstanceOf(ConflictException.class);
+        }
+        assertThat(count("select count(*) from payroll_manual_inputs")).isOne();
+        assertThat(count("select count(*) from audit_logs where entity_type='PayrollManualInput'")).isOne();
     }
 
     private long payrollDecision(long uploader) {

@@ -8,6 +8,21 @@ import java.util.List;
 public final class PayrollInputDtos {
     private PayrollInputDtos() {}
 
+    public record EnterManual(@NotNull @Positive Long employeeId,
+                              @NotBlank @Pattern(regexp = "PROJECT_BONUS|OTHER_EARNINGS|ADVANCE_RECOVERY|OTHER_DEDUCTIONS")
+                              String componentCode,
+                              @NotNull @PositiveOrZero BigDecimal amount,
+                              @NotBlank @Size(max = 2000) String sourceNote,
+                              @Positive Long evidenceAssetId,
+                              @NotBlank @Size(max = 255) String sourceKey) {
+        @JsonAnySetter
+        public void rejectUnknown(String field, Object value) {
+            throw new IllegalArgumentException("Trường không được hỗ trợ: " + field);
+        }
+    }
+
+    public record ManualReceipt(long id, long periodId, long employeeId, boolean confirmed) {}
+
     public record EnterDeductions(@NotNull @Positive Long employeeId,
                                   @NotNull @PositiveOrZero Integer expectedLastVersion,
                                   @NotNull @PositiveOrZero BigDecimal bhxhAmount,
