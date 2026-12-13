@@ -38,12 +38,19 @@ public class PayrollEmployeeSnapshotService {
     // Intermediate evidence only. The final writer must enforce all other source blockers and HOLDs.
     @Transactional(propagation = Propagation.MANDATORY)
     public Prepared prepare(long periodId, String username) {
+        return prepareSources(periodId, username, false).employees();
+    }
+
+    record Sources(Prepared employees, Map<Long, PayableWorkMinutesService.Preview> work) {}
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    Sources prepareSources(long periodId, String username, boolean retainWork) {
         // MANDATORY joins an existing transaction; an isolation annotation alone cannot upgrade it.
         var isolation = TransactionSynchronizationManager.getCurrentTransactionIsolationLevel();
         if (isolation == null || isolation != TransactionDefinition.ISOLATION_REPEATABLE_READ
                 && isolation != TransactionDefinition.ISOLATION_SERIALIZABLE)
             throw new ConflictException("Cần giao dịch đọc nhất quán để chụp nguồn kỳ lương.");
-        var sources = readiness.lockedSources(periodId, username);
+        var sources = readiness.lockedSources(periodId, username, retainWork);
         var check = sources.check();
         var period = check.authority().context().period();
         if (!check.report().compensationComplete() || sources.candidates().stream()
@@ -91,7 +98,7 @@ public class PayrollEmployeeSnapshotService {
             }
         }
         if (days.isEmpty() || days.size() != check.report().requiredDays()) throw incomplete();
-        return new Prepared(check, policy, List.copyOf(days), List.copyOf(refs));
+        return new Sources(new Prepared(check, policy, List.copyOf(days), List.copyOf(refs)), sources.work());
     }
 
     private static ConflictException incomplete() {

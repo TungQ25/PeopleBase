@@ -1,8 +1,11 @@
 package com.peoplebase.api.payroll.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.peoplebase.api.attendance.repository.AttendancePayrollSource;
+import com.peoplebase.api.common.exception.ConflictException;
+import com.peoplebase.api.payroll.repository.WorkCreditStore.Latest;
 import com.peoplebase.api.payroll.repository.WorkCreditScheduleStore.Slot;
 import com.peoplebase.api.payroll.repository.WorkCreditSourceStore.*;
 import com.peoplebase.api.payroll.service.WorkCreditScheduleResolver.Day;
@@ -11,6 +14,8 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 class WorkCreditSourceTests {
@@ -40,6 +45,53 @@ class WorkCreditSourceTests {
         for (var day : List.of(match("ABSENT", stale), match("ABSENT", ineffective),
                 match("ATTENDED", annual), match("ABSENT", annual, annual)))
             assertThat(day.blockers()).contains("LEAVE_CONFLICT_OR_HISTORY");
+    }
+
+    @Test
+    void snapshotKeepsOneAllocationWithBothLeaveAndAttendanceEvidence() {
+        for (String type : List.of("ANNUAL_LEAVE", "UNPAID_LEAVE", "COMPENSATORY_LEAVE")) {
+            var leave = new Leave(DATE, AM.slot(), 4, type, 3, 3, 2, 9L, 5L, 6L);
+            var source = match("ABSENT", leave);
+            var credit = PayableWorkMinutesService.credit(source.shifts().getFirst(), 240, false);
+            var day = new PayableWorkMinutesService.Day(source, List.of(credit), credit.minutes(), List.of());
+            assertThat(PayrollWorkCreditSnapshotService.allocations(day)).singleElement().satisfies(a -> {
+                assertThat(a.reason()).isEqualTo(type);
+                assertThat(a.payableMinutes()).isEqualTo("UNPAID_LEAVE".equals(type) ? 0 : 240);
+                assertThat(a.evidence().leave()).isEqualTo(leave);
+                assertThat(a.evidence().attendance().resultId()).isEqualTo(7);
+            });
+        }
+    }
+
+    @Test
+    void snapshotPinsCorrectedRunAndAcceptedDecisionWithoutInventingScheduledShift() {
+        var corrected = new Slot(AM.slot(), 1, 2L, 1, AM.start(), AM.end(), null);
+        var pattern = new Day(DATE, 1L, 1L, 1L, 1L, DAY.timezone(), null, null, 0,
+                8L, 1, Pattern.SCHEDULED, List.of(corrected), List.of());
+        var schedule = StandardWorkMinutesService.summarize(DATE, DATE.plusDays(1), List.of(pattern)).days().getFirst();
+        var pin = new AttendancePayrollSource.Day(1, DATE, 1, 2, 1, 1, null, 5L, BigDecimal.ZERO);
+        var attendance = new Attendance(7, AM.slot(), 2, null, "INCOMPLETE", "INCOMPLETE", null, null, null,
+                BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, false, false, 11L);
+        var decision = new Latest(9, DATE, AM.slot(), 2, 2, "CORRECTED", 7, 11, 90, true);
+        var source = WorkCreditSourceService.match(schedule, List.of(pin),
+                List.of(new Row(DATE, 2, 1L, 8L, 1, 1, attendance)), List.of(), Map.of(AM.slot(), decision));
+        var credit = PayableWorkMinutesService.credit(source.shifts().getFirst(), 240, false);
+        var day = new PayableWorkMinutesService.Day(source, List.of(credit), 90, List.of());
+        var result = new WorkCreditSourceService.Result(1, null, 240, List.of(source), Map.of(), List.of());
+        var preview = new PayableWorkMinutesService.Preview(result, List.of(day), 90, List.of());
+        var work = PayrollWorkCreditSnapshotService.capture(1, DATE, DATE, Set.of(DATE), preview);
+        var captured = work.days().getFirst();
+        assertThat(captured.origin()).isEqualTo(PayrollWorkCreditSnapshotService.Origin.CORRECTED);
+        assertThat(captured.finalized().correctedRunId()).isEqualTo(5);
+        var allocation = captured.allocations().getFirst();
+        assertThat(allocation.slot().scheduledShiftId()).isNull();
+        assertThat(allocation.evidence().decision().id()).isEqualTo(9);
+        assertThat(allocation.evidence().lastRevision()).isEqualTo(2);
+        assertThat(allocation.payableMinutes()).isEqualTo(90);
+        assertThatThrownBy(() -> PayrollWorkCreditSnapshotService.capture(1, DATE, DATE, Set.of(), preview))
+                .isInstanceOf(ConflictException.class);
+        assertThatThrownBy(() -> PayrollWorkCreditSnapshotService.capture(1, DATE, DATE.plusDays(1), Set.of(DATE), preview))
+                .isInstanceOf(ConflictException.class);
     }
 
     @Test

@@ -57,12 +57,13 @@ public class PayrollReadinessService {
         var end = period.getEndDate();
         if (start.getDayOfMonth() != 1 || !YearMonth.from(start).atEndOfMonth().equals(end))
             throw new ConflictException("Kỳ lương không trọn tháng dương lịch.");
-        return evaluate(id, username, start, end, period.getStatus(), false).report();
+        return evaluate(id, username, start, end, period.getStatus(), false, false).report();
     }
 
-    private record Evaluation(PayrollReadiness report, Set<Target> targets, List<Candidate> candidates) {}
+    private record Evaluation(PayrollReadiness report, Set<Target> targets, List<Candidate> candidates,
+                              Map<Long, PayableWorkMinutesService.Preview> work) {}
 
-    record LockedSources(LockCheck check, List<Candidate> candidates) {}
+    record LockedSources(LockCheck check, List<Candidate> candidates, Map<Long, PayableWorkMinutesService.Preview> work) {}
 
     public record LockCheck(Authority authority, PayrollReadiness report, List<String> blockers) {
         public void requireReady() {
@@ -74,16 +75,16 @@ public class PayrollReadinessService {
     // Never call read() here: suspending the writer would lose its transaction-local changes.
     @Transactional(propagation = Propagation.MANDATORY)
     public LockCheck checkForLock(long id, String username) {
-        return lockedSources(id, username).check();
+        return lockedSources(id, username, false).check();
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
-    LockedSources lockedSources(long id, String username) {
+    LockedSources lockedSources(long id, String username, boolean retainWork) {
         var context = locks.begin(username, id, Action.LOCK);
         foundation.viewConfiguration(username);
         var period = context.period();
         var evaluation = evaluate(id, username, period.start(), period.end(), period.status(),
-                period.firstLockedAt() != null);
+                period.firstLockedAt() != null, retainWork);
         if (evaluation.targets().isEmpty())
             throw new ConflictException("Không có đối tượng để khóa đầu vào kỳ lương.");
         var authority = locks.authorize(username, context, evaluation.targets());
@@ -98,11 +99,12 @@ public class PayrollReadinessService {
         report.kpiBonusSummaries().forEach(k -> reasons.addAll(k.blockers()));
         if (report.overtimeComplete() && report.overtimeSummaries().isEmpty()
                 && overtimeAccess.verifiedBasis(id).isEmpty()) reasons.add("INVALID_OT_BASIS_POLICY");
-        return new LockedSources(new LockCheck(authority, report, List.copyOf(reasons)), evaluation.candidates());
+        return new LockedSources(new LockCheck(authority, report, List.copyOf(reasons)), evaluation.candidates(),
+                retainWork ? Map.copyOf(evaluation.work()) : Map.of());
     }
 
     private Evaluation evaluate(long id, String username, LocalDate start, LocalDate end,
-                                PayrollPeriodStatus status, boolean relock) {
+                                PayrollPeriodStatus status, boolean relock, boolean retainWork) {
         var candidates = eligibility.candidates(id, null);
         var issues = coverage.blockers(id);
         var deductions = inputs.deductions(id);
@@ -175,7 +177,7 @@ public class PayrollReadinessService {
         var policy = workCredit.findPolicy(id);
         if (policy.isEmpty()) blockers.add("INVALID_WORK_CREDIT_POLICY");
         var previews = new ArrayList<WorkCreditPreview>();
-        var overtimeWork = new HashMap<Long, PayableWorkMinutesService.Preview>();
+        var work = new HashMap<Long, PayableWorkMinutesService.Preview>();
         for (var entry : employees.entrySet()) {
             long employee = entry.getKey();
             var evidence = attendance.inspect(employee, start, end);
@@ -185,7 +187,7 @@ public class PayrollReadinessService {
                     new CompensationFoundation.Target(employee, start, end.plusDays(1)), p, entry.getValue(), evidence)));
             if (preview.isPresent()) {
                 var result = preview.get();
-                if (overtimeEmployees.contains(employee)) overtimeWork.put(employee, result);
+                if (retainWork || overtimeEmployees.contains(employee)) work.put(employee, result);
                 var pinned = result.source().policy();
                 previews.add(new WorkCreditPreview(employee, pinned.workCreditPolicyId(), pinned.workCreditVersion(),
                         result.source().standardMinutes(), result.payableMinutes(), result.blockers()));
@@ -227,7 +229,7 @@ public class PayrollReadinessService {
             if (otPolicy.isEmpty()) overtimeIssues.add("INVALID_OT_BASIS_POLICY");
             else for (long employee : overtimeEmployees) {
                 var report = overtime.forReadiness(new CompensationFoundation.Target(employee, start, end.plusDays(1)),
-                        otPolicy.get(), employees.getOrDefault(employee, List.of()), overtimeWork.get(employee));
+                        otPolicy.get(), employees.getOrDefault(employee, List.of()), work.get(employee));
                 int ready = 0, blocked = 0, excluded = 0;
                 for (var item : report.entries()) {
                     if (item.evaluation().otherPlan()) continue;
@@ -257,7 +259,7 @@ public class PayrollReadinessService {
                 List.of("WORK_CREDIT", "OT_KPI_CAPTURE", "INPUT_LOCK"), List.copyOf(days),
                 required > 0 && previews.stream().allMatch(p -> p.payableMinutes() != null), List.copyOf(previews),
                 overtimeIssues.isEmpty(), List.copyOf(summaries), bonusComplete, bonusSummaries);
-        return new Evaluation(report, targets, candidates);
+        return new Evaluation(report, targets, candidates, work);
     }
 
     // Latest inputs are ordered by batch. Read each archive once and retain only the current workbook.

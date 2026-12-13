@@ -95,6 +95,7 @@ import com.peoplebase.api.payroll.service.PayrollPolicyService;
 import com.peoplebase.api.payroll.service.PayrollPeriodService;
 import com.peoplebase.api.payroll.service.PayrollReadinessService;
 import com.peoplebase.api.payroll.service.PayrollEmployeeSnapshotService;
+import com.peoplebase.api.payroll.service.PayrollWorkCreditSnapshotService;
 import com.peoplebase.api.payroll.service.PayrollEmployeeSnapshotService.Kind;
 import com.peoplebase.api.payroll.dto.PayrollPeriodDtos.Create;
 import com.peoplebase.api.payroll.dto.PayrollPeriodDtos.UpdateMetadata;
@@ -241,6 +242,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired PayrollPeriodService salaryPeriods;
     @Autowired PayrollReadinessService payrollReadiness;
     @Autowired PayrollEmployeeSnapshotService employeeSnapshot;
+    @Autowired PayrollWorkCreditSnapshotService workSnapshot;
     @Autowired OvertimeBasisPolicyService overtimeBasis;
     @Autowired AttendancePeriodService periodService;
     @Autowired AttendancePeriodReadinessService periodReadiness;
@@ -3801,6 +3803,42 @@ class ManualAttendanceIntegrationTests {
         assertThat(preview.days().get(2).minutes()).isEqualTo(240);
         assertThat(preview.days().subList(3, 28)).allSatisfy(day -> assertThat(day.minutes()).isZero());
         assertThat(preview.payableMinutes()).isEqualTo(479);
+        jdbc.update("""
+                insert into permissions(code,name,module) values ('payroll.lock_input','Fixture lock','payroll')
+                on conflict (code) do nothing
+                """);
+        var consistent = tx();
+        consistent.setIsolationLevel(TransactionTemplate.ISOLATION_REPEATABLE_READ);
+        var captured = consistent.execute(s -> workSnapshot.prepare(salary, OWNER));
+        assertThatThrownBy(captured.employees().check()::requireReady).isInstanceOf(ConflictException.class);
+        assertThat(captured.employees().days()).hasSize(3);
+        assertThat(captured.work()).hasSize(1);
+        var work = captured.work().getFirst();
+        assertThat(work.standardMinutes()).isEqualTo(5760);
+        assertThat(work.payableMinutes()).isEqualTo(479);
+        assertThat(work.days()).hasSize(28);
+        var firstDay = work.days().getFirst();
+        assertThat(firstDay.origin()).isEqualTo(PayrollWorkCreditSnapshotService.Origin.BASE);
+        assertThat(firstDay.finalized().periodId()).isEqualTo(period);
+        assertThat(firstDay.allocations()).singleElement().satisfies(a -> {
+            assertThat(a.payableMinutes()).isEqualTo(239);
+            assertThat(a.evidence().attendance().normalSeconds()).isEqualByComparingTo("14399");
+        });
+        assertThat(work.days().get(1).allocations()).isEmpty();
+        assertThat(work.days().get(1).origin()).isEqualTo(PayrollWorkCreditSnapshotService.Origin.BASE);
+        assertThat(work.days().get(1).finalized().baseRunId()).isNull();
+        assertThat(work.days().get(2).allocations()).singleElement().satisfies(a -> {
+            assertThat(a.reason()).isEqualTo("HOLIDAY");
+            assertThat(a.payableMinutes()).isEqualTo(240);
+        });
+        assertThat(work.days().subList(3, 28)).allSatisfy(d -> {
+            assertThat(d.finalized()).isNull();
+            assertThat(d.allocations()).allSatisfy(a -> {
+                assertThat(a.evidence()).isNull();
+                assertThat(a.payableMinutes()).isZero();
+            });
+        });
+        assertThat(count("select count(*) from payroll_work_credit_results")).isZero();
         var basis = hourlyBasis.preview(OWNER, salary, employee);
         assertThat(basis.blockers()).isEmpty();
         assertThat(basis.actualSeconds()).isEqualByComparingTo("14399");
@@ -3827,6 +3865,9 @@ class ManualAttendanceIntegrationTests {
         assertThat(response.getResponse().getContentAsString()).doesNotContain("checkIn", "checkOut", "evidenceAssetId");
         periodService.reopen(period, new ReopenRequest(2L, "Check"), OWNER);
         assertThat(hourlyBasis.preview(OWNER, salary, employee).hourlyRate()).isNull();
+        assertThatThrownBy(() -> consistent.execute(s -> workSnapshot.prepare(salary, OWNER)))
+                .isInstanceOf(ConflictException.class);
+        assertThat(firstDay.finalized().periodId()).isEqualTo(period);
         var reopened = payrollReadiness.read(salary, OWNER);
         assertThat(reopened.workCreditComplete()).isFalse();
         assertThat(reopened.workCreditPreviews().getFirst().payableMinutes()).isNull();
