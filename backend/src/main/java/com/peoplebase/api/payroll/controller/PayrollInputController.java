@@ -2,6 +2,7 @@ package com.peoplebase.api.payroll.controller;
 
 import com.peoplebase.api.payroll.dto.PayrollInputDtos.*;
 import com.peoplebase.api.payroll.service.PayrollInputService;
+import com.peoplebase.api.payroll.service.PayrollImportService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -13,6 +14,13 @@ import org.springframework.web.bind.annotation.*;
 @RequiredArgsConstructor
 public class PayrollInputController {
     private final PayrollInputService inputs;
+    private final PayrollImportService imports;
+
+    @PostMapping("/deductions/import")
+    public ImportResult importDeductions(@PathVariable long periodId,
+                                         @Valid @RequestBody ImportRequest input, Authentication actor) {
+        return imports.importDeductions(periodId, input, actor.getName());
+    }
 
     @PostMapping("/deductions")
     @ResponseStatus(HttpStatus.CREATED)

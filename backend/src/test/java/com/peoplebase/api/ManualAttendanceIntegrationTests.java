@@ -39,6 +39,12 @@ import com.peoplebase.api.payroll.service.PayrollFoundation;
 import com.peoplebase.api.payroll.service.PayrollInputFoundation;
 import com.peoplebase.api.payroll.service.PayrollInputValidation;
 import com.peoplebase.api.payroll.service.PayrollInputService;
+import com.peoplebase.api.payroll.service.PayrollImportService;
+import com.peoplebase.api.payroll.dto.PayrollInputDtos.ImportRequest;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import com.peoplebase.api.payroll.dto.PayrollInputDtos.EnterDeductions;
 import com.peoplebase.api.payroll.service.CompensationFoundation;
 import com.peoplebase.api.payroll.service.CompensationEligibility;
@@ -148,6 +154,7 @@ class ManualAttendanceIntegrationTests {
 
     @DynamicPropertySource
     static void database(DynamicPropertyRegistry p) {
+        p.add("app.payroll.input.archive-root", () -> archive.toString());
         if (!URL.equals(System.getProperty("manual.entry.test.url")))
             throw new IllegalStateException("Requires isolated MANUAL fixture");
         p.add("spring.datasource.url", () -> URL);
@@ -163,6 +170,8 @@ class ManualAttendanceIntegrationTests {
     @Autowired PayrollInputFoundation inputAccess;
     @Autowired PayrollInputValidation inputValidation;
     @Autowired PayrollInputService payrollInputs;
+    @Autowired PayrollImportService payrollImports;
+    @org.junit.jupiter.api.io.TempDir static Path archive;
     @Autowired CompensationEligibility eligibility;
     @Autowired CompensationService compensationService;
     @Autowired WorkCreditPolicyService workCredit;
@@ -1778,6 +1787,149 @@ class ManualAttendanceIntegrationTests {
         }
         assertThat(count("select count(*) from payroll_deduction_inputs")).isOne();
         assertThat(count("select count(*) from audit_logs where action='PAYROLL_INPUT_ENTER'")).isOne();
+    }
+
+    private byte[] deductionWorkbook(String... codes) throws Exception {
+        try (var book = new XSSFWorkbook(); var output = new java.io.ByteArrayOutputStream()) {
+            var sheet = book.createSheet("Input");
+            var header = sheet.createRow(0);
+            for (String field : List.of("employee_code","bhxh_amount","bhyt_amount","bhtn_amount","pit_amount"))
+                header.createCell(header.getPhysicalNumberOfCells()).setCellValue(field);
+            for (int i = 0; i < codes.length; i++) {
+                var row = sheet.createRow(i + 1);
+                row.createCell(0).setCellValue(codes[i]);
+                row.createCell(1).setCellValue(12345678);
+                row.createCell(2).setCellValue(12);
+                row.createCell(3).setCellValue(34);
+                if (i == 1) row.createCell(4).setCellFormula("1+1");
+                else row.createCell(4).setCellValue(0);
+            }
+            book.write(output);
+            return output.toByteArray();
+        }
+    }
+
+    private long archiveWorkbook(long actor, byte[] bytes) throws Exception {
+        String name = UUID.randomUUID() + ".xlsx";
+        Files.write(archive.resolve(name), bytes);
+        return id("""
+                insert into document_assets(storage_key,sha256,content_type,byte_size,classification,uploaded_by_id,uploaded_at)
+                values (?,?,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',?,
+                        'PAYROLL_INPUT',?,current_timestamp) returning id
+                """, "payroll-input/" + name, HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)),
+                bytes.length, actor);
+    }
+
+    private String inputCode(long employee) {
+        return jdbc.queryForObject("select employee_code from employees where id=?", String.class, employee);
+    }
+
+    @Test
+    void payrollInputImportPreservesOriginalAndReportsRowsWithoutPostingInvalidAmounts() throws Exception {
+        long period = openSalaryPeriod();
+        long employee = eligibleInputEmployee();
+        payrollInputs.enterDeductions(period, deductionEntry(employee, 0, "Earlier"), OWNER);
+        String duplicate = inputCode(eligibleInputEmployee());
+        var bytes = deductionWorkbook(inputCode(employee), inputCode(eligibleInputEmployee()), duplicate,
+                duplicate.toLowerCase(Locale.ROOT), "NO_SUCH_EMPLOYEE",
+                inputCode(joined(LocalDate.of(2020, 1, 1), departmentId, teamId)));
+        String actor = member();
+        long account = id("select id from user_accounts where username=?", actor);
+        long asset = archiveWorkbook(account, bytes);
+        String path = "/api/payroll/periods/" + period + "/inputs/deductions/import";
+        var request = new ImportRequest(asset, "Batch statement", code());
+        String body = json.writeValueAsString(request);
+        mvc.perform(post(path).contentType("application/json").content(body)).andExpect(status().isUnauthorized());
+        grant(actor, "ORGANIZATION", PayrollInputFoundation.Action.ENTER.permission);
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", PayrollInputFoundation.Action.IMPORT.permission);
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.batchId").isNumber())
+                .andExpect(jsonPath("$.accepted.length()").value(1)).andExpect(jsonPath("$.accepted[0].row").value(2))
+                .andExpect(jsonPath("$.accepted[0].versionNo").value(2))
+                .andExpect(jsonPath("$.errors.length()").value(5))
+                .andExpect(jsonPath("$.errors[0].code").value("INVALID_AMOUNT"))
+                .andExpect(jsonPath("$.errors[1].code").value("DUPLICATE_EMPLOYEE"))
+                .andExpect(jsonPath("$.errors[2].code").value("DUPLICATE_EMPLOYEE"))
+                .andExpect(jsonPath("$.errors[3].code").value("INVALID_EMPLOYEE_CODE"))
+                .andExpect(jsonPath("$.errors[4].code").value("INELIGIBLE"));
+        assertThat(count("""
+                select count(*) from payroll_deduction_inputs d join payroll_deduction_import_batches b
+                    on d.import_batch_id=b.id where b.period_id=? and b.file_asset_id=? and b.imported_by_id=?
+                    and b.source_note='Batch statement' and d.employee_id=? and d.version_no=2 and not d.confirmed
+                    and d.bhxh_amount=12345678 and d.bhyt_amount=12 and d.bhtn_amount=34 and d.pit_amount=0
+                """, period, asset, account, employee)).isOne();
+        assertThat(count("""
+                select count(*) from audit_logs where action='PAYROLL_INPUT_IMPORT' and actor_id=?
+                    and after_data->'values'->>'versionNo'='2' and after_data::text not like '%12345678%'
+                """, account)).isOne();
+        for (var retry : List.of(request, new ImportRequest(archiveWorkbook(account, bytes), "Replay", code())))
+            assertThatThrownBy(() -> payrollImports.importDeductions(period, retry, actor)).isInstanceOf(ConflictException.class);
+        assertThat(count("select count(*) from payroll_deduction_import_batches")).isOne();
+    }
+
+    @Test
+    void payrollInputImportChecksOwnershipContentAndRollback() throws Exception {
+        long period = openSalaryPeriod();
+        long employee = eligibleInputEmployee();
+        byte[] bytes = deductionWorkbook(inputCode(employee));
+        long asset = archiveWorkbook(ownerId, bytes);
+        var request = new ImportRequest(asset, "Statement", code());
+        String actor = member();
+        grant(actor, "ORGANIZATION", PayrollInputFoundation.Action.IMPORT.permission);
+        assertThatThrownBy(() -> payrollImports.importDeductions(period, request, actor))
+                .isInstanceOf(AccessDeniedException.class);
+        tx().executeWithoutResult(s -> {
+            assertThat(payrollImports.importDeductions(period, request, OWNER).accepted()).hasSize(1);
+            s.setRollbackOnly();
+        });
+        assertThat(count("select count(*) from payroll_deduction_inputs")).isZero();
+        assertThat(count("select count(*) from audit_logs where action='PAYROLL_INPUT_IMPORT'")).isZero();
+        String key = jdbc.queryForObject("select storage_key from document_assets where id=?", String.class, asset);
+        bytes[0] ^= 1;
+        Files.write(archive.resolve(Path.of(key).getFileName()), bytes);
+        assertThatThrownBy(() -> payrollImports.importDeductions(period, request, OWNER)).isInstanceOf(ConflictException.class);
+        var invalid = new ImportRequest(archiveWorkbook(ownerId, new byte[]{1, 2, 3}), "Invalid", code());
+        assertThatThrownBy(() -> payrollImports.importDeductions(period, invalid, OWNER))
+                .isInstanceOf(BusinessRuleException.class);
+        var empty = new ImportRequest(archiveWorkbook(ownerId, deductionWorkbook("UNKNOWN")), "Empty", code());
+        assertThat(payrollImports.importDeductions(period, empty, OWNER).batchId()).isNull();
+        assertThat(count("select count(*) from payroll_deduction_import_batches")).isZero();
+    }
+
+    @Test
+    void payrollInputImportRejectsSixthColumnAndSerializesRetries() throws Exception {
+        long period = openSalaryPeriod();
+        long employee = eligibleInputEmployee();
+        var bytes = deductionWorkbook(inputCode(employee));
+        try (var book = new XSSFWorkbook(new java.io.ByteArrayInputStream(bytes));
+                var out = new java.io.ByteArrayOutputStream()) {
+            book.getSheetAt(0).getRow(0).createCell(5).setCellValue("total_insurance");
+            book.write(out);
+            var invalid = new ImportRequest(archiveWorkbook(ownerId, out.toByteArray()), "Extra column", code());
+            assertThatThrownBy(() -> payrollImports.importDeductions(period, invalid, OWNER))
+                    .isInstanceOf(BusinessRuleException.class);
+        }
+        var request = new ImportRequest(archiveWorkbook(ownerId, bytes), "Concurrent", code());
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var waiting = tx().execute(s -> {
+                payrollImports.importDeductions(period, request, OWNER);
+                int pid = jdbc.queryForObject("select pg_backend_pid()", Integer.class);
+                var retry = pool.submit(() -> catchThrowable(() -> payrollImports.importDeductions(period, request, OWNER)));
+                try {
+                    awaitBlocked(pid);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
+                }
+                return retry;
+            });
+            assertThat(waiting.get(10, TimeUnit.SECONDS)).isInstanceOf(ConflictException.class);
+        }
+        assertThat(count("select count(*) from payroll_deduction_import_batches")).isOne();
+        assertThat(count("select count(*) from payroll_deduction_inputs")).isOne();
+        assertThat(count("select count(*) from audit_logs where action='PAYROLL_INPUT_IMPORT'")).isOne();
     }
 
     private long payrollDecision(long uploader) {

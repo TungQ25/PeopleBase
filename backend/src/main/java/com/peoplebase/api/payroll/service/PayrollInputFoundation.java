@@ -92,6 +92,21 @@ public class PayrollInputFoundation {
     // V11 deductions have a composite key. The period is the audit entity ID, with employee/version in the payload.
     public void auditDeduction(String username, Authority authority, long employee, int version, Long batch) {
         verify(username, authority, employee);
+        recordDeduction(authority, employee, version, batch);
+    }
+
+    public void auditImport(String username, Authority authority, long batch, Map<Long, Integer> versions) {
+        if (authority.action() != Action.IMPORT || versions.isEmpty()
+                || !authority.equals(lock(username, Action.IMPORT, authority.period().id(), authority.employees())))
+            throw AuthorizationService.denied();
+        var allowed = Set.copyOf(authority.employees());
+        versions.forEach((employee, version) -> {
+            if (!allowed.contains(employee)) throw AuthorizationService.denied();
+            recordDeduction(authority, employee, version, batch);
+        });
+    }
+
+    private void recordDeduction(Authority authority, long employee, int version, Long batch) {
         if (authority.action() == Action.IMPORT && batch == null || authority.action() == Action.ENTER && batch != null
                 || !inputs.matchesDeduction(authority.period().id(), employee, version, authority.actorId(),
                         authority.action() == Action.CONFIRM, batch)) throw AuthorizationService.denied();
