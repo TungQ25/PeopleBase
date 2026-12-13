@@ -3327,7 +3327,7 @@ class ManualAttendanceIntegrationTests {
     }
 
     @Test
-    void workCreditFoundationProtectsInteriorDatesAndRejectsUnverifiedPolicyEvidence() {
+    void workCreditFoundationProtectsInteriorDatesAndRejectsUnverifiedPolicyEvidence() throws Exception {
         long period = openSalaryPeriod();
         long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
         var mid = LocalDate.of(2031, 2, 12);
@@ -3340,7 +3340,14 @@ class ManualAttendanceIntegrationTests {
         assertThatThrownBy(() -> tx().execute(s -> credits.view(actor, period, employee)))
                 .isInstanceOf(AccessDeniedException.class);
         assertThatThrownBy(() -> payrollReadiness.read(period, actor)).isInstanceOf(AccessDeniedException.class);
+        String path = "/api/payroll/periods/" + period + "/employees/" + employee + "/work-credit";
+        mvc.perform(get(path).with(user(actor))).andExpect(status().isForbidden());
+        mvc.perform(get(path + "-decisions").with(user(actor))).andExpect(status().isForbidden());
         grant(actor, "ORGANIZATION", CompensationFoundation.VIEW_PROTECTED);
+        mvc.perform(get(path).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.days.length()").value(28));
+        mvc.perform(get(path + "-decisions").with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items").isEmpty());
         assertThat(payrollReadiness.read(period, actor).workCreditComplete()).isFalse();
         assertThat(tx().execute(s -> credits.view(actor, period, employee)).authority().protectedGrant()).isNotNull();
         assertThatThrownBy(() -> tx().execute(s -> credits.lockDecision(actor, period, employee)))
@@ -3389,6 +3396,11 @@ class ManualAttendanceIntegrationTests {
         var first = new WorkCreditDecisionDtos.Resolve(DAY, shift.slot(), type, sealed.periodVersionId(),
                 result, issue, 0, 0, asset, "  Accepted zero  ");
         String path = "/api/payroll/periods/" + period + "/employees/" + employee + "/work-credit-decisions";
+        String query = "/api/payroll/periods/" + period + "/employees/" + employee + "/work-credit";
+        mvc.perform(get(query)).andExpect(status().isUnauthorized());
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        mvc.perform(get(query).with(user(actor))).andExpect(status().isForbidden());
+        mvc.perform(get(path).with(user(actor))).andExpect(status().isForbidden());
         String body = json.writeValueAsString(first);
         mvc.perform(post(path).contentType("application/json").content(body)).andExpect(status().isUnauthorized());
         grant(actor, "ORGANIZATION", WorkCreditFoundation.VIEW);
@@ -3461,10 +3473,40 @@ class ManualAttendanceIntegrationTests {
         assertThat(payrollReadiness.read(period, OWNER).blockers()).contains("WORK_CREDIT_DECISION_REQUIRED");
         assertThat(published.shifts().getFirst().decision()).isNull();
         assertThat(published.shifts().getFirst().lastRevision()).isEqualTo(2);
+        mvc.perform(get(query).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.days[5].attendanceVersionId").value(revised.periodVersionId()))
+                .andExpect(jsonPath("$.days[5].shifts[0].lastRevision").value(2))
+                .andExpect(jsonPath("$.days[5].shifts[0].decisionId").doesNotExist());
         assertThatThrownBy(() -> creditDecisions.resolve(period, employee, stale, actor)).isInstanceOf(ConflictException.class);
         var current = new WorkCreditDecisionDtos.Resolve(DAY, shift.slot(), type, revised.periodVersionId(),
                 result, issue, 2, 90, asset, "New version");
-        assertThat(creditDecisions.resolve(period, employee, current, actor).revision()).isEqualTo(3);
+        var recorded = creditDecisions.resolve(period, employee, current, actor);
+        assertThat(recorded.revision()).isEqualTo(3);
+        var detail = mvc.perform(get(query).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.days.length()").value(31))
+                .andExpect(jsonPath("$.days[5].sourceType").value(type.name()))
+                .andExpect(jsonPath("$.days[5].shifts[0].attendanceResultId").value(result))
+                .andExpect(jsonPath("$.days[5].shifts[0].acceptedIssueId").value(issue))
+                .andExpect(jsonPath("$.days[5].shifts[0].decisionId").value(recorded.id()))
+                .andExpect(jsonPath("$.days[5].shifts[0].payableMinutes").value(90))
+                .andExpect(jsonPath("$.days[5].shifts[0].reasonCode").value("ACCEPTED_INCOMPLETE")).andReturn();
+        assertThat(detail.getResponse().getContentAsString()).doesNotContain("checkIn", "checkOut", "New version", "evidenceAssetId");
+        mvc.perform(get(path).with(user(actor)).param("workDate", DAY.toString()).param("limit", "1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.nextBeforeId").value(recorded.id()))
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].reason").value("New version"))
+                .andExpect(jsonPath("$.items[0].decidedById").value(account));
+        mvc.perform(get(path).with(user(actor)).param("beforeId", Long.toString(recorded.id())))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(2))
+                .andExpect(jsonPath("$.items[0].revision").value(2))
+                .andExpect(jsonPath("$.items[1].attendanceVersionId").value(sealed.periodVersionId()))
+                .andExpect(jsonPath("$.nextBeforeId").doesNotExist());
+        mvc.perform(get(path).with(user(actor)).param("workDate", DAY.plusDays(1).toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty());
+        mvc.perform(get(path).with(user(actor)).param("limit", "101")).andExpect(status().isBadRequest());
+        mvc.perform(get(path).with(user(actor)).param("beforeId", "0")).andExpect(status().isBadRequest());
+        mvc.perform(get(path).with(user(actor)).param("workDate", DAY.plusMonths(1).toString()))
+                .andExpect(status().isBadRequest());
         assertThat(payrollReadiness.read(period, OWNER).blockers()).doesNotContain("WORK_CREDIT_DECISION_REQUIRED");
         assertThat(payableWork.preview(actor, period, employee).days().get(5).minutes()).isEqualTo(90);
         assertThat(count("select count(*) from payroll_work_credit_results")).isZero();

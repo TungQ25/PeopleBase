@@ -2,6 +2,7 @@ package com.peoplebase.api.payroll.repository;
 
 import com.peoplebase.api.common.exception.ConflictException;
 import com.peoplebase.api.payroll.dto.WorkCreditDecisionDtos.Resolve;
+import com.peoplebase.api.payroll.dto.WorkCreditQueryDtos.Revision;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -43,6 +44,20 @@ public class WorkCreditStore {
 
     public record Latest(long id, LocalDate date, String slot, int revision, long versionId, String sourceType,
                          long resultId, long issueId, int minutes, boolean verified) {}
+
+    public List<Revision> history(long period, long employee, LocalDate date, Long before, int limit) {
+        return jdbc.query("""
+                select id,work_date,slot,revision_no,source_type,attendance_version_id,attendance_result_id,
+                       accepted_issue_id,payable_minutes,evidence_asset_id,reason,decided_by_id,decided_at
+                from payroll_work_credit_decisions
+                where period_id=? and employee_id=? and (?::date is null or work_date=?)
+                  and (?::bigint is null or id<?)
+                order by id desc limit ?
+                """, (rs, n) -> new Revision(rs.getLong(1), rs.getObject(2, LocalDate.class), rs.getString(3),
+                rs.getInt(4), rs.getString(5), rs.getLong(6), rs.getLong(7), rs.getLong(8), rs.getInt(9),
+                rs.getLong(10), rs.getString(11), rs.getLong(12), rs.getTimestamp(13).toInstant()),
+                period, employee, date, date, before, before, limit);
+    }
 
     // Select the newest revision before validating its source. Never fall back to an older decision.
     public List<Latest> latest(long period, long employee) {
