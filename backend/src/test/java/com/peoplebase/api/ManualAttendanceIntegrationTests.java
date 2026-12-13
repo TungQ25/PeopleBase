@@ -35,6 +35,8 @@ import com.peoplebase.api.attendance.repository.MissingAttendanceRequestReposito
 import com.peoplebase.api.attendance.service.*;
 import com.peoplebase.api.attendance.repository.AttendancePayrollSource;
 import com.peoplebase.api.attendance.service.AttendancePeriodFoundation.Action;
+import com.peoplebase.api.payroll.service.PayrollFoundation;
+import com.peoplebase.api.payroll.service.PayrollFoundation.Command;
 import com.peoplebase.api.attendance.service.AttendancePeriodFoundation.Target;
 import com.peoplebase.api.attendance.entity.AttendancePeriod.State;
 import com.peoplebase.api.leave.dto.LeaveRequestDtos;
@@ -134,6 +136,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired ManualAttendanceService manual;
     @Autowired AttendanceExceptionFoundation exceptions;
     @Autowired AttendancePeriodFoundation periods;
+    @Autowired PayrollFoundation payroll;
     @Autowired AttendancePeriodService periodService;
     @Autowired AttendancePeriodReadinessService periodReadiness;
     @Autowired AttendancePayrollSource payrollAttendance;
@@ -251,6 +254,82 @@ class ManualAttendanceIntegrationTests {
                                     permission))
                     .isZero();
         }
+    }
+
+    @Test
+    void payrollFoundationRequiresOneOrganizationRoleAndAuditsExactGrant() {
+        String actor = member();
+        var command = Command.MANAGE_POLICY;
+        grant(actor, "SELF", command.permission);
+        grant(actor, "ORGANIZATION", Command.CREATE_PERIOD.permission);
+        // V3 allows ORGANIZATION on a management level only for CEO.
+        jdbc.update("""
+                update employee_assignments set management_level='CEO',department_id=null,team_id=null
+                where employee_id=(select employee_id from user_accounts where username=?)
+                """, actor);
+        jdbc.update("""
+                insert into management_level_permissions(management_level,permission_id,scope)
+                select 'CEO',id,'ORGANIZATION' from permissions where code=?
+                """, command.permission);
+        assertThatThrownBy(() -> tx().execute(s -> payroll.lockCommand(actor, command)))
+                .isInstanceOf(AccessDeniedException.class);
+        long role = grant(actor, "ORGANIZATION", command.permission);
+        tx().executeWithoutResult(s -> {
+            var authority = payroll.lockCommand(actor, command);
+            assertThat(authority.grant().roleId()).isEqualTo(role);
+            payroll.audit(authority, 101, " Fixture ", Map.of(), Map.of("version", "1"));
+        });
+        assertThat(count("""
+                select count(*) from audit_logs where action='PAYROLL_MANAGE_POLICY' and actor_username=?
+                and entity_type='PayrollPolicy' and entity_id=101 and reason='Fixture'
+                and after_data->'values'->>'permission'=? and after_data->'values'->>'version'='1'
+                """, actor, command.permission)).isOne();
+        assertThatThrownBy(() -> tx().execute(s -> payroll.lockCommand(actor, Command.MANAGE_PERIOD)))
+                .isInstanceOf(AccessDeniedException.class);
+        for (var action : Command.values()) {
+            var owner = tx().execute(s -> payroll.lockCommand(OWNER, action));
+            assertThat(owner.grant().source()).isEqualTo("SYSTEM_OWNER");
+        }
+    }
+
+    @Test
+    void payrollFoundationRechecksRoleAndRollsBackAudit() {
+        String actor = member();
+        var command = Command.CREATE_PERIOD;
+        long role = grant(actor, "ORGANIZATION", command.permission);
+        assertThatThrownBy(() -> tx().executeWithoutResult(s -> {
+            var authority = payroll.lockCommand(actor, command);
+            payroll.audit(authority, 102, "First", Map.of(), Map.of());
+            jdbc.update("delete from role_permissions where role_id=?", role);
+            payroll.audit(authority, 103, "Revoked", Map.of(), Map.of());
+        })).isInstanceOf(AccessDeniedException.class);
+        assertThat(count("select count(*) from audit_logs where action='PAYROLL_CREATE_PERIOD'")).isZero();
+        assertThat(count("select count(*) from role_permissions where role_id=?", role)).isOne();
+    }
+
+    @Test
+    void payrollFoundationChecksCompleteScopeAndProtectedTargets() {
+        String actor = member();
+        long self = id("select employee_id from user_accounts where username=?", actor);
+        long other = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        var targets = List.of(new PayrollFoundation.Target(self, DAY), new PayrollFoundation.Target(other, DAY));
+        grant(actor, "SELF", "payroll.view");
+        assertThatThrownBy(() -> tx().execute(s -> payroll.viewConfiguration(actor)))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> tx().execute(s -> payroll.viewCoverage(actor, targets)))
+                .isInstanceOf(AccessDeniedException.class);
+        long role = grant(actor, "ORGANIZATION", "payroll.view");
+        var configuration = tx().execute(s -> payroll.viewConfiguration(actor));
+        assertThat(configuration.grant().roleId()).isEqualTo(role);
+        jdbc.update("update employee_assignments set management_level='CEO',department_id=null,team_id=null where employee_id=?",
+                other);
+        assertThatThrownBy(() -> tx().execute(s -> payroll.viewCoverage(actor, targets)))
+                .isInstanceOf(AccessDeniedException.class);
+        long extra = grant(actor, "ORGANIZATION", "payroll.view_protected");
+        var view = tx().execute(s -> payroll.viewCoverage(actor, targets));
+        assertThat(view.protectedGrant().roleId()).isEqualTo(extra);
+        assertThatThrownBy(() -> tx().execute(s -> payroll.viewCoverage(actor, List.of())))
+                .isInstanceOf(AccessDeniedException.class);
     }
 
     @Test
@@ -592,9 +671,16 @@ class ManualAttendanceIntegrationTests {
         jdbc.update("update attendance_periods set state='FINALIZED',current_finalized_version_no=1,version=2 where id=?",
                 period);
         var before = jdbc.queryForMap("select * from attendance_period_versions where id=?", version);
-        assertThat(flyway.migrate().migrationsExecuted).isOne();
+        var v37 = Flyway.configure().dataSource(jdbc.getDataSource()).target("37").load();
+        assertThat(v37.migrate().migrationsExecuted).isOne();
         assertThatThrownBy(() -> payrollAttendance.read(f.employee(), DAY, DAY)).isInstanceOf(ConflictException.class);
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("37");
+        assertThat(v37.info().current().getVersion().getVersion()).isEqualTo("37");
+        var roles = jdbc.queryForList("select * from role_permissions order by role_id,permission_id");
+        var levels = jdbc.queryForList("select * from management_level_permissions order by id");
+        assertThat(flyway.migrate().migrationsExecuted).isOne();
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("38");
+        assertThat(jdbc.queryForList("select * from role_permissions order by role_id,permission_id")).isEqualTo(roles);
+        assertThat(jdbc.queryForList("select * from management_level_permissions order by id")).isEqualTo(levels);
         flyway.validate();
         assertThat(flyway.migrate().migrationsExecuted).isZero();
         assertThat(jdbc.queryForMap("select * from attendance_period_versions where id=?", version)).isEqualTo(before);

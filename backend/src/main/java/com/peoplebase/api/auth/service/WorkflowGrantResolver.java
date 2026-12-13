@@ -16,14 +16,28 @@ public class WorkflowGrantResolver {
     // Pin one live grant covering every affected date, never a permission from one grant and scope from another.
     public Proof proof(Access actor, String code, List<EmployeeAccess> checks) {
         if (checks.isEmpty()) throw AuthorizationService.denied();
+        return resolve(actor, code, checks, false);
+    }
+
+    public Proof organizationRole(Access actor, String code) {
+        return resolve(actor, code, List.of(), true);
+    }
+
+    public Proof scopedRole(Access actor, String code, List<EmployeeAccess> checks) {
+        if (checks.isEmpty()) throw AuthorizationService.denied();
+        return resolve(actor, code, checks, true);
+    }
+
+    private Proof resolve(Access actor, String code, List<EmployeeAccess> checks, boolean roleOnly) {
         for (var g : actor.grants()) {
             if (!code.equals(g.permission())) continue;
+            if (checks.isEmpty() && g.scope() != com.peoplebase.api.auth.enums.DataScopeType.ORGANIZATION) continue;
             var one = new Access(actor.accountId(),actor.employeeId(),actor.owner(),actor.date(),actor.level(),
                     actor.teamId(),actor.departmentId(),actor.teamDepartmentId(),actor.roles(),List.of(g));
             if (!checks.stream().allMatch(c -> one.covers(code,c.employeeId(),c.location()))) continue;
             String scope = g.scope().name();
             if (actor.owner()) return new Proof("SYSTEM_OWNER",scope,null,null,null,null);
-            if (actor.level()!=null && actor.level().name().equals(g.source())) {
+            if (!roleOnly && actor.level()!=null && actor.level().name().equals(g.source())) {
                 var placements = jdbc.query("""
                         select a.id from employee_assignments a join management_level_permissions m
                           on m.management_level=a.management_level join permissions p on p.id=m.permission_id
