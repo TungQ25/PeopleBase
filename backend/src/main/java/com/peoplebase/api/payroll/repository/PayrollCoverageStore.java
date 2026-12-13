@@ -73,6 +73,13 @@ public class PayrollCoverageStore {
 
     public record Issue(Long employee) {}
 
+    public boolean hasBlockingIssue(long period, long employee) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                select exists(select from payroll_issues where period_id=? and blocking and resolved_at is null
+                              and (employee_id is null or employee_id=?))
+                """, Boolean.class, period, employee));
+    }
+
     public List<Issue> blockers(long period) {
         return jdbc.query("""
                 select distinct employee_id from payroll_issues

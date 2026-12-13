@@ -54,6 +54,9 @@ import com.peoplebase.api.payroll.service.PayrollPlanFoundation;
 import com.peoplebase.api.payroll.service.PayrollEmploymentResolver;
 import com.peoplebase.api.payroll.service.PayrollContractResolver;
 import com.peoplebase.api.payroll.service.PayrollParticipationResolver;
+import com.peoplebase.api.payroll.service.PayrollPlanEligibilityService;
+import com.peoplebase.api.payroll.service.PayrollPlanEligibilityService.Blocker;
+import com.peoplebase.api.payroll.service.PayrollPlanEligibilityService.Outcome;
 import com.peoplebase.api.payroll.service.PayrollParticipationResolver.Day;
 import static com.peoplebase.api.payroll.service.PayrollParticipationResolver.Result.*;
 import static com.peoplebase.api.payroll.service.PayrollContractResolver.Result.*;
@@ -185,6 +188,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired PayrollEmploymentResolver employment;
     @Autowired PayrollContractResolver payrollContracts;
     @Autowired PayrollParticipationResolver participation;
+    @Autowired PayrollPlanEligibilityService planEligibility;
     @Autowired PayrollPlanAssignmentService planAssignments;
     @Autowired PayrollInputValidation inputValidation;
     @Autowired PayrollInputService payrollInputs;
@@ -1537,6 +1541,92 @@ class ManualAttendanceIntegrationTests {
     }
 
     @Test
+    void payrollPlanEligibilityRetainsIndependentReasonsAndReevaluatesWithoutWritingIssues() {
+        long period = openSalaryPeriod();
+        long policy = id("select policy_id from payroll_periods where id=?", period);
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        var feb = LocalDate.of(2031, 2, 1);
+        var missing = planEligibility.evaluate(period, employee);
+        assertThat(missing.outcome()).isEqualTo(Outcome.BLOCKED);
+        assertThat(missing.eligibleDays()).isZero();
+        assertThat(missing.blockers()).containsExactly(Blocker.MISSING_PLAN_ASSIGNMENT, Blocker.MISSING_PRIMARY_CONTRACT);
+        assertThat(missing.days()).hasSize(28).allSatisfy(d -> assertThat(d.blockers()).isEqualTo(missing.blockers()));
+
+        long asset = payrollDecision(ownerId);
+        planAssignments.assign(new PayrollPlanDtos.Assign(employee, policy, feb.plusDays(1), null, asset, "Plan"), OWNER);
+        var assigned = planEligibility.evaluate(period, employee);
+        assertThat(assigned.days().get(1).blockers()).containsExactly(Blocker.MISSING_PRIMARY_CONTRACT);
+        laborContract(employee, DAY, null);
+        var partial = planEligibility.evaluate(period, employee);
+        assertThat(partial.outcome()).isEqualTo(Outcome.BLOCKED);
+        assertThat(partial.eligibleDays()).isEqualTo(27);
+        assertThat(partial.blockers()).containsExactly(Blocker.MISSING_PLAN_ASSIGNMENT);
+        assertThat(partial.days().getFirst().source().membership().date()).isEqualTo(feb);
+        planAssignments.assign(new PayrollPlanDtos.Assign(employee, policy, feb, feb.plusDays(1), asset, "Gap"), OWNER);
+        approveExit(employee, feb.plusDays(14));
+        var ready = planEligibility.evaluate(period, employee);
+        assertThat(ready.outcome()).isEqualTo(Outcome.ELIGIBLE);
+        assertThat(ready.eligibleDays()).isEqualTo(15);
+        assertThat(ready.days().getLast().outcome()).isEqualTo(Outcome.EXCLUDED);
+        assertThat(ready.blockers()).isEmpty();
+        assertThat(planEligibility.evaluate(period, employee)).isEqualTo(ready);
+        assertThat(count("select count(*) from payroll_issues")).isZero();
+        assertThat(count("select count(*) from payroll_source_snapshots")).isZero();
+    }
+
+    @Test
+    void payrollPlanEligibilityScopesExistingIssuesToEmployeeAndPeriod() {
+        long period = openSalaryPeriod();
+        long policy = id("select policy_id from payroll_periods where id=?", period);
+        long march = salaryPeriods.create(new Create("MAR", "2031-03", policy,
+                LocalDate.of(2031, 4, 1), "Next"), OWNER).id();
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        long other = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        laborContract(employee, DAY, null);
+        planAssignments.assign(new PayrollPlanDtos.Assign(employee, policy, DAY, null,
+                payrollDecision(ownerId), "Plan"), OWNER);
+        String issue = """
+                insert into payroll_issues(period_id,employee_id,code,blocking,details,recorded_by_id,recorded_at)
+                values (?,?,'SOURCE',?,'Private details',?,current_timestamp)
+                """;
+        jdbc.update(issue, period, other, true, ownerId);
+        jdbc.update(issue, period, employee, false, ownerId);
+        jdbc.update(issue, march, null, true, ownerId);
+        assertThat(planEligibility.evaluate(period, employee).outcome()).isEqualTo(Outcome.ELIGIBLE);
+        assertThat(planEligibility.evaluate(march, employee).blockers()).containsExactly(Blocker.BLOCKING_PAYROLL_ISSUE);
+        jdbc.update(issue, period, employee, true, ownerId);
+        var blocked = planEligibility.evaluate(period, employee);
+        assertThat(blocked.outcome()).isEqualTo(Outcome.BLOCKED);
+        assertThat(blocked.blockers()).containsExactly(Blocker.BLOCKING_PAYROLL_ISSUE);
+        assertThat(blocked.eligibleDays()).isEqualTo(28);
+        assertThat(blocked.days()).allSatisfy(d -> assertThat(d.blockers()).isEmpty());
+        assertThat(count("select count(*) from payroll_issues where resolved_at is null")).isEqualTo(4);
+    }
+
+    @Test
+    void payrollPlanEligibilityDistinguishesOtherPlanFromUnconfirmedOnboarding() {
+        long period = openSalaryPeriod();
+        long policy = id("select policy_id from payroll_periods where id=?", period);
+        long otherPolicy = salaryPolicy("B", 0, DAY, null,
+                id("select work_credit_policy_id from payroll_policies where id=?", policy),
+                id("select overtime_basis_policy_id from payroll_policies where id=?", policy));
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        planAssignments.assign(new PayrollPlanDtos.Assign(employee, otherPolicy, DAY, null,
+                payrollDecision(ownerId), "Other plan"), OWNER);
+        var excluded = planEligibility.evaluate(period, employee);
+        assertThat(excluded.outcome()).isEqualTo(Outcome.EXCLUDED);
+        assertThat(excluded.eligibleDays()).isZero();
+        assertThat(excluded.blockers()).isEmpty();
+        long pending = pendingEmployee(DAY);
+        assertThat(planEligibility.evaluate(period, pending).blockers())
+                .containsExactly(Blocker.MISSING_PLAN_ASSIGNMENT, Blocker.MISSING_EMPLOYMENT_CONTEXT);
+        planAssignments.assign(new PayrollPlanDtos.Assign(pending, policy, DAY, null,
+                payrollDecision(ownerId), "Pending"), OWNER);
+        assertThat(planEligibility.evaluate(period, pending).blockers())
+                .containsExactly(Blocker.MISSING_EMPLOYMENT_CONTEXT);
+    }
+
+    @Test
     void payrollParticipationKeepsOneDayAcrossPlanChangesAndAdjacentPeriods() {
         long period = openSalaryPeriod();
         long policy = id("select policy_id from payroll_periods where id=?", period);
@@ -1674,6 +1764,8 @@ class ManualAttendanceIntegrationTests {
         assertThat(days.get(4).contract().type()).isEqualTo("PROBATION");
         assertThat(days.get(4).contract().status()).isEqualTo("EXPIRED");
         assertThat(days.get(5).result()).isEqualTo(PENDING_EFFECTIVE);
+        assertThat(planEligibility.evaluate(period, employee).days().get(5).blockers())
+                .containsExactly(Blocker.MISSING_PLAN_ASSIGNMENT, Blocker.CONTRACT_PENDING_EFFECTIVE);
         assertThat(days.get(7).contract().id()).isEqualTo(pending);
         assertThat(days.get(8).result()).isEqualTo(EMPLOYMENT_NOT_ACTIVE);
         assertThat(days.get(8).employment().result()).isEqualTo(Result.AFTER_EXIT);
@@ -1761,6 +1853,8 @@ class ManualAttendanceIntegrationTests {
                 values (?,'ACTIVE',?,?)
                 """, former, next, OWNER);
         assertThat(employment.resolve(period, former).get(15).result()).isEqualTo(Result.REHIRE_REVIEW);
+        assertThat(planEligibility.evaluate(period, former).days().get(15).blockers())
+                .contains(Blocker.REHIRE_REVIEW);
     }
 
     @Test
@@ -1794,6 +1888,8 @@ class ManualAttendanceIntegrationTests {
         approveExit(employee, start.plusDays(2));
         var exit = employment.resolve(period, employee);
         assertThat(exit.get(11).result()).isEqualTo(Result.INACTIVE_POLICY_REVIEW);
+        assertThat(planEligibility.evaluate(period, employee).days().get(11).blockers())
+                .contains(Blocker.INACTIVE_POLICY_REVIEW);
         assertThat(exit.get(12).result()).isEqualTo(Result.AFTER_EXIT);
     }
 
