@@ -4,6 +4,8 @@ import com.peoplebase.api.attendance.repository.AttendancePayrollSource;
 import com.peoplebase.api.common.exception.*;
 import com.peoplebase.api.payroll.dto.PayrollReadiness;
 import com.peoplebase.api.payroll.dto.PayrollReadiness.Day;
+import com.peoplebase.api.payroll.dto.PayrollReadiness.WorkCreditPreview;
+import com.peoplebase.api.payroll.repository.WorkCreditStore;
 import com.peoplebase.api.payroll.enums.PayrollPeriodStatus;
 import com.peoplebase.api.payroll.repository.PayrollCoreRepository;
 import com.peoplebase.api.payroll.repository.PayrollCoverageStore;
@@ -27,6 +29,8 @@ public class PayrollReadinessService {
     private final PayrollCoverageStore coverage;
     private final PayrollPlanEligibilityService eligibility;
     private final AttendancePayrollSource attendance;
+    private final WorkCreditStore workCredit;
+    private final WorkCreditSourceService creditSources;
     private final PayrollInputCoverageStore inputs;
     private final PayrollWorkbook workbook;
 
@@ -50,7 +54,9 @@ public class PayrollReadinessService {
         var targets = new HashSet<Target>();
         inputEmployees.forEach(employee -> start.datesUntil(end.plusDays(1))
                 .forEach(date -> targets.add(new Target(employee, date))));
-        candidates.forEach(c -> targets.add(new Target(c.employee(), c.date())));
+        // SWM includes dates outside the employee's participation interval.
+        candidates.stream().map(Candidate::employee).distinct().forEach(employee ->
+                start.datesUntil(end.plusDays(1)).forEach(date -> targets.add(new Target(employee, date))));
         issues.stream().filter(i -> i.employee() != null).forEach(i ->
                 start.datesUntil(end.plusDays(1)).forEach(d -> targets.add(new Target(i.employee(), d))));
         if (!targets.isEmpty()) foundation.checkOrganizationCoverage(username, targets);
@@ -101,12 +107,30 @@ public class PayrollReadinessService {
         int required = 0;
         int covered = 0;
         int compensationCovered = 0;
+        var policy = workCredit.findPolicy(id);
+        if (policy.isEmpty()) blockers.add("INVALID_WORK_CREDIT_POLICY");
+        var previews = new ArrayList<WorkCreditPreview>();
         for (var entry : employees.entrySet()) {
-            var sources = attendance.inspect(entry.getKey(), start, end).stream()
+            long employee = entry.getKey();
+            var evidence = attendance.inspect(employee, start, end);
+            var sources = evidence.stream()
                     .collect(Collectors.groupingBy(e -> e.day().workDate()));
+            var preview = policy.map(p -> PayableWorkMinutesService.calculate(creditSources.resolve(
+                    new CompensationFoundation.Target(employee, start, end.plusDays(1)), p, entry.getValue(), evidence)));
+            if (preview.isPresent()) {
+                var result = preview.get();
+                var pinned = result.source().policy();
+                previews.add(new WorkCreditPreview(employee, pinned.workCreditPolicyId(), pinned.workCreditVersion(),
+                        result.source().standardMinutes(), result.payableMinutes(), result.blockers()));
+                blockers.addAll(result.blockers());
+            } else {
+                previews.add(new WorkCreditPreview(employee, null, null, null, null, List.of("INVALID_WORK_CREDIT_POLICY")));
+            }
             for (var c : entry.getValue()) {
-                var reasons = new ArrayList<String>();
+                var reasons = new LinkedHashSet<String>();
                 c.evaluation().blockers().forEach(reason -> reasons.add(reason.name()));
+                preview.ifPresentOrElse(p -> reasons.addAll(p.days().get(c.date().getDayOfMonth() - 1).blockers()),
+                        () -> reasons.add("INVALID_WORK_CREDIT_POLICY"));
                 if (!c.joined()) {
                     days.add(new Day(c.employee(), c.date(), null, null, null, List.copyOf(reasons)));
                     continue;
@@ -116,10 +140,7 @@ public class PayrollReadinessService {
                 var source = matches.size() == 1 ? matches.getFirst().day() : null;
                 if (matches.isEmpty()) reasons.add("MISSING_FINALIZED_ATTENDANCE");
                 else if (source == null) reasons.add("DUPLICATE_FINALIZED_ATTENDANCE");
-                else {
-                    covered++;
-                    if (matches.getFirst().incomplete()) reasons.add("WORK_CREDIT_DECISION_REQUIRED");
-                }
+                else covered++;
                 if (!c.salary()) reasons.add("MISSING_OR_OVERLAP_SALARY");
                 if (!c.allowancesValid()) reasons.add("INVALID_ALLOWANCE_SOURCE");
                 if (c.compensationCovered())
@@ -138,7 +159,8 @@ public class PayrollReadinessService {
                 !outside && inputCovered > 0 && inputCovered == requiredInputs.size()
                         && candidates.stream().allMatch(c -> c.evaluation().outcome() == PayrollPlanEligibilityService.Outcome.ELIGIBLE),
                 blockers.isEmpty(), false, List.copyOf(blockers),
-                List.of("WORK_CREDIT", "OT_KPI_CAPTURE", "INPUT_LOCK"), List.copyOf(days));
+                List.of("WORK_CREDIT", "OT_KPI_CAPTURE", "INPUT_LOCK"), List.copyOf(days),
+                required > 0 && previews.stream().allMatch(p -> p.payableMinutes() != null), List.copyOf(previews));
     }
 
     // Latest inputs are ordered by batch. Read each archive once and retain only the current workbook.

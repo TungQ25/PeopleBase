@@ -40,22 +40,29 @@ public class WorkCreditSourceService {
     Result resolve(WorkCreditFoundation.Context context) {
         var target = context.authority().target();
         long employee = target.employeeId();
-        var summary = standard.calculate(context);
-        var candidates = eligibility.candidates(context.policy().periodId(), employee);
+        return resolve(target, context.policy(), eligibility.candidates(context.policy().periodId(), employee),
+                attendance.inspect(employee, target.from(), target.to().minusDays(1)));
+    }
+
+    // Readiness has already authorized every date in the month and loaded the population.
+    Result resolve(CompensationFoundation.Target target, Policy policy,
+                   List<PayrollPlanEligibilityService.Candidate> candidates,
+                   List<AttendancePayrollSource.Evidence> evidence) {
+        long employee = target.employeeId();
+        var summary = standard.calculate(target);
         var participation = candidates.stream().collect(Collectors.toUnmodifiableMap(
                 PayrollPlanEligibilityService.Candidate::date, PayrollPlanEligibilityService.Candidate::evaluation));
         var required = candidates.stream()
                 .filter(PayrollPlanEligibilityService.Candidate::joined)
                 .map(PayrollPlanEligibilityService.Candidate::date).collect(Collectors.toSet());
-        var evidence = attendance.inspect(employee, target.from(), target.to().minusDays(1)).stream()
-                .map(AttendancePayrollSource.Evidence::day).toList();
-        var versions = evidence.stream().map(Day::periodVersionId).collect(Collectors.toSet());
-        var finalized = evidence.stream().collect(Collectors.groupingBy(Day::workDate));
+        var published = evidence.stream().map(AttendancePayrollSource.Evidence::day).toList();
+        var versions = published.stream().map(Day::periodVersionId).collect(Collectors.toSet());
+        var finalized = published.stream().collect(Collectors.groupingBy(Day::workDate));
         var rows = store.results(employee, target.from(), target.to(), versions).stream()
                 .collect(Collectors.groupingBy(Row::date));
         var leaves = store.approved(employee, target.from(), target.to()).stream()
                 .collect(Collectors.groupingBy(Leave::date));
-        var latest = decisions.latest(context.policy().periodId(), employee).stream()
+        var latest = decisions.latest(policy.periodId(), employee).stream()
                 .collect(Collectors.groupingBy(Latest::date, Collectors.toMap(Latest::slot, d -> d)));
         var days = summary.days().stream().map(day -> {
             var date = day.source().date();
@@ -65,7 +72,7 @@ public class WorkCreditSourceService {
         }).toList();
         var blockers = new LinkedHashSet<>(summary.blockers());
         days.forEach(d -> blockers.addAll(d.blockers()));
-        return new Result(employee, context.policy(), summary.standardMinutes(), days, participation, List.copyOf(blockers));
+        return new Result(employee, policy, summary.standardMinutes(), days, participation, List.copyOf(blockers));
     }
 
     static Sources match(Daily day, List<Day> evidence, List<Row> rows, List<Leave> leaves,

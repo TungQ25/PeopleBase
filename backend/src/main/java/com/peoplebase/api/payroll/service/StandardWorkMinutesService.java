@@ -27,12 +27,11 @@ public class StandardWorkMinutesService {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Result calculate(String username, long period, long employee) {
         var context = access.view(username, period, employee);
-        return new Result(employee, context.policy(), calculate(context));
+        return new Result(employee, context.policy(), calculate(context.authority().target()));
     }
 
-    Summary calculate(WorkCreditFoundation.Context context) {
-        var target = context.authority().target();
-        return summarize(target.from(), target.to(), schedules.resolve(context));
+    Summary calculate(CompensationFoundation.Target target) {
+        return summarize(target.from(), target.to(), schedules.resolve(target));
     }
 
     static Summary summarize(LocalDate from, LocalDate to, List<Day> schedule) {

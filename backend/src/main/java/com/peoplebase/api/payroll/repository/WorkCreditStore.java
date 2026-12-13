@@ -21,6 +21,11 @@ public class WorkCreditStore {
 
     // V11 pins the exact policy chain. Evidence metadata does not supply treatment parameters.
     public Policy policy(long period) {
+        return findPolicy(period)
+                .orElseThrow(() -> new ConflictException("Thiếu chính sách hoặc chứng từ quy đổi công hợp lệ."));
+    }
+
+    public Optional<Policy> findPolicy(long period) {
         return jdbc.query("""
                 select p.id,p.plan_code,v.id,v.version_no,w.id,w.version_no
                 from payroll_periods p join payroll_policies v on v.id=p.policy_id and v.plan_code=p.plan_code
@@ -33,8 +38,7 @@ public class WorkCreditStore {
                   and b.classification='PAYROLL_DECISION' and b.byte_size>0
                   and b.uploaded_by_id=w.approved_by_id and b.uploaded_at<=w.approved_at
                 """, (rs, n) -> new Policy(rs.getLong(1), rs.getString(2), rs.getLong(3),
-                rs.getInt(4), rs.getLong(5), rs.getInt(6)), period).stream().findFirst()
-                .orElseThrow(() -> new ConflictException("Thiếu chính sách hoặc chứng từ quy đổi công hợp lệ."));
+                rs.getInt(4), rs.getLong(5), rs.getInt(6)), period).stream().findFirst();
     }
 
     public record Latest(long id, LocalDate date, String slot, int revision, long versionId, String sourceType,

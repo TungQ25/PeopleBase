@@ -30,11 +30,10 @@ public class WorkCreditScheduleResolver {
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public List<Day> resolve(String username, long period, long employee) {
-        return resolve(access.view(username, period, employee));
+        return resolve(access.view(username, period, employee).authority().target());
     }
 
-    List<Day> resolve(WorkCreditFoundation.Context context) {
-        var target = context.authority().target();
+    List<Day> resolve(CompensationFoundation.Target target) {
         long employee = target.employeeId();
         var from = target.from();
         var to = target.to();

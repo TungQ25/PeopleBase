@@ -455,6 +455,12 @@ class ManualAttendanceIntegrationTests {
         var ready = payrollReadiness.read(salary, OWNER);
         assertThat(ready.attendanceComplete()).isTrue();
         assertThat(ready.coveredDays()).isEqualTo(28);
+        assertThat(ready.workCreditComplete()).isFalse();
+        assertThat(ready.workCreditPreviews()).singleElement().satisfies(p -> {
+            assertThat(p.standardMinutes()).isEqualTo(5760);
+            assertThat(p.payableMinutes()).isNull();
+            assertThat(p.blockers()).contains("MISSING_PRIMARY_CONTRACT");
+        });
         var sources = creditSources.read(OWNER, salary, f.employee());
         assertThat(sources.blockers()).isEmpty();
         assertThat(sources.days()).hasSize(28).allSatisfy(day -> {
@@ -486,6 +492,8 @@ class ManualAttendanceIntegrationTests {
         mvc.perform(get(path)).andExpect(status().isUnauthorized());
         var empty = payrollReadiness.read(salary, OWNER);
         assertThat(empty.attendanceComplete()).isFalse();
+        assertThat(empty.workCreditComplete()).isFalse();
+        assertThat(empty.workCreditPreviews()).isEmpty();
         assertThat(empty.compensationComplete()).isFalse();
         assertThat(empty.inputComplete()).isFalse();
         assertThat(empty.inputRequiredEmployees()).isZero();
@@ -3135,7 +3143,7 @@ class ManualAttendanceIntegrationTests {
     }
 
     @Test
-    void workCreditPreviewUsesFinalSecondsHolidayAndInclusiveLastWorkingDay() {
+    void workCreditPreviewUsesFinalSecondsHolidayAndInclusiveLastWorkingDay() throws Exception {
         long salary = openSalaryPeriod();
         var start = LocalDate.of(2031, 2, 1);
         var last = start.plusDays(2);
@@ -3167,6 +3175,22 @@ class ManualAttendanceIntegrationTests {
         assertThat(preview.days().get(2).minutes()).isEqualTo(240);
         assertThat(preview.days().subList(3, 28)).allSatisfy(day -> assertThat(day.minutes()).isZero());
         assertThat(preview.payableMinutes()).isEqualTo(479);
+        var response = mvc.perform(get("/api/payroll/periods/" + salary + "/source-readiness").with(user(OWNER)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.workCreditComplete").value(true))
+                .andExpect(jsonPath("$.workCreditPreviews[0].employeeId").value(employee))
+                .andExpect(jsonPath("$.workCreditPreviews[0].workCreditPolicyId").value(preview.source().policy().workCreditPolicyId()))
+                .andExpect(jsonPath("$.workCreditPreviews[0].policyVersion").value(1))
+                .andExpect(jsonPath("$.workCreditPreviews[0].standardMinutes").value(5760))
+                .andExpect(jsonPath("$.workCreditPreviews[0].payableMinutes").value(479))
+                .andExpect(jsonPath("$.workCreditPreviews[0].blockers").isEmpty())
+                .andExpect(jsonPath("$.inputLockReady").value(false)).andReturn();
+        assertThat(response.getResponse().getContentAsString()).doesNotContain("checkIn", "checkOut", "evidenceAssetId");
+        periodService.reopen(period, new ReopenRequest(2L, "Check"), OWNER);
+        var reopened = payrollReadiness.read(salary, OWNER);
+        assertThat(reopened.workCreditComplete()).isFalse();
+        assertThat(reopened.workCreditPreviews().getFirst().payableMinutes()).isNull();
+        assertThat(reopened.blockers()).contains("MISSING_FINALIZED_ATTENDANCE");
+        assertThat(count("select count(*) from payroll_source_snapshots")).isZero();
         assertThat(count("select count(*) from payroll_work_credit_results")).isZero();
     }
 
@@ -3315,7 +3339,9 @@ class ManualAttendanceIntegrationTests {
         grant(actor, "ORGANIZATION", WorkCreditFoundation.RESOLVE);
         assertThatThrownBy(() -> tx().execute(s -> credits.view(actor, period, employee)))
                 .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> payrollReadiness.read(period, actor)).isInstanceOf(AccessDeniedException.class);
         grant(actor, "ORGANIZATION", CompensationFoundation.VIEW_PROTECTED);
+        assertThat(payrollReadiness.read(period, actor).workCreditComplete()).isFalse();
         assertThat(tx().execute(s -> credits.view(actor, period, employee)).authority().protectedGrant()).isNotNull();
         assertThatThrownBy(() -> tx().execute(s -> credits.lockDecision(actor, period, employee)))
                 .isInstanceOf(AccessDeniedException.class);
@@ -3329,6 +3355,13 @@ class ManualAttendanceIntegrationTests {
         long bad = salaryPeriods.create(new Create("BAD", "2031-02", policy, mid.plusMonths(1), "Legacy"), OWNER).id();
         assertThatThrownBy(() -> tx().execute(s -> credits.view(OWNER, bad, employee)))
                 .isInstanceOf(ConflictException.class);
+        var invalidPolicy = payrollReadiness.read(bad, OWNER);
+        assertThat(invalidPolicy.blockers()).contains("INVALID_WORK_CREDIT_POLICY");
+        assertThat(invalidPolicy.workCreditComplete()).isFalse();
+        assertThat(invalidPolicy.workCreditPreviews()).isNotEmpty().allSatisfy(p -> {
+            assertThat(p.payableMinutes()).isNull();
+            assertThat(p.workCreditPolicyId()).isNull();
+        });
     }
 
     @ParameterizedTest
@@ -3387,6 +3420,7 @@ class ManualAttendanceIntegrationTests {
         mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
                 .andExpect(status().isConflict());
         var resolved = creditSources.read(actor, period, employee).days().get(5);
+        assertThat(payrollReadiness.read(period, OWNER).blockers()).doesNotContain("WORK_CREDIT_DECISION_REQUIRED");
         assertThat(resolved.blockers()).isEmpty();
         assertThat(resolved.shifts().getFirst().decision().minutes()).isZero();
         var preview = payableWork.preview(actor, period, employee);
@@ -3424,12 +3458,14 @@ class ManualAttendanceIntegrationTests {
         var revised = periodService.finalizePeriod(attendance, new FinalizeRequest(4L, "Republish"), OWNER);
         var published = creditSources.read(actor, period, employee).days().get(5);
         assertThat(published.blockers()).containsExactly("WORK_CREDIT_DECISION_REQUIRED");
+        assertThat(payrollReadiness.read(period, OWNER).blockers()).contains("WORK_CREDIT_DECISION_REQUIRED");
         assertThat(published.shifts().getFirst().decision()).isNull();
         assertThat(published.shifts().getFirst().lastRevision()).isEqualTo(2);
         assertThatThrownBy(() -> creditDecisions.resolve(period, employee, stale, actor)).isInstanceOf(ConflictException.class);
         var current = new WorkCreditDecisionDtos.Resolve(DAY, shift.slot(), type, revised.periodVersionId(),
                 result, issue, 2, 90, asset, "New version");
         assertThat(creditDecisions.resolve(period, employee, current, actor).revision()).isEqualTo(3);
+        assertThat(payrollReadiness.read(period, OWNER).blockers()).doesNotContain("WORK_CREDIT_DECISION_REQUIRED");
         assertThat(payableWork.preview(actor, period, employee).days().get(5).minutes()).isEqualTo(90);
         assertThat(count("select count(*) from payroll_work_credit_results")).isZero();
     }

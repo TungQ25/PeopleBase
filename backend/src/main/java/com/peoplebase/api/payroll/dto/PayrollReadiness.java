@@ -7,7 +7,10 @@ public record PayrollReadiness(long periodId, String scope, int employeeCount, i
                                boolean attendanceComplete, int compensationCoveredDays, boolean compensationComplete,
                                int inputRequiredEmployees, int inputCoveredEmployees, boolean inputComplete,
                                boolean checkedSourcesReady, boolean inputLockReady,
-                               List<String> blockers, List<String> holds, List<Day> days) {
+                               List<String> blockers, List<String> holds, List<Day> days,
+                               boolean workCreditComplete, List<WorkCreditPreview> workCreditPreviews) {
+    public record WorkCreditPreview(long employeeId, Long workCreditPolicyId, Integer policyVersion,
+                                    Integer standardMinutes, Integer payableMinutes, List<String> blockers) {}
     public record Day(long employeeId, LocalDate workDate, Long attendancePeriodId, Long finalizedVersionId,
                       Integer finalizedVersionNo, List<String> blockers) {}
 }
