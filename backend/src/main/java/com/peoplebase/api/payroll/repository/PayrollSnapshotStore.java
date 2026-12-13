@@ -136,7 +136,7 @@ public class PayrollSnapshotStore {
         }
         jdbc.update("""
                 insert into payroll_snapshot_manifests(snapshot_id,format_version,source_bytes,reference_count,day_count)
-                values (?,1,?,?,?)
+                values (?,2,?,?,?)
                 """, id, payload, count, days.size());
         return jdbc.query("""
                 update payroll_source_snapshots s set sealed_by_id=?,sealed_at=clock_timestamp()

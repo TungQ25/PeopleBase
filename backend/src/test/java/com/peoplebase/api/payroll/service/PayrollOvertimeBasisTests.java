@@ -41,6 +41,10 @@ class PayrollOvertimeBasisTests {
         var above = new Day(START, 240, new BigDecimal("14400.1"));
         assertThat(calculate(1, basis, 480, List.of(above), rates).blockers())
                 .containsExactly("OT_MEAL_FULL_TIME_UNVERIFIED");
+        assertThat(calculate(1,basis,480,List.of(above),rates,java.util.Map.of(START,true)).earnedAmount())
+                .isEqualByComparingTo("24010");
+        assertThat(calculate(1,basis,480,List.of(above),rates,java.util.Map.of(START,false)).earnedAmount())
+                .isEqualByComparingTo("24000");
         var expired = new Day(START.plusDays(1), 240, above.actualSeconds());
         assertThat(calculate(1, basis, 480, List.of(expired), rates).blockers()).isEmpty();
         assertThat(calculate(1, policy("BASE_SALARY"), 480, List.of(exact), rates).blockers())

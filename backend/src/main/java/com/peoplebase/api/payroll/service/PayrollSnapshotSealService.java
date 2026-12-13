@@ -22,6 +22,7 @@ public class PayrollSnapshotSealService {
     private final PayrollSnapshotStore store;
     private final PayrollFoundation payroll;
     private final PayrollInputLockFoundation locks;
+    private final com.peoplebase.api.payroll.repository.PayrollMealScheduleStore meals;
 
     // Stable source order from the resolvers. Never hash caller identity, lock time or generated row IDs.
     private static final JsonMapper JSON = JsonMapper.builder()
@@ -40,8 +41,9 @@ public class PayrollSnapshotSealService {
         if (!check.report().checkedSourcesReady() || !check.blockers().isEmpty()
                 || !context.equals(locks.begin(username, periodId, PayrollInputLockFoundation.Action.LOCK)))
             throw new ConflictException("Nguồn hoặc quyền khóa kỳ lương đã thay đổi.");
-        var manifest = new PayrollCalculationSnapshot(1, period.code(), period.start(), period.end(), employees.policy(),
-                employees.days(), prepared.work().work(), prepared.inputs(), prepared.overtime(), prepared.bonuses());
+        var manifest = new PayrollCalculationSnapshot(2, period.code(), period.start(), period.end(), employees.policy(),
+                employees.days(), prepared.work().work(), prepared.inputs(), prepared.overtime(), prepared.bonuses(),
+                meals.list(employees.policy().workCreditId()));
         var payload = JSON.writeValueAsBytes(manifest);
         var header = store.create(employees.policy(), context.actorId(), period.firstLockedAt() != null);
         var seal = store.persist(header, prepared, payload, context.actorId());

@@ -10,4 +10,5 @@ public record PayrollCalculationSnapshot(int format, String periodCode, LocalDat
         List<PayrollEmployeeSnapshotService.Day> employees,
         List<PayrollWorkCreditSnapshotService.Employee> work, List<Current> inputs,
         List<PayrollInputSnapshotService.Overtime> overtime,
-        List<PayrollInputSnapshotService.Bonus> bonuses) {}
+        List<PayrollInputSnapshotService.Bonus> bonuses,
+        List<com.peoplebase.api.payroll.dto.PayrollMealScheduleDtos.Policy> mealSchedules) {}

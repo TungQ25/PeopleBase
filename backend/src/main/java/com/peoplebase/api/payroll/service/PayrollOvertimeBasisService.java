@@ -24,6 +24,7 @@ public class PayrollOvertimeBasisService {
     private final AttendancePayrollSource attendance;
     private final WorkCreditStore workPolicies;
     private final WorkCreditSourceService workSources;
+    private final com.peoplebase.api.payroll.repository.PayrollMealScheduleStore meals;
 
     record Day(LocalDate date, int payableMinutes, BigDecimal actualSeconds) {}
 
@@ -98,10 +99,24 @@ public class PayrollOvertimeBasisService {
             days.add(new Day(source.schedule().source().date(), day.minutes(), source.finalized().normalWorkingSeconds()));
         }
         if (!issues.isEmpty()) return new Preview(employee, basis, null, null, null, List.copyOf(issues));
-        return calculate(employee, basis, work.source().standardMinutes(), days, policies.rates(basis.periodId(), employee));
+        var fullTime = new HashMap<LocalDate,Boolean>();
+        var configurations = meals.list(work.source().policy().workCreditPolicyId());
+        boolean partTime = "PART_TIME".equals(meals.employeeType(employee));
+        for (var day : work.days()) {
+            var schedule = day.source().schedule().source();
+            configurations.stream().filter(p -> Objects.equals(schedule.scheduleId(),p.scheduleId())).findFirst()
+                    .ifPresent(p -> fullTime.put(schedule.date(),p.fullTime() && !partTime));
+        }
+        return calculate(employee, basis, work.source().standardMinutes(), days,
+                policies.rates(basis.periodId(), employee),fullTime);
     }
 
     static Preview calculate(long employee, PeriodBasis basis, int standardMinutes, List<Day> days, List<Rate> rates) {
+        return calculate(employee,basis,standardMinutes,days,rates,Map.of());
+    }
+
+    static Preview calculate(long employee, PeriodBasis basis, int standardMinutes, List<Day> days, List<Rate> rates,
+                             Map<LocalDate,Boolean> fullTime) {
         var seconds = days.stream().map(Day::actualSeconds).reduce(BigDecimal.ZERO, BigDecimal::add);
         if (seconds.signum() <= 0)
             return new Preview(employee, basis, seconds, null, null, List.of("OT_ACTUAL_HOURS_ZERO"));
@@ -115,10 +130,13 @@ public class PayrollOvertimeBasisService {
             if (active.isEmpty()) continue;
             matched = true;
             if ("MEAL_ALLOWANCE".equals(code)) {
-                // The current schedule contract cannot prove full-time eligibility.
                 if (days.stream().anyMatch(day -> day.actualSeconds().compareTo(BigDecimal.valueOf(240 * 60)) > 0
-                        && active.stream().anyMatch(rate -> rate.covers(day.date()))))
+                        && active.stream().anyMatch(rate -> rate.covers(day.date())) && !fullTime.containsKey(day.date())))
                     return new Preview(employee, basis, seconds, null, null, List.of("OT_MEAL_FULL_TIME_UNVERIFIED"));
+                total = total.add(days.stream().filter(day -> Boolean.TRUE.equals(fullTime.get(day.date()))
+                        && day.actualSeconds().compareTo(BigDecimal.valueOf(240 * 60))>0)
+                        .flatMap(day -> active.stream().filter(rate -> rate.covers(day.date())).map(Rate::rate))
+                        .reduce(BigDecimal.ZERO,BigDecimal::add));
                 continue;
             }
             total = total.add(earned(code, active, days, standardMinutes));

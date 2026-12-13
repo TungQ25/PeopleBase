@@ -52,11 +52,12 @@ public class PayrollCalculationStore {
             if (bytes == null || fingerprint == null
                     || !Arrays.equals(MessageDigest.getInstance("SHA-256").digest(bytes), fingerprint)) throw invalid();
             var result = JSON.readValue(bytes, PayrollCalculationSnapshot.class);
-            if (result.format() != 1 || result.policy() == null || result.start() == null || result.end() == null
+            if ((result.format() != 1 && result.format() != 2) || result.policy() == null || result.start() == null || result.end() == null
                     || result.start().getDayOfMonth() != 1
                     || !java.time.YearMonth.from(result.start()).atEndOfMonth().equals(result.end())
                     || result.work() == null || result.work().isEmpty() || result.employees() == null
-                    || result.inputs() == null || result.overtime() == null || result.bonuses() == null)
+                    || result.inputs() == null || result.overtime() == null || result.bonuses() == null
+                    || result.format() == 2 && result.mealSchedules() == null)
                 throw invalid();
             return result;
         } catch (NoSuchAlgorithmException | tools.jackson.core.JacksonException | IllegalArgumentException ex) {

@@ -252,6 +252,9 @@ class ManualAttendanceIntegrationTests {
     @Autowired com.peoplebase.api.payroll.service.PayrollOfficialWorkCreditService officialWorkCredit;
     @Autowired com.peoplebase.api.payroll.repository.PayrollRunCreditStore runCredits;
     @Autowired com.peoplebase.api.payroll.service.PayrollInputLockService inputLocks;
+    @Autowired com.peoplebase.api.payroll.service.PayrollMealScheduleService mealSchedules;
+    @Autowired com.peoplebase.api.payroll.service.PayrollCompensationCalculator compensationCalculator;
+    @Autowired com.peoplebase.api.payroll.repository.PayrollCalculationItemStore calculationItems;
     @Autowired OvertimeBasisPolicyService overtimeBasis;
     @Autowired AttendancePeriodService periodService;
     @Autowired AttendancePeriodReadinessService periodReadiness;
@@ -468,6 +471,30 @@ class ManualAttendanceIntegrationTests {
         assertThat(overtimeBasis.detail(original.id(), OWNER)).isEqualTo(original);
         assertThatThrownBy(() -> jdbc.update("delete from overtime_basis_policies where id=?", original.id()))
                 .isInstanceOf(org.springframework.dao.DataAccessException.class);
+    }
+
+    @Test
+    void payrollMealScheduleRequiresIndependentPolicyGrantAndPreservesApprovalEvidence() throws Exception {
+        long period=januaryCreditPeriod();
+        var f=fixture(false,true,false);
+        long policy=id("select v.work_credit_policy_id from payroll_periods p join payroll_policies v on v.id=p.policy_id where p.id=?",period);
+        String actor=member();
+        String path="/api/payroll/work-credit-policies/"+policy+"/meal-schedules";
+        var request=new com.peoplebase.api.payroll.dto.PayrollMealScheduleDtos.Register(f.schedule(),true,
+                payrollDecision(id("select id from user_accounts where username=?",actor)),"Approved full-time schedule");
+        String body=json.writeValueAsString(request);
+        mvc.perform(post(path).contentType("application/json").content(body)).andExpect(status().isUnauthorized());
+        grant(actor,"ORGANIZATION","payroll.view");
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body)).andExpect(status().isForbidden());
+        grant(actor,"ORGANIZATION","payroll.manage_work_credit_policy");
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body)).andExpect(status().isCreated())
+                .andExpect(jsonPath("$.fullTime").value(true)).andExpect(jsonPath("$.scheduleId").value(f.schedule()));
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body)).andExpect(status().isConflict());
+        mvc.perform(get(path).with(user(actor))).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1));
+        assertThat(count("select count(*) from audit_logs where action='PAYROLL_MANAGE_WORK_CREDIT_POLICY' and after_data->'values'->>'mealSchedulePolicyId' is not null"))
+                .isOne();
+        assertThatThrownBy(()->jdbc.update("update payroll_meal_schedule_policies set full_time=false"))
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
     }
 
     @Test
@@ -4141,6 +4168,15 @@ class ManualAttendanceIntegrationTests {
                     values (?,?,1,?,CURRENT_TIMESTAMP,'WORK-CREDIT-TEST-FIXTURE',0,0,0) returning id
                     """, salary, seal.snapshotId(), ownerId);
             runCredits.append(result, computed);
+            var lines=compensationCalculator.calculate(snapshot,computed);
+            assertThat(lines.stream().map(com.peoplebase.api.payroll.service.PayrollCalculationLine::amount)
+                    .reduce(BigDecimal.ZERO,BigDecimal::add)).isEqualByComparingTo("719000");
+            jdbc.update("""
+                    insert into payroll_payslips(run_id,period_id,snapshot_id,employee_id,gross_amount,deduction_amount,
+                        net_amount,original_due_date) select ?,p.id,?,?,719000,0,719000,p.payout_target_date
+                    from payroll_periods p where p.id=?
+                    """,result,seal.snapshotId(),employee,salary);
+            calculationItems.append(result,lines);
             return result;
         });
         assertThat(count("select sum(standard_minutes) from payroll_run_work_credits where run_id=?", run)).isEqualTo(5760);
@@ -4153,6 +4189,8 @@ class ManualAttendanceIntegrationTests {
                 officialWorkCredit.calculate(calculationStore.load(salary, seal.snapshotId()).source()))))
                 .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
         assertThat(count("select count(*) from payroll_work_credit_results")).isZero();
+        assertThat(count("select sum(amount) from payroll_salary_segments where run_id=?",run)).isEqualTo(719000);
+        assertThat(count("select count(distinct standard_period_minutes) from payroll_salary_segments where run_id=?",run)).isOne();
         return;
         }
         var response = mvc.perform(get("/api/payroll/periods/" + salary + "/source-readiness").with(user(OWNER)))
