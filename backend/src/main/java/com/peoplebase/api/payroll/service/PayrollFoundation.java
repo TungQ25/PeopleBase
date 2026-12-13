@@ -81,31 +81,42 @@ public class PayrollFoundation {
 
     // Same lock order as role administration. Acquire before any policy or period locks.
     public Authority lockCommand(String username, Command command) {
+        var actor = lockActor(username);
+        return new Authority(actor.accountId(), command, grants.organizationRole(actor, command.permission));
+    }
+
+    AuthorizationService.Access lockActor(String username) {
         accounts.lockByType(AccountType.SYSTEM_OWNER).orElseThrow(AuthorizationService::denied);
         var id = auth.access(username).accountId();
         accounts.lockById(id).orElseThrow(AuthorizationService::denied);
         var actor = auth.access(username);
         if (!id.equals(actor.accountId())) throw AuthorizationService.denied();
-        return new Authority(id, command, grants.organizationRole(actor, command.permission));
+        return actor;
     }
 
     // Revalidate the exact grant after any lock wait, within the writer's transaction.
     public void audit(Authority authority, long targetId, String reason,
                       Map<String, String> before, Map<String, String> after) {
-        String normalized = TextNormalizer.nullable(reason);
-        if (normalized == null || normalized.length() > 2000 || targetId <= 0)
-            throw new BusinessRuleException("Cần đối tượng hợp lệ và lý do từ 1 đến 2000 ký tự.");
         var account = em.getReference(UserAccount.class, authority.actorId());
         var command = authority.command();
         if (!authority.equals(lockCommand(account.getUsername(), command))) throw AuthorizationService.denied();
         var values = new LinkedHashMap<>(after);
         values.put("permission", command.permission);
         values.put("grant", authority.grant().toString());
+        recordAudit(account.getId(), "PAYROLL_" + command.name(), command.entity, targetId, reason, before, values);
+    }
+
+    void recordAudit(long actorId, String action, String entity, long targetId, String reason,
+                     Map<String, String> before, Map<String, String> values) {
+        String normalized = TextNormalizer.nullable(reason);
+        if (normalized == null || normalized.length() > 2000 || targetId <= 0)
+            throw new BusinessRuleException("Cần đối tượng hợp lệ và lý do từ 1 đến 2000 ký tự.");
+        var account = em.getReference(UserAccount.class, actorId);
         var event = new AuditLog();
         event.setActor(account);
         event.setActorUsername(account.getUsername());
-        event.setAction("PAYROLL_" + command.name());
-        event.setEntityType(command.entity);
+        event.setAction(action);
+        event.setEntityType(entity);
         event.setEntityId(targetId);
         if (!before.isEmpty()) event.setBeforeData(new AuditData(1, Map.copyOf(before)));
         event.setAfterData(new AuditData(1, values));

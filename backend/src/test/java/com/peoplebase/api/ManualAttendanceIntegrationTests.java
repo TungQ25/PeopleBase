@@ -36,6 +36,7 @@ import com.peoplebase.api.attendance.service.*;
 import com.peoplebase.api.attendance.repository.AttendancePayrollSource;
 import com.peoplebase.api.attendance.service.AttendancePeriodFoundation.Action;
 import com.peoplebase.api.payroll.service.PayrollFoundation;
+import com.peoplebase.api.payroll.service.CompensationFoundation;
 import com.peoplebase.api.payroll.service.WorkCreditPolicyService;
 import com.peoplebase.api.payroll.service.PayrollPolicyService;
 import com.peoplebase.api.payroll.service.PayrollPeriodService;
@@ -147,6 +148,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired AttendanceExceptionFoundation exceptions;
     @Autowired AttendancePeriodFoundation periods;
     @Autowired PayrollFoundation payroll;
+    @Autowired CompensationFoundation compensation;
     @Autowired WorkCreditPolicyService workCredit;
     @Autowired PayrollPolicyService payrollPolicies;
     @Autowired PayrollPeriodService salaryPeriods;
@@ -837,6 +839,86 @@ class ManualAttendanceIntegrationTests {
                 .isInstanceOf(org.springframework.dao.DataAccessException.class);
     }
 
+    @Test
+    void compensationRequiresIndependentRoleScopesAndPreventsSelfApproval() {
+        String actor = member();
+        long self = id("select employee_id from user_accounts where username=?", actor);
+        var own = new CompensationFoundation.Target(self, DAY, null);
+        var other = new CompensationFoundation.Target(joined(LocalDate.of(2020, 1, 1), departmentId, teamId), DAY, null);
+        grant(actor, "ORGANIZATION", "payroll.view");
+        grant(actor, "SELF", CompensationFoundation.CATALOG);
+        grant(actor, "SELF", CompensationFoundation.MANAGE);
+        assertThatThrownBy(() -> tx().execute(s -> compensation.view(actor, other)))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> tx().execute(s -> compensation.lockCatalog(actor)))
+                .isInstanceOf(AccessDeniedException.class);
+        long catalog = grant(actor, "ORGANIZATION", CompensationFoundation.CATALOG);
+        var proof = tx().execute(s -> compensation.lockCatalog(actor));
+        assertThat(proof.grant().roleId()).isEqualTo(catalog);
+        assertThatThrownBy(() -> tx().execute(s -> compensation.lockAssignment(actor, other)))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(actor, "ORGANIZATION", CompensationFoundation.MANAGE);
+        assertThatThrownBy(() -> tx().execute(s -> compensation.lockAssignment(actor, own)))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> tx().execute(s -> compensation.view(actor, other)))
+                .isInstanceOf(AccessDeniedException.class);
+        var owner = tx().execute(s -> compensation.lockAssignment(OWNER, other));
+        assertThat(owner.grant().source()).isEqualTo("SYSTEM_OWNER");
+        assertThatThrownBy(() -> new CompensationFoundation.Target(self, DAY, DAY))
+                .isInstanceOf(BusinessRuleException.class);
+    }
+
+    @Test
+    void compensationProtectsInteriorEffectiveDatesAndSeparatesReadFromWrite() {
+        String actor = member();
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        jdbc.update("update employee_assignments set effective_to=? where employee_id=?", DAY, employee);
+        placement(employee, "CEO", null, null, DAY, DAY.plusDays(1));
+        placement(employee, "EMPLOYEE", departmentId, teamId, DAY.plusDays(1), null);
+        var before = new CompensationFoundation.Target(employee, DAY.minusDays(1), DAY);
+        var during = new CompensationFoundation.Target(employee, DAY.minusDays(1), null);
+        grant(actor, "ORGANIZATION", CompensationFoundation.MANAGE);
+        grant(actor, "ORGANIZATION", CompensationFoundation.VIEW);
+        var normal = tx().execute(s -> compensation.view(actor, before));
+        assertThat(normal.protectedGrant()).isNull();
+        assertThatThrownBy(() -> tx().execute(s -> compensation.view(actor, during)))
+                .isInstanceOf(AccessDeniedException.class);
+        long read = grant(actor, "ORGANIZATION", CompensationFoundation.VIEW_PROTECTED);
+        var viewer = tx().execute(s -> compensation.view(actor, during));
+        assertThat(viewer.protectedGrant().roleId()).isEqualTo(read);
+        assertThatThrownBy(() -> tx().execute(s -> compensation.lockAssignment(actor, during)))
+                .isInstanceOf(AccessDeniedException.class);
+        long write = grant(actor, "ORGANIZATION", CompensationFoundation.UPDATE_PROTECTED);
+        var writer = tx().execute(s -> compensation.lockAssignment(actor, during));
+        assertThat(writer.protectedGrant().roleId()).isEqualTo(write);
+    }
+
+    @Test
+    void compensationRechecksGrantAndLimitsAuditToAssignmentReferences() {
+        String actor = member();
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        var target = new CompensationFoundation.Target(employee, DAY, null);
+        long role = grant(actor, "ORGANIZATION", CompensationFoundation.MANAGE);
+        long assignment = id("""
+                insert into compensation_assignments(employee_id,component_code,rate,effective_from,
+                    decision_asset_id,decided_by_id,decided_at)
+                values (?,'BASE_SALARY',12345678,?,?,?,current_timestamp) returning id
+                """, employee, DAY, payrollDecision(ownerId), ownerId);
+        assertThatThrownBy(() -> tx().executeWithoutResult(s -> {
+            var authority = compensation.lockAssignment(actor, target);
+            jdbc.update("delete from role_permissions where role_id=?", role);
+            compensation.audit(actor, authority, assignment, CompensationFoundation.Change.ASSIGN, "Revoked");
+        })).isInstanceOf(AccessDeniedException.class);
+        assertThat(count("select count(*) from audit_logs where entity_type='CompensationAssignment'")).isZero();
+        tx().executeWithoutResult(s -> compensation.audit(actor, compensation.lockAssignment(actor, target),
+                assignment, CompensationFoundation.Change.ASSIGN, "Approved decision"));
+        assertThat(count("""
+                select count(*) from audit_logs where entity_type='CompensationAssignment' and entity_id=?
+                and action='COMPENSATION_ASSIGN' and actor_username=? and reason='Approved decision'
+                and after_data->'values'->>'employeeId'=? and after_data::text not like '%12345678%'
+                """, assignment, actor, Long.toString(employee))).isOne();
+    }
+
     private long payrollDecision(long uploader) {
         return id("""
                 insert into document_assets(storage_key,sha256,content_type,byte_size,classification,uploaded_by_id,uploaded_at)
@@ -1355,8 +1437,13 @@ class ManualAttendanceIntegrationTests {
         assertThat(v37.info().current().getVersion().getVersion()).isEqualTo("37");
         var roles = jdbc.queryForList("select * from role_permissions order by role_id,permission_id");
         var levels = jdbc.queryForList("select * from management_level_permissions order by id");
+        var v38 = Flyway.configure().dataSource(jdbc.getDataSource()).target("38").load();
+        assertThat(v38.migrate().migrationsExecuted).isOne();
+        assertThat(v38.info().current().getVersion().getVersion()).isEqualTo("38");
+        var components = jdbc.queryForList("select * from pay_components order by code");
         assertThat(flyway.migrate().migrationsExecuted).isOne();
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("38");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("39");
+        assertThat(jdbc.queryForList("select * from pay_components order by code")).isEqualTo(components);
         assertThat(jdbc.queryForList("select * from role_permissions order by role_id,permission_id")).isEqualTo(roles);
         assertThat(jdbc.queryForList("select * from management_level_permissions order by id")).isEqualTo(levels);
         flyway.validate();
