@@ -37,6 +37,8 @@ import com.peoplebase.api.attendance.repository.AttendancePayrollSource;
 import com.peoplebase.api.attendance.service.AttendancePeriodFoundation.Action;
 import com.peoplebase.api.payroll.service.PayrollFoundation;
 import com.peoplebase.api.payroll.service.WorkCreditPolicyService;
+import com.peoplebase.api.payroll.service.OvertimeBasisPolicyService;
+import com.peoplebase.api.payroll.dto.OvertimeBasisPolicyDtos;
 import com.peoplebase.api.payroll.dto.WorkCreditPolicyDtos.Register;
 import com.peoplebase.api.payroll.service.PayrollFoundation.Command;
 import com.peoplebase.api.attendance.service.AttendancePeriodFoundation.Target;
@@ -140,6 +142,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired AttendancePeriodFoundation periods;
     @Autowired PayrollFoundation payroll;
     @Autowired WorkCreditPolicyService workCredit;
+    @Autowired OvertimeBasisPolicyService overtimeBasis;
     @Autowired AttendancePeriodService periodService;
     @Autowired AttendancePeriodReadinessService periodReadiness;
     @Autowired AttendancePayrollSource payrollAttendance;
@@ -257,6 +260,102 @@ class ManualAttendanceIntegrationTests {
                                     permission))
                     .isZero();
         }
+    }
+
+    @Test
+    void overtimeBasisApiPinsComponentsAndRequiresDedicatedGrant() throws Exception {
+        String path = "/api/payroll/overtime-basis-policies";
+        String actor = member();
+        long account = id("select id from user_accounts where username=?", actor);
+        long asset = payrollDecision(account);
+        var codes = List.of("BASE_SALARY", "POSITION_ALLOWANCE");
+        String body = json.writeValueAsString(new OvertimeBasisPolicyDtos.Register(
+                0, DAY, DAY.plusMonths(1), codes, asset, "Approved basis"));
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        grant(actor, "SELF", Command.MANAGE_OVERTIME_BASIS_POLICY.permission);
+        grant(actor, "ORGANIZATION", Command.MANAGE_WORK_CREDIT_POLICY.permission);
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", Command.MANAGE_OVERTIME_BASIS_POLICY.permission);
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.versionNo").value(1))
+                .andExpect(jsonPath("$.approvedById").value(account))
+                .andExpect(jsonPath("$.basisComponentCodes[1]").value("POSITION_ALLOWANCE"));
+        long policy = id("select id from overtime_basis_policies");
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isConflict());
+        mvc.perform(get(path).with(user(actor))).andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", "payroll.view");
+        mvc.perform(get(path + "/" + policy).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.basisComponentCodes[0]").value("BASE_SALARY"));
+        mvc.perform(get(path + "/999999").with(user(actor))).andExpect(status().isNotFound());
+        mvc.perform(get(path).with(user(actor)).param("effectiveOn", DAY.toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].id").value(policy));
+        mvc.perform(get(path).with(user(actor)).param("effectiveOn", DAY.plusMonths(1).toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        assertThat(count("""
+                select count(*) from audit_logs where action='PAYROLL_MANAGE_OVERTIME_BASIS_POLICY'
+                and entity_id=? and actor_id=? and reason='Approved basis'
+                and after_data->'values'->>'basisComponentCodes'='BASE_SALARY,POSITION_ALLOWANCE'
+                """, policy, account)).isOne();
+    }
+
+    @Test
+    void overtimeBasisRejectsInvalidSetsAndDecisions() throws Exception {
+        long asset = payrollDecision(ownerId);
+        for (var codes : List.of(List.<String>of(), List.of("BASE_SALARY", "BASE_SALARY"),
+                List.of("OVERTIME_PAY"), List.of("KPI_BONUS"), List.of("EMPLOYEE_INSURANCE"),
+                List.of("MEAL_ALLOWANCE", "UNKNOWN"), Arrays.asList("PHONE_ALLOWANCE", null))) {
+            var input = new OvertimeBasisPolicyDtos.Register(0, DAY, null, codes, asset, "Invalid");
+            mvc.perform(post("/api/payroll/overtime-basis-policies").with(user(OWNER)).contentType("application/json")
+                    .content(json.writeValueAsString(input))).andExpect(status().isBadRequest());
+        }
+        assertThatThrownBy(() -> overtimeBasis.register(new OvertimeBasisPolicyDtos.Register(
+                0, DAY, null, List.of("BASE_SALARY"), asset(ownerId), "Invalid document"), OWNER))
+                .isInstanceOf(BusinessRuleException.class);
+        assertThat(count("select count(*) from overtime_basis_policies")).isZero();
+        assertThat(count("select count(*) from audit_logs where entity_type='OvertimeBasisPolicy'")).isZero();
+    }
+
+    @Test
+    void overtimeBasisSerializesRegistrationsAndKeepsHistory() throws Exception {
+        long asset = payrollDecision(ownerId);
+        var first = new OvertimeBasisPolicyDtos.Register(0, DAY, null, List.of("BASE_SALARY"), asset, "First");
+        tx().executeWithoutResult(s -> {
+            overtimeBasis.register(first, OWNER);
+            s.setRollbackOnly();
+        });
+        assertThat(count("select count(*) from overtime_basis_policies")).isZero();
+        assertThat(count("select count(*) from audit_logs where entity_type='OvertimeBasisPolicy'")).isZero();
+        var codes = List.of("MEAL_ALLOWANCE", "PHONE_ALLOWANCE", "TRANSPORT_ALLOWANCE");
+        long nextAsset = payrollDecision(ownerId);
+        var competing = new OvertimeBasisPolicyDtos.Register(0, DAY.plusDays(1), null, codes, nextAsset, "Second");
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var waiting = tx().execute(s -> {
+                overtimeBasis.register(first, OWNER);
+                int pid = jdbc.queryForObject("select pg_backend_pid()", Integer.class);
+                var retry = pool.submit(() -> catchThrowable(() -> overtimeBasis.register(competing, OWNER)));
+                try {
+                    awaitBlocked(pid);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
+                }
+                return retry;
+            });
+            assertThat(waiting.get(10, TimeUnit.SECONDS)).isInstanceOf(ConflictException.class);
+        }
+        var original = overtimeBasis.list(null, OWNER).getFirst();
+        assertThatThrownBy(() -> overtimeBasis.register(new OvertimeBasisPolicyDtos.Register(
+                1, DAY, null, codes, asset, "Same decision"), OWNER)).isInstanceOf(ConflictException.class);
+        var second = overtimeBasis.register(new OvertimeBasisPolicyDtos.Register(
+                1, DAY.plusDays(1), null, codes, nextAsset, "Second"), OWNER);
+        assertThat(second.versionNo()).isEqualTo(2);
+        assertThat(second.basisComponentCodes()).isEqualTo(codes);
+        assertThat(overtimeBasis.list(DAY.plusDays(1), OWNER)).containsExactly(second, original);
+        assertThat(overtimeBasis.detail(original.id(), OWNER)).isEqualTo(original);
+        assertThatThrownBy(() -> jdbc.update("delete from overtime_basis_policies where id=?", original.id()))
+                .isInstanceOf(org.springframework.dao.DataAccessException.class);
     }
 
     private long payrollDecision(long uploader) {

@@ -33,13 +33,6 @@ public class WorkCreditPolicyStore {
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy chính sách quy đổi công."));
     }
 
-    public boolean lockDecision(long asset, long actor, Instant now) {
-        return !jdbc.queryForList("""
-                select id from document_assets where id=? and uploaded_by_id=? and uploaded_at<=?
-                    and byte_size>0 and classification='PAYROLL_DECISION' for share
-                """, Long.class, asset, actor, Timestamp.from(now)).isEmpty();
-    }
-
     // Serialized by the command authority lock. The V11 unique version also protects against concurrent inserts.
     public int lastVersion() {
         return jdbc.queryForObject("select coalesce(max(version_no),0) from work_credit_policies", Integer.class);
