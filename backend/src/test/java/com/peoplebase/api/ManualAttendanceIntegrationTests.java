@@ -98,6 +98,7 @@ import com.peoplebase.api.payroll.service.PayrollEmployeeSnapshotService;
 import com.peoplebase.api.payroll.service.PayrollWorkCreditSnapshotService;
 import com.peoplebase.api.payroll.service.PayrollInputSnapshotService;
 import com.peoplebase.api.payroll.service.PayrollSnapshotSealService;
+import com.peoplebase.api.payroll.dto.PayrollInputLockDtos;
 import com.peoplebase.api.payroll.service.PayrollEmployeeSnapshotService.Kind;
 import com.peoplebase.api.payroll.dto.PayrollPeriodDtos.Create;
 import com.peoplebase.api.payroll.dto.PayrollPeriodDtos.UpdateMetadata;
@@ -485,7 +486,8 @@ class ManualAttendanceIntegrationTests {
             var check = payrollReadiness.checkForLock(period, actor);
             assertThat(check.blockers()).contains("BLOCKING_PAYROLL_ISSUE", "INCOMPLETE_ATTENDANCE",
                     "INCOMPLETE_COMPENSATION", "INCOMPLETE_PAYROLL_INPUT", "INCOMPLETE_WORK_CREDIT");
-            assertThat(check.report().holds()).contains("WORK_CREDIT", "OT_KPI_CAPTURE", "INPUT_LOCK");
+            assertThat(check.report().holds()).containsExactly("WORK_CREDIT");
+            assertThat(check.report().inputLockReady()).isFalse();
             assertThatThrownBy(check::requireReady).isInstanceOf(ConflictException.class);
             s.setRollbackOnly();
         });
@@ -521,7 +523,7 @@ class ManualAttendanceIntegrationTests {
                 .isInstanceOf(ConflictException.class);
         jdbc.update("update payroll_periods set status='OPEN',input_snapshot_id=null where id=?", period);
         var retry = tx().execute(s -> payrollReadiness.checkForLock(period, actor));
-        assertThat(retry.blockers()).doesNotContain("SEALED_SNAPSHOT");
+        assertThat(retry.blockers()).contains("SEALED_SNAPSHOT", "UNVERIFIED_SNAPSHOT_HISTORY");
         assertThat(retry.authority().protectedGrant()).isNotNull();
         assertThat(retry.authority().context().period().firstLockedAt()).isNotNull();
         assertThatThrownBy(retry::requireReady).isInstanceOf(ConflictException.class);
@@ -606,21 +608,75 @@ class ManualAttendanceIntegrationTests {
             assertThatThrownBy(() -> prepared.verifyFirstLock(approval)).isInstanceOf(ConflictException.class);
             prepared.verifyFirstLock(approval.plusSeconds(1));
         });
-        assertThatThrownBy(prepared.work().employees().check()::requireReady).isInstanceOf(ConflictException.class);
+        prepared.work().employees().check().requireReady();
+        assertThat(prepared.work().employees().check().report().holds()).containsExactly("WORK_CREDIT");
         assertThat(count("select count(*) from payroll_source_references")).isZero();
         assertThat(count("select count(*) from payroll_earning_claims")).isZero();
         assertThatThrownBy(() -> consistent.execute(s -> snapshotSeal.seal(salary, maker, "No lock")))
                 .hasStackTraceContaining("Payroll snapshot requires complete membership and input lock");
         assertThat(count("select count(*) from payroll_source_snapshots")).isZero();
         assertThat(count("select count(*) from audit_logs where action='PAYROLL_SNAPSHOT_SEAL'")).isZero();
-        // Fixture transition until the Task 7 writer is available.
-        var first = consistent.execute(s -> sealAndLink(salary, maker));
+        String path = "/api/payroll/periods/" + salary;
+        String lock = path + "/input-lock";
+        String unlock = path + "/input-unlock";
+        String initial = json.writeValueAsString(new PayrollInputLockDtos.Change(0, "Lock February"));
+        String revision = json.writeValueAsString(new PayrollInputLockDtos.Change(1, "Correct February"));
+        mvc.perform(post(lock).contentType("application/json").content(initial)).andExpect(status().isUnauthorized());
+        mvc.perform(post(lock).with(user(maker)).contentType("application/json").content("{}"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(post(lock).with(user(maker)).contentType("application/json").content(revision))
+                .andExpect(status().isConflict());
+        jdbc.execute("""
+                create function fail_lock_commit() returns trigger language plpgsql as $$
+                begin
+                    if new.action='PAYROLL_LOCK_INPUT' and new.reason='FAIL_COMMIT' then
+                        raise exception using errcode='23514',message='LOCK_TEST_ROLLBACK';
+                    end if;
+                    return new;
+                end $$
+                """);
+        jdbc.execute("""
+                create constraint trigger fail_lock_commit after insert on audit_logs
+                deferrable initially deferred for each row execute function fail_lock_commit()
+                """);
+        mvc.perform(post(lock).with(user(maker)).contentType("application/json")
+                        .content(json.writeValueAsString(new PayrollInputLockDtos.Change(0, "FAIL_COMMIT"))))
+                .andExpect(status().isConflict());
+        assertThat(count("select count(*) from payroll_periods where id=? and status='OPEN' and first_input_locked_at is null",
+                salary)).isOne();
+        assertThat(count("select count(*) from payroll_source_snapshots")).isZero();
+        assertThat(count("select count(*) from audit_logs where action in ('PAYROLL_SNAPSHOT_SEAL','PAYROLL_LOCK_INPUT')")).isZero();
+        PayrollInputLockDtos.Receipt first;
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var gate = new CyclicBarrier(2);
+            Callable<org.springframework.mock.web.MockHttpServletResponse> submit = () -> {
+                gate.await(10, TimeUnit.SECONDS);
+                return mvc.perform(post(lock).with(user(maker)).contentType("application/json").content(initial))
+                        .andReturn().getResponse();
+            };
+            var a = pool.submit(submit);
+            var b = pool.submit(submit);
+            var responses = List.of(a.get(30, TimeUnit.SECONDS), b.get(30, TimeUnit.SECONDS));
+            assertThat(responses).extracting(r -> r.getStatus()).containsExactlyInAnyOrder(200, 409);
+            first = json.readValue(responses.stream().filter(r -> r.getStatus() == 200).findFirst().orElseThrow()
+                    .getContentAsString(), PayrollInputLockDtos.Receipt.class);
+        }
+        assertThat(first.status().name()).isEqualTo("INPUT_LOCKED");
+        assertThat(first.firstLockedAt()).isNotNull();
+        assertThat(count("select count(*) from audit_logs where action='PAYROLL_LOCK_INPUT'")).isOne();
+        mvc.perform(post(lock).with(user(maker)).contentType("application/json").content(initial))
+                .andExpect(status().isConflict());
+        mvc.perform(post(unlock).with(user(maker)).contentType("application/json").content(revision))
+                .andExpect(status().isForbidden());
+        assertThatThrownBy(() -> payrollInputs.enterDeductions(salary, deductionEntry(employee, 2, "Locked"), OWNER))
+                .isInstanceOf(ConflictException.class);
         assertThat(first.version()).isOne();
-        assertThat(first.fingerprint()).matches("[a-f0-9]{64}");
+        String fingerprint = fingerprint(first.snapshotId());
+        assertThat(fingerprint).matches("[a-f0-9]{64}");
         byte[] payload = jdbc.queryForObject("select source_bytes from payroll_snapshot_manifests where snapshot_id=?",
                 byte[].class, first.snapshotId());
         assertThat(java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(payload)))
-                .isEqualTo(first.fingerprint());
+                .isEqualTo(fingerprint);
         assertThat(count("select count(*) from payroll_snapshot_attendance_days")).isEqualTo(28);
         assertThat(count("select count(*) from payroll_source_references")).isEqualTo(6);
         assertThat(count("select count(*) from payroll_source_references where bonus_proposal_id=?", proposal)).isOne();
@@ -629,20 +685,46 @@ class ManualAttendanceIntegrationTests {
                 .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
         assertThatThrownBy(() -> jdbc.update("update payroll_snapshot_manifests set source_bytes='x'::bytea"))
                 .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
-        jdbc.update("update payroll_periods set status='OPEN',input_snapshot_id=null where id=?", salary);
-        var next = consistent.execute(s -> sealAndLink(salary, maker));
+        grant(maker, "ORGANIZATION", "payroll.unlock_input");
+        var opened = changeInputs(unlock, maker, revision, "OPEN");
+        assertThat(opened.firstLockedAt()).isEqualTo(first.firstLockedAt());
+        assertThat(payrollReadiness.read(salary, maker).inputLockReady()).isTrue();
+        mvc.perform(post(lock).with(user(maker)).contentType("application/json").content(initial))
+                .andExpect(status().isConflict());
+        var next = changeInputs(lock, maker, revision, "INPUT_LOCKED");
         assertThat(next.version()).isEqualTo(2);
         assertThat(next.snapshotId()).isNotEqualTo(first.snapshotId());
-        assertThat(next.fingerprint()).isEqualTo(first.fingerprint());
+        assertThat(next.firstLockedAt()).isEqualTo(first.firstLockedAt());
+        assertThat(fingerprint(next.snapshotId())).isEqualTo(fingerprint);
         assertThat(count("select count(*) from audit_logs where action='PAYROLL_SNAPSHOT_SEAL'")).isEqualTo(2);
+        mvc.perform(post(unlock).with(user(maker)).contentType("application/json").content(revision))
+                .andExpect(status().isConflict());
+        String second = json.writeValueAsString(new PayrollInputLockDtos.Change(2, "New statement"));
+        changeInputs(unlock, maker, second, "OPEN");
+        payrollInputs.enterDeductions(salary, deductionEntry(employee, 2, "Updated"), OWNER);
+        mvc.perform(post(lock).with(user(maker)).contentType("application/json").content(second))
+                .andExpect(status().isConflict());
+        inputConfirmations.deductions(salary, 3, confirm, OWNER);
+        var last = changeInputs(lock, maker, second, "INPUT_LOCKED");
+        assertThat(last.version()).isEqualTo(3);
+        assertThat(last.firstLockedAt()).isEqualTo(first.firstLockedAt());
+        assertThat(fingerprint(last.snapshotId())).isNotEqualTo(fingerprint);
+        assertThat(fingerprint(first.snapshotId())).isEqualTo(fingerprint);
+        assertThat(count("select count(*) from audit_logs where action='PAYROLL_RELOCK_INPUT'")).isEqualTo(2);
+        assertThat(count("select count(*) from audit_logs where action='PAYROLL_UNLOCK_INPUT'")).isEqualTo(2);
         assertThat(count("select count(*) from payroll_work_credit_results")).isZero();
     }
 
-    private PayrollSnapshotSealService.Sealed sealAndLink(long period, String actor) {
-        var sealed = snapshotSeal.seal(period, actor, "Seal sources");
-        jdbc.update("update payroll_periods set status='INPUT_LOCKED',input_snapshot_id=? where id=?",
-                sealed.snapshotId(), period);
-        return sealed;
+    private String fingerprint(long id) {
+        return jdbc.queryForObject("select encode(fingerprint,'hex') from payroll_snapshot_manifests where snapshot_id=?",
+                String.class, id);
+    }
+
+    private PayrollInputLockDtos.Receipt changeInputs(String path, String actor, String body, String expected) throws Exception {
+        var response = mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value(expected))
+                .andExpect(jsonPath("$.firstLockedAt").exists()).andReturn().getResponse();
+        return json.readValue(response.getContentAsString(), PayrollInputLockDtos.Receipt.class);
     }
 
     @Test
@@ -3115,7 +3197,8 @@ class ManualAttendanceIntegrationTests {
         assertThat(first.requiredDays()).isEqualTo(10);
         assertThat(first.compensationComplete()).isTrue();
         assertThat(first.days().getLast().workDate()).isEqualTo(cut.minusDays(1));
-        assertThat(first.holds()).containsExactly("WORK_CREDIT", "OT_KPI_CAPTURE", "INPUT_LOCK");
+        assertThat(first.holds()).containsExactly("WORK_CREDIT");
+        assertThat(first.inputLockReady()).isFalse();
         grantLock(account(employee));
         var consistent = tx();
         consistent.setIsolationLevel(TransactionTemplate.ISOLATION_REPEATABLE_READ);

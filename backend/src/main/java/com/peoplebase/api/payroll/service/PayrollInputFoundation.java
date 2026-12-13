@@ -4,7 +4,6 @@ import com.peoplebase.api.auth.service.AuthorizationService;
 import com.peoplebase.api.auth.service.WorkflowGrantResolver;
 import com.peoplebase.api.auth.service.WorkflowGrantResolver.Proof;
 import com.peoplebase.api.common.exception.BusinessRuleException;
-import com.peoplebase.api.common.exception.ConflictException;
 import com.peoplebase.api.employee.repository.EmployeeRepository;
 import com.peoplebase.api.payroll.repository.CompensationScopeRepository;
 import com.peoplebase.api.payroll.repository.PayrollInputStore;
@@ -62,7 +61,7 @@ public class PayrollInputFoundation {
             if (write) employees.findByIdForUpdate(id).orElseThrow(AuthorizationService::denied);
             else if (!employees.existsById(id)) throw AuthorizationService.denied();
         }
-        if (write) periods.lockOpen(periodId);
+        if (write) periods.lockEditableInputs(periodId);
         var period = inputs.period(periodId);
         var current = write ? auth.access(username) : actor;
         if (!actor.accountId().equals(current.accountId())) throw AuthorizationService.denied();
@@ -77,8 +76,6 @@ public class PayrollInputFoundation {
         var sensitive = checks.stream().filter(AuthorizationService.EmployeeAccess::protectedTarget).toList();
         var extra = sensitive.isEmpty() ? null : grants.scopedRole(current,
                 write ? CompensationFoundation.UPDATE_PROTECTED : CompensationFoundation.VIEW_PROTECTED, sensitive);
-        if (write && inputs.hasSnapshot(periodId))
-            throw new ConflictException("Kỳ lương đã có snapshot nguồn.");
         return new Authority(current.accountId(), action, period, ids, grant, extra);
     }
 

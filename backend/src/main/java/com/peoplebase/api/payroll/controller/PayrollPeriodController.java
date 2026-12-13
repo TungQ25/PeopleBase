@@ -2,6 +2,9 @@ package com.peoplebase.api.payroll.controller;
 
 import com.peoplebase.api.payroll.dto.PayrollPeriodDtos.*;
 import com.peoplebase.api.payroll.service.PayrollPeriodService;
+import com.peoplebase.api.payroll.service.PayrollInputLockService;
+import com.peoplebase.api.payroll.service.PayrollInputLockFoundation.Action;
+import com.peoplebase.api.payroll.dto.PayrollInputLockDtos.*;
 import com.peoplebase.api.payroll.dto.PayrollReadiness;
 import com.peoplebase.api.payroll.service.PayrollReadinessService;
 import com.peoplebase.api.payroll.service.PayrollPeriodQueryService;
@@ -21,6 +24,17 @@ public class PayrollPeriodController {
     private final PayrollPeriodService periods;
     private final PayrollReadinessService readiness;
     private final PayrollPeriodQueryService queries;
+    private final PayrollInputLockService inputLocks;
+
+    @PostMapping("/{id}/input-lock")
+    public Receipt lock(@PathVariable long id, @Valid @RequestBody Change request, Authentication actor) {
+        return inputLocks.change(id, Action.LOCK, request, actor.getName());
+    }
+
+    @PostMapping("/{id}/input-unlock")
+    public Receipt unlock(@PathVariable long id, @Valid @RequestBody Change request, Authentication actor) {
+        return inputLocks.change(id, Action.UNLOCK, request, actor.getName());
+    }
 
     @GetMapping
     public List<Summary> list(@RequestParam(required = false) String planCode,

@@ -14,6 +14,7 @@ import com.peoplebase.api.payroll.repository.WorkCreditStore;
 import com.peoplebase.api.payroll.enums.PayrollPeriodStatus;
 import com.peoplebase.api.payroll.repository.PayrollCoreRepository;
 import com.peoplebase.api.payroll.repository.PayrollCoverageStore;
+import com.peoplebase.api.payroll.repository.PayrollInputLockStore;
 import com.peoplebase.api.payroll.service.PayrollPlanEligibilityService.Candidate;
 import com.peoplebase.api.payroll.repository.PayrollInputCoverageStore;
 import com.peoplebase.api.payroll.repository.PayrollInputCoverageStore.Deduction;
@@ -34,6 +35,7 @@ import org.springframework.transaction.annotation.*;
 public class PayrollReadinessService {
     private final PayrollFoundation foundation;
     private final PayrollInputLockFoundation locks;
+    private final PayrollInputLockStore history;
     private final PayrollCoreRepository periods;
     private final PayrollCoverageStore coverage;
     private final PayrollPlanEligibilityService eligibility;
@@ -57,7 +59,7 @@ public class PayrollReadinessService {
         var end = period.getEndDate();
         if (start.getDayOfMonth() != 1 || !YearMonth.from(start).atEndOfMonth().equals(end))
             throw new ConflictException("Kỳ lương không trọn tháng dương lịch.");
-        return evaluate(id, username, start, end, period.getStatus(), false, false).report();
+        return evaluate(id, username, start, end, period.getStatus(), false).report();
     }
 
     private record Evaluation(PayrollReadiness report, Set<Target> targets, List<Candidate> candidates,
@@ -67,7 +69,8 @@ public class PayrollReadinessService {
 
     public record LockCheck(Authority authority, PayrollReadiness report, List<String> blockers) {
         public void requireReady() {
-            if (!blockers.isEmpty() || !report.holds().isEmpty() || !report.inputLockReady())
+            if (!blockers.isEmpty() || !report.inputLockReady()
+                    || report.holds().stream().anyMatch(h -> !"WORK_CREDIT".equals(h)))
                 throw new ConflictException("Nguồn kỳ lương chưa đủ điều kiện khóa đầu vào.");
         }
     }
@@ -83,8 +86,7 @@ public class PayrollReadinessService {
         var context = locks.begin(username, id, Action.LOCK);
         foundation.viewConfiguration(username);
         var period = context.period();
-        var evaluation = evaluate(id, username, period.start(), period.end(), period.status(),
-                period.firstLockedAt() != null, retainWork);
+        var evaluation = evaluate(id, username, period.start(), period.end(), period.status(), retainWork);
         if (evaluation.targets().isEmpty())
             throw new ConflictException("Không có đối tượng để khóa đầu vào kỳ lương.");
         var authority = locks.authorize(username, context, evaluation.targets());
@@ -97,14 +99,12 @@ public class PayrollReadinessService {
         if (!report.overtimeComplete()) reasons.add("INCOMPLETE_OVERTIME");
         if (!report.kpiBonusComplete()) reasons.add("INCOMPLETE_KPI_BONUS");
         report.kpiBonusSummaries().forEach(k -> reasons.addAll(k.blockers()));
-        if (report.overtimeComplete() && report.overtimeSummaries().isEmpty()
-                && overtimeAccess.verifiedBasis(id).isEmpty()) reasons.add("INVALID_OT_BASIS_POLICY");
         return new LockedSources(new LockCheck(authority, report, List.copyOf(reasons)), evaluation.candidates(),
                 retainWork ? Map.copyOf(evaluation.work()) : Map.of());
     }
 
     private Evaluation evaluate(long id, String username, LocalDate start, LocalDate end,
-                                PayrollPeriodStatus status, boolean relock, boolean retainWork) {
+                                PayrollPeriodStatus status, boolean retainWork) {
         var candidates = eligibility.candidates(id, null);
         var issues = coverage.blockers(id);
         var deductions = inputs.deductions(id);
@@ -130,7 +130,12 @@ public class PayrollReadinessService {
 
         var blockers = new LinkedHashSet<String>();
         if (status != PayrollPeriodStatus.OPEN) blockers.add("PERIOD_NOT_OPEN");
-        if (!relock && coverage.sealed(id)) blockers.add("SEALED_SNAPSHOT");
+        var state = history.history(id);
+        if (!state.complete() || status == PayrollPeriodStatus.OPEN && state.version() > 0 && !state.reopened())
+            blockers.add("UNVERIFIED_SNAPSHOT_HISTORY");
+        if (state.hasRun()) blockers.add("PAYROLL_RUN_EXISTS");
+        if (state.adjustment()) blockers.add("UNVERIFIED_ADJUSTMENT");
+        if (!state.reopened() && coverage.sealed(id)) blockers.add("SEALED_SNAPSHOT");
         if (!issues.isEmpty()) blockers.add("BLOCKING_PAYROLL_ISSUE");
         var employees = candidates.stream().collect(Collectors.groupingBy(
                 Candidate::employee, LinkedHashMap::new, Collectors.toList()));
@@ -224,10 +229,10 @@ public class PayrollReadinessService {
         days.forEach(d -> blockers.addAll(d.blockers()));
         var summaries = new ArrayList<OvertimeSummary>();
         var overtimeIssues = new LinkedHashSet<String>();
-        if (!overtimeEmployees.isEmpty()) {
-            var otPolicy = overtimeAccess.verifiedBasis(id);
-            if (otPolicy.isEmpty()) overtimeIssues.add("INVALID_OT_BASIS_POLICY");
-            else for (long employee : overtimeEmployees) {
+        var otPolicy = overtimeAccess.verifiedBasis(id);
+        if (otPolicy.isEmpty()) overtimeIssues.add("INVALID_OT_BASIS_POLICY");
+        else if (!overtimeEmployees.isEmpty()) {
+            for (long employee : overtimeEmployees) {
                 var report = overtime.forReadiness(new CompensationFoundation.Target(employee, start, end.plusDays(1)),
                         otPolicy.get(), employees.getOrDefault(employee, List.of()), work.get(employee));
                 int ready = 0, blocked = 0, excluded = 0;
@@ -250,14 +255,18 @@ public class PayrollReadinessService {
             return new KpiBonusSummary(employee, report.entries().size() - blocked, blocked, report.blockers());
         }).toList();
         boolean bonusComplete = bonusSummaries.stream().allMatch(summary -> summary.blocked() == 0);
+        boolean inputComplete = !outside && inputCovered > 0 && inputCovered == requiredInputs.size()
+                && candidates.stream().allMatch(c -> c.evaluation().outcome() == PayrollPlanEligibilityService.Outcome.ELIGIBLE);
+        boolean workComplete = required > 0 && previews.stream().allMatch(p -> p.payableMinutes() != null);
+        boolean checked = blockers.isEmpty() && bonusComplete;
+        boolean lockReady = checked && inputComplete && workComplete && required == covered
+                && required == compensationCovered && otPolicy.isPresent();
         var report = new PayrollReadiness(id, "ORGANIZATION", employees.size(), required, covered,
                 required > 0 && required == covered, compensationCovered,
                 required > 0 && required == compensationCovered, requiredInputs.size(), inputCovered,
-                !outside && inputCovered > 0 && inputCovered == requiredInputs.size()
-                        && candidates.stream().allMatch(c -> c.evaluation().outcome() == PayrollPlanEligibilityService.Outcome.ELIGIBLE),
-                blockers.isEmpty() && bonusComplete, false, List.copyOf(blockers),
-                List.of("WORK_CREDIT", "OT_KPI_CAPTURE", "INPUT_LOCK"), List.copyOf(days),
-                required > 0 && previews.stream().allMatch(p -> p.payableMinutes() != null), List.copyOf(previews),
+                inputComplete, checked, lockReady, List.copyOf(blockers),
+                List.of("WORK_CREDIT"), List.copyOf(days),
+                workComplete, List.copyOf(previews),
                 overtimeIssues.isEmpty(), List.copyOf(summaries), bonusComplete, bonusSummaries);
         return new Evaluation(report, targets, candidates, work);
     }

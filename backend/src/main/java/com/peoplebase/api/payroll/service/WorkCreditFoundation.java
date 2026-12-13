@@ -49,9 +49,9 @@ public class WorkCreditFoundation {
         var target = new Target(employee, range.start(), range.end().plusDays(1));
         var authority = write ? scope.lockAssignment(username, target, RESOLVE) : scope.view(username, target, VIEW);
         if (write) {
-            locks.lockOpen(period);
-            if (!range.equals(periods.period(period)) || periods.hasSnapshot(period))
-                throw new ConflictException("Kỳ lương đã thay đổi hoặc đã có snapshot.");
+            locks.lockEditableInputs(period);
+            if (!range.equals(periods.period(period)))
+                throw new ConflictException("Kỳ lương đã thay đổi.");
         }
         return new Context(authority, store.policy(period));
     }

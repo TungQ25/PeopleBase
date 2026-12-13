@@ -41,6 +41,7 @@ public class PayrollSnapshotSealService {
         var prepared = inputs.prepare(periodId, username);
         var employees = prepared.work().employees();
         var check = employees.check();
+        check.requireReady();
         var context = check.authority().context();
         var period = context.period();
         if (!check.report().checkedSourcesReady() || !check.blockers().isEmpty()

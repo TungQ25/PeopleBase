@@ -23,11 +23,6 @@ public class PayrollInputStore {
                 .stream().findFirst().orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy kỳ lương."));
     }
 
-    public boolean hasSnapshot(long period) {
-        return Boolean.TRUE.equals(jdbc.queryForObject(
-                "select exists(select from payroll_source_snapshots where period_id=?)", Boolean.class, period));
-    }
-
     // Read the latest version across both entry channels after the period lock has been acquired.
     public boolean appendManualDeduction(long period, long employee, int version, BigDecimal bhxh,
                                          BigDecimal bhyt, BigDecimal bhtn, BigDecimal pit, String note,

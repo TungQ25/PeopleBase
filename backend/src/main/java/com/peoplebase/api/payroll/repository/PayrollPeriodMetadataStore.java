@@ -13,6 +13,14 @@ import org.springframework.stereotype.Repository;
 @RequiredArgsConstructor
 public class PayrollPeriodMetadataStore {
     private final JdbcTemplate jdbc;
+    private final PayrollInputLockStore locks;
+
+    public void lockEditableInputs(long id) {
+        var period = locks.lockPeriod(id);
+        if (period.status() != com.peoplebase.api.payroll.enums.PayrollPeriodStatus.OPEN
+                || !locks.history(id).editable())
+            throw new ConflictException("Kỳ lương đã khóa hoặc chưa xác minh lịch sử mở khóa.");
+    }
 
     public void lockOpen(long id) {
         var state = jdbc.queryForList("select status from payroll_periods where id=? for update", String.class, id)
