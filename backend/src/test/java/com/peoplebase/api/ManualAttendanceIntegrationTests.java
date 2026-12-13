@@ -40,6 +40,7 @@ import com.peoplebase.api.payroll.service.WorkCreditPolicyService;
 import com.peoplebase.api.payroll.service.PayrollPolicyService;
 import com.peoplebase.api.payroll.service.PayrollPeriodService;
 import com.peoplebase.api.payroll.dto.PayrollPeriodDtos.Create;
+import com.peoplebase.api.payroll.dto.PayrollPeriodDtos.UpdateMetadata;
 import com.peoplebase.api.payroll.dto.PayrollPolicyDtos;
 import com.peoplebase.api.payroll.service.OvertimeBasisPolicyService;
 import com.peoplebase.api.payroll.dto.OvertimeBasisPolicyDtos;
@@ -362,6 +363,102 @@ class ManualAttendanceIntegrationTests {
         assertThat(overtimeBasis.detail(original.id(), OWNER)).isEqualTo(original);
         assertThatThrownBy(() -> jdbc.update("delete from overtime_basis_policies where id=?", original.id()))
                 .isInstanceOf(org.springframework.dao.DataAccessException.class);
+    }
+
+    private long openSalaryPeriod() {
+        long work = workCredit.register(new Register(0, DAY, null, payrollDecision(ownerId), "Work"), OWNER).id();
+        long policy = salaryPolicy("A", 0, DAY, null, work, registerBasis(DAY, null));
+        return salaryPeriods.create(new Create("FEB", "2031-02", policy, LocalDate.of(2031, 3, 1), "Open"), OWNER).id();
+    }
+
+    @Test
+    void payrollPeriodMetadataRequiresSeparateGrantsAndPreservesIdentity() throws Exception {
+        long period = openSalaryPeriod();
+        var original = jdbc.queryForMap("select * from payroll_periods where id=?", period);
+        String path = "/api/payroll/periods/" + period + "/metadata";
+        String actor = member();
+        var input = new UpdateMetadata(0L, " February ", " Check attendance ", "Preparation");
+        String body = json.writeValueAsString(input);
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        grant(actor, "ORGANIZATION", Command.CREATE_PERIOD.permission);
+        grant(actor, "SELF", Command.MANAGE_PERIOD.permission);
+        mvc.perform(put(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", Command.MANAGE_PERIOD.permission);
+        mvc.perform(get(path).with(user(actor))).andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", "payroll.view");
+        mvc.perform(get(path).with(user(actor))).andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(0));
+        for (var bad : List.of(body.replace("{", "{\"payoutTargetDate\":\"2031-04-01\","),
+                body.replace("{", "{\"status\":\"CLOSED\","), body.replace("February", " "), body.replace("Preparation", "")))
+            mvc.perform(put(path).with(user(actor)).contentType("application/json").content(bad))
+                    .andExpect(status().isBadRequest());
+        mvc.perform(put(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.displayName").value("February"))
+                .andExpect(jsonPath("$.revision").value(1)).andExpect(jsonPath("$.note").value("Check attendance"));
+        mvc.perform(put(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isConflict());
+        assertThatThrownBy(() -> salaryPeriods.updateMetadata(period,
+                new UpdateMetadata(1L, "February", "Check attendance", "No change"), actor))
+                .isInstanceOf(ConflictException.class);
+        var second = salaryPeriods.updateMetadata(period, new UpdateMetadata(1L, "February", " ", "Clear"), actor);
+        assertThat(second.note()).isNull();
+        assertThat(salaryPeriods.metadata(period, actor)).isEqualTo(second);
+        assertThat(jdbc.queryForMap("select * from payroll_periods where id=?", period)).isEqualTo(original);
+        assertThat(count("""
+                select count(*) from audit_logs where entity_type='PayrollPeriod' and action='PAYROLL_MANAGE_PERIOD'
+                  and entity_id=? and actor_username=? and reason='Clear' and before_data->'values'->>'revision'='1'
+                  and after_data->'values'->>'revision'='2'
+                """, period, actor)).isOne();
+        assertThatThrownBy(() -> jdbc.update("delete from payroll_period_metadata where period_id=?", period))
+                .isInstanceOf(org.springframework.dao.DataAccessException.class);
+        assertThat(count("select count(*) from payroll_period_metadata where period_id=?", period)).isEqualTo(2);
+    }
+
+    @Test
+    void payrollPeriodMetadataRejectsLockedOrMissingPeriod() throws Exception {
+        lockPayroll();
+        long period = id("select id from payroll_periods");
+        var input = new UpdateMetadata(0L, "Locked", null, "Should fail");
+        mvc.perform(put("/api/payroll/periods/" + period + "/metadata").with(user(OWNER))
+                .contentType("application/json").content(json.writeValueAsString(input))).andExpect(status().isConflict());
+        assertThatThrownBy(() -> salaryPeriods.updateMetadata(999999L, input, OWNER))
+                .isInstanceOf(ResourceNotFoundException.class);
+        assertThatThrownBy(() -> jdbc.update("""
+                insert into payroll_period_metadata(period_id,revision,display_name,changed_by_id,changed_at)
+                values (?,1,'Invalid',?,CURRENT_TIMESTAMP)
+                """, period, ownerId)).isInstanceOf(org.springframework.dao.DataAccessException.class);
+        assertThat(count("select count(*) from payroll_period_metadata")).isZero();
+        assertThat(count("select count(*) from audit_logs where action='PAYROLL_MANAGE_PERIOD'")).isZero();
+    }
+
+    @Test
+    void payrollPeriodMetadataSerializesCompetingRevisionsAndRollsBack() throws Exception {
+        long period = openSalaryPeriod();
+        var first = new UpdateMetadata(0L, "First", null, "Edit");
+        tx().executeWithoutResult(s -> {
+            salaryPeriods.updateMetadata(period, first, OWNER);
+            s.setRollbackOnly();
+        });
+        assertThat(salaryPeriods.metadata(period, OWNER).revision()).isZero();
+        assertThat(count("select count(*) from audit_logs where action='PAYROLL_MANAGE_PERIOD'")).isZero();
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var waiting = tx().execute(s -> {
+                salaryPeriods.updateMetadata(period, first, OWNER);
+                int pid = jdbc.queryForObject("select pg_backend_pid()", Integer.class);
+                var retry = pool.submit(() -> catchThrowable(() -> salaryPeriods.updateMetadata(period,
+                        new UpdateMetadata(0L, "Second", null, "Concurrent"), OWNER)));
+                try {
+                    awaitBlocked(pid);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
+                }
+                return retry;
+            });
+            assertThat(waiting.get(10, TimeUnit.SECONDS)).isInstanceOf(ConflictException.class);
+        }
+        assertThat(salaryPeriods.metadata(period, OWNER).displayName()).isEqualTo("First");
+        assertThat(count("select count(*) from audit_logs where action='PAYROLL_MANAGE_PERIOD'")).isOne();
     }
 
     private long salaryPolicy(String plan, int expected, LocalDate start, LocalDate end, long work, long basis) {

@@ -14,6 +14,17 @@ import org.springframework.web.bind.annotation.*;
 public class PayrollPeriodController {
     private final PayrollPeriodService periods;
 
+    @GetMapping("/{id}/metadata")
+    public Metadata metadata(@PathVariable long id, Authentication actor) {
+        return periods.metadata(id, actor.getName());
+    }
+
+    @PutMapping("/{id}/metadata")
+    public Metadata updateMetadata(@PathVariable long id, @Valid @RequestBody UpdateMetadata request,
+                                   Authentication actor) {
+        return periods.updateMetadata(id, request, actor.getName());
+    }
+
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public Created create(@Valid @RequestBody Create request, Authentication actor) {

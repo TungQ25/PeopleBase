@@ -6,11 +6,14 @@ import com.peoplebase.api.payroll.dto.PayrollPeriodDtos.*;
 import com.peoplebase.api.payroll.entity.PayrollPeriod;
 import com.peoplebase.api.payroll.enums.PayrollPeriodStatus;
 import com.peoplebase.api.payroll.repository.PayrollCoreRepository;
+import com.peoplebase.api.payroll.repository.PayrollPeriodMetadataStore;
 import com.peoplebase.api.payroll.repository.PayrollPolicyStore;
 import jakarta.persistence.EntityManager;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import java.time.YearMonth;
+import java.time.Clock;
+import java.util.Objects;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -26,6 +29,33 @@ public class PayrollPeriodService {
     private final PayrollPolicyStore policies;
     private final PayrollCoreRepository periods;
     private final EntityManager em;
+    private final PayrollPeriodMetadataStore metadata;
+    private final Clock clock;
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Metadata metadata(long id, String username) {
+        foundation.viewConfiguration(username);
+        if (id <= 0) throw new BusinessRuleException("ID kỳ lương phải lớn hơn 0.");
+        return metadata.current(id);
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Metadata updateMetadata(long id, @NotNull @Valid UpdateMetadata request, String username) {
+        var authority = foundation.lockCommand(username, PayrollFoundation.Command.MANAGE_PERIOD);
+        if (id <= 0) throw new BusinessRuleException("ID kỳ lương phải lớn hơn 0.");
+        metadata.lockOpen(id);
+        var before = metadata.current(id);
+        if (before.revision() != request.expectedRevision() || before.revision() == Long.MAX_VALUE)
+            throw new ConflictException("Thông tin kỳ lương đã thay đổi. Vui lòng tải lại.");
+        if (request.displayName().equals(before.displayName()) && Objects.equals(request.note(), before.note()))
+            throw new ConflictException("Tên hiển thị và ghi chú không thay đổi.");
+        metadata.append(id, request, authority.actorId(), clock.instant());
+        var after = metadata.current(id);
+        // The immutable revision pair identifies both payloads without copying free text into audit logs.
+        foundation.audit(authority, id, request.reason(), Map.of("revision", Long.toString(before.revision())),
+                Map.of("revision", Long.toString(after.revision())));
+        return after;
+    }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Created create(@NotNull @Valid Create request, String username) {

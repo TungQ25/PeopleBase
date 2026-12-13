@@ -4,9 +4,28 @@ import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.peoplebase.api.payroll.enums.PayrollPeriodStatus;
 import jakarta.validation.constraints.*;
 import java.time.LocalDate;
+import java.time.Instant;
 
 public final class PayrollPeriodDtos {
     private PayrollPeriodDtos() {}
+
+    public record UpdateMetadata(@NotNull @PositiveOrZero Long expectedRevision,
+                                 @NotBlank @Size(max = 150) String displayName,
+                                 @Size(max = 1000) String note,
+                                 @NotBlank @Size(max = 2000) String reason) {
+        public UpdateMetadata {
+            if (displayName != null) displayName = displayName.strip();
+            if (note != null) note = note.isBlank() ? null : note.strip();
+        }
+
+        @JsonAnySetter
+        public void rejectUnknown(String field, Object value) {
+            throw new IllegalArgumentException("Trường không được hỗ trợ: " + field);
+        }
+    }
+
+    public record Metadata(long periodId, long revision, String displayName, String note,
+                           Long changedById, Instant changedAt) {}
 
     public record Create(@NotBlank @Size(max = 50) String code,
                          @NotNull @Pattern(regexp = "(?!0000)[0-9]{4}-(0[1-9]|1[0-2])") String month,
