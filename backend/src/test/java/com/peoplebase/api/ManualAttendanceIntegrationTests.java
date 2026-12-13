@@ -51,6 +51,8 @@ import com.peoplebase.api.payroll.dto.PayrollInputDtos.EnterDeductions;
 import com.peoplebase.api.payroll.dto.PayrollInputDtos.EnterManual;
 import com.peoplebase.api.payroll.service.CompensationFoundation;
 import com.peoplebase.api.payroll.service.PayrollPlanFoundation;
+import com.peoplebase.api.payroll.service.PayrollPlanAssignmentService;
+import com.peoplebase.api.payroll.dto.PayrollPlanDtos;
 import com.peoplebase.api.payroll.service.CompensationEligibility;
 import com.peoplebase.api.payroll.service.CompensationService;
 import com.peoplebase.api.payroll.dto.CompensationDtos.Assign;
@@ -173,6 +175,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired CompensationFoundation compensation;
     @Autowired PayrollInputFoundation inputAccess;
     @Autowired PayrollPlanFoundation plans;
+    @Autowired PayrollPlanAssignmentService planAssignments;
     @Autowired PayrollInputValidation inputValidation;
     @Autowired PayrollInputService payrollInputs;
     @Autowired PayrollInputConfirmationService inputConfirmations;
@@ -1557,6 +1560,7 @@ class ManualAttendanceIntegrationTests {
     @Test
     void payrollPlanPreservesSourceHistoryAndRollsBackMismatchedAudit() {
         openSalaryPeriod();
+        long decision = payrollDecision(ownerId);
         long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
         var target = new CompensationFoundation.Target(employee, DAY, null);
         String insert = """
@@ -1566,13 +1570,13 @@ class ManualAttendanceIntegrationTests {
         assertThatThrownBy(() -> tx().executeWithoutResult(s -> {
             var proof = plans.lock(OWNER, target);
             long row = id(insert, employee, DAY.plusDays(1), ownerId);
-            plans.audit(OWNER, proof, row, PayrollPlanFoundation.Change.ASSIGN, "Assign");
+            plans.audit(OWNER, proof, row, PayrollPlanFoundation.Change.ASSIGN, "Assign", decision);
         })).isInstanceOf(AccessDeniedException.class);
         assertThat(count("select count(*) from payroll_plan_assignments")).isZero();
         long row = tx().execute(s -> {
             var proof = plans.lock(OWNER, target);
             long key = id(insert, employee, DAY, ownerId);
-            plans.audit(OWNER, proof, key, PayrollPlanFoundation.Change.ASSIGN, "Assign");
+            plans.audit(OWNER, proof, key, PayrollPlanFoundation.Change.ASSIGN, "Assign", decision);
             return key;
         });
         assertThatThrownBy(() -> id(insert, employee, DAY.plusDays(1), ownerId))
@@ -1581,7 +1585,7 @@ class ManualAttendanceIntegrationTests {
         tx().executeWithoutResult(s -> {
             var proof = plans.lock(OWNER, target);
             jdbc.update(close, DAY.plusDays(2), row);
-            plans.audit(OWNER, proof, row, PayrollPlanFoundation.Change.END, "End");
+            plans.audit(OWNER, proof, row, PayrollPlanFoundation.Change.END, "End", decision);
         });
         assertThat(count("""
                 select count(*) from audit_logs where entity_type='PayrollPlanAssignment' and entity_id=?
@@ -1593,6 +1597,104 @@ class ManualAttendanceIntegrationTests {
         assertThatThrownBy(() -> jdbc.update("delete from payroll_plan_assignments where id=?", row))
                 .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
         assertThat(id(insert, employee, DAY.plusDays(2), ownerId)).isPositive();
+    }
+
+    @Test
+    void payrollPlanCommandsRequireScopeDecisionAndExactSource() throws Exception {
+        long period = openSalaryPeriod();
+        long policy = id("select policy_id from payroll_periods where id=?", period);
+        String actor = member();
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        long asset = payrollDecision(id("select id from user_accounts where username=?", actor));
+        String path = "/api/payroll/plan-assignments";
+        String body = json.writeValueAsString(new PayrollPlanDtos.Assign(employee, policy, DAY, null, asset, "Assign"));
+        mvc.perform(post(path).contentType("application/json").content(body)).andExpect(status().isUnauthorized());
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", PayrollPlanFoundation.MANAGE);
+        mvc.perform(post(path).with(user(actor)).contentType("application/json")
+                .content(body.replace("{", "{\"planCode\":\"B\","))).andExpect(status().isBadRequest());
+        for (var invalid : List.of(
+                new PayrollPlanDtos.Assign(employee, policy, DAY.minusDays(1), null, asset, "Too early"),
+                new PayrollPlanDtos.Assign(employee, policy, DAY, DAY, asset, "Empty"),
+                new PayrollPlanDtos.Assign(employee, policy, DAY, null, payrollDecision(ownerId), "Wrong owner"))) {
+            mvc.perform(post(path).with(user(actor)).contentType("application/json")
+                    .content(json.writeValueAsString(invalid))).andExpect(status().isBadRequest());
+        }
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.id").isNumber());
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isConflict());
+        long row = id("select id from payroll_plan_assignments where employee_id=?", employee);
+        String end = path + "/" + row + "/end";
+        var close = new PayrollPlanDtos.End(employee, DAY, DAY.plusDays(2), asset, "End");
+        mvc.perform(post(end).with(user(actor)).contentType("application/json").content(json.writeValueAsString(
+                new PayrollPlanDtos.End(employee, DAY.plusDays(1), DAY.plusDays(2), asset, "Stale"))))
+                .andExpect(status().isConflict());
+        mvc.perform(post(end).with(user(actor)).contentType("application/json").content(json.writeValueAsString(close)))
+                .andExpect(status().isNoContent());
+        mvc.perform(post(end).with(user(actor)).contentType("application/json").content(json.writeValueAsString(close)))
+                .andExpect(status().isConflict());
+        assertThat(count("""
+                select count(*) from audit_logs where entity_type='PayrollPlanAssignment' and entity_id=?
+                  and after_data->'values'->>'decisionAssetId'=? and after_data->'values'->>'planCode'='A'
+                """, row, Long.toString(asset))).isEqualTo(2);
+    }
+
+    @Test
+    void payrollPlanProtectsOnlyChangedDatesOfTheSelectedPlan() {
+        long period = openSalaryPeriod();
+        long policy = id("select policy_id from payroll_periods where id=?", period);
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        long asset = payrollDecision(ownerId);
+        var input = new PayrollPlanDtos.Assign(employee, policy, DAY, null, asset, "Assign");
+        long row = planAssignments.assign(input, OWNER).id();
+        prepareSalarySnapshot(period);
+        var feb = LocalDate.of(2031, 2, 1);
+        assertThatThrownBy(() -> planAssignments.end(row,
+                new PayrollPlanDtos.End(employee, DAY, feb, asset, "Cut"), OWNER)).isInstanceOf(ConflictException.class);
+        planAssignments.end(row, new PayrollPlanDtos.End(employee, DAY, feb.plusMonths(1), asset, "End"), OWNER);
+        long other = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        assertThatThrownBy(() -> planAssignments.assign(
+                new PayrollPlanDtos.Assign(other, policy, DAY, null, asset, "Blocked"), OWNER))
+                .isInstanceOf(ConflictException.class);
+        planAssignments.assign(new PayrollPlanDtos.Assign(other, policy, DAY, feb, asset, "January"), OWNER);
+        long otherPolicy = salaryPolicy("B", 0, DAY, null,
+                id("select work_credit_policy_id from payroll_policies where id=?", policy),
+                id("select overtime_basis_policy_id from payroll_policies where id=?", policy));
+        planAssignments.assign(new PayrollPlanDtos.Assign(other, otherPolicy, feb, null, asset, "B"), OWNER);
+        assertThat(count("select count(*) from payroll_plan_assignments")).isEqualTo(3);
+    }
+
+    @Test
+    void payrollPlanRollsBackAndSerializesCompetingWrites() throws Exception {
+        long policy = id("select policy_id from payroll_periods where id=?", openSalaryPeriod());
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        var input = new PayrollPlanDtos.Assign(employee, policy, DAY, null, payrollDecision(ownerId), "Assign");
+        tx().executeWithoutResult(s -> {
+            planAssignments.assign(input, OWNER);
+            s.setRollbackOnly();
+        });
+        assertThat(count("select count(*) from payroll_plan_assignments")).isZero();
+        assertThat(count("select count(*) from audit_logs where entity_type='PayrollPlanAssignment'")).isZero();
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var waiting = tx().execute(s -> {
+                planAssignments.assign(input, OWNER);
+                int pid = jdbc.queryForObject("select pg_backend_pid()", Integer.class);
+                var retry = pool.submit(() -> catchThrowable(() -> planAssignments.assign(input, OWNER)));
+                try {
+                    awaitBlocked(pid);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
+                }
+                return retry;
+            });
+            assertThat(waiting.get(10, TimeUnit.SECONDS))
+                    .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+        }
+        assertThat(count("select count(*) from payroll_plan_assignments")).isOne();
+        assertThat(count("select count(*) from audit_logs where entity_type='PayrollPlanAssignment'")).isOne();
     }
 
     @Test

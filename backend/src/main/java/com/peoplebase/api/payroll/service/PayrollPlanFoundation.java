@@ -32,7 +32,7 @@ public class PayrollPlanFoundation {
         return scope.lockAssignment(username, target, MANAGE);
     }
 
-    public void audit(String username, Authority authority, long id, Change change, String reason) {
+    public void audit(String username, Authority authority, long id, Change change, String reason, long decisionAssetId) {
         var target = authority.target();
         if (!authority.equals(lock(username, target))) throw AuthorizationService.denied();
         var row = assignments.lockSource(id, target.employeeId()).orElseThrow(AuthorizationService::denied);
@@ -49,6 +49,7 @@ public class PayrollPlanFoundation {
         data.put("effectiveFrom", row.from().toString());
         data.put("effectiveTo", Objects.toString(row.to(), "OPEN"));
         data.put("permission", MANAGE);
+        data.put("decisionAssetId", Long.toString(decisionAssetId));
         data.put("grant", authority.grant().toString());
         if (authority.protectedGrant() != null) data.put("protectedGrant", authority.protectedGrant().toString());
         payroll.recordAudit(authority.actorId(), "PAYROLL_PLAN_" + change, "PayrollPlanAssignment", id,
