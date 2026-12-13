@@ -73,6 +73,7 @@ import java.math.BigDecimal;
 import com.peoplebase.api.payroll.service.WorkCreditPolicyService;
 import com.peoplebase.api.payroll.dto.WorkCreditDecisionDtos;
 import com.peoplebase.api.payroll.service.WorkCreditDecisionService;
+import com.peoplebase.api.payroll.service.PayrollOvertimeFoundation;
 import com.peoplebase.api.payroll.service.WorkCreditFoundation;
 import com.peoplebase.api.payroll.service.PayableWorkMinutesService;
 import com.peoplebase.api.payroll.service.StandardWorkMinutesService;
@@ -209,6 +210,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired CompensationService compensationService;
     @Autowired WorkCreditPolicyService workCredit;
     @Autowired WorkCreditDecisionService creditDecisions;
+    @Autowired PayrollOvertimeFoundation payrollOvertime;
     @Autowired WorkCreditFoundation credits;
     @Autowired PayableWorkMinutesService payableWork;
     @Autowired StandardWorkMinutesService standardWork;
@@ -546,9 +548,65 @@ class ManualAttendanceIntegrationTests {
     }
 
     @Test
+    void payrollOvertimeRequiresScopedPayrollViewAndRetainsPinnedBasis() {
+        long period = openSalaryPeriod();
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        String actor = member();
+        grant(actor, "ORGANIZATION", Command.MANAGE_OVERTIME_BASIS_POLICY.permission);
+        assertThatThrownBy(() -> tx().execute(s -> payrollOvertime.view(actor, period, employee)))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(actor, "SELF", PayrollOvertimeFoundation.VIEW);
+        assertThatThrownBy(() -> tx().execute(s -> payrollOvertime.view(actor, period, employee)))
+                .isInstanceOf(AccessDeniedException.class);
+        long role = grant(actor, "ORGANIZATION", PayrollOvertimeFoundation.VIEW);
+        var context = tx().execute(s -> payrollOvertime.view(actor, period, employee));
+        assertThat(context.authority().grant().roleId()).isEqualTo(role);
+        assertThat(context.authority().target().from()).isEqualTo(LocalDate.of(2031, 2, 1));
+        assertThat(context.authority().target().to()).isEqualTo(LocalDate.of(2031, 3, 1));
+        assertThat(context.basis().planCode()).isEqualTo("A");
+        assertThat(context.basis().basisVersion()).isOne();
+        assertThat(context.basis().componentCodes()).containsExactly("BASE_SALARY");
+        long next = overtimeBasis.register(new OvertimeBasisPolicyDtos.Register(1, DAY.plusDays(1), null,
+                List.of("BASE_SALARY", "POSITION_ALLOWANCE"), payrollDecision(ownerId), "Next"), OWNER).id();
+        assertThat(context.basis().basisId()).isNotEqualTo(next);
+        assertThat(tx().execute(s -> payrollOvertime.view(actor, period, employee)).basis()).isEqualTo(context.basis());
+        assertThatThrownBy(() -> tx().execute(s -> payrollOvertime.view(actor, 0, employee)))
+                .isInstanceOf(BusinessRuleException.class);
+        assertThat(count("select count(*) from payroll_source_snapshots")).isZero();
+    }
+
+    @Test
+    void payrollOvertimeProtectsInteriorDateAndRejectsUnverifiedBasis() {
+        long period = openSalaryPeriod();
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        var mid = LocalDate.of(2031, 2, 12);
+        jdbc.update("update employee_assignments set effective_to=? where employee_id=?", mid, employee);
+        placement(employee, "CEO", null, null, mid, mid.plusDays(1));
+        placement(employee, "EMPLOYEE", departmentId, teamId, mid.plusDays(1), null);
+        String actor = member();
+        grant(actor, "ORGANIZATION", PayrollOvertimeFoundation.VIEW);
+        assertThatThrownBy(() -> tx().execute(s -> payrollOvertime.view(actor, period, employee)))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(actor, "ORGANIZATION", CompensationFoundation.VIEW_PROTECTED);
+        var context = tx().execute(s -> payrollOvertime.view(actor, period, employee));
+        assertThat(context.authority().protectedGrant()).isNotNull();
+        long invalid = id("""
+                insert into overtime_basis_policies(version_no,effective_period,basis_component_codes,
+                    decision_asset_id,approved_by_id,approved_at)
+                values (2,daterange(?,null,'[)'),array['BASE_SALARY'],?,?,current_timestamp) returning id
+                """, DAY, asset(ownerId), ownerId);
+        long policy = salaryPolicy("B", 0, DAY, null, id("select id from work_credit_policies"), invalid);
+        long bad = salaryPeriods.create(new Create("BAD", "2031-02", policy, mid.plusMonths(1), "Legacy"), OWNER).id();
+        assertThatThrownBy(() -> tx().execute(s -> payrollOvertime.view(actor, bad, employee)))
+                .isInstanceOf(ConflictException.class);
+    }
+
+    @Test
     void payrollReadinessRejectsPartialLegacyPeriod() {
         lockPayroll();
         long period = id("select id from payroll_periods");
+        assertThatThrownBy(() -> tx().execute(s -> payrollOvertime.view(OWNER, period, 1)))
+                .isInstanceOf(ConflictException.class).hasMessageContaining("trọn tháng");
         assertThatThrownBy(() -> payrollReadiness.read(period, OWNER)).isInstanceOf(ConflictException.class);
     }
 

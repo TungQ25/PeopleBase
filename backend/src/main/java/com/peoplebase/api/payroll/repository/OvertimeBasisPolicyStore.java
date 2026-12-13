@@ -6,6 +6,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
@@ -22,6 +23,28 @@ public class OvertimeBasisPolicyStore {
     private static final RowMapper<Policy> ROW = (rs, i) -> new Policy(rs.getLong(1), rs.getInt(2),
             rs.getObject(3, LocalDate.class), rs.getObject(4, LocalDate.class),
             List.of((String[]) rs.getArray(5).getArray()), rs.getLong(6), rs.getLong(7), rs.getTimestamp(8).toInstant());
+
+    public record PeriodBasis(long periodId, String planCode, long policyId, int policyVersion,
+                              long basisId, int basisVersion, List<String> componentCodes) {}
+
+    // The period pins the policy chain even when a newer version covers the same month.
+    public Optional<PeriodBasis> findForPeriod(long period) {
+        return jdbc.query("""
+                select p.id,p.plan_code,v.id,v.version_no,b.id,b.version_no,b.basis_component_codes
+                from payroll_periods p
+                join payroll_policies v on v.id=p.policy_id and v.plan_code=p.plan_code
+                join overtime_basis_policies b on b.id=v.overtime_basis_policy_id
+                join document_assets pv on pv.id=v.decision_asset_id
+                join document_assets pb on pb.id=b.decision_asset_id
+                where p.id=? and v.effective_period @> p.period_span and b.effective_period @> p.period_span
+                  and pv.classification='PAYROLL_DECISION' and pv.byte_size>0
+                  and pv.uploaded_by_id=v.approved_by_id and pv.uploaded_at<=v.approved_at
+                  and pb.classification='PAYROLL_DECISION' and pb.byte_size>0
+                  and pb.uploaded_by_id=b.approved_by_id and pb.uploaded_at<=b.approved_at
+                """, (rs, i) -> new PeriodBasis(rs.getLong(1), rs.getString(2), rs.getLong(3), rs.getInt(4),
+                rs.getLong(5), rs.getInt(6), List.of((String[]) rs.getArray(7).getArray())), period)
+                .stream().findFirst();
+    }
 
     public List<String> eligibleComponents() {
         return jdbc.queryForList("""
