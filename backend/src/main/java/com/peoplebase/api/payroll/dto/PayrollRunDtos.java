@@ -22,7 +22,7 @@ public final class PayrollRunDtos {
     public record Period(long periodId,String status,long revision,Long currentRunId,Long selectedRunId,
                          Long snapshotId,Integer snapshotVersion,Integer latestRunVersion) {}
     public record Run(long id,int version,long snapshotId,int snapshotVersion,String status,int workflowVersion,
-                      String engineVersion,long calculatedById,Instant calculatedAt,Long reviewedById,Instant reviewedAt,
+                      String engineVersion,long calculatedById,Instant calculatedAt,Long reviewedById,Instant reviewedAt,Long approvedById,Instant approvedAt,
                       BigDecimal gross,BigDecimal deductions,BigDecimal net,boolean current,boolean selected,boolean complete) {}
     public record Event(long id,String action,long actorId,Instant occurredAt,String reason) {}
     public record Employee(long employeeId,BigDecimal gross,BigDecimal deductions,BigDecimal net) {}

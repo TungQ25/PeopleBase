@@ -10,7 +10,7 @@ import org.junit.jupiter.api.Test;
 
 class PayrollRunLifecycleTests {
     private Period period(String state) { return new Period(1,state,4,"INPUT_LOCKED".equals(state)?null:10L,null,2L,3,1); }
-    private Run run(String state,int workflow) { return new Run(10,1,2,3,state,workflow,"M01/1",7,Instant.EPOCH,null,null,
+    private Run run(String state,int workflow) { return new Run(10,1,2,3,state,workflow,"M01/1",7,Instant.EPOCH,null,null,null,null,
             BigDecimal.TEN,BigDecimal.ZERO,BigDecimal.TEN,true,false,true); }
 
     @Test void requiresExactVersionsAndNeverAdoptsLegacyRun() {

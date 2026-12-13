@@ -72,6 +72,14 @@ public class PayrollIssueStore {
             resolve(id,actor,reason,null,null); event(id,"RESOLVE",actor,reason,null);
         }
     }
+    public void eligibleApprover(long period,long run,long actor,String reason) {
+        for(long id:jdbc.queryForList("""
+                select id from payroll_issues where period_id=? and run_id=? and origin='SYSTEM'
+                    and code='NO_ELIGIBLE_APPROVER' and resolved_at is null for update
+                """,Long.class,period,run)) {
+            resolve(id,actor,reason,null,null); event(id,"RESOLVE",actor,reason,null);
+        }
+    }
     public List<Policy> policies() {
         return jdbc.query("select id,version_no,lower(effective_period),upper(effective_period),decision_asset_id,approved_by_id,approved_at from payroll_issue_waiver_policies order by version_no desc",
                 (rs,n)->new Policy(rs.getLong(1),rs.getInt(2),rs.getObject(3,java.time.LocalDate.class),rs.getObject(4,java.time.LocalDate.class),

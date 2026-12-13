@@ -30,6 +30,50 @@ public class PayrollRunService {
     private final PayrollCalculationStore snapshots;
     private final PayrollCalculationFoundation sourceChecks;
     private final PayrollCalculationResultStore calculated;
+    private final PayrollApproverResolver approvers;
+    private final PayrollPolicyDecision decisions;
+    private final java.time.Clock clock;
+
+    public Receipt approve(@Positive long period,@NotNull @Valid Change input,String username) {
+        try {
+            try { return serial().execute(s->approveLocked(period,input,username)); }
+            catch(BlockedSource ex) { return serial().execute(s->recordApprovalBlocked(period,input,username,ex.getMessage())); }
+        } catch(ConcurrencyFailureException ex) { throw new ConflictException("Run hoặc nguồn đang thay đổi; kiểm tra lại phiên bản."); }
+    }
+    private Receipt approveLocked(long period,Change input,String username) {
+        store.reserve(); long actor=access.begin(username,Action.APPROVE,true);
+        var header=store.period(period,true); var authority=access.authorize(username,header,Action.APPROVE);
+        var replay=commands.replay(input.requestKey(),period,actor,"APPROVE",input,Receipt.class);
+        if(replay.isPresent()) return replay.get();
+        var run=store.run(period,input.expectedRunVersion());
+        PayrollRunLifecycle.require(PayrollRunLifecycle.Operation.APPROVE,header,run,input.expectedRevision(),input.expectedSnapshotVersion(),input.expectedRunVersion());
+        if(!store.independent(run.id(),actor)) throw new BusinessRuleException("Người duyệt phải độc lập với người chuẩn bị input, chạy, review và không có phiếu của chính mình.");
+        if(input.evidenceAssetId()==null || !decisions.lockDecision(input.evidenceAssetId(),actor,clock.instant()))
+            throw new BusinessRuleException("Phê duyệt cần chứng từ quyết định lương hợp lệ thuộc người duyệt.");
+        try { verifySources(header,run); } catch(ConflictException ex) { throw new BlockedSource(ex.getMessage()); }
+        issues.eligibleApprover(period,run.id(),actor,"Independent approver revalidated with complete current authority");
+        if(issues.blocks(period,run.id(),"APPROVAL")) {
+            var blocked=receipt(header,run,false,"UNRESOLVED_ISSUES");
+            store.event(period,run.id(),"APPROVE_BLOCKED",actor,input.reason().strip()); audit(authority,run.id(),"APPROVE_BLOCKED",input.reason(),header);
+            commands.record(input.requestKey(),period,actor,"APPROVE",input,blocked); return blocked;
+        }
+        store.approve(run,authority,input.evidenceAssetId());
+        var updated=store.transition(header,"APPROVED",run.id(),run.id());
+        store.event(period,run.id(),"APPROVE",actor,input.reason().strip()); audit(authority,run.id(),"APPROVE",input.reason(),updated);
+        var result=receipt(updated,run,true,null); commands.record(input.requestKey(),period,actor,"APPROVE",input,result); return result;
+    }
+    private Receipt recordApprovalBlocked(long period,Change input,String username,String message) {
+        store.reserve(); long actor=access.begin(username,Action.APPROVE,true);
+        var header=store.period(period,true); var authority=access.authorize(username,header,Action.APPROVE);
+        var replay=commands.replay(input.requestKey(),period,actor,"APPROVE",input,Receipt.class);
+        if(replay.isPresent()) return replay.get();
+        var run=store.run(period,input.expectedRunVersion());
+        PayrollRunLifecycle.require(PayrollRunLifecycle.Operation.APPROVE,header,run,input.expectedRevision(),input.expectedSnapshotVersion(),input.expectedRunVersion());
+        if(!store.independent(run.id(),actor)) throw new BusinessRuleException("Người duyệt không độc lập.");
+        issues.system(period,run.id(),null,Code.SOURCE_STALE,message,actor,input.reason().strip());
+        store.event(period,run.id(),"APPROVE_BLOCKED",actor,input.reason().strip()); audit(authority,run.id(),"APPROVE_BLOCKED",input.reason(),header);
+        var result=receipt(header,run,false,"SOURCE_STALE"); commands.record(input.requestKey(),period,actor,"APPROVE",input,result); return result;
+    }
 
     public Receipt review(@Positive long period,@NotNull @Valid Change input,String username) {
         try {
@@ -48,8 +92,11 @@ public class PayrollRunService {
         try { verifySources(header,run); } catch(ConflictException ex) { throw new BlockedSource(ex.getMessage()); }
         store.review(run,actor);
         var updated=store.transition(header,"IN_REVIEW",run.id(),null);
+        boolean available=approvers.available(header,run,actor);
+        if(!available) issues.system(period,run.id(),null,Code.NO_ELIGIBLE_APPROVER,
+                "No independent approver covers the complete period and protected sources",actor,input.reason().strip());
         store.event(period,run.id(),"REVIEW",actor,input.reason().strip()); audit(authority,run.id(),"REVIEW",input.reason(),updated);
-        var result=receipt(updated,run,true,null); commands.record(input.requestKey(),period,actor,"REVIEW",input,result); return result;
+        var result=receipt(updated,run,true,available?null:"NO_ELIGIBLE_APPROVER"); commands.record(input.requestKey(),period,actor,"REVIEW",input,result); return result;
     }
     private Receipt recordReviewBlocked(long period,Change input,String username,String message) {
         store.reserve(); long actor=access.begin(username,Action.REVIEW,true);

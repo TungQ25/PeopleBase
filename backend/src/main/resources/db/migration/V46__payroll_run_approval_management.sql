@@ -217,3 +217,82 @@ END;
 $$;
 CREATE TRIGGER payroll_managed_transition BEFORE UPDATE ON payroll_runs
     FOR EACH ROW EXECUTE FUNCTION protect_managed_payroll_transition();
+
+-- Preserve legacy role evidence while representing the existing System Owner authority honestly.
+ALTER TABLE payroll_runs ADD COLUMN approval_authority_source varchar(15)
+    CHECK(approval_authority_source IN ('ROLE','SYSTEM_OWNER'));
+DO $$ DECLARE constraint_name text;
+BEGIN
+    SELECT conname INTO STRICT constraint_name FROM pg_constraint
+        WHERE conrelid='payroll_runs'::regclass AND contype='c'
+          AND pg_get_constraintdef(oid) LIKE '%num_nonnulls(approved_by_id%'
+          AND pg_get_constraintdef(oid) LIKE '%approval_evidence_asset_id%';
+    EXECUTE format('ALTER TABLE payroll_runs DROP CONSTRAINT %I',constraint_name);
+END $$;
+ALTER TABLE payroll_runs ADD CONSTRAINT ck_payroll_run_approval_authority CHECK(
+    (status<>'APPROVED' AND approval_authority_source IS NULL AND num_nonnulls(approved_by_id,approved_at,
+        approval_role_grant_id,approval_role_id,approval_permission_id,approval_scope,approval_evidence_asset_id)=0)
+    OR (status='APPROVED' AND reviewed_by_id IS NOT NULL AND (workflow_version=0 OR approval_authority_source IS NOT NULL) AND num_nonnulls(approved_by_id,approved_at,
+        approval_permission_id,approval_scope,approval_evidence_asset_id)=5 AND
+        ((workflow_version=0 AND approval_authority_source IS NULL AND num_nonnulls(approval_role_grant_id,approval_role_id)=2)
+        OR (workflow_version=1 AND approval_authority_source='ROLE' AND num_nonnulls(approval_role_grant_id,approval_role_id)=2)
+        OR (workflow_version=1 AND approval_authority_source='SYSTEM_OWNER' AND num_nonnulls(approval_role_grant_id,approval_role_id)=0)))
+);
+
+CREATE FUNCTION payroll_approver_independent(run_id bigint,actor_id bigint) RETURNS boolean LANGUAGE sql STABLE AS $$
+    SELECT EXISTS(SELECT FROM payroll_runs r JOIN payroll_source_snapshots s ON s.id=r.snapshot_id
+        JOIN user_accounts a ON a.id=actor_id WHERE r.id=run_id AND a.status='ACTIVE'
+        AND actor_id<>r.calculated_by_id AND actor_id IS DISTINCT FROM r.reviewed_by_id AND actor_id<>s.prepared_by_id
+        AND NOT EXISTS(SELECT FROM payroll_payslips p WHERE p.run_id=r.id AND p.employee_id=a.employee_id)
+        AND NOT EXISTS(SELECT FROM payroll_source_references x JOIN payroll_manual_inputs m ON m.id=x.manual_input_id
+            WHERE x.snapshot_id=r.snapshot_id AND actor_id IN (m.entered_by_id,m.confirmed_by_id))
+        AND NOT EXISTS(SELECT FROM payroll_source_references x JOIN payroll_deduction_inputs d
+            ON d.period_id=x.period_id AND d.employee_id=x.employee_id AND d.version_no=x.deduction_version_no
+            WHERE x.snapshot_id=r.snapshot_id AND x.source_kind='DEDUCTION' AND actor_id IN (d.entered_by_id,d.confirmed_by_id))
+        AND NOT EXISTS(SELECT FROM payroll_run_work_credits c JOIN payroll_work_credit_decisions d ON d.id=c.work_credit_decision_id
+            WHERE c.run_id=r.id AND d.decided_by_id=actor_id)
+        AND NOT EXISTS(SELECT FROM payroll_issues i WHERE i.period_id=r.period_id AND (i.run_id=r.id OR i.run_id IS NULL)
+            AND i.code='ZERO_NET_REVIEW_REQUIRED' AND i.resolved_by_id=actor_id))
+$$;
+
+CREATE FUNCTION protect_managed_payroll_approval() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.workflow_version=1 AND NEW.status='APPROVED' THEN
+        IF NOT payroll_approver_independent(NEW.id,NEW.approved_by_id)
+            OR NEW.duty_override_permission_id IS NOT NULL OR NEW.duty_override_reason IS NOT NULL
+            OR NOT EXISTS(SELECT FROM permissions WHERE id=NEW.approval_permission_id AND code='payroll.approve' AND active)
+            OR NOT EXISTS(SELECT FROM document_assets WHERE id=NEW.approval_evidence_asset_id AND byte_size>0
+                AND classification='PAYROLL_DECISION' AND uploaded_by_id=NEW.approved_by_id AND uploaded_at<=NEW.approved_at)
+            OR (NEW.approval_authority_source='SYSTEM_OWNER' AND NOT EXISTS(SELECT FROM user_accounts
+                WHERE id=NEW.approved_by_id AND account_type='SYSTEM_OWNER' AND status='ACTIVE' AND NEW.approval_scope='ORGANIZATION'))
+            OR (NEW.approval_authority_source='ROLE' AND NOT EXISTS(SELECT FROM account_roles a JOIN roles r ON r.id=a.role_id
+                JOIN role_permissions rp ON rp.role_id=r.id WHERE a.id=NEW.approval_role_grant_id AND a.account_id=NEW.approved_by_id
+                    AND r.id=NEW.approval_role_id AND r.active AND r.default_scope=NEW.approval_scope
+                    AND rp.permission_id=NEW.approval_permission_id AND a.valid_from<=NEW.approved_at
+                    AND (a.valid_to IS NULL OR a.valid_to>NEW.approved_at)))
+            OR EXISTS(SELECT FROM payroll_issues i WHERE i.period_id=NEW.period_id AND (i.run_id IS NULL OR i.run_id=NEW.id)
+                AND i.blocking AND i.resolved_at IS NULL AND i.stage IN ('CALCULATION','APPROVAL')) THEN
+            RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='Payroll approval requires independent current authority, evidence and resolved blockers';
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER payroll_managed_approval BEFORE UPDATE ON payroll_runs
+    FOR EACH ROW EXECUTE FUNCTION protect_managed_payroll_approval();
+
+CREATE FUNCTION require_managed_payroll_decision_event() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE r payroll_runs%ROWTYPE;
+BEGIN
+    SELECT * INTO r FROM payroll_runs WHERE id=NEW.id;
+    IF r.workflow_version=1 AND ((r.reviewed_at IS NOT NULL AND NOT EXISTS(SELECT FROM payroll_run_events
+        WHERE run_id=r.id AND action='REVIEW' AND actor_id=r.reviewed_by_id))
+        OR (r.status='APPROVED' AND NOT EXISTS(SELECT FROM payroll_run_events
+            WHERE run_id=r.id AND action='APPROVE' AND actor_id=r.approved_by_id))) THEN
+        RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='Payroll review and approval require atomic decision history';
+    END IF;
+    RETURN NULL;
+END;
+$$;
+CREATE CONSTRAINT TRIGGER payroll_managed_decision_complete AFTER INSERT OR UPDATE ON payroll_runs
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION require_managed_payroll_decision_event();
