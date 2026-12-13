@@ -29,6 +29,6 @@ public class PayrollRunQueryService {
         var context=store.period(period,false);
         access.authorize(username,context,PayrollRunFoundation.Action.VIEW);
         var run=store.run(period,version);
-        return new Detail(context,run,store.employees(run.id()),store.events(run.id()));
+        return new Detail(context,run,store.employees(run.id()),store.events(run.id()),store.differences(period,run));
     }
 }

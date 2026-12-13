@@ -80,4 +80,21 @@ public class PayrollRunStore {
     public void event(long period,Long run,String action,long actor,String reason) {
         jdbc.update("insert into payroll_run_events(period_id,run_id,action,actor_id,reason) values (?,?,?,?,?)",period,run,action,actor,reason);
     }
+    public void supersede(Run run) {
+        if(jdbc.update("update payroll_runs set status='SUPERSEDED' where id=? and workflow_version=1 and status in ('CALCULATED','IN_REVIEW')",run.id())!=1)
+            throw new ConflictException("Không thể thay thế Run đã duyệt hoặc không hiện hành.");
+    }
+    public List<Difference> differences(long period,Run run) {
+        return jdbc.query("""
+                with previous as (select id from payroll_runs where period_id=? and version_no<? order by version_no desc limit 1),
+                old as (select x.* from payroll_payslips x join previous p on p.id=x.run_id),
+                latest as (select * from payroll_payslips where run_id=?)
+                select p.id,coalesce(n.employee_id,o.employee_id),o.net_amount,n.net_amount,
+                    coalesce(n.gross_amount,0)-coalesce(o.gross_amount,0),
+                    coalesce(n.deduction_amount,0)-coalesce(o.deduction_amount,0),coalesce(n.net_amount,0)-coalesce(o.net_amount,0)
+                from (latest n full join old o on o.employee_id=n.employee_id) cross join previous p
+                order by coalesce(n.employee_id,o.employee_id)
+                """,(rs,n)->new Difference(rs.getLong(1),rs.getLong(2),rs.getBigDecimal(3),rs.getBigDecimal(4),rs.getBigDecimal(5),
+                rs.getBigDecimal(6),rs.getBigDecimal(7)),period,run.version(),run.id());
+    }
 }

@@ -20,6 +20,10 @@ public class PayrollRunController {
         if(!result.accepted()) throw new com.peoplebase.api.common.exception.ConflictException("Không thể chạy lương: "+result.blocker());
         return result;
     }
+    @PostMapping("/recalculation")
+    public Receipt recalculate(@PathVariable long period,@Valid @RequestBody Change input,Authentication actor) {
+        return commands.recalculate(period,input,actor.getName());
+    }
     @GetMapping
     public History history(@PathVariable long period,@RequestParam(required=false) Integer beforeVersion,
                            @RequestParam(defaultValue="20") int limit,Authentication actor) {

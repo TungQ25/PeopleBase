@@ -45,7 +45,8 @@ public class PayrollInputLockStore {
                     p.status='OPEN' and exists(select from audit_logs a where a.entity_type='PayrollPeriod'
                         and a.entity_id=p.id and a.action='PAYROLL_UNLOCK_INPUT'
                         and a.after_data->'values'->>'snapshotId'=last.id::text),
-                    exists(select from payroll_runs r where r.period_id=p.id),
+                    exists(select from payroll_runs r where r.period_id=p.id
+                        and (r.status<>'SUPERSEDED' or coalesce(to_jsonb(r)->>'workflow_version','0')<>'1')),
                     exists(select from payroll_adjustments a where a.target_period_id=p.id and a.status<>'REJECTED')
                 from payroll_periods p left join lateral (
                     select id,version_no from payroll_source_snapshots where period_id=p.id

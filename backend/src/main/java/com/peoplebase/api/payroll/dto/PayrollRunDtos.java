@@ -27,7 +27,9 @@ public final class PayrollRunDtos {
     public record Event(long id,String action,long actorId,Instant occurredAt,String reason) {}
     public record Employee(long employeeId,BigDecimal gross,BigDecimal deductions,BigDecimal net) {}
     public record History(Period period,List<Run> items,Integer nextBeforeVersion) {}
-    public record Detail(Period period,Run run,List<Employee> employees,List<Event> events) {}
+    public record Difference(long previousRunId,long employeeId,BigDecimal previousNet,BigDecimal currentNet,
+                             BigDecimal grossDelta,BigDecimal deductionDelta,BigDecimal netDelta) {}
+    public record Detail(Period period,Run run,List<Employee> employees,List<Event> events,List<Difference> differences) {}
     public record Receipt(long periodId,String status,long revision,Long runId,Integer runVersion,
                           Long snapshotId,Integer snapshotVersion,boolean accepted,String blocker) {}
 }

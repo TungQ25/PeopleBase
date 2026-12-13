@@ -26,6 +26,30 @@ public class PayrollRunService {
     private final PayrollCalculationService calculations;
     private final PayrollIssueStore issues;
     private final PayrollFoundation payroll;
+    private final PayrollInputLockService inputLocks;
+
+    public Receipt recalculate(@Positive long period,@NotNull @Valid Change input,String username) {
+        try { return serial().execute(s->{
+            store.reserve();
+            long actor=access.begin(username,Action.RECALCULATE,true);
+            var header=store.period(period,true);
+            var authority=access.authorize(username,header,Action.RECALCULATE);
+            var replay=commands.replay(input.requestKey(),period,actor,"RECALCULATE",input,Receipt.class);
+            if(replay.isPresent()) return replay.get();
+            if(input.evidenceAssetId()!=null) throw new BusinessRuleException("Chứng từ duyệt chỉ dùng cho lệnh approval.");
+            var run=store.run(period,input.expectedRunVersion());
+            PayrollRunLifecycle.require(PayrollRunLifecycle.Operation.RECALCULATE,header,run,input.expectedRevision(),input.expectedSnapshotVersion(),input.expectedRunVersion());
+            store.supersede(run);
+            store.transition(header,"INPUT_LOCKED",null,null);
+            inputLocks.change(period,PayrollInputLockFoundation.Action.UNLOCK,
+                    new com.peoplebase.api.payroll.dto.PayrollInputLockDtos.Change(input.expectedSnapshotVersion(),input.reason()),username);
+            var updated=store.period(period,false);
+            store.event(period,run.id(),"RECALCULATE",actor,input.reason().strip());
+            audit(authority,run.id(),"RECALCULATE",input.reason(),updated);
+            var result=receipt(updated,run,true,null);
+            commands.record(input.requestKey(),period,actor,"RECALCULATE",input,result); return result;
+        }); } catch(ConcurrencyFailureException ex) { throw new ConflictException("Run hoặc nguồn đang thay đổi; kiểm tra phiên bản và thử lại."); }
+    }
 
     public Receipt execute(@Positive long period,@NotNull @Valid Execute input,String username) {
         try {
@@ -80,7 +104,8 @@ public class PayrollRunService {
     private static final class BlockedSource extends RuntimeException { BlockedSource(String message) { super(message); } }
     private Receipt receipt(Period period,Run run,boolean accepted,String blocker) {
         return new Receipt(period.periodId(),period.status(),period.revision(),run==null?null:run.id(),run==null?null:run.version(),
-                period.snapshotId(),period.snapshotVersion(),accepted,blocker);
+                period.snapshotId()==null && run!=null ? run.snapshotId() : period.snapshotId(),
+                period.snapshotVersion()==null && run!=null ? run.snapshotVersion() : period.snapshotVersion(),accepted,blocker);
     }
     private void audit(PayrollRunFoundation.Authority authority,long run,String action,String reason,Period period) {
         payroll.recordAudit(authority.actorId(),"PAYROLL_RUN_"+action,"PayrollRun",run,reason,Map.of(),Map.of(

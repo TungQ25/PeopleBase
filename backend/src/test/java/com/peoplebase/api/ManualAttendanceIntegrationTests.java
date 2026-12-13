@@ -4110,6 +4110,11 @@ class ManualAttendanceIntegrationTests {
     }
 
     @Test
+    void payrollRunRecalculationPreservesSnapshotsRunsAndSignedDifferences() throws Exception {
+        verifyWorkCreditCalculation("M02_RECALCULATE");
+    }
+
+    @Test
     void payrollCalculationUsesRealConfirmedPaidOtThroughCommittedItems() throws Exception {
         var start=LocalDate.now(ZoneId.of("Asia/Ho_Chi_Minh")).withDayOfMonth(1).minusMonths(1);
         var end=start.plusMonths(1);
@@ -4477,6 +4482,31 @@ class ManualAttendanceIntegrationTests {
         assertThat(detail.run().net()).isEqualByComparingTo(BigDecimal.valueOf(719000-pit));
         assertThat(count("select count(*) from payroll_run_commands")).isOne();
         assertThat(count("select count(*) from audit_logs where action='PAYROLL_RUN_EXECUTE'")).isOne();
+        if(mode.endsWith("RECALCULATE")) {
+            String oldHash=fingerprint(snapshot);
+            var change=new com.peoplebase.api.payroll.dto.PayrollRunDtos.Change(UUID.randomUUID(),1L,1,1,"Correct confirmed statement",null);
+            var opened=runCommands.recalculate(period,change,OWNER);
+            assertThat(opened.status()).isEqualTo("OPEN"); assertThat(opened.revision()).isEqualTo(2);
+            assertThat(payrollRuns.detail(period,1,OWNER).run().status()).isEqualTo("SUPERSEDED");
+            assertThat(payrollRuns.detail(period,1,OWNER).run().net()).isEqualByComparingTo("719000");
+            assertThat(runCommands.recalculate(period,change,OWNER)).isEqualTo(opened);
+            payrollInputs.enterDeductions(period,new EnterDeductions(employee,1,BigDecimal.ZERO,BigDecimal.ZERO,BigDecimal.ZERO,BigDecimal.TEN,"Correct PIT"),OWNER);
+            inputConfirmations.deductions(period,2,new ConfirmInput(employee,true,true),OWNER);
+            var locked=inputLocks.change(period,com.peoplebase.api.payroll.service.PayrollInputLockFoundation.Action.LOCK,
+                    new PayrollInputLockDtos.Change(1,"Relock new source version"),OWNER);
+            assertThat(locked.version()).isEqualTo(2);
+            var next=runCommands.execute(period,new com.peoplebase.api.payroll.dto.PayrollRunDtos.Execute(UUID.randomUUID(),2L,2,"Run corrected statement"),OWNER);
+            assertThat(next.runVersion()).isEqualTo(2); assertThat(next.revision()).isEqualTo(3);
+            var detail2=payrollRuns.detail(period,2,OWNER);
+            assertThat(detail2.run().net()).isEqualByComparingTo("718990");
+            assertThat(detail2.differences()).singleElement().satisfies(d->{
+                assertThat(d.netDelta()).isEqualByComparingTo("-10"); assertThat(d.deductionDelta()).isEqualByComparingTo("10");
+            });
+            assertThat(fingerprint(snapshot)).isEqualTo(oldHash);
+            assertThat(fingerprint(locked.snapshotId())).isNotEqualTo(oldHash);
+            assertThat(runCommands.recalculate(period,change,OWNER)).isEqualTo(opened);
+            return;
+        }
         if(pit>0) assertThat(count("select count(*) from payroll_issues where run_id=? and stage='APPROVAL' and state='OPEN'",result.runId())).isOne();
         assertThatThrownBy(()->runCommands.execute(period,new com.peoplebase.api.payroll.dto.PayrollRunDtos.Execute(command.requestKey(),0L,1,"Different request"),OWNER))
                 .isInstanceOf(ConflictException.class);
