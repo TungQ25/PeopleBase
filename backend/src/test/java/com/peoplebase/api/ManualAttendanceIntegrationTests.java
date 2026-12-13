@@ -462,6 +462,75 @@ class ManualAttendanceIntegrationTests {
         assertThatThrownBy(() -> payrollReadiness.read(period, OWNER)).isInstanceOf(ConflictException.class);
     }
 
+    @Test
+    void payrollQueryFiltersCalendarBoundariesAndChecksViewRole() throws Exception {
+        long feb = openSalaryPeriod();
+        long policy = id("select policy_id from payroll_periods where id=?", feb);
+        long march = salaryPeriods.create(new Create("MAR", "2031-03", policy,
+                LocalDate.of(2031, 4, 1), "Next month"), OWNER).id();
+        String actor = member();
+        String root = "/api/payroll/periods";
+        mvc.perform(get(root)).andExpect(status().isUnauthorized());
+        grant(actor, "ORGANIZATION", Command.MANAGE_PERIOD.permission);
+        grant(actor, "SELF", "payroll.view");
+        for (String path : List.of(root, root + "/" + feb, root + "/" + feb + "/history"))
+            mvc.perform(get(path).with(user(actor))).andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", "payroll.view");
+        mvc.perform(get(root).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(2)).andExpect(jsonPath("$[0].id").value(march))
+                .andExpect(jsonPath("$[1].revision").value(0));
+        mvc.perform(get(root).with(user(actor)).param("planCode", " A ").param("status", "OPEN")
+                .param("from", "2031-02-28").param("to", "2031-02-28")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].id").value(feb));
+        for (String filter : List.of("planCode=B", "status=CLOSED", "from=2031-04-01", "to=2031-01-31"))
+            mvc.perform(get(root + "?" + filter).with(user(actor))).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.length()").value(0));
+        mvc.perform(get(root + "?from=2031-03-01&to=2031-02-28").with(user(actor))).andExpect(status().isBadRequest());
+        mvc.perform(get(root + "/0").with(user(actor))).andExpect(status().isBadRequest());
+        mvc.perform(get(root + "/999999/history").with(user(actor))).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void payrollQueryPreservesPolicyChainAndReturnsOnlyPeriodHistory() throws Exception {
+        long period = openSalaryPeriod();
+        long work = workCredit.register(new Register(1, DAY, null, payrollDecision(ownerId), "New work"), OWNER).id();
+        long basis = overtimeBasis.register(new OvertimeBasisPolicyDtos.Register(1, DAY, null,
+                List.of("POSITION_ALLOWANCE"), payrollDecision(ownerId), "New OT"), OWNER).id();
+        salaryPolicy("A", 1, DAY, null, work, basis);
+        salaryPeriods.updateMetadata(period, new UpdateMetadata(0L, "First", "Draft", "Initial name"), OWNER);
+        salaryPeriods.updateMetadata(period, new UpdateMetadata(1L, "Second", null, "Rename"), OWNER);
+        String root = "/api/payroll/periods/" + period;
+        mvc.perform(get(root).with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.period.displayName").value("Second"))
+                .andExpect(jsonPath("$.metadata.revision").value(2))
+                .andExpect(jsonPath("$.policy.versionNo").value(1))
+                .andExpect(jsonPath("$.workCreditPolicy.versionNo").value(1))
+                .andExpect(jsonPath("$.overtimeBasisPolicy.versionNo").value(1))
+                .andExpect(jsonPath("$.overtimeBasisPolicy.basisComponentCodes[0]").value("BASE_SALARY"));
+        mvc.perform(get(root + "/history").with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.revisions.length()").value(2))
+                .andExpect(jsonPath("$.revisions[0].note").value("Draft"))
+                .andExpect(jsonPath("$.revisions[1].displayName").value("Second"))
+                .andExpect(jsonPath("$.events.length()").value(3))
+                .andExpect(jsonPath("$.events[0].action").value("PAYROLL_CREATE_PERIOD"))
+                .andExpect(jsonPath("$.events[1].revision").value(1))
+                .andExpect(jsonPath("$.events[2].reason").value("Rename"))
+                .andExpect(jsonPath("$.events[2].grant").doesNotExist())
+                .andExpect(jsonPath("$.events[2].afterData").doesNotExist());
+    }
+
+    @Test
+    void payrollQueryReadsLegacyLockedPeriodWithoutInventingHistory() throws Exception {
+        lockPayroll();
+        long id = id("select id from payroll_periods");
+        String path = "/api/payroll/periods/" + id;
+        mvc.perform(get(path).with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.period.status").value("INPUT_LOCKED"))
+                .andExpect(jsonPath("$.metadata.revision").value(0));
+        mvc.perform(get(path + "/history").with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.revisions.length()").value(0)).andExpect(jsonPath("$.events.length()").value(0));
+    }
+
     private long openSalaryPeriod() {
         long work = workCredit.register(new Register(0, DAY, null, payrollDecision(ownerId), "Work"), OWNER).id();
         long policy = salaryPolicy("A", 0, DAY, null, work, registerBasis(DAY, null));

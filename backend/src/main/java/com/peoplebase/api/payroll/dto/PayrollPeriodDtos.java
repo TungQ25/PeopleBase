@@ -5,9 +5,22 @@ import com.peoplebase.api.payroll.enums.PayrollPeriodStatus;
 import jakarta.validation.constraints.*;
 import java.time.LocalDate;
 import java.time.Instant;
+import java.util.List;
 
 public final class PayrollPeriodDtos {
     private PayrollPeriodDtos() {}
+
+    public record Summary(long id, String code, String planCode, long policyId, int policyVersionNo,
+                          LocalDate startDate, LocalDate endDate, LocalDate payoutTargetDate,
+                          PayrollPeriodStatus status, long revision, String displayName) {}
+
+    public record Detail(Summary period, Metadata metadata, PayrollPolicyDtos.Policy policy,
+                         WorkCreditPolicyDtos.Policy workCreditPolicy,
+                         OvertimeBasisPolicyDtos.Policy overtimeBasisPolicy) {}
+
+    public record Event(String action, Long actorId, Instant occurredAt, String reason, Long revision) {}
+
+    public record History(Summary period, List<Metadata> revisions, List<Event> events) {}
 
     public record UpdateMetadata(@NotNull @PositiveOrZero Long expectedRevision,
                                  @NotBlank @Size(max = 150) String displayName,
