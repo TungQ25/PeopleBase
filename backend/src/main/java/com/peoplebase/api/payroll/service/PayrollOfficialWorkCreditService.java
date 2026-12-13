@@ -30,27 +30,33 @@ public class PayrollOfficialWorkCreditService {
             int standard = 0, payable = 0;
             var expected = snapshot.start();
             for (var day : employee.days()) {
+                if (day == null || day.schedule() == null || day.finalized() != null && day.origin() == null
+                        || day.allocations() == null) throw invalid();
                 var schedule = day.schedule();
                 var active = dates.get(schedule.date());
                 if (!expected.equals(schedule.date()) || !schedule.blockers().isEmpty()
                         || schedule.slots().size() != day.allocations().size()
                         || active != null && (day.finalized() == null
                             || day.finalized().employeeId() != employee.employeeId()
-                            || !day.finalized().workDate().equals(expected))
+                            || !day.finalized().workDate().equals(expected)
+                            || (day.origin() == PayrollWorkCreditSnapshotService.Origin.CORRECTED)
+                                != (day.finalized().correctedRunId() != null))
                         || active == null && day.finalized() != null) throw invalid();
                 var slots = new HashSet<String>();
                 for (int i = 0; i < day.allocations().size(); i++) {
                     var allocation = day.allocations().get(i);
                     var slot = allocation.slot();
-                    int minutes = Math.toIntExact(Duration.between(slot.start(), slot.end()).toMinutes());
+                    var duration = Duration.between(slot.start(), slot.end());
+                    int minutes = Math.toIntExact(duration.toMinutes());
                     if (!slots.add(slot.slot()) || !slot.equals(schedule.slots().get(i)) || minutes <= 0
+                            || slot.revisionId() == null || !duration.equals(Duration.ofMinutes(minutes))
                             || minutes != allocation.standardMinutes()) throw invalid();
                     if (active == null) {
                         if (allocation.evidence() != null || allocation.payableMinutes() != 0
                                 || !"NOT_REQUIRED".equals(allocation.reason())) throw invalid();
                     } else {
                         var evidence = allocation.evidence();
-                        if (evidence == null || !slot.slot().equals(evidence.slot())
+                        if (evidence == null || evidence.attendance() == null || !slot.slot().equals(evidence.slot())
                                 || evidence.attendance().revisionId() != slot.revisionId()) throw invalid();
                         var calculated = PayableWorkMinutesService.credit(evidence, minutes, schedule.calendarId() != null);
                         if (calculated.minutes() == null || calculated.minutes() != allocation.payableMinutes()

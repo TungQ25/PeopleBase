@@ -60,6 +60,11 @@ class WorkCreditSourceTests {
                 assertThat(a.evidence().leave()).isEqualTo(leave);
                 assertThat(a.evidence().attendance().resultId()).isEqualTo(7);
             });
+            var captured=new PayrollWorkCreditSnapshotService.Day(DAY,PIN,PayrollWorkCreditSnapshotService.Origin.BASE,
+                    PayrollWorkCreditSnapshotService.allocations(day));
+            var official=new PayrollOfficialWorkCreditService().calculate(officialSnapshot(captured,credit.minutes()));
+            assertThat(official.getFirst().payableMinutes()).isEqualTo("UNPAID_LEAVE".equals(type) ? 0 : 240);
+            assertThat(official.getFirst().credits()).singleElement().satisfies(c->assertThat(c.allocation().evidence().leave()).isEqualTo(leave));
         }
     }
 
@@ -88,10 +93,33 @@ class WorkCreditSourceTests {
         assertThat(allocation.evidence().decision().id()).isEqualTo(9);
         assertThat(allocation.evidence().lastRevision()).isEqualTo(2);
         assertThat(allocation.payableMinutes()).isEqualTo(90);
+        var official=new PayrollOfficialWorkCreditService().calculate(officialSnapshot(captured,90));
+        assertThat(official.getFirst().credits()).singleElement().satisfies(c->{
+            assertThat(c.day().origin()).isEqualTo(PayrollWorkCreditSnapshotService.Origin.CORRECTED);
+            assertThat(c.allocation().evidence().decision().id()).isEqualTo(9);
+        });
+        assertThatThrownBy(()->new PayrollOfficialWorkCreditService().calculate(officialSnapshot(captured,91)))
+                .isInstanceOf(ConflictException.class);
         assertThatThrownBy(() -> PayrollWorkCreditSnapshotService.capture(1, DATE, DATE, Set.of(), preview))
                 .isInstanceOf(ConflictException.class);
         assertThatThrownBy(() -> PayrollWorkCreditSnapshotService.capture(1, DATE, DATE.plusDays(1), Set.of(DATE), preview))
                 .isInstanceOf(ConflictException.class);
+    }
+
+    private PayrollCalculationSnapshot officialSnapshot(PayrollWorkCreditSnapshotService.Day source,int payable) {
+        var start=DATE.withDayOfMonth(1);
+        var end=start.plusMonths(1);
+        var days=start.datesUntil(end).map(date->{
+            if(date.equals(DATE)) return source;
+            var off=new Day(date,1L,1L,1L,1L,"Asia/Ho_Chi_Minh",null,null,0,null,0,Pattern.OFF,List.of(),List.of());
+            return new PayrollWorkCreditSnapshotService.Day(off,null,null,List.of());
+        }).toList();
+        var person=new PayrollEmployeeSnapshotService.Day(1,DATE,1,
+                new com.peoplebase.api.payroll.repository.PayrollEmployeeSnapshotStore.Placement(1,1L,1L,1,"STAFF","E1","REGULAR",start),
+                1,1,new com.peoplebase.api.payroll.repository.PayrollContractStore.Contract(1,1,"FIXED_TERM","ACTIVE",start,null,null),List.of());
+        return new PayrollCalculationSnapshot(2,"FEB",start,end.minusDays(1),
+                new PayrollEmployeeSnapshotService.Policy(1,"A",1,1,1,1,1,1),List.of(person),
+                List.of(new PayrollWorkCreditSnapshotService.Employee(1,240,payable,days)),List.of(),List.of(),List.of(),List.of());
     }
 
     @Test

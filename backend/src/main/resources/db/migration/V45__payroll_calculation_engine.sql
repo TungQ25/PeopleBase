@@ -161,3 +161,98 @@ END;
 $$;
 CREATE TRIGGER payroll_calculation_net BEFORE UPDATE ON payroll_runs
     FOR EACH ROW EXECUTE FUNCTION check_payroll_calculation_net();
+
+CREATE FUNCTION check_payroll_calculation_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    r payroll_runs%ROWTYPE;
+    payload jsonb;
+    source_hash bytea;
+BEGIN
+    SELECT * INTO r FROM payroll_runs WHERE id=NEW.run_id FOR UPDATE;
+    SELECT convert_from(source_bytes,'UTF8')::jsonb,fingerprint INTO payload,source_hash
+        FROM payroll_snapshot_manifests WHERE snapshot_id=r.snapshot_id;
+    IF NEW.engine_version<>r.calculation_version OR NEW.fingerprint<>source_hash
+        OR NEW.employee_count<>jsonb_array_length(payload->'work')
+        OR NEW.employee_count<>(SELECT count(*) FROM payroll_payslips WHERE run_id=r.id)
+        OR NEW.credit_count<>(SELECT count(*) FROM payroll_run_work_credits WHERE run_id=r.id)
+        OR NEW.credit_count<>(SELECT count(*) FROM jsonb_array_elements(payload->'work') e,
+            jsonb_array_elements(e->'days') d,jsonb_array_elements(d->'allocations') a)
+        OR NEW.item_count<>(SELECT count(*) FROM payroll_items WHERE run_id=r.id)
+        OR EXISTS(SELECT FROM jsonb_array_elements(payload->'work') e WHERE NOT EXISTS(
+            SELECT FROM payroll_payslips p WHERE p.run_id=r.id AND p.employee_id=(e->>'employeeId')::bigint))
+        OR EXISTS(SELECT FROM jsonb_array_elements(payload->'work') e WHERE
+            (e->>'standardMinutes')::integer<>(SELECT coalesce(sum(standard_minutes),0) FROM payroll_run_work_credits
+                WHERE run_id=r.id AND employee_id=(e->>'employeeId')::bigint)
+            OR (e->>'payableMinutes')::integer<>(SELECT coalesce(sum(payable_normal_minutes),0) FROM payroll_run_work_credits
+                WHERE run_id=r.id AND employee_id=(e->>'employeeId')::bigint))
+        OR EXISTS(SELECT FROM payroll_payslips p WHERE p.run_id=r.id AND
+            (p.gross_amount<>(SELECT coalesce(sum(i.amount),0) FROM payroll_items i WHERE i.payslip_id=p.id AND i.direction='EARNING')
+            OR p.deduction_amount<>(SELECT coalesce(sum(i.amount),0) FROM payroll_items i WHERE i.payslip_id=p.id AND i.direction='DEDUCTION')))
+        OR r.gross_amount<>(SELECT sum(gross_amount) FROM payroll_payslips WHERE run_id=r.id)
+        OR r.deduction_amount<>(SELECT sum(deduction_amount) FROM payroll_payslips WHERE run_id=r.id)
+        OR r.net_amount<>(SELECT sum(net_amount) FROM payroll_payslips WHERE run_id=r.id)
+        OR EXISTS(SELECT FROM payroll_source_references s WHERE s.snapshot_id=r.snapshot_id
+            AND s.source_kind IN ('COMPENSATION','MANUAL','PAID_OT','KPI_BONUS','DEDUCTION') AND
+            (CASE WHEN s.source_kind='DEDUCTION' THEN
+                (SELECT count(*) FROM payroll_items i WHERE i.run_id=r.id AND i.source_reference_id=s.id
+                    AND i.component_code IN ('EMPLOYEE_INSURANCE','PERSONAL_INCOME_TAX'))<>2
+             ELSE (SELECT count(*) FROM payroll_items i WHERE i.run_id=r.id AND i.source_reference_id=s.id)<>1 END))
+        OR EXISTS(SELECT FROM payroll_items i WHERE i.run_id=r.id AND i.component_code='BASE_SALARY' AND NOT EXISTS(
+            SELECT FROM payroll_salary_segments s WHERE s.item_id=i.id AND s.amount=i.amount
+                AND s.payable_segment_minutes=(SELECT coalesce(sum(c.payable_normal_minutes),0)
+                    FROM payroll_run_work_credits c WHERE c.run_id=r.id AND c.employee_id=s.employee_id AND s.segment_span @> c.work_date)
+                AND s.standard_period_minutes=(SELECT sum(c.standard_minutes) FROM payroll_run_work_credits c
+                    WHERE c.run_id=r.id AND c.employee_id=s.employee_id))) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Incomplete or inconsistent Payroll calculation at COMMIT';
+    END IF;
+    RETURN NULL;
+END;
+$$;
+CREATE CONSTRAINT TRIGGER payroll_calculation_complete AFTER INSERT ON payroll_calculation_receipts
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_payroll_calculation_receipt();
+
+CREATE FUNCTION require_payroll_calculation_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.calculation_version LIKE 'M01/%' AND NOT EXISTS(
+        SELECT FROM payroll_calculation_receipts WHERE run_id=NEW.id) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='M01 Run requires complete calculation receipt at COMMIT';
+    END IF;
+    RETURN NULL;
+END;
+$$;
+CREATE CONSTRAINT TRIGGER payroll_engine_complete AFTER INSERT OR UPDATE ON payroll_runs
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION require_payroll_calculation_receipt();
+
+CREATE FUNCTION freeze_payroll_calculation_content() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    owner_id bigint;
+BEGIN
+    owner_id:=CASE WHEN TG_OP='DELETE' THEN OLD.run_id ELSE NEW.run_id END;
+    IF EXISTS(SELECT FROM payroll_calculation_receipts WHERE run_id=owner_id) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Completed calculation content is immutable';
+    END IF;
+    IF TG_OP='DELETE' THEN RETURN OLD; END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER payroll_completed_credit BEFORE INSERT OR UPDATE OR DELETE ON payroll_run_work_credits
+    FOR EACH ROW EXECUTE FUNCTION freeze_payroll_calculation_content();
+CREATE TRIGGER payroll_completed_item BEFORE INSERT OR UPDATE OR DELETE ON payroll_items
+    FOR EACH ROW EXECUTE FUNCTION freeze_payroll_calculation_content();
+CREATE TRIGGER payroll_completed_slip BEFORE INSERT OR UPDATE OR DELETE ON payroll_payslips
+    FOR EACH ROW EXECUTE FUNCTION freeze_payroll_calculation_content();
+CREATE TRIGGER payroll_completed_segment BEFORE INSERT OR UPDATE OR DELETE ON payroll_salary_segments
+    FOR EACH ROW EXECUTE FUNCTION freeze_payroll_calculation_content();
+
+CREATE FUNCTION freeze_payroll_calculation_totals() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF EXISTS(SELECT FROM payroll_calculation_receipts WHERE run_id=OLD.id)
+        AND ROW(NEW.gross_amount,NEW.deduction_amount,NEW.net_amount) IS DISTINCT FROM
+            ROW(OLD.gross_amount,OLD.deduction_amount,OLD.net_amount) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Completed calculation totals are immutable';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER payroll_completed_totals BEFORE UPDATE ON payroll_runs
+    FOR EACH ROW EXECUTE FUNCTION freeze_payroll_calculation_totals();

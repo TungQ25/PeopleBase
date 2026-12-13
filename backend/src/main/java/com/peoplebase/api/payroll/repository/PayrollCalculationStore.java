@@ -52,12 +52,16 @@ public class PayrollCalculationStore {
             if (bytes == null || fingerprint == null
                     || !Arrays.equals(MessageDigest.getInstance("SHA-256").digest(bytes), fingerprint)) throw invalid();
             var result = JSON.readValue(bytes, PayrollCalculationSnapshot.class);
-            if ((result.format() != 1 && result.format() != 2) || result.policy() == null || result.start() == null || result.end() == null
+            if (result == null || (result.format() != 1 && result.format() != 2) || result.policy() == null
+                    || result.periodCode() == null || result.periodCode().isBlank() || result.start() == null || result.end() == null
                     || result.start().getDayOfMonth() != 1
                     || !java.time.YearMonth.from(result.start()).atEndOfMonth().equals(result.end())
                     || result.work() == null || result.work().isEmpty() || result.employees() == null
                     || result.inputs() == null || result.overtime() == null || result.bonuses() == null
-                    || result.format() == 2 && result.mealSchedules() == null)
+                    || result.format() == 2 && result.mealSchedules() == null
+                    || result.employees().stream().anyMatch(e -> e == null || e.date() == null || e.placement() == null
+                        || e.contract() == null || e.rates() == null || e.rates().stream().anyMatch(java.util.Objects::isNull))
+                    || result.work().stream().anyMatch(e -> e == null || e.days() == null))
                 throw invalid();
             return result;
         } catch (NoSuchAlgorithmException | tools.jackson.core.JacksonException | IllegalArgumentException ex) {
