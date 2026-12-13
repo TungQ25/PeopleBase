@@ -99,11 +99,15 @@ record KpiBonusFixture(JdbcTemplate jdbc, long employee, long maker, long approv
     }
 
     long approve(long proposal) {
+        return approve(proposal, null);
+    }
+
+    long approve(long proposal, java.math.BigDecimal approvedAmount) {
         long approval = decision(true, proposal, "APPROVE", approver, "kpi.bonus_approve");
         jdbc.update("""
-                update kpi_bonus_proposals set status='APPROVED',approved_amount=proposed_amount,
+                update kpi_bonus_proposals set status='APPROVED',approved_amount=coalesce(?,proposed_amount),
                     approval_decision_id=? where id=?
-                """, approval, proposal);
+                """, approvedAmount, approval, proposal);
         jdbc.update("""
                 update kpi_bonus_awards a set current_approved_version_no=p.version_no
                 from kpi_bonus_proposals p where p.id=? and a.id=p.award_id

@@ -1,7 +1,9 @@
 package com.peoplebase.api.payroll.repository;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
@@ -10,6 +12,35 @@ import org.springframework.stereotype.Repository;
 @RequiredArgsConstructor
 public class PayrollKpiBonusSourceStore {
     private final JdbcTemplate jdbc;
+
+    public record Amount(BigDecimal approved, BigDecimal proposed, String currency, boolean componentValid,
+                         boolean traceValid) {}
+
+    // Recheck the exact published version. A replacement award must never supply money for an older source.
+    public Optional<Amount> amount(long employee, String periodCode, Source source) {
+        return jdbc.query("""
+                select s.approved_amount,p.proposed_amount,s.currency,
+                       c.code='KPI_BONUS' and c.direction='EARNING'
+                           and c.calculation_method='APPROVED_ONE_TIME' and not c.rate_based component_valid,
+                       v.locked_at<=p.created_at and p.created_at<=submitted.decided_at
+                           and submitted.decided_at<=s.approved_at and submitted.actor_id<>s.approved_by_id trace_valid
+                from kpi_approved_bonus_sources s
+                join kpi_bonus_proposals p on p.id=s.proposal_id
+                join performance_review_versions v on v.id=s.review_version_id
+                join kpi_bonus_decisions submitted on submitted.id=p.submit_decision_id
+                    and submitted.proposal_id=p.id and submitted.action='SUBMIT'
+                left join pay_components c on c.code=s.component_code
+                where s.employee_id=? and s.payout_period_code=? and p.award_id=? and s.cycle_id=?
+                    and s.proposal_id=? and s.proposal_version_no=? and s.review_id=?
+                    and s.review_version_id=? and s.review_version_no=? and s.bonus_policy_id=?
+                    and s.bonus_policy_revision_no=? and s.tier_id=? and s.approval_decision_id=? and s.approved_at=?
+                """, (rs, n) -> new Amount(rs.getBigDecimal("approved_amount"), rs.getBigDecimal("proposed_amount"),
+                rs.getString("currency"), rs.getBoolean("component_valid"), rs.getBoolean("trace_valid")),
+                employee, periodCode, source.awardId(), source.cycleId(), source.proposalId(), source.proposalVersion(),
+                source.reviewId(), source.reviewVersionId(), source.reviewVersion(), source.bonusPolicyId(),
+                source.bonusPolicyRevision(), source.tierId(), source.approvalDecisionId(),
+                java.sql.Timestamp.from(source.approvedAt())).stream().findFirst();
+    }
 
     public record Cutoff(Instant firstLockedAt, boolean historyUnknown) {}
 

@@ -79,6 +79,8 @@ import com.peoplebase.api.payroll.service.PayrollKpiBonusFoundation;
 import com.peoplebase.api.payroll.service.PayrollKpiBonusSourceResolver;
 import com.peoplebase.api.payroll.service.PayrollKpiBonusEligibilityService;
 import com.peoplebase.api.payroll.service.PayrollKpiBonusCutoffService;
+import com.peoplebase.api.payroll.service.PayrollKpiBonusAmountService;
+import com.peoplebase.api.payroll.repository.PayrollKpiBonusSourceStore;
 import com.peoplebase.api.payroll.service.PayrollKpiBonusCutoffService.Timing;
 import com.peoplebase.api.payroll.service.WorkCreditFoundation;
 import com.peoplebase.api.payroll.service.PayableWorkMinutesService;
@@ -222,6 +224,8 @@ class ManualAttendanceIntegrationTests {
     @Autowired PayrollKpiBonusSourceResolver bonusSources;
     @Autowired PayrollKpiBonusEligibilityService bonusEligibility;
     @Autowired PayrollKpiBonusCutoffService bonusCutoff;
+    @Autowired PayrollKpiBonusAmountService bonusAmounts;
+    @Autowired PayrollKpiBonusSourceStore bonusStore;
     @Autowired WorkCreditFoundation credits;
     @Autowired PayableWorkMinutesService payableWork;
     @Autowired StandardWorkMinutesService standardWork;
@@ -673,6 +677,47 @@ class ManualAttendanceIntegrationTests {
     }
 
     @Test
+    void payrollKpiBonusValidatesExactApprovalWithoutReplacingItWithSuggestion() {
+        long period = openSalaryPeriod();
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        assignInputPlan(employee);
+        laborContract(employee, DAY, null);
+        var fixture = bonusFixture(employee, member(), member());
+        long award = fixture.setup();
+        long review = tx().execute(s -> fixture.lockReview(1));
+        String viewer = member();
+        grant(viewer, "ORGANIZATION", PayrollKpiBonusFoundation.VIEW);
+        assertThatThrownBy(() -> bonusAmounts.validate(viewer, period, employee)).isInstanceOf(AccessDeniedException.class);
+        grant(viewer, "ORGANIZATION", CompensationFoundation.VIEW);
+        assertThat(bonusAmounts.validate(viewer, period, employee).checks()).isEmpty();
+        long first = fixture.propose(award, review, 1, "FEB");
+        jdbc.update("update kpi_bonus_proposals set proposed_amount=123456.50,adjustment_reason='Adjusted' where id=?", first);
+        tx().executeWithoutResult(s -> {
+            fixture.submit(first);
+            fixture.approve(first);
+        });
+        var result = bonusAmounts.validate(viewer, period, employee);
+        var valid = result.checks().getFirst();
+        assertThat(valid.blockers()).isEmpty();
+        assertThat(valid.approvedAmount()).isEqualByComparingTo("123456.50");
+        assertThat(valid.previewVnd()).isEqualByComparingTo("123457");
+        assertThat(bonusAmounts.validate(viewer, period, employee)).isEqualTo(result);
+        var source = valid.detail().eligibility().source();
+        assertThat(bonusStore.amount(employee, "MAR", source)).isEmpty();
+        long next = fixture.propose(award, review, 2, "FEB");
+        tx().executeWithoutResult(s -> {
+            fixture.submit(next);
+            fixture.approve(next, new BigDecimal("100000.01"));
+        });
+        assertThat(bonusStore.amount(employee, "FEB", source)).isEmpty();
+        var invalid = bonusAmounts.validate(viewer, period, employee).checks().getFirst();
+        assertThat(invalid.blockers()).containsExactly("KPI_INVALID_APPROVED_AMOUNT");
+        assertThat(invalid.approvedAmount()).isNull();
+        assertThat(invalid.previewVnd()).isNull();
+        assertThat(count("select count(*) from payroll_items")).isZero();
+    }
+
+    @Test
     void payrollKpiBonusPreservesFirstLockAcrossRollbackUnlockAndRelock() {
         long period = openSalaryPeriod();
         long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
@@ -702,6 +747,9 @@ class ManualAttendanceIntegrationTests {
         assertThat(locked.cutoff().firstLockedAt()).isAfter(locked.details().getFirst().eligibility().source().approvedAt());
         assertThat(locked.details().getFirst().timing()).isEqualTo(Timing.BEFORE_CUTOFF);
         assertThat(locked.details().getFirst().candidate()).isFalse();
+        var held = bonusAmounts.validate(OWNER, period, employee).checks().getFirst();
+        assertThat(held.blockers()).containsExactly("PERIOD_NOT_OPEN");
+        assertThat(held.previewVnd()).isNull();
         jdbc.update(unlock, period);
         assertThat(bonusCutoff.resolve(OWNER, period, employee).details().getFirst().candidate()).isTrue();
         long late = fixture.propose(award, review, 2, "FEB");
@@ -712,6 +760,8 @@ class ManualAttendanceIntegrationTests {
         var reopened = bonusCutoff.resolve(OWNER, period, employee);
         assertThat(reopened.details().getFirst().timing()).isEqualTo(Timing.MISSED_CUTOFF);
         assertThat(reopened.details().getFirst().candidate()).isFalse();
+        assertThat(bonusAmounts.validate(OWNER, period, employee).checks().getFirst().blockers())
+                .containsExactly("KPI_MISSED_CUTOFF");
         jdbc.update(lock, sealedBonusSnapshot(period, 2), period);
         var relocked = bonusCutoff.resolve(OWNER, period, employee);
         assertThat(relocked.cutoff()).isEqualTo(locked.cutoff());
