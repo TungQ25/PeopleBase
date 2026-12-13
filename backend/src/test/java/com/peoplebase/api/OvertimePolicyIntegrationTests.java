@@ -22,6 +22,7 @@ import com.peoplebase.api.payroll.dto.PayrollPlanDtos;
 import com.peoplebase.api.payroll.service.CompensationService;
 import com.peoplebase.api.payroll.service.PayrollOvertimeEligibilityService;
 import com.peoplebase.api.payroll.service.PayrollOvertimeReconciliationService;
+import com.peoplebase.api.payroll.service.PayrollReadinessService;
 import com.peoplebase.api.payroll.service.PayrollOvertimeEligibilityService.Outcome;
 import com.peoplebase.api.payroll.service.PayrollPlanAssignmentService;
 import com.peoplebase.api.payroll.service.PayrollOvertimePostingService;
@@ -134,6 +135,7 @@ class OvertimePolicyIntegrationTests {
     private long ownerId;
     @Autowired PayrollOvertimeEligibilityService payrollEligibility;
     @Autowired PayrollOvertimeReconciliationService reconciliation;
+    @Autowired PayrollReadinessService readiness;
     @Autowired PayrollPlanAssignmentService payrollPlans;
     @Autowired CompensationService salaries;
     @Autowired PayrollOvertimePostingService payrollPostings;
@@ -966,6 +968,14 @@ class OvertimePolicyIntegrationTests {
         assertThatThrownBy(() -> payrollPostings.validate(actor,salary,t.id())).isInstanceOf(AccessDeniedException.class);
         var pending = payrollSources.resolve(OWNER,salary,t.id()).sources().getFirst();
         assertThat(pending.blockers()).containsExactly("OT_PENDING_CONFIRMATION");
+        var review = readiness.read(salary,OWNER);
+        assertThat(review.overtimeComplete()).isFalse();
+        assertThat(review.blockers()).contains("OT_PENDING_CONFIRMATION");
+        assertThat(review.checkedSourcesReady()).isFalse();
+        assertThat(review.overtimeSummaries()).filteredOn(s -> s.employeeId() == t.id()).singleElement().satisfies(summary -> {
+            assertThat(summary.employeeId()).isEqualTo(t.id());
+            assertThat(summary.blocked()).isOne();
+        });
         assertThat(pending.detail().current()).isNull();
         long detail = count("select id from overtime_request_details where request_id=?",past.id());
         grant(actor,"ORGANIZATION","overtime.confirm");
@@ -1273,6 +1283,15 @@ class OvertimePolicyIntegrationTests {
         assertThatThrownBy(() -> compensation.act(t.id(),past.id(),partial,actor)).isInstanceOf(ConflictException.class);
         var corrected = compensation.act(t.id(),past.id(),change,actor);
         var resolved = reconciliation.reconcile(OWNER,salary,t.id());
+        var correctedReview = readiness.read(salary,OWNER);
+        assertThat(correctedReview.overtimeSummaries()).filteredOn(s -> s.employeeId() == t.id())
+                .singleElement().satisfies(s -> {
+                    assertThat(s.excluded()).isEqualTo(2);
+                    assertThat(s.blockers()).isEmpty();
+                });
+        assertThat(correctedReview.overtimeComplete()).isEqualTo(
+                correctedReview.overtimeSummaries().stream().allMatch(s -> s.blockers().isEmpty()));
+        assertThat(correctedReview.inputLockReady()).isFalse();
         assertThat(resolved.blockers()).isEmpty();
         assertThat(resolved.entries()).hasSize(2).allSatisfy(entry ->
                 assertThat(entry.status()).isEqualTo(PayrollOvertimeReconciliationService.Status.EXCLUDED));
@@ -1437,6 +1456,7 @@ class OvertimePolicyIntegrationTests {
                        decision_asset_id,approved_by_id,approved_at from payroll_policies where id=? returning id
                 """,code(),policy);
         payrollPlans.assign(new PayrollPlanDtos.Assign(employee,other,date,date.plusDays(1),proof,"Other plan"),OWNER);
+        assertThat(readiness.read(period,OWNER).overtimeSummaries()).noneMatch(s -> s.employeeId() == employee);
         assertThat(payrollEligibility.evaluate(OWNER,period,employee).details()).allSatisfy(d ->
                 assertThat(d.outcome()).isEqualTo(Outcome.EXCLUDED));
         long assignment = payrollPlans.assign(new PayrollPlanDtos.Assign(employee,policy,date,date.plusDays(1),
@@ -1457,6 +1477,10 @@ class OvertimePolicyIntegrationTests {
         assertThat(checks.getLast().blockers()).containsExactly("OT_PAID_POSTING_MISSING");
         assertThat(checks.getLast().multiplier()).isNull();
         var report = reconciliation.reconcile(OWNER,period,employee);
+        var summary = readiness.read(period,OWNER).overtimeSummaries().stream()
+                .filter(s -> s.employeeId() == employee).findFirst().orElseThrow();
+        assertThat(summary.blockers()).containsExactlyElementsOf(report.blockers());
+        assertThat(summary.blocked()).isEqualTo(2);
         assertThat(report.entries()).hasSize(2);
         assertThat(report.entries().getFirst().status()).isEqualTo(PayrollOvertimeReconciliationService.Status.BLOCKED);
         assertThat(report.entries().getFirst().blockers()).isNotEmpty();

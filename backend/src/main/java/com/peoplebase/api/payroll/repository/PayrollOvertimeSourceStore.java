@@ -13,6 +13,24 @@ import org.springframework.stereotype.Repository;
 public class PayrollOvertimeSourceStore {
     private final JdbcTemplate jdbc;
 
+    // Include unassigned and out-of-employment sources even if payroll coverage has no candidate.
+    public List<Long> employees(long period) {
+        return jdbc.queryForList("""
+                select distinct d.employee_id
+                from payroll_periods p
+                join overtime_request_details d on p.period_span @> d.work_date
+                join workflow_requests h on h.id=d.request_id and h.status in ('APPROVED','COMPLETED')
+                join overtime_approvals a on a.request_id=d.request_id and a.employee_id=d.employee_id
+                where p.id=? and d.approved_span is not null
+                  and (not exists (select from payroll_plan_assignments x
+                          where x.employee_id=d.employee_id and x.effective_period @> d.work_date)
+                       or exists (select from payroll_plan_assignments x
+                          where x.employee_id=d.employee_id and x.effective_period @> d.work_date
+                            and x.plan_code=p.plan_code))
+                order by d.employee_id
+                """, Long.class, period);
+    }
+
     public record Claim(long detailId, long confirmationId, long postingId) {}
 
     // A replacement confirmation cannot earn a second original claim, even across payroll periods.

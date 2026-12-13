@@ -26,9 +26,13 @@ public class PayrollOvertimeSourceResolver {
 
     Result resolve(PayrollOvertimeFoundation.Context context) {
         var target = context.authority().target();
+        return resolve(target, context.basis());
+    }
+
+    Result resolve(CompensationFoundation.Target target, PeriodBasis basis) {
         var sources = store.read(target.employeeId(), target.from(), target.to()).stream()
                 .map(PayrollOvertimeSourceResolver::inspect).toList();
-        return new Result(target.employeeId(), context.basis(), sources);
+        return new Result(target.employeeId(), basis, sources);
     }
 
     // Confirmation evidence only. A stable confirmation does not authorize cash payment.

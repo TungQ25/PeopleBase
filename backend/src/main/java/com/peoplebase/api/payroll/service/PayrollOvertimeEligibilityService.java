@@ -36,7 +36,13 @@ public class PayrollOvertimeEligibilityService {
         long employee = result.employeeId();
         long period = result.basis().periodId();
         if (result.checks().isEmpty()) return new Result(employee, result.basis(), List.of());
-        var candidates = plans.candidates(period, employee).stream()
+        return evaluate(result, plans.candidates(period, employee));
+    }
+
+    Result evaluate(PayrollOvertimePostingService.Result result, List<Candidate> days) {
+        long employee = result.employeeId();
+        long period = result.basis().periodId();
+        var candidates = days.stream()
                 .collect(Collectors.toMap(Candidate::date, c -> c));
         // Coverage omits both other-plan days and employees outside the employment interval.
         var otherPlan = participation.days(period, employee).stream()

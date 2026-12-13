@@ -35,6 +35,16 @@ public class PayrollOvertimeReconciliationService {
         return reconcile(checked, claims, () -> basis.blockers(context));
     }
 
+    // Organization coverage is checked by PayrollReadinessService before resolving any employee.
+    Result forReadiness(CompensationFoundation.Target target, PeriodBasis policy,
+                        List<PayrollPlanEligibilityService.Candidate> days, PayableWorkMinutesService.Preview work) {
+        var postings = PayrollOvertimePostingService.validate(sources.resolve(target, policy));
+        var checked = eligibility.evaluate(postings, days);
+        var claims = store.claims(target.employeeId(), target.from(), target.to());
+        return reconcile(checked, claims, () -> work == null ? List.of("INVALID_WORK_CREDIT_POLICY")
+                : basis.resolve(policy, work, days).blockers());
+    }
+
     static Result reconcile(PayrollOvertimeEligibilityService.Result checked, List<Claim> claims,
                             Supplier<List<String>> basisCheck) {
         var claimed = claims.stream().collect(Collectors.toMap(Claim::detailId, c -> c));

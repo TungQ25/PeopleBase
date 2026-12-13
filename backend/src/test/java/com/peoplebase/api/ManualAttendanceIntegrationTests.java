@@ -3250,6 +3250,8 @@ class ManualAttendanceIntegrationTests {
         assertThat(basis.hourlyRate()).isEqualByComparingTo("179762");
         var response = mvc.perform(get("/api/payroll/periods/" + salary + "/source-readiness").with(user(OWNER)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.workCreditComplete").value(true))
+                .andExpect(jsonPath("$.overtimeComplete").value(true))
+                .andExpect(jsonPath("$.overtimeSummaries").isEmpty())
                 .andExpect(jsonPath("$.workCreditPreviews[0].employeeId").value(employee))
                 .andExpect(jsonPath("$.workCreditPreviews[0].workCreditPolicyId").value(preview.source().policy().workCreditPolicyId()))
                 .andExpect(jsonPath("$.workCreditPreviews[0].policyVersion").value(1))

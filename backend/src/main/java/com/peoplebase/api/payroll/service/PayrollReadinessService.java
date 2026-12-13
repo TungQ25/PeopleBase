@@ -5,6 +5,9 @@ import com.peoplebase.api.common.exception.*;
 import com.peoplebase.api.payroll.dto.PayrollReadiness;
 import com.peoplebase.api.payroll.dto.PayrollReadiness.Day;
 import com.peoplebase.api.payroll.dto.PayrollReadiness.WorkCreditPreview;
+import com.peoplebase.api.payroll.dto.PayrollReadiness.OvertimeSummary;
+import com.peoplebase.api.payroll.repository.PayrollOvertimeSourceStore;
+import com.peoplebase.api.payroll.service.PayrollOvertimeReconciliationService.Status;
 import com.peoplebase.api.payroll.repository.WorkCreditStore;
 import com.peoplebase.api.payroll.enums.PayrollPeriodStatus;
 import com.peoplebase.api.payroll.repository.PayrollCoreRepository;
@@ -33,6 +36,9 @@ public class PayrollReadinessService {
     private final WorkCreditSourceService creditSources;
     private final PayrollInputCoverageStore inputs;
     private final PayrollWorkbook workbook;
+    private final PayrollOvertimeSourceStore overtimeSources;
+    private final PayrollOvertimeFoundation overtimeAccess;
+    private final PayrollOvertimeReconciliationService overtime;
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ, propagation = Propagation.REQUIRES_NEW)
     public PayrollReadiness read(long id, String username) {
@@ -52,6 +58,9 @@ public class PayrollReadinessService {
         deductions.forEach(d -> inputEmployees.add(d.employee()));
         manual.forEach(m -> inputEmployees.add(m.employee()));
         var targets = new HashSet<Target>();
+        var overtimeEmployees = new LinkedHashSet<>(overtimeSources.employees(id));
+        overtimeEmployees.forEach(employee -> start.datesUntil(end.plusDays(1))
+                .forEach(date -> targets.add(new Target(employee, date))));
         inputEmployees.forEach(employee -> start.datesUntil(end.plusDays(1))
                 .forEach(date -> targets.add(new Target(employee, date))));
         // SWM includes dates outside the employee's participation interval.
@@ -110,6 +119,7 @@ public class PayrollReadinessService {
         var policy = workCredit.findPolicy(id);
         if (policy.isEmpty()) blockers.add("INVALID_WORK_CREDIT_POLICY");
         var previews = new ArrayList<WorkCreditPreview>();
+        var overtimeWork = new HashMap<Long, PayableWorkMinutesService.Preview>();
         for (var entry : employees.entrySet()) {
             long employee = entry.getKey();
             var evidence = attendance.inspect(employee, start, end);
@@ -119,6 +129,7 @@ public class PayrollReadinessService {
                     new CompensationFoundation.Target(employee, start, end.plusDays(1)), p, entry.getValue(), evidence)));
             if (preview.isPresent()) {
                 var result = preview.get();
+                if (overtimeEmployees.contains(employee)) overtimeWork.put(employee, result);
                 var pinned = result.source().policy();
                 previews.add(new WorkCreditPreview(employee, pinned.workCreditPolicyId(), pinned.workCreditVersion(),
                         result.source().standardMinutes(), result.payableMinutes(), result.blockers()));
@@ -153,6 +164,26 @@ public class PayrollReadinessService {
         }
         if (required == 0) blockers.add("NO_CONFIRMED_EMPLOYEE_DAYS");
         days.forEach(d -> blockers.addAll(d.blockers()));
+        var summaries = new ArrayList<OvertimeSummary>();
+        var overtimeIssues = new LinkedHashSet<String>();
+        if (!overtimeEmployees.isEmpty()) {
+            var otPolicy = overtimeAccess.verifiedBasis(id);
+            if (otPolicy.isEmpty()) overtimeIssues.add("INVALID_OT_BASIS_POLICY");
+            else for (long employee : overtimeEmployees) {
+                var report = overtime.forReadiness(new CompensationFoundation.Target(employee, start, end.plusDays(1)),
+                        otPolicy.get(), employees.getOrDefault(employee, List.of()), overtimeWork.get(employee));
+                int ready = 0, blocked = 0, excluded = 0;
+                for (var item : report.entries()) {
+                    if (item.evaluation().otherPlan()) continue;
+                    if (item.status() == Status.READY) ready++;
+                    else if (item.status() == Status.BLOCKED) blocked++;
+                    else excluded++;
+                }
+                summaries.add(new OvertimeSummary(employee, ready, blocked, excluded, report.blockers()));
+                overtimeIssues.addAll(report.blockers());
+            }
+        }
+        blockers.addAll(overtimeIssues);
         return new PayrollReadiness(id, "ORGANIZATION", employees.size(), required, covered,
                 required > 0 && required == covered, compensationCovered,
                 required > 0 && required == compensationCovered, requiredInputs.size(), inputCovered,
@@ -160,7 +191,8 @@ public class PayrollReadinessService {
                         && candidates.stream().allMatch(c -> c.evaluation().outcome() == PayrollPlanEligibilityService.Outcome.ELIGIBLE),
                 blockers.isEmpty(), false, List.copyOf(blockers),
                 List.of("WORK_CREDIT", "OT_KPI_CAPTURE", "INPUT_LOCK"), List.copyOf(days),
-                required > 0 && previews.stream().allMatch(p -> p.payableMinutes() != null), List.copyOf(previews));
+                required > 0 && previews.stream().allMatch(p -> p.payableMinutes() != null), List.copyOf(previews),
+                overtimeIssues.isEmpty(), List.copyOf(summaries));
     }
 
     // Latest inputs are ordered by batch. Read each archive once and retain only the current workbook.

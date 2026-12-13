@@ -8,7 +8,9 @@ public record PayrollReadiness(long periodId, String scope, int employeeCount, i
                                int inputRequiredEmployees, int inputCoveredEmployees, boolean inputComplete,
                                boolean checkedSourcesReady, boolean inputLockReady,
                                List<String> blockers, List<String> holds, List<Day> days,
-                               boolean workCreditComplete, List<WorkCreditPreview> workCreditPreviews) {
+                               boolean workCreditComplete, List<WorkCreditPreview> workCreditPreviews,
+                               boolean overtimeComplete, List<OvertimeSummary> overtimeSummaries) {
+    public record OvertimeSummary(long employeeId, int ready, int blocked, int excluded, List<String> blockers) {}
     public record WorkCreditPreview(long employeeId, Long workCreditPolicyId, Integer policyVersion,
                                     Integer standardMinutes, Integer payableMinutes, List<String> blockers) {}
     public record Day(long employeeId, LocalDate workDate, Long attendancePeriodId, Long finalizedVersionId,

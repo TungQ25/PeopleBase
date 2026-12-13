@@ -10,6 +10,7 @@ import com.peoplebase.api.payroll.service.CompensationFoundation.Authority;
 import com.peoplebase.api.payroll.service.CompensationFoundation.Target;
 import java.time.YearMonth;
 import java.util.HashSet;
+import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
@@ -37,11 +38,15 @@ public class PayrollOvertimeFoundation {
             throw new ConflictException("Kỳ lương không trọn tháng dương lịch.");
         var target = new Target(employee, range.start(), range.end().plusDays(1));
         var authority = scope.view(username, target, VIEW);
-        var basis = policies.findForPeriod(period)
-                .orElseThrow(() -> new ConflictException("Thiếu chính sách hoặc chứng từ căn cứ tính OT hợp lệ."));
-        var codes = basis.componentCodes();
-        if (codes.isEmpty() || new HashSet<>(codes).size() != codes.size() || !policies.eligibleComponents().containsAll(codes))
-            throw new ConflictException("Thành phần căn cứ tính OT bị trùng hoặc không đủ điều kiện.");
-        return new Context(authority, basis);
+        return new Context(authority, verifiedBasis(period).orElseThrow(
+                () -> new ConflictException("Thiếu chính sách hoặc chứng từ căn cứ tính OT hợp lệ.")));
+    }
+
+    Optional<PeriodBasis> verifiedBasis(long period) {
+        return policies.findForPeriod(period).filter(basis -> {
+            var codes = basis.componentCodes();
+            return !codes.isEmpty() && new HashSet<>(codes).size() == codes.size()
+                    && policies.eligibleComponents().containsAll(codes);
+        });
     }
 }
