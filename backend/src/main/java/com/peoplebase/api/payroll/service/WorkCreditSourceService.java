@@ -8,6 +8,7 @@ import com.peoplebase.api.payroll.repository.WorkCreditStore.Policy;
 import com.peoplebase.api.payroll.repository.WorkCreditStore;
 import com.peoplebase.api.payroll.repository.WorkCreditStore.Latest;
 import com.peoplebase.api.payroll.service.StandardWorkMinutesService.Daily;
+import java.time.LocalDate;
 import java.util.*;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
@@ -29,7 +30,7 @@ public class WorkCreditSourceService {
     public record Shift(String slot, Attendance attendance, Leave leave, int lastRevision, Applied decision) {}
     public record Sources(Daily schedule, boolean required, Day finalized, List<Shift> shifts, List<String> blockers) {}
     public record Result(long employeeId, Policy policy, Integer standardMinutes, List<Sources> days,
-                         List<String> blockers) {}
+                         Map<LocalDate, PayrollPlanEligibilityService.Evaluation> participation, List<String> blockers) {}
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Result read(String username, long period, long employee) {
@@ -40,7 +41,10 @@ public class WorkCreditSourceService {
         var target = context.authority().target();
         long employee = target.employeeId();
         var summary = standard.calculate(context);
-        var required = eligibility.candidates(context.policy().periodId(), employee).stream()
+        var candidates = eligibility.candidates(context.policy().periodId(), employee);
+        var participation = candidates.stream().collect(Collectors.toUnmodifiableMap(
+                PayrollPlanEligibilityService.Candidate::date, PayrollPlanEligibilityService.Candidate::evaluation));
+        var required = candidates.stream()
                 .filter(PayrollPlanEligibilityService.Candidate::joined)
                 .map(PayrollPlanEligibilityService.Candidate::date).collect(Collectors.toSet());
         var evidence = attendance.inspect(employee, target.from(), target.to().minusDays(1)).stream()
@@ -61,7 +65,7 @@ public class WorkCreditSourceService {
         }).toList();
         var blockers = new LinkedHashSet<>(summary.blockers());
         days.forEach(d -> blockers.addAll(d.blockers()));
-        return new Result(employee, context.policy(), summary.standardMinutes(), days, List.copyOf(blockers));
+        return new Result(employee, context.policy(), summary.standardMinutes(), days, participation, List.copyOf(blockers));
     }
 
     static Sources match(Daily day, List<Day> evidence, List<Row> rows, List<Leave> leaves,

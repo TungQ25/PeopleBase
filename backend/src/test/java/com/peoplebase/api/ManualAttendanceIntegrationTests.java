@@ -74,6 +74,7 @@ import com.peoplebase.api.payroll.service.WorkCreditPolicyService;
 import com.peoplebase.api.payroll.dto.WorkCreditDecisionDtos;
 import com.peoplebase.api.payroll.service.WorkCreditDecisionService;
 import com.peoplebase.api.payroll.service.WorkCreditFoundation;
+import com.peoplebase.api.payroll.service.PayableWorkMinutesService;
 import com.peoplebase.api.payroll.service.StandardWorkMinutesService;
 import com.peoplebase.api.payroll.service.WorkCreditSourceService;
 import com.peoplebase.api.payroll.service.WorkCreditScheduleResolver;
@@ -209,6 +210,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired WorkCreditPolicyService workCredit;
     @Autowired WorkCreditDecisionService creditDecisions;
     @Autowired WorkCreditFoundation credits;
+    @Autowired PayableWorkMinutesService payableWork;
     @Autowired StandardWorkMinutesService standardWork;
     @Autowired WorkCreditSourceService creditSources;
     @Autowired WorkCreditScheduleResolver creditSchedules;
@@ -468,6 +470,9 @@ class ManualAttendanceIntegrationTests {
         assertThat(ready.blockers()).contains("MISSING_PRIMARY_CONTRACT", "MISSING_OR_OVERLAP_SALARY",
                 "UNCONFIRMED_DEDUCTIONS").doesNotContain("MISSING_FINALIZED_ATTENDANCE");
         assertThat(ready.inputLockReady()).isFalse();
+        var blocked = payableWork.preview(OWNER, salary, f.employee());
+        assertThat(blocked.payableMinutes()).isNull();
+        assertThat(blocked.blockers()).contains("MISSING_PRIMARY_CONTRACT", "MISSING_PLAN_ASSIGNMENT");
         periodService.reopen(period, new ReopenRequest(2L, "Correction"), OWNER);
         assertThat(payrollReadiness.read(salary, OWNER).coveredDays()).isZero();
         assertThat(count("select count(*) from payroll_source_snapshots")).isZero();
@@ -3130,6 +3135,42 @@ class ManualAttendanceIntegrationTests {
     }
 
     @Test
+    void workCreditPreviewUsesFinalSecondsHolidayAndInclusiveLastWorkingDay() {
+        long salary = openSalaryPeriod();
+        var start = LocalDate.of(2031, 2, 1);
+        var last = start.plusDays(2);
+        workCalendar.create(new CreateCalendarDayRequest(last, CalendarDayType.PUBLIC_HOLIDAY,
+                "Holiday", "Approved"), OWNER);
+        var f = fixture(false, true, false);
+        long employee = f.employee();
+        assignInputPlan(employee);
+        laborContract(employee, DAY, null);
+        generation.generate(employee, new GenerateRequest(start, last.plusDays(1), "February"), OWNER);
+        approveExit(employee, last);
+        long period = id("""
+                insert into attendance_periods(cycle_id,start_date,end_date,created_by_id)
+                select cycle_id,?,?,? from attendance_cycle_schedules where schedule_id=? returning id
+                """, start, last, ownerId, f.schedule());
+        clock.time.set(at(last.plusDays(1), 1, 0, 0));
+        manual.create(employee, new CreateManualLogRequest(start, CHECK_IN, at(start, 8, 0, 1),
+                "Late", code(), null), OWNER);
+        manual.create(employee, new CreateManualLogRequest(start, CHECK_OUT, at(start, 12, 0, 0),
+                "Done", code(), null), OWNER);
+        calculations.calculate(employee, new CalculateRequest(last, "Holiday"), OWNER);
+        periodService.review(period, new StartReview(0L, "Review"), OWNER);
+        periodService.finalizePeriod(period, new FinalizeRequest(1L, "Close"), OWNER);
+        var preview = payableWork.preview(OWNER, salary, employee);
+        assertThat(preview.blockers()).isEmpty();
+        assertThat(preview.source().standardMinutes()).isEqualTo(24 * 240);
+        assertThat(preview.days().getFirst().minutes()).isEqualTo(239);
+        assertThat(preview.days().get(1).minutes()).isZero();
+        assertThat(preview.days().get(2).minutes()).isEqualTo(240);
+        assertThat(preview.days().subList(3, 28)).allSatisfy(day -> assertThat(day.minutes()).isZero());
+        assertThat(preview.payableMinutes()).isEqualTo(479);
+        assertThat(count("select count(*) from payroll_work_credit_results")).isZero();
+    }
+
+    @Test
     void workCreditStandardMinutesKeepFullPeriodAfterExitAndScheduledHoliday() {
         long period = openSalaryPeriod();
         workCalendar.create(new CreateCalendarDayRequest(LocalDate.of(2031, 2, 3),
@@ -3138,6 +3179,8 @@ class ManualAttendanceIntegrationTests {
         approveExit(f.employee(), LocalDate.of(2031, 2, 10));
         String actor = member();
         assertThatThrownBy(() -> standardWork.calculate(actor, period, f.employee()))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> payableWork.preview(actor, period, f.employee()))
                 .isInstanceOf(AccessDeniedException.class);
         grant(actor, "ORGANIZATION", WorkCreditFoundation.VIEW);
         var summary = standardWork.calculate(actor, period, f.employee()).summary();
@@ -3346,6 +3389,11 @@ class ManualAttendanceIntegrationTests {
         var resolved = creditSources.read(actor, period, employee).days().get(5);
         assertThat(resolved.blockers()).isEmpty();
         assertThat(resolved.shifts().getFirst().decision().minutes()).isZero();
+        var preview = payableWork.preview(actor, period, employee);
+        assertThat(preview.days().get(5).minutes()).isZero();
+        assertThat(preview.days().get(5).credits().getFirst().reason()).isEqualTo("ACCEPTED_INCOMPLETE");
+        assertThat(preview.payableMinutes()).isNull();
+        assertThat(preview.blockers()).contains("PAYROLL_CALCULATION_BLOCKING");
         var next = new WorkCreditDecisionDtos.Resolve(DAY, shift.slot(), type, sealed.periodVersionId(),
                 result, issue, 1, 240, asset, "Updated evidence");
         try (var pool = Executors.newSingleThreadExecutor()) {
@@ -3382,6 +3430,8 @@ class ManualAttendanceIntegrationTests {
         var current = new WorkCreditDecisionDtos.Resolve(DAY, shift.slot(), type, revised.periodVersionId(),
                 result, issue, 2, 90, asset, "New version");
         assertThat(creditDecisions.resolve(period, employee, current, actor).revision()).isEqualTo(3);
+        assertThat(payableWork.preview(actor, period, employee).days().get(5).minutes()).isEqualTo(90);
+        assertThat(count("select count(*) from payroll_work_credit_results")).isZero();
     }
 
     @Test
