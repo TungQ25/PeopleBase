@@ -248,6 +248,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired PayrollWorkCreditSnapshotService workSnapshot;
     @Autowired PayrollInputSnapshotService inputSnapshot;
     @Autowired PayrollSnapshotSealService snapshotSeal;
+    @Autowired com.peoplebase.api.payroll.repository.PayrollCalculationStore calculationStore;
     @Autowired OvertimeBasisPolicyService overtimeBasis;
     @Autowired AttendancePeriodService periodService;
     @Autowired AttendancePeriodReadinessService periodReadiness;
@@ -677,6 +678,12 @@ class ManualAttendanceIntegrationTests {
                 byte[].class, first.snapshotId());
         assertThat(java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(payload)))
                 .isEqualTo(fingerprint);
+        var captured = consistent.execute(s -> calculationStore.load(salary, first.snapshotId()));
+        assertThat(captured.source().periodCode()).isEqualTo("FEB");
+        assertThat(captured.source().inputs().getFirst().deduction().versionNo()).isEqualTo(2);
+        assertThat(captured.source().bonuses().getFirst().approvedAmount()).isEqualByComparingTo("123456.50");
+        assertThatThrownBy(() -> com.peoplebase.api.payroll.repository.PayrollCalculationStore.decode(
+                payload, new byte[32])).isInstanceOf(ConflictException.class);
         assertThat(count("select count(*) from payroll_snapshot_attendance_days")).isEqualTo(28);
         assertThat(count("select count(*) from payroll_source_references")).isEqualTo(6);
         assertThat(count("select count(*) from payroll_source_references where bonus_proposal_id=?", proposal)).isOne();
@@ -687,6 +694,8 @@ class ManualAttendanceIntegrationTests {
                 .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
         grant(maker, "ORGANIZATION", "payroll.unlock_input");
         var opened = changeInputs(unlock, maker, revision, "OPEN");
+        assertThatThrownBy(() -> consistent.execute(s -> calculationStore.load(salary, first.snapshotId())))
+                .isInstanceOf(ConflictException.class);
         assertThat(opened.firstLockedAt()).isEqualTo(first.firstLockedAt());
         String snapshots = path + "/snapshots";
         mvc.perform(get(snapshots).with(user(maker))).andExpect(status().isOk())

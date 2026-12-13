@@ -27,13 +27,6 @@ public class PayrollSnapshotSealService {
     private static final JsonMapper JSON = JsonMapper.builder()
             .enable(MapperFeature.SORT_PROPERTIES_ALPHABETICALLY).build();
 
-    private record Manifest(int format, String periodCode, LocalDate start, LocalDate end,
-                            PayrollEmployeeSnapshotService.Policy policy,
-                            List<PayrollEmployeeSnapshotService.Day> employees,
-                            List<PayrollWorkCreditSnapshotService.Employee> work, List<Current> inputs,
-                            List<PayrollInputSnapshotService.Overtime> overtime,
-                            List<PayrollInputSnapshotService.Bonus> bonuses) {}
-
     public record Sealed(long snapshotId, int version, Instant sealedAt, String fingerprint) {}
 
     // Internal step only. V44 rejects COMMIT unless the caller links the seal in the same transaction.
@@ -47,7 +40,7 @@ public class PayrollSnapshotSealService {
         if (!check.report().checkedSourcesReady() || !check.blockers().isEmpty()
                 || !context.equals(locks.begin(username, periodId, PayrollInputLockFoundation.Action.LOCK)))
             throw new ConflictException("Nguồn hoặc quyền khóa kỳ lương đã thay đổi.");
-        var manifest = new Manifest(1, period.code(), period.start(), period.end(), employees.policy(),
+        var manifest = new PayrollCalculationSnapshot(1, period.code(), period.start(), period.end(), employees.policy(),
                 employees.days(), prepared.work().work(), prepared.inputs(), prepared.overtime(), prepared.bonuses());
         var payload = JSON.writeValueAsBytes(manifest);
         var header = store.create(employees.policy(), context.actorId(), period.firstLockedAt() != null);
