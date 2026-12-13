@@ -72,6 +72,7 @@ import com.peoplebase.api.payroll.dto.CompensationDtos.Revise;
 import java.math.BigDecimal;
 import com.peoplebase.api.payroll.service.WorkCreditPolicyService;
 import com.peoplebase.api.payroll.service.WorkCreditFoundation;
+import com.peoplebase.api.payroll.service.StandardWorkMinutesService;
 import com.peoplebase.api.payroll.service.WorkCreditScheduleResolver;
 import com.peoplebase.api.payroll.service.WorkCreditScheduleResolver.Pattern;
 import com.peoplebase.api.attendance.dto.WorkCalendarDtos.*;
@@ -204,6 +205,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired CompensationService compensationService;
     @Autowired WorkCreditPolicyService workCredit;
     @Autowired WorkCreditFoundation credits;
+    @Autowired StandardWorkMinutesService standardWork;
     @Autowired WorkCreditScheduleResolver creditSchedules;
     @Autowired WorkCalendarService workCalendar;
     @Autowired WorkCalendarAdjustmentService calendarAdjustments;
@@ -3078,6 +3080,28 @@ class ManualAttendanceIntegrationTests {
     }
 
     @Test
+    void workCreditStandardMinutesKeepFullPeriodAfterExitAndScheduledHoliday() {
+        long period = openSalaryPeriod();
+        workCalendar.create(new CreateCalendarDayRequest(LocalDate.of(2031, 2, 3),
+                CalendarDayType.PUBLIC_HOLIDAY, "Holiday", "Approved"), OWNER);
+        var f = fixture(false, false, false);
+        approveExit(f.employee(), LocalDate.of(2031, 2, 10));
+        String actor = member();
+        assertThatThrownBy(() -> standardWork.calculate(actor, period, f.employee()))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(actor, "ORGANIZATION", WorkCreditFoundation.VIEW);
+        var summary = standardWork.calculate(actor, period, f.employee()).summary();
+        assertThat(summary.blockers()).isEmpty();
+        assertThat(summary.standardMinutes()).isEqualTo(24 * 240);
+        assertThat(summary.days()).hasSize(28);
+        assertThat(summary.days().get(1).minutes()).isZero();
+        assertThat(summary.days().get(2).source().calendarType()).isEqualTo("PUBLIC_HOLIDAY");
+        assertThat(summary.days().get(2).minutes()).isEqualTo(240);
+        assertThat(summary.days().getLast().minutes()).isEqualTo(240);
+        assertThat(count("select count(*) from scheduled_shifts")).isZero();
+    }
+
+    @Test
     void workCreditScheduleResolvesCalendarRevisionsAndOffDaysWithoutGeneratingShifts() {
         long period = openSalaryPeriod();
         var monday = LocalDate.of(2031, 2, 3);
@@ -3131,6 +3155,11 @@ class ManualAttendanceIntegrationTests {
         var f = fixture(true, true, false);
         var original = creditSchedules.resolve(OWNER, period, f.employee());
         assertThat(original).hasSize(31);
+        var summary = standardWork.calculate(OWNER, period, f.employee()).summary();
+        assertThat(summary.standardMinutes()).isNull();
+        assertThat(summary.blockers()).containsExactly("PAYROLL_CALCULATION_BLOCKING");
+        assertThat(summary.days().getFirst().minutes()).isNull();
+        assertThat(summary.days().getFirst().blockers()).contains("ASSIGNMENT_MISSING");
         assertThat(original.subList(0, 5)).allSatisfy(d -> {
             assertThat(d.pattern()).isEqualTo(Pattern.UNRESOLVED);
             assertThat(d.blockers()).contains("ASSIGNMENT_MISSING");
