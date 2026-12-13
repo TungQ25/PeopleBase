@@ -37,6 +37,8 @@ import com.peoplebase.api.attendance.repository.AttendancePayrollSource;
 import com.peoplebase.api.attendance.service.AttendancePeriodFoundation.Action;
 import com.peoplebase.api.payroll.service.PayrollFoundation;
 import com.peoplebase.api.payroll.service.WorkCreditPolicyService;
+import com.peoplebase.api.payroll.service.PayrollPolicyService;
+import com.peoplebase.api.payroll.dto.PayrollPolicyDtos;
 import com.peoplebase.api.payroll.service.OvertimeBasisPolicyService;
 import com.peoplebase.api.payroll.dto.OvertimeBasisPolicyDtos;
 import com.peoplebase.api.payroll.dto.WorkCreditPolicyDtos.Register;
@@ -142,6 +144,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired AttendancePeriodFoundation periods;
     @Autowired PayrollFoundation payroll;
     @Autowired WorkCreditPolicyService workCredit;
+    @Autowired PayrollPolicyService payrollPolicies;
     @Autowired OvertimeBasisPolicyService overtimeBasis;
     @Autowired AttendancePeriodService periodService;
     @Autowired AttendancePeriodReadinessService periodReadiness;
@@ -355,6 +358,117 @@ class ManualAttendanceIntegrationTests {
         assertThat(overtimeBasis.list(DAY.plusDays(1), OWNER)).containsExactly(second, original);
         assertThat(overtimeBasis.detail(original.id(), OWNER)).isEqualTo(original);
         assertThatThrownBy(() -> jdbc.update("delete from overtime_basis_policies where id=?", original.id()))
+                .isInstanceOf(org.springframework.dao.DataAccessException.class);
+    }
+
+    private long registerBasis(LocalDate start, LocalDate end) {
+        return overtimeBasis.register(new OvertimeBasisPolicyDtos.Register(0, start, end,
+                List.of("BASE_SALARY"), payrollDecision(ownerId), "OT basis"), OWNER).id();
+    }
+
+    @Test
+    void payrollPolicyApiRequiresDedicatedGrantAndPinsSources() throws Exception {
+        long work = workCredit.register(new Register(0, DAY, null, payrollDecision(ownerId), "Work"), OWNER).id();
+        long basis = registerBasis(DAY, null);
+        String actor = member();
+        long account = id("select id from user_accounts where username=?", actor);
+        long asset = payrollDecision(account);
+        String path = "/api/payroll/policies";
+        var input = new PayrollPolicyDtos.Register(" PLAN ", 0, DAY, DAY.plusMonths(1), work, basis, asset, "Decision");
+        String body = json.writeValueAsString(input);
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        grant(actor, "ORGANIZATION", Command.CREATE_PERIOD.permission);
+        grant(actor, "SELF", Command.MANAGE_POLICY.permission);
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", Command.MANAGE_POLICY.permission);
+        mvc.perform(post(path).with(user(actor)).contentType("application/json")
+                .content(body.replace("{", "{\"currency\":\"USD\","))).andExpect(status().isBadRequest());
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.planCode").value("PLAN"))
+                .andExpect(jsonPath("$.currency").value("VND")).andExpect(jsonPath("$.roundingRule").value("HALF_UP"))
+                .andExpect(jsonPath("$.approvedById").value(account)).andExpect(jsonPath("$.versionNo").value(1));
+        long policy = id("select id from payroll_policies");
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isConflict());
+        mvc.perform(get(path + "/" + policy).with(user(actor))).andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", "payroll.view");
+        mvc.perform(get(path + "/" + policy).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.workCreditPolicyId").value(work))
+                .andExpect(jsonPath("$.overtimeBasisPolicyId").value(basis));
+        mvc.perform(get(path + "/999999").with(user(actor))).andExpect(status().isNotFound());
+        mvc.perform(get(path).with(user(actor)).param("planCode", "PLAN").param("effectiveOn", DAY.toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].id").value(policy));
+        mvc.perform(get(path).with(user(actor)).param("effectiveOn", DAY.plusMonths(1).toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        assertThat(count("""
+                select count(*) from audit_logs where action='PAYROLL_MANAGE_POLICY' and actor_id=? and entity_id=?
+                and after_data->'values'->>'workCreditPolicyId'=? and after_data->'values'->>'overtimeBasisPolicyId'=?
+                """, account, policy, Long.toString(work), Long.toString(basis))).isOne();
+    }
+
+    @Test
+    void payrollPolicyRequiresExactFullCoverageOfBothSources() {
+        var end = DAY.plusMonths(1);
+        long work = workCredit.register(new Register(0, DAY, end, payrollDecision(ownerId), "Work"), OWNER).id();
+        long basis = registerBasis(DAY.plusDays(1), null);
+        long asset = payrollDecision(ownerId);
+        for (var request : List.of(
+                new PayrollPolicyDtos.Register("A", 0, DAY, end, work, basis, asset, "OT starts late"),
+                new PayrollPolicyDtos.Register("A", 0, DAY.plusDays(1), end.plusDays(1), work, basis, asset, "Work ends early"),
+                new PayrollPolicyDtos.Register("A", 0, DAY.plusDays(1), null, work, basis, asset, "Unbounded"),
+                new PayrollPolicyDtos.Register("A", 0, DAY.plusDays(1), end, 999999L, basis, asset, "Missing work"),
+                new PayrollPolicyDtos.Register("A", 0, DAY.plusDays(1), end, work, 999999L, asset, "Missing OT")))
+            assertThatThrownBy(() -> payrollPolicies.register(request, OWNER)).isInstanceOf(ConflictException.class);
+        assertThat(count("select count(*) from payroll_policies")).isZero();
+        assertThat(count("select count(*) from audit_logs where entity_type='PayrollPolicy'")).isZero();
+        var policy = payrollPolicies.register(new PayrollPolicyDtos.Register(
+                "A", 0, DAY.plusDays(1), end, work, basis, asset, "Exact intersection"), OWNER);
+        assertThat(policy.effectiveTo()).isEqualTo(end);
+    }
+
+    @Test
+    void payrollPolicyVersionsAreAtomicAndIndependentPerPlan() throws Exception {
+        long work = workCredit.register(new Register(0, DAY, null, payrollDecision(ownerId), "Work"), OWNER).id();
+        long basis = registerBasis(DAY, null);
+        long asset = payrollDecision(ownerId);
+        var first = new PayrollPolicyDtos.Register("A", 0, DAY, null, work, basis, asset, "First");
+        tx().executeWithoutResult(s -> {
+            payrollPolicies.register(first, OWNER);
+            s.setRollbackOnly();
+        });
+        assertThat(count("select count(*) from payroll_policies")).isZero();
+        assertThat(count("select count(*) from audit_logs where entity_type='PayrollPolicy'")).isZero();
+        long next = payrollDecision(ownerId);
+        var competing = new PayrollPolicyDtos.Register("A", 0, DAY, null, work, basis, next, "Concurrent");
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var waiting = tx().execute(s -> {
+                payrollPolicies.register(first, OWNER);
+                int pid = jdbc.queryForObject("select pg_backend_pid()", Integer.class);
+                var retry = pool.submit(() -> catchThrowable(() -> payrollPolicies.register(competing, OWNER)));
+                try {
+                    awaitBlocked(pid);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
+                }
+                return retry;
+            });
+            assertThat(waiting.get(10, TimeUnit.SECONDS)).isInstanceOf(ConflictException.class);
+        }
+        var original = payrollPolicies.list("A", null, OWNER).getFirst();
+        assertThatThrownBy(() -> payrollPolicies.register(new PayrollPolicyDtos.Register(
+                "A", 1, DAY, null, work, basis, asset, "Duplicate"), OWNER)).isInstanceOf(ConflictException.class);
+        long revised = workCredit.register(new Register(1, DAY, null, payrollDecision(ownerId), "New work"), OWNER).id();
+        var second = payrollPolicies.register(new PayrollPolicyDtos.Register(
+                "A", 1, DAY, null, revised, basis, next, "Replacement"), OWNER);
+        var other = payrollPolicies.register(new PayrollPolicyDtos.Register(
+                "B", 0, DAY, null, work, basis, asset, "Separate plan"), OWNER);
+        assertThat(second.versionNo()).isEqualTo(2);
+        assertThat(other.versionNo()).isOne();
+        assertThat(payrollPolicies.list("A", DAY, OWNER)).containsExactly(second, original);
+        assertThat(payrollPolicies.detail(original.id(), OWNER).workCreditPolicyId()).isEqualTo(work);
+        assertThatThrownBy(() -> jdbc.update("delete from payroll_policies where id=?", original.id()))
                 .isInstanceOf(org.springframework.dao.DataAccessException.class);
     }
 
