@@ -3,6 +3,8 @@ package com.peoplebase.api.payroll.controller;
 import com.peoplebase.api.payroll.dto.PayrollPeriodDtos.*;
 import com.peoplebase.api.payroll.service.PayrollPeriodService;
 import com.peoplebase.api.payroll.service.PayrollInputLockService;
+import com.peoplebase.api.payroll.service.PayrollSnapshotQueryService;
+import com.peoplebase.api.payroll.dto.PayrollSnapshotDtos;
 import com.peoplebase.api.payroll.service.PayrollInputLockFoundation.Action;
 import com.peoplebase.api.payroll.dto.PayrollInputLockDtos.*;
 import com.peoplebase.api.payroll.dto.PayrollReadiness;
@@ -25,6 +27,20 @@ public class PayrollPeriodController {
     private final PayrollReadinessService readiness;
     private final PayrollPeriodQueryService queries;
     private final PayrollInputLockService inputLocks;
+    private final PayrollSnapshotQueryService snapshots;
+
+    @GetMapping("/{id}/snapshots")
+    public PayrollSnapshotDtos.History snapshots(@PathVariable long id,
+            @RequestParam(required = false) Integer beforeVersion,
+            @RequestParam(defaultValue = "20") int limit, Authentication actor) {
+        return snapshots.history(id, beforeVersion, limit, actor.getName());
+    }
+
+    @GetMapping("/{id}/snapshots/{version}")
+    public PayrollSnapshotDtos.Detail snapshot(@PathVariable long id, @PathVariable int version,
+                                                Authentication actor) {
+        return snapshots.detail(id, version, actor.getName());
+    }
 
     @PostMapping("/{id}/input-lock")
     public Receipt lock(@PathVariable long id, @Valid @RequestBody Change request, Authentication actor) {

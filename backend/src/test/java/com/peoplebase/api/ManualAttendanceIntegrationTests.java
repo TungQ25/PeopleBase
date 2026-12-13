@@ -688,7 +688,21 @@ class ManualAttendanceIntegrationTests {
         grant(maker, "ORGANIZATION", "payroll.unlock_input");
         var opened = changeInputs(unlock, maker, revision, "OPEN");
         assertThat(opened.firstLockedAt()).isEqualTo(first.firstLockedAt());
+        String snapshots = path + "/snapshots";
+        mvc.perform(get(snapshots).with(user(maker))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.latestVersion").value(1))
+                .andExpect(jsonPath("$.currentSnapshotId").doesNotExist())
+                .andExpect(jsonPath("$.items[0].current").value(false))
+                .andExpect(jsonPath("$.items[0].sealed").value(true));
         assertThat(payrollReadiness.read(salary, maker).inputLockReady()).isTrue();
+        for (String zone : List.of("UTC", "Asia/Ho_Chi_Minh")) {
+            consistent.executeWithoutResult(s -> {
+                jdbc.queryForObject("select set_config('TimeZone',?,true)", String.class, zone);
+                var candidate = snapshotSeal.seal(salary, maker, "Check source timezone");
+                assertThat(candidate.fingerprint()).isEqualTo(fingerprint);
+                s.setRollbackOnly();
+            });
+        }
         mvc.perform(post(lock).with(user(maker)).contentType("application/json").content(initial))
                 .andExpect(status().isConflict());
         var next = changeInputs(lock, maker, revision, "INPUT_LOCKED");
@@ -713,6 +727,50 @@ class ManualAttendanceIntegrationTests {
         assertThat(count("select count(*) from audit_logs where action='PAYROLL_RELOCK_INPUT'")).isEqualTo(2);
         assertThat(count("select count(*) from audit_logs where action='PAYROLL_UNLOCK_INPUT'")).isEqualTo(2);
         assertThat(count("select count(*) from payroll_work_credit_results")).isZero();
+        mvc.perform(get(snapshots + "?limit=2").with(user(maker))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.latestVersion").value(3))
+                .andExpect(jsonPath("$.currentSnapshotId").value(last.snapshotId()))
+                .andExpect(jsonPath("$.items[0].current").value(true))
+                .andExpect(jsonPath("$.items[1].version").value(2))
+                .andExpect(jsonPath("$.nextBeforeVersion").value(2));
+        mvc.perform(get(snapshots + "?beforeVersion=2").with(user(maker))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].fingerprint").value(fingerprint))
+                .andExpect(jsonPath("$.nextBeforeVersion").doesNotExist());
+        var detail = mvc.perform(get(snapshots + "/1").with(user(maker))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.snapshot.current").value(false))
+                .andExpect(jsonPath("$.snapshot.referenceCount").value(6))
+                .andExpect(jsonPath("$.attendance[0].employeeDays").value(28))
+                .andExpect(jsonPath("$.events[0].action").value("PAYROLL_SNAPSHOT_SEAL"))
+                .andExpect(jsonPath("$.events[1].action").value("PAYROLL_LOCK_INPUT"))
+                .andExpect(jsonPath("$.events[2].action").value("PAYROLL_UNLOCK_INPUT"))
+                .andReturn().getResponse().getContentAsString();
+        assertThat(detail).doesNotContain("sourceBytes", "approvedAmount", "123456.50", "employeeCode",
+                "sourceNote", "Lock February", "grant", "checkIn", "decisionAssetId");
+        jdbc.update("update employee_assignments set management_level='CEO',department_id=null,team_id=null where employee_id=?", employee);
+        for (String suffix : List.of("?beforeVersion=1", "/1")) {
+            mvc.perform(get(snapshots + suffix).with(user(maker))).andExpect(status().isForbidden());
+        }
+        grant(maker, "ORGANIZATION", "payroll.view_protected");
+        mvc.perform(get(snapshots + "/1").with(user(maker))).andExpect(status().isOk());
+    }
+
+    @Test
+    void payrollSnapshotHistoryRequiresOrganizationViewAndBoundsCursor() throws Exception {
+        long period = openSalaryPeriod();
+        String path = "/api/payroll/periods/" + period + "/snapshots";
+        String actor = member();
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        grant(actor, "SELF", "payroll.view");
+        mvc.perform(get(path).with(user(actor))).andExpect(status().isForbidden());
+        mvc.perform(get(path + "/1").with(user(actor))).andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", "payroll.view");
+        mvc.perform(get(path).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(0))
+                .andExpect(jsonPath("$.latestVersion").doesNotExist());
+        mvc.perform(get(path + "/1").with(user(actor))).andExpect(status().isNotFound());
+        for (String suffix : List.of("?limit=0", "?limit=101", "?beforeVersion=0", "/0"))
+            mvc.perform(get(path + suffix).with(user(actor))).andExpect(status().isBadRequest());
     }
 
     private String fingerprint(long id) {
@@ -1386,6 +1444,10 @@ class ManualAttendanceIntegrationTests {
                 .andExpect(jsonPath("$.metadata.revision").value(0));
         mvc.perform(get(path + "/history").with(user(OWNER))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.revisions.length()").value(0)).andExpect(jsonPath("$.events.length()").value(0));
+        mvc.perform(get(path + "/snapshots/1").with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.snapshot.current").value(true))
+                .andExpect(jsonPath("$.snapshot.fingerprint").doesNotExist())
+                .andExpect(jsonPath("$.events.length()").value(0));
     }
 
     private long openSalaryPeriod() {
