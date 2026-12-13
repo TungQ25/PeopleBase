@@ -2,6 +2,7 @@ package com.peoplebase.api.payroll.repository;
 
 import com.peoplebase.api.common.exception.ResourceNotFoundException;
 import com.peoplebase.api.payroll.dto.OvertimeBasisPolicyDtos.*;
+import java.math.BigDecimal;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -44,6 +45,26 @@ public class OvertimeBasisPolicyStore {
                 """, (rs, i) -> new PeriodBasis(rs.getLong(1), rs.getString(2), rs.getLong(3), rs.getInt(4),
                 rs.getLong(5), rs.getInt(6), List.of((String[]) rs.getArray(7).getArray())), period)
                 .stream().findFirst();
+    }
+
+    public record Rate(long assignmentId, String component, BigDecimal rate, LocalDate from, LocalDate to) {
+        public boolean covers(LocalDate date) {
+            return !date.isBefore(from) && (to == null || date.isBefore(to));
+        }
+    }
+
+    // Only read segments selected by the period's OT basis, within the authorized month.
+    public List<Rate> rates(long period, long employee) {
+        return jdbc.query("""
+                select c.id,c.component_code,c.rate,c.effective_from,c.effective_to
+                from payroll_periods p join payroll_policies v on v.id=p.policy_id
+                join overtime_basis_policies b on b.id=v.overtime_basis_policy_id
+                join compensation_assignments c on c.effective_period && p.period_span
+                    and c.component_code=any(b.basis_component_codes)
+                where p.id=? and c.employee_id=?
+                order by c.effective_from,c.component_code,c.id
+                """, (rs, i) -> new Rate(rs.getLong(1), rs.getString(2), rs.getBigDecimal(3),
+                rs.getObject(4, LocalDate.class), rs.getObject(5, LocalDate.class)), period, employee);
     }
 
     public List<String> eligibleComponents() {

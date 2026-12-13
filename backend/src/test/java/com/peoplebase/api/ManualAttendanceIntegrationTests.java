@@ -73,6 +73,7 @@ import java.math.BigDecimal;
 import com.peoplebase.api.payroll.service.WorkCreditPolicyService;
 import com.peoplebase.api.payroll.dto.WorkCreditDecisionDtos;
 import com.peoplebase.api.payroll.service.WorkCreditDecisionService;
+import com.peoplebase.api.payroll.service.PayrollOvertimeBasisService;
 import com.peoplebase.api.payroll.service.PayrollOvertimeFoundation;
 import com.peoplebase.api.payroll.service.WorkCreditFoundation;
 import com.peoplebase.api.payroll.service.PayableWorkMinutesService;
@@ -210,6 +211,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired CompensationService compensationService;
     @Autowired WorkCreditPolicyService workCredit;
     @Autowired WorkCreditDecisionService creditDecisions;
+    @Autowired PayrollOvertimeBasisService hourlyBasis;
     @Autowired PayrollOvertimeFoundation payrollOvertime;
     @Autowired WorkCreditFoundation credits;
     @Autowired PayableWorkMinutesService payableWork;
@@ -481,6 +483,9 @@ class ManualAttendanceIntegrationTests {
         var blocked = payableWork.preview(OWNER, salary, f.employee());
         assertThat(blocked.payableMinutes()).isNull();
         assertThat(blocked.blockers()).contains("MISSING_PRIMARY_CONTRACT", "MISSING_PLAN_ASSIGNMENT");
+        var missing = hourlyBasis.preview(OWNER, salary, f.employee());
+        assertThat(missing.hourlyRate()).isNull();
+        assertThat(missing.blockers()).contains("MISSING_PRIMARY_CONTRACT", "MISSING_PLAN_ASSIGNMENT");
         periodService.reopen(period, new ReopenRequest(2L, "Correction"), OWNER);
         assertThat(payrollReadiness.read(salary, OWNER).coveredDays()).isZero();
         assertThat(count("select count(*) from payroll_source_snapshots")).isZero();
@@ -566,6 +571,7 @@ class ManualAttendanceIntegrationTests {
         assertThat(context.basis().planCode()).isEqualTo("A");
         assertThat(context.basis().basisVersion()).isOne();
         assertThat(context.basis().componentCodes()).containsExactly("BASE_SALARY");
+        assertThatThrownBy(() -> hourlyBasis.preview(actor, period, employee)).isInstanceOf(AccessDeniedException.class);
         long next = overtimeBasis.register(new OvertimeBasisPolicyDtos.Register(1, DAY.plusDays(1), null,
                 List.of("BASE_SALARY", "POSITION_ALLOWANCE"), payrollDecision(ownerId), "Next"), OWNER).id();
         assertThat(context.basis().basisId()).isNotEqualTo(next);
@@ -3210,7 +3216,11 @@ class ManualAttendanceIntegrationTests {
         var f = fixture(false, true, false);
         long employee = f.employee();
         assignInputPlan(employee);
-        laborContract(employee, DAY, null);
+        long contract = laborContract(employee, DAY, null);
+        compensationService.assignBaseSalary(new Assign(employee, contract, BigDecimal.valueOf(5760000),
+                DAY, start.plusDays(1), payrollDecision(ownerId), "First"), OWNER);
+        compensationService.assignBaseSalary(new Assign(employee, contract, BigDecimal.valueOf(11520000),
+                start.plusDays(1), null, payrollDecision(ownerId), "Next"), OWNER);
         generation.generate(employee, new GenerateRequest(start, last.plusDays(1), "February"), OWNER);
         approveExit(employee, last);
         long period = id("""
@@ -3233,6 +3243,11 @@ class ManualAttendanceIntegrationTests {
         assertThat(preview.days().get(2).minutes()).isEqualTo(240);
         assertThat(preview.days().subList(3, 28)).allSatisfy(day -> assertThat(day.minutes()).isZero());
         assertThat(preview.payableMinutes()).isEqualTo(479);
+        var basis = hourlyBasis.preview(OWNER, salary, employee);
+        assertThat(basis.blockers()).isEmpty();
+        assertThat(basis.actualSeconds()).isEqualByComparingTo("14399");
+        assertThat(basis.earnedAmount()).isEqualByComparingTo("719000");
+        assertThat(basis.hourlyRate()).isEqualByComparingTo("179762");
         var response = mvc.perform(get("/api/payroll/periods/" + salary + "/source-readiness").with(user(OWNER)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.workCreditComplete").value(true))
                 .andExpect(jsonPath("$.workCreditPreviews[0].employeeId").value(employee))
@@ -3244,6 +3259,7 @@ class ManualAttendanceIntegrationTests {
                 .andExpect(jsonPath("$.inputLockReady").value(false)).andReturn();
         assertThat(response.getResponse().getContentAsString()).doesNotContain("checkIn", "checkOut", "evidenceAssetId");
         periodService.reopen(period, new ReopenRequest(2L, "Check"), OWNER);
+        assertThat(hourlyBasis.preview(OWNER, salary, employee).hourlyRate()).isNull();
         var reopened = payrollReadiness.read(salary, OWNER);
         assertThat(reopened.workCreditComplete()).isFalse();
         assertThat(reopened.workCreditPreviews().getFirst().payableMinutes()).isNull();
@@ -3567,6 +3583,7 @@ class ManualAttendanceIntegrationTests {
                 .andExpect(status().isBadRequest());
         assertThat(payrollReadiness.read(period, OWNER).blockers()).doesNotContain("WORK_CREDIT_DECISION_REQUIRED");
         assertThat(payableWork.preview(actor, period, employee).days().get(5).minutes()).isEqualTo(90);
+        assertThat(hourlyBasis.preview(OWNER, period, employee).blockers()).contains("OT_ACTUAL_HOURS_UNRESOLVED");
         assertThat(count("select count(*) from payroll_work_credit_results")).isZero();
     }
 
