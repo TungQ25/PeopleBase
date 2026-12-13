@@ -38,6 +38,8 @@ import com.peoplebase.api.attendance.service.AttendancePeriodFoundation.Action;
 import com.peoplebase.api.payroll.service.PayrollFoundation;
 import com.peoplebase.api.payroll.service.CompensationFoundation;
 import com.peoplebase.api.payroll.service.CompensationEligibility;
+import com.peoplebase.api.payroll.service.CompensationService;
+import com.peoplebase.api.payroll.dto.CompensationDtos.Assign;
 import java.math.BigDecimal;
 import com.peoplebase.api.payroll.service.WorkCreditPolicyService;
 import com.peoplebase.api.payroll.service.PayrollPolicyService;
@@ -152,6 +154,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired PayrollFoundation payroll;
     @Autowired CompensationFoundation compensation;
     @Autowired CompensationEligibility eligibility;
+    @Autowired CompensationService compensationService;
     @Autowired WorkCreditPolicyService workCredit;
     @Autowired PayrollPolicyService payrollPolicies;
     @Autowired PayrollPeriodService salaryPeriods;
@@ -1058,6 +1061,96 @@ class ManualAttendanceIntegrationTests {
                 employee);
         assertThatThrownBy(() -> tx().execute(s -> eligibility.lockNew(OWNER, lastDay, "BASE_SALARY",
                 BigDecimal.ONE, contract, asset))).isInstanceOf(BusinessRuleException.class);
+    }
+
+    @Test
+    void baseSalaryApiEnforcesWriteScopeAndPinsDecisionWithoutReturningRate() throws Exception {
+        String path = "/api/payroll/compensation/base-salaries";
+        String actor = member();
+        long account = id("select id from user_accounts where username=?", actor);
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        long contract = laborContract(employee, DAY, null);
+        long asset = payrollDecision(account);
+        var input = new Assign(employee, null, new BigDecimal("12345678"), DAY, DAY.plusDays(2), asset, "Salary decision");
+        String body = json.writeValueAsString(input);
+        mvc.perform(post(path).contentType("application/json").content(body)).andExpect(status().isUnauthorized());
+        grant(actor, "SELF", CompensationFoundation.MANAGE);
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", CompensationFoundation.MANAGE);
+        mvc.perform(post(path).with(user(actor)).contentType("application/json")
+                .content(body.replace("{", "{\"componentCode\":\"PHONE_ALLOWANCE\",")))
+                .andExpect(status().isBadRequest());
+        mvc.perform(post(path).with(user(actor)).contentType("application/json")
+                .content(body.replace("12345678", "12345678.5"))).andExpect(status().isBadRequest());
+        assertThat(count("select count(*) from compensation_assignments")).isZero();
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$.id").isNumber());
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isConflict());
+        assertThat(count("""
+                select count(*) from compensation_assignments c join audit_logs a
+                    on a.entity_id=c.id and a.entity_type='CompensationAssignment'
+                where c.employee_id=? and c.contract_id=? and c.component_code='BASE_SALARY' and c.rate=12345678
+                    and c.effective_from=? and c.effective_to=? and c.decision_asset_id=? and c.decided_by_id=?
+                    and a.action='COMPENSATION_ASSIGN' and a.actor_username=? and a.reason='Salary decision'
+                    and a.after_data::text not like '%12345678%'
+                """, employee, contract, DAY, DAY.plusDays(2), asset, account, actor)).isOne();
+        compensationService.assignBaseSalary(new Assign(employee, contract, BigDecimal.TEN, DAY.plusDays(2),
+                null, asset, "Next segment"), actor);
+        assertThat(count("select count(*) from compensation_assignments")).isEqualTo(2);
+    }
+
+    @Test
+    void baseSalaryProtectsSnapshotAndAllowsAdjacentRange() {
+        long period = openSalaryPeriod();
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        long contract = laborContract(employee, DAY, null);
+        long asset = payrollDecision(ownerId);
+        LocalDate start = jdbc.queryForObject("select start_date from payroll_periods where id=?", LocalDate.class, period);
+        jdbc.update("""
+                insert into payroll_source_snapshots(period_id,version_no,policy_id,work_credit_policy_id,
+                    overtime_basis_policy_id,prepared_by_id)
+                select p.id,1,p.policy_id,v.work_credit_policy_id,v.overtime_basis_policy_id,?
+                from payroll_periods p join payroll_policies v on v.id=p.policy_id where p.id=?
+                """, ownerId, period);
+        var input = new Assign(employee, contract, BigDecimal.TEN, DAY, start.plusDays(1), asset, "Blocked");
+        assertThatThrownBy(() -> compensationService.assignBaseSalary(input, OWNER)).isInstanceOf(ConflictException.class);
+        assertThat(count("select count(*) from compensation_assignments")).isZero();
+        assertThat(count("select count(*) from audit_logs where entity_type='CompensationAssignment'")).isZero();
+        compensationService.assignBaseSalary(new Assign(employee, contract, BigDecimal.ONE, DAY, start, asset,
+                "Before snapshot"), OWNER);
+    }
+
+    @Test
+    void baseSalaryRollsBackWithAuditAndSerializesCompetingAssignments() throws Exception {
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        long contract = laborContract(employee, DAY, null);
+        var input = new Assign(employee, contract, BigDecimal.TEN, DAY, null, payrollDecision(ownerId), "Approved");
+        tx().executeWithoutResult(s -> {
+            compensationService.assignBaseSalary(input, OWNER);
+            s.setRollbackOnly();
+        });
+        assertThat(count("select count(*) from compensation_assignments")).isZero();
+        assertThat(count("select count(*) from audit_logs where entity_type='CompensationAssignment'")).isZero();
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var waiting = tx().execute(s -> {
+                compensationService.assignBaseSalary(input, OWNER);
+                int pid = jdbc.queryForObject("select pg_backend_pid()", Integer.class);
+                var retry = pool.submit(() -> catchThrowable(() -> compensationService.assignBaseSalary(input, OWNER)));
+                try {
+                    awaitBlocked(pid);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
+                }
+                return retry;
+            });
+            assertThat(waiting.get(10, TimeUnit.SECONDS)).isInstanceOf(ConflictException.class);
+        }
+        assertThat(count("select count(*) from compensation_assignments")).isOne();
+        assertThat(count("select count(*) from audit_logs where entity_type='CompensationAssignment'")).isOne();
     }
 
     private long payrollDecision(long uploader) {

@@ -1,0 +1,23 @@
+package com.peoplebase.api.payroll.dto;
+
+import com.fasterxml.jackson.annotation.JsonAnySetter;
+import jakarta.validation.constraints.*;
+import java.math.BigDecimal;
+import java.time.LocalDate;
+
+public final class CompensationDtos {
+    private CompensationDtos() {}
+
+    public record Assign(@NotNull @Positive Long employeeId, @Positive Long contractId,
+                         @NotNull @PositiveOrZero BigDecimal rate,
+                         @NotNull LocalDate effectiveFrom, LocalDate effectiveTo,
+                         @NotNull @Positive Long decisionAssetId,
+                         @NotBlank @Size(max = 2000) String reason) {
+        @JsonAnySetter
+        public void rejectUnknown(String field, Object value) {
+            throw new IllegalArgumentException("Trường không được hỗ trợ: " + field);
+        }
+    }
+
+    public record Assigned(long id) {}
+}
