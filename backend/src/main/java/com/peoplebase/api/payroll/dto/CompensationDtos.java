@@ -4,7 +4,9 @@ import com.fasterxml.jackson.annotation.JsonAnySetter;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.time.LocalDate;
+import java.util.List;
 
 public final class CompensationDtos {
     private CompensationDtos() {}
@@ -41,4 +43,13 @@ public final class CompensationDtos {
     }
 
     public record Assigned(long id) {}
+
+    public record Assignment(long id, long employeeId, String componentCode, Long contractId, BigDecimal rate,
+                             LocalDate effectiveFrom, LocalDate effectiveTo, long decisionAssetId,
+                             long decidedById, Instant decidedAt) {}
+
+    public record Event(String action, Long actorId, Instant occurredAt, String reason,
+                        LocalDate effectiveTo, Long decisionAssetId, Long successorId) {}
+
+    public record History(Assignment assignment, List<Event> events) {}
 }

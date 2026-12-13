@@ -33,6 +33,10 @@ public class CompensationEligibility {
     private final PayrollPolicyDecision decisions;
     private final Clock clock;
 
+    static boolean supports(String component) {
+        return component != null && METHODS.containsKey(component);
+    }
+
     public record Checked(Authority authority, long contractId) {}
 
     // The writer must persist the resolved contract and audit in this same transaction.
@@ -41,7 +45,7 @@ public class CompensationEligibility {
         var authority = access.lockAssignment(username, target);
         if (rate == null || rate.signum() < 0 || rate.stripTrailingZeros().scale() > 0)
             throw new BusinessRuleException("Mức tiền phải là số nguyên VND không âm.");
-        if (component == null || !METHODS.containsKey(component) || catalog.findById(component)
+        if (!supports(component) || catalog.findById(component)
                 .filter(c -> c.getDirection() == PayComponentType.EARNING && c.getRateBased()
                         && c.getCalculationMethod() == METHODS.get(component)).isEmpty())
             throw new BusinessRuleException("Thành phần lương không áp dụng mức tiền theo nhân viên.");

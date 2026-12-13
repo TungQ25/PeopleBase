@@ -1417,6 +1417,88 @@ class ManualAttendanceIntegrationTests {
         assertThat(result.checkedSourcesReady()).isFalse();
     }
 
+    @Test
+    void compensationQueryFiltersSegmentsAndReturnsOnlyMatchingHistory() throws Exception {
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        long contract = laborContract(employee, DAY, null);
+        long asset = payrollDecision(ownerId);
+        var initial = new Assign(employee, contract, BigDecimal.TEN, DAY, null, asset, "Initial");
+        long first = compensationService.assignBaseSalary(initial, OWNER).id();
+        long phone = compensationService.assignAllowance(AllowanceCode.PHONE_ALLOWANCE, initial, OWNER).id();
+        var cut = DAY.plusDays(5);
+        long decision = payrollDecision(ownerId);
+        var next = new Assign(employee, contract, BigDecimal.ONE, cut, null, decision, "Revision");
+        long second = compensationService.revise(first, new Revise(DAY, next), OWNER).id();
+        compensationService.end(phone, new End(employee, DAY, cut, decision, "Stop"), OWNER);
+        String path = "/api/payroll/compensation/assignments";
+        String history = path + "/" + first + "/history";
+        String actor = member();
+        String emp = Long.toString(employee);
+        mvc.perform(get(path).param("employeeId", emp)).andExpect(status().isUnauthorized());
+        grant(actor, "ORGANIZATION", CompensationFoundation.MANAGE);
+        grant(actor, "ORGANIZATION", "payroll.view");
+        grant(actor, "SELF", CompensationFoundation.VIEW);
+        for (String url : List.of(path, history))
+            mvc.perform(get(url).param("employeeId", emp).with(user(actor))).andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", CompensationFoundation.VIEW);
+        mvc.perform(get(path).param("employeeId", emp).with(user(actor)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(3))
+                .andExpect(jsonPath("$[0].id").value(second)).andExpect(jsonPath("$[1].id").value(first))
+                .andExpect(jsonPath("$[2].id").value(phone));
+        mvc.perform(get(path).param("employeeId", emp).param("effectiveOn", cut.toString()).with(user(actor)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].rate").value(1)).andExpect(jsonPath("$[0].id").value(second));
+        mvc.perform(get(path).param("employeeId", emp).param("effectiveOn", DAY.toString())
+                .param("componentCode", "PHONE_ALLOWANCE").with(user(actor)))
+                .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].id").value(phone));
+        mvc.perform(get(path).param("employeeId", emp).param("componentCode", "KPI_BONUS").with(user(actor)))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get(history).param("employeeId", emp).with(user(actor)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.assignment.rate").value(10))
+                .andExpect(jsonPath("$.assignment.decisionAssetId").value(asset))
+                .andExpect(jsonPath("$.events.length()").value(2))
+                .andExpect(jsonPath("$.events[0].action").value("COMPENSATION_ASSIGN"))
+                .andExpect(jsonPath("$.events[1].action").value("COMPENSATION_REVISE"))
+                .andExpect(jsonPath("$.events[1].effectiveTo").value(cut.toString()))
+                .andExpect(jsonPath("$.events[1].successorId").value(second))
+                .andExpect(jsonPath("$.events[1].decisionAssetId").value(decision))
+                .andExpect(jsonPath("$.events[1].reason").value("Revision"))
+                .andExpect(jsonPath("$.events[1].grant").doesNotExist());
+        mvc.perform(get(path + "/" + phone + "/history").param("employeeId", emp).with(user(actor)))
+                .andExpect(jsonPath("$.events[1].action").value("COMPENSATION_END"));
+        long other = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        mvc.perform(get(history).param("employeeId", Long.toString(other)).with(user(actor)))
+                .andExpect(status().isNotFound());
+        mvc.perform(get(path).param("employeeId", Long.toString(other)).with(user(actor)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        assertThat(count("select count(*) from audit_logs where entity_type='CompensationAssignment'")).isEqualTo(5);
+    }
+
+    @Test
+    void compensationQueryProtectsWholeLegacyRangeAndDoesNotInventEvents() throws Exception {
+        String actor = member();
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        jdbc.update("update employee_assignments set effective_to=? where employee_id=?", DAY, employee);
+        placement(employee, "CEO", null, null, DAY, DAY.plusDays(1));
+        placement(employee, "EMPLOYEE", departmentId, teamId, DAY.plusDays(1), null);
+        long id = id("""
+                insert into compensation_assignments(employee_id,component_code,rate,effective_from,
+                    decision_asset_id,decided_by_id,decided_at)
+                values (?,'BASE_SALARY',10,?,?,?,current_timestamp) returning id
+                """, employee, DAY.minusDays(1), payrollDecision(ownerId), ownerId);
+        grant(actor, "ORGANIZATION", CompensationFoundation.VIEW);
+        grant(actor, "ORGANIZATION", CompensationFoundation.UPDATE_PROTECTED);
+        String path = "/api/payroll/compensation/assignments";
+        String history = path + "/" + id + "/history";
+        String emp = Long.toString(employee);
+        mvc.perform(get(path).param("employeeId", emp).param("effectiveOn", DAY.minusDays(1).toString())
+                .with(user(actor))).andExpect(status().isForbidden());
+        mvc.perform(get(history).param("employeeId", emp).with(user(actor))).andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", CompensationFoundation.VIEW_PROTECTED);
+        mvc.perform(get(history).param("employeeId", emp).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.assignment.id").value(id)).andExpect(jsonPath("$.events.length()").value(0));
+    }
+
     private long payrollDecision(long uploader) {
         return id("""
                 insert into document_assets(storage_key,sha256,content_type,byte_size,classification,uploaded_by_id,uploaded_at)

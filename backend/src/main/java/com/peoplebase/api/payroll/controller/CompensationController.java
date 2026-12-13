@@ -2,7 +2,10 @@ package com.peoplebase.api.payroll.controller;
 
 import com.peoplebase.api.payroll.dto.CompensationDtos.*;
 import com.peoplebase.api.payroll.service.CompensationService;
+import com.peoplebase.api.payroll.service.CompensationQueryService;
 import jakarta.validation.Valid;
+import java.time.LocalDate;
+import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
@@ -13,6 +16,18 @@ import org.springframework.web.bind.annotation.*;
 @RequiredArgsConstructor
 public class CompensationController {
     private final CompensationService compensation;
+    private final CompensationQueryService queries;
+
+    @GetMapping("/assignments")
+    public List<Assignment> list(@RequestParam long employeeId, @RequestParam(required = false) String componentCode,
+                                 @RequestParam(required = false) LocalDate effectiveOn, Authentication actor) {
+        return queries.list(employeeId, componentCode, effectiveOn, actor.getName());
+    }
+
+    @GetMapping("/assignments/{id}/history")
+    public History history(@PathVariable long id, @RequestParam long employeeId, Authentication actor) {
+        return queries.history(employeeId, id, actor.getName());
+    }
 
     @PostMapping("/base-salaries")
     @ResponseStatus(HttpStatus.CREATED)

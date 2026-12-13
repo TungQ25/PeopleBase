@@ -69,15 +69,46 @@ public class CompensationFoundation {
         return authorize(current, target, MANAGE, UPDATE_PROTECTED);
     }
 
+    // One grant must cover the whole result, even across different compensation components.
+    void checkReadScope(String username, long employee, LocalDate effectiveOn, List<Target> ranges) {
+        var actor = auth.access(username);
+        if (!actor.has(VIEW) || !employees.existsById(employee)) throw AuthorizationService.denied();
+        var dates = new TreeSet<LocalDate>();
+        dates.add(actor.date());
+        if (effectiveOn != null) dates.add(effectiveOn);
+        if (!ranges.isEmpty()) {
+            for (var range : ranges) {
+                if (range.employeeId() != employee) throw AuthorizationService.denied();
+                dates.add(range.from());
+            }
+            var first = ranges.stream().map(Target::from).min(LocalDate::compareTo).orElseThrow();
+            var last = ranges.stream().anyMatch(r -> r.to() == null) ? null
+                    : ranges.stream().map(Target::to).max(LocalDate::compareTo).orElseThrow();
+            for (var d : scope.boundaries(employee, first, last)) {
+                if (ranges.stream().anyMatch(r -> !d.isBefore(r.from()) && (r.to() == null || d.isBefore(r.to()))))
+                    dates.add(d);
+            }
+        }
+        authorizeDates(actor, employee, dates, VIEW, VIEW_PROTECTED);
+    }
+
     private Authority authorize(Access actor, Target target, String permission, String protectedPermission) {
         var dates = new TreeSet<>(scope.boundaries(target.employeeId(), target.from(), target.to()));
         dates.add(target.from());
         dates.add(actor.date());
-        var checks = dates.stream().map(d -> auth.employeeAccess(actor, target.employeeId(), d)).toList();
+        var proofs = authorizeDates(actor, target.employeeId(), dates, permission, protectedPermission);
+        return new Authority(actor.accountId(), target, proofs.grant(), proofs.protectedGrant());
+    }
+
+    private record Proofs(Proof grant, Proof protectedGrant) {}
+
+    private Proofs authorizeDates(Access actor, long employee, Set<LocalDate> dates, String permission,
+                                  String protectedPermission) {
+        var checks = dates.stream().map(d -> auth.employeeAccess(actor, employee, d)).toList();
         var grant = grants.scopedRole(actor, permission, checks);
         var sensitive = checks.stream().filter(AuthorizationService.EmployeeAccess::protectedTarget).toList();
         var extra = sensitive.isEmpty() ? null : grants.scopedRole(actor, protectedPermission, sensitive);
-        return new Authority(actor.accountId(), target, grant, extra);
+        return new Proofs(grant, extra);
     }
 
     // Never copy rates, full entities or evidence contents into audit payloads.
