@@ -53,6 +53,9 @@ import com.peoplebase.api.payroll.service.CompensationFoundation;
 import com.peoplebase.api.payroll.service.PayrollPlanFoundation;
 import com.peoplebase.api.payroll.service.PayrollEmploymentResolver;
 import com.peoplebase.api.payroll.service.PayrollContractResolver;
+import com.peoplebase.api.payroll.service.PayrollParticipationResolver;
+import com.peoplebase.api.payroll.service.PayrollParticipationResolver.Day;
+import static com.peoplebase.api.payroll.service.PayrollParticipationResolver.Result.*;
 import static com.peoplebase.api.payroll.service.PayrollContractResolver.Result.*;
 import com.peoplebase.api.payroll.service.PayrollEmploymentResolver.Result;
 import com.peoplebase.api.payroll.service.PayrollPlanAssignmentService;
@@ -181,6 +184,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired PayrollPlanFoundation plans;
     @Autowired PayrollEmploymentResolver employment;
     @Autowired PayrollContractResolver payrollContracts;
+    @Autowired PayrollParticipationResolver participation;
     @Autowired PayrollPlanAssignmentService planAssignments;
     @Autowired PayrollInputValidation inputValidation;
     @Autowired PayrollInputService payrollInputs;
@@ -1530,6 +1534,90 @@ class ManualAttendanceIntegrationTests {
         grant(actor, "ORGANIZATION", CompensationFoundation.VIEW_PROTECTED);
         mvc.perform(get(history).param("employeeId", emp).with(user(actor))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.assignment.id").value(id)).andExpect(jsonPath("$.events.length()").value(0));
+    }
+
+    @Test
+    void payrollParticipationKeepsOneDayAcrossPlanChangesAndAdjacentPeriods() {
+        long period = openSalaryPeriod();
+        long policy = id("select policy_id from payroll_periods where id=?", period);
+        long work = id("select work_credit_policy_id from payroll_policies where id=?", policy);
+        long basis = id("select overtime_basis_policy_id from payroll_policies where id=?", policy);
+        var feb = LocalDate.of(2031, 2, 1);
+        var mar = feb.plusMonths(1);
+        long revision = salaryPolicy("A", 1, feb, null, work, basis);
+        long march = salaryPeriods.create(new Create("MAR", "2031-03", revision, mar.plusMonths(1), "Next"), OWNER).id();
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        laborContract(employee, DAY, null);
+        long asset = payrollDecision(ownerId);
+        long first = planAssignments.assign(new PayrollPlanDtos.Assign(employee, policy, DAY,
+                feb.plusDays(9), asset, "First"), OWNER).id();
+        long second = planAssignments.assign(new PayrollPlanDtos.Assign(employee, revision, feb.plusDays(9),
+                null, asset, "Next"), OWNER).id();
+        var days = participation.resolve(period, employee);
+        assertThat(days).hasSize(28).extracting(Day::result).containsOnly(PARTICIPATING);
+        assertThat(days).extracting(d -> d.membership().date()).doesNotHaveDuplicates();
+        assertThat(days.get(8).membership().assignmentId()).isEqualTo(first);
+        assertThat(days.get(9).membership().assignmentId()).isEqualTo(second);
+        assertThat(days.get(9).membership().sourcePolicyVersion()).isEqualTo(2);
+        assertThat(days.get(9).membership().policyId()).isEqualTo(policy);
+        assertThat(days.getLast().membership().date()).isEqualTo(mar.minusDays(1));
+        var next = participation.resolve(march, employee);
+        assertThat(next).hasSize(31);
+        assertThat(next.getFirst().membership().date()).isEqualTo(mar);
+        assertThat(next.getFirst().membership().policyId()).isEqualTo(revision);
+        assertThat(next.getFirst().membership().assignmentId()).isEqualTo(second);
+    }
+
+    @Test
+    void payrollParticipationSeparatesUnassignedDaysOtherPlansAndEmployeeSources() {
+        long period = openSalaryPeriod();
+        long policy = id("select policy_id from payroll_periods where id=?", period);
+        var feb = LocalDate.of(2031, 2, 1);
+        long otherPolicy = salaryPolicy("B", 0, DAY, null,
+                id("select work_credit_policy_id from payroll_policies where id=?", policy),
+                id("select overtime_basis_policy_id from payroll_policies where id=?", policy));
+        long otherPeriod = salaryPeriods.create(new Create("FEB-B", "2031-02", otherPolicy,
+                feb.plusMonths(1), "Other"), OWNER).id();
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        long other = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        long asset = payrollDecision(ownerId);
+        laborContract(employee, DAY, null);
+        planAssignments.assign(new PayrollPlanDtos.Assign(other, policy, DAY, null, asset, "Other employee"), OWNER);
+        long b = planAssignments.assign(new PayrollPlanDtos.Assign(employee, otherPolicy, feb.plusDays(1),
+                feb.plusDays(3), asset, "B"), OWNER).id();
+        long a = planAssignments.assign(new PayrollPlanDtos.Assign(employee, policy, feb.plusDays(2),
+                feb.plusDays(4), asset, "A"), OWNER).id();
+        var days = participation.resolve(period, employee);
+        assertThat(days).hasSize(28);
+        assertThat(days.subList(0, 5)).extracting(Day::result)
+                .containsExactly(UNASSIGNED, OTHER_PLAN, PARTICIPATING, PARTICIPATING, UNASSIGNED);
+        assertThat(days.get(1).membership().assignmentId()).isNull();
+        assertThat(days.get(1).membership().sourcePolicyVersion()).isNull();
+        assertThat(days.get(2).membership().assignmentId()).isEqualTo(a);
+        var otherDays = participation.resolve(otherPeriod, employee);
+        assertThat(otherDays.get(2).membership().assignmentId()).isEqualTo(b);
+        assertThat(otherDays.get(3).result()).isEqualTo(OTHER_PLAN);
+        assertThat(participation.resolve(period, other)).extracting(Day::result).containsOnly(CONTRACT_REVIEW);
+    }
+
+    @Test
+    void payrollParticipationRequiresEmploymentAndContractAndStopsAfterLastWorkingDay() {
+        long period = openSalaryPeriod();
+        long policy = id("select policy_id from payroll_periods where id=?", period);
+        var feb = LocalDate.of(2031, 2, 1);
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        long asset = payrollDecision(ownerId);
+        planAssignments.assign(new PayrollPlanDtos.Assign(employee, policy, DAY, null, asset, "A"), OWNER);
+        laborContract(employee, feb.plusDays(1), null);
+        approveExit(employee, feb.plusDays(2));
+        var days = participation.resolve(period, employee);
+        assertThat(days.subList(0, 4)).extracting(Day::result)
+                .containsExactly(CONTRACT_REVIEW, PARTICIPATING, PARTICIPATING, OUTSIDE_EMPLOYMENT);
+        assertThat(days.get(3).context().employment().result()).isEqualTo(Result.AFTER_EXIT);
+        long pending = pendingEmployee(DAY);
+        planAssignments.assign(new PayrollPlanDtos.Assign(pending, policy, DAY, null, asset, "Planned"), OWNER);
+        assertThat(participation.resolve(period, pending)).extracting(Day::result).containsOnly(EMPLOYMENT_REVIEW);
+        assertThat(count("select count(*) from payroll_source_snapshots")).isZero();
     }
 
     @Test
