@@ -25,7 +25,10 @@ public class PayrollPayslipFoundation {
         jdbc.queryForList("select id from user_accounts where lower(username)=lower(?) for share",Long.class,username);
         var actor=auth.access(username);
         if(actor.employeeId()==null || !auth.canSelf(actor,"payslip.view_self",actor.employeeId())) throw AuthorizationService.denied();
-        var proof=grants.proof(actor,"payslip.view_self",List.of(auth.employeeAccess(actor,actor.employeeId(),actor.date())));
+        var onlySelf=new AuthorizationService.Access(actor.accountId(),actor.employeeId(),actor.owner(),actor.date(),actor.level(),actor.teamId(),
+                actor.departmentId(),actor.teamDepartmentId(),actor.roles(),actor.grants().stream()
+                    .filter(g->g.scope()==com.peoplebase.api.auth.enums.DataScopeType.SELF).toList());
+        var proof=grants.proof(onlySelf,"payslip.view_self",List.of(auth.employeeAccess(actor,actor.employeeId(),actor.date())));
         return new Self(actor.accountId(),actor.employeeId(),proof);
     }
     public Authority staff(String username,long period,Collection<Long> employees,String permission,boolean write) {
@@ -45,7 +48,7 @@ public class PayrollPayslipFoundation {
         if(write && !sensitive.isEmpty()) grants.scopedRole(actor,"payroll.view_protected",sensitive);
         return new Authority(actor.accountId(),proof,extra);
     }
-    public void source(String username,long period,long employee,String kind) {
+    public Authority source(String username,long period,long employee,String kind) {
         String permission=switch(kind) {
             case "COMPENSATION" -> "payroll.view_compensation";
             case "DEDUCTION","MANUAL" -> "payroll.view_input";
@@ -59,6 +62,16 @@ public class PayrollPayslipFoundation {
         var actor=auth.access(username); var p=periods.period(period);
         var checks=java.util.stream.Stream.concat(p.start().datesUntil(p.end().plusDays(1)),java.util.stream.Stream.of(actor.date()))
                 .distinct().map(d->auth.employeeAccess(actor,employee,d)).toList();
-        grants.proof(actor,permission,checks);
+        var proof=grants.proof(actor,permission,checks);
+        String protectedPermission=switch(kind) {
+            case "EMPLOYMENT" -> "employee.view_protected";
+            case "PAID_OT" -> "overtime.view_protected";
+            case "LEAVE" -> "leave.view_protected";
+            case "COMPENSATION","DEDUCTION","MANUAL","CONTRACT","KPI_BONUS" -> "payroll.view_protected";
+            default -> "attendance.view_protected";
+        };
+        var sensitive=checks.stream().filter(AuthorizationService.EmployeeAccess::protectedTarget).toList();
+        var extra=sensitive.isEmpty()?null:grants.proof(actor,protectedPermission,sensitive);
+        return new Authority(actor.accountId(),proof,extra);
     }
 }

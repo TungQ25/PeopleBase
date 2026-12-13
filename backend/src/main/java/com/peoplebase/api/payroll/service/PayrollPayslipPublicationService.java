@@ -33,7 +33,7 @@ public class PayrollPayslipPublicationService {
             runs.reserve();
             var authority=access.staff(username,period,List.of(employee),"payroll.publish",true);
             access.staff(username,period,List.of(employee),"payroll.view_payslip",false);
-            var header=runs.period(period,true); var payload=new Request(employee,version,input);
+            runs.period(period,true); var payload=new Request(employee,version,input);
             var replay=commands.replay(input.requestKey(),period,authority.actorId(),"PAYSLIP_PUBLICATION",payload,Publication.class);
             if(replay.isPresent()) return replay.get();
             var v=slips.version(period,employee,version); requireSelected(v); var detail=slips.detail(v);
@@ -50,18 +50,20 @@ public class PayrollPayslipPublicationService {
     }
     @Transactional(propagation=Propagation.REQUIRES_NEW,isolation=Isolation.REPEATABLE_READ)
     public List<Document> history(long period,long employee,int version,Integer before,int limit,String purpose,String username) {
+        validateTarget(period,employee,version);
         validate(before,limit,purpose); var authority=access.staff(username,period,List.of(employee),"payroll.view_payslip",false);
         var v=slips.version(period,employee,version); requireSelected(v);
         var result=documents.history(v.payslipId(),null,before,limit); audit(authority,v,"PAYSLIP_DOCUMENT_HISTORY",purpose,0); return result;
     }
     @Transactional(propagation=Propagation.REQUIRES_NEW,isolation=Isolation.REPEATABLE_READ)
     public byte[] download(long period,long employee,int version,int revision,String purpose,String username) {
+        validateTarget(period,employee,version);
         validate(revision,1,purpose); if(revision<1) throw new BusinessRuleException("Phiên bản tài liệu không hợp lệ.");
         var authority=access.staff(username,period,List.of(employee),"payroll.view_payslip",false);
-        access.staff(username,period,List.of(employee),"payroll.export",false);
+        var export=access.staff(username,period,List.of(employee),"payroll.export",false);
         var v=slips.version(period,employee,version); requireSelected(v);
         var bytes=archive.read(documents.asset(v.payslipId(),revision));
-        audit(authority,v,"PAYSLIP_DOCUMENT_DOWNLOAD",purpose,revision); return bytes;
+        audit(authority,v,"PAYSLIP_DOCUMENT_DOWNLOAD",purpose,revision,Map.of("exportGrant",export.grant().toString())); return bytes;
     }
     public static void requireSelected(Version v) {
         if(!v.complete() || !v.selected() || !"APPROVED".equals(v.runStatus())) throw new ConflictException("Chỉ dùng phiếu thuộc Run đầy đủ đã duyệt và được chọn.");
@@ -70,9 +72,16 @@ public class PayrollPayslipPublicationService {
         if(before!=null && before<1 || limit<1 || limit>100 || purpose==null || purpose.isBlank() || purpose.length()>2000)
             throw new BusinessRuleException("Cần phiên bản, giới hạn và mục đích hợp lệ.");
     }
+    private void validateTarget(long period,long employee,int version) {
+        if(period<1 || employee<1 || version<1) throw new BusinessRuleException("Cần kỳ, nhân viên và phiên bản hợp lệ.");
+    }
     private void audit(PayrollPayslipFoundation.Authority a,Version v,String action,String reason,int revision) {
+        audit(a,v,action,reason,revision,Map.of());
+    }
+    private void audit(PayrollPayslipFoundation.Authority a,Version v,String action,String reason,int revision,Map<String,String> extra) {
         var data=new LinkedHashMap<String,String>(Map.of("employeeId",Long.toString(v.employeeId()),"runVersion",Integer.toString(v.runVersion()),
                 "documentRevision",Integer.toString(revision),"grant",a.grant().toString()));
+        data.putAll(extra);
         if(a.protectedGrant()!=null) data.put("protectedGrant",a.protectedGrant().toString());
         payroll.recordAudit(a.actorId(),action,"PayrollPayslip",v.payslipId(),reason.strip(),Map.of(),data);
     }

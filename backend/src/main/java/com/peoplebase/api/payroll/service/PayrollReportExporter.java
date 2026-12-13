@@ -33,6 +33,7 @@ public class PayrollReportExporter {
     // Text cells preserve exact VND/IDs and never execute values supplied by a user as spreadsheet formulas.
     private static void row(Sheet sheet,int index,Object... values) {
         var row=sheet.createRow(index);
-        for(int i=0;i<values.length;i++) row.createCell(i,CellType.STRING).setCellValue(Objects.toString(values[i],""));
+        for(int i=0;i<values.length;i++) row.createCell(i,CellType.STRING).setCellValue(
+                values[i] instanceof java.math.BigDecimal amount?amount.toPlainString():Objects.toString(values[i],""));
     }
 }
