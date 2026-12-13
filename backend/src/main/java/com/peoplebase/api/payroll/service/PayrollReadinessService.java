@@ -7,7 +7,7 @@ import com.peoplebase.api.payroll.dto.PayrollReadiness.Day;
 import com.peoplebase.api.payroll.enums.PayrollPeriodStatus;
 import com.peoplebase.api.payroll.repository.PayrollCoreRepository;
 import com.peoplebase.api.payroll.repository.PayrollCoverageStore;
-import com.peoplebase.api.payroll.repository.PayrollCoverageStore.Candidate;
+import com.peoplebase.api.payroll.service.PayrollPlanEligibilityService.Candidate;
 import com.peoplebase.api.payroll.repository.PayrollInputCoverageStore;
 import com.peoplebase.api.payroll.repository.PayrollInputCoverageStore.Deduction;
 import com.peoplebase.api.payroll.service.PayrollInputValidation.Deductions;
@@ -25,6 +25,7 @@ public class PayrollReadinessService {
     private final PayrollFoundation foundation;
     private final PayrollCoreRepository periods;
     private final PayrollCoverageStore coverage;
+    private final PayrollPlanEligibilityService eligibility;
     private final AttendancePayrollSource attendance;
     private final PayrollInputCoverageStore inputs;
     private final PayrollWorkbook workbook;
@@ -39,7 +40,7 @@ public class PayrollReadinessService {
         if (start.getDayOfMonth() != 1 || !YearMonth.from(start).atEndOfMonth().equals(end))
             throw new ConflictException("Kỳ lương không trọn tháng dương lịch.");
 
-        var candidates = coverage.candidates(id);
+        var candidates = eligibility.candidates(id, null);
         var issues = coverage.blockers(id);
         var deductions = inputs.deductions(id);
         var manual = inputs.manual(id);
@@ -62,7 +63,10 @@ public class PayrollReadinessService {
                 Candidate::employee, LinkedHashMap::new, Collectors.toList()));
         var requiredInputs = candidates.stream().filter(Candidate::joined).map(Candidate::employee)
                 .collect(Collectors.toSet());
-        boolean outside = !requiredInputs.containsAll(inputEmployees);
+        var assigned = candidates.stream().filter(c -> c.joined()
+                        && c.evaluation().source().membership().assignmentId() != null)
+                .map(Candidate::employee).collect(Collectors.toSet());
+        boolean outside = !assigned.containsAll(inputEmployees);
         if (outside) blockers.add("INPUT_OUTSIDE_PAYROLL_POPULATION");
         var inputIssues = new HashMap<Long, List<String>>();
         requiredInputs.forEach(employee -> inputIssues.put(employee, new ArrayList<>()));
@@ -102,8 +106,7 @@ public class PayrollReadinessService {
                     .collect(Collectors.groupingBy(e -> e.day().workDate()));
             for (var c : entry.getValue()) {
                 var reasons = new ArrayList<String>();
-                if (!c.joined() || !c.assigned() || c.status() == null || "RESIGNED".equals(c.status()))
-                    reasons.add("MISSING_EMPLOYMENT_CONTEXT");
+                c.evaluation().blockers().forEach(reason -> reasons.add(reason.name()));
                 if (!c.joined()) {
                     days.add(new Day(c.employee(), c.date(), null, null, null, List.copyOf(reasons)));
                     continue;
@@ -117,8 +120,6 @@ public class PayrollReadinessService {
                     covered++;
                     if (matches.getFirst().incomplete()) reasons.add("WORK_CREDIT_DECISION_REQUIRED");
                 }
-                if ("TEMPORARILY_INACTIVE".equals(c.status())) reasons.add("INACTIVE_POLICY_REVIEW");
-                if (!c.contract()) reasons.add("MISSING_PRIMARY_CONTRACT");
                 if (!c.salary()) reasons.add("MISSING_OR_OVERLAP_SALARY");
                 if (!c.allowancesValid()) reasons.add("INVALID_ALLOWANCE_SOURCE");
                 if (c.compensationCovered())
@@ -131,13 +132,13 @@ public class PayrollReadinessService {
         }
         if (required == 0) blockers.add("NO_CONFIRMED_EMPLOYEE_DAYS");
         days.forEach(d -> blockers.addAll(d.blockers()));
-        // No employee-to-plan binding or operational capture contract exists in V11.
         return new PayrollReadiness(id, "ORGANIZATION", employees.size(), required, covered,
                 required > 0 && required == covered, compensationCovered,
                 required > 0 && required == compensationCovered, requiredInputs.size(), inputCovered,
-                !outside && inputCovered > 0 && inputCovered == requiredInputs.size(),
+                !outside && inputCovered > 0 && inputCovered == requiredInputs.size()
+                        && candidates.stream().allMatch(c -> c.evaluation().outcome() == PayrollPlanEligibilityService.Outcome.ELIGIBLE),
                 blockers.isEmpty(), false, List.copyOf(blockers),
-                List.of("PLAN_ELIGIBILITY", "WORK_CREDIT", "OT_KPI_CAPTURE", "INPUT_LOCK"), List.copyOf(days));
+                List.of("WORK_CREDIT", "OT_KPI_CAPTURE", "INPUT_LOCK"), List.copyOf(days));
     }
 
     // Latest inputs are ordered by batch. Read each archive once and retain only the current workbook.

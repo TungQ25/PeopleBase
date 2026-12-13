@@ -3,8 +3,6 @@ package com.peoplebase.api.payroll.service;
 import com.peoplebase.api.auth.service.AuthorizationService;
 import com.peoplebase.api.common.exception.BusinessRuleException;
 import com.peoplebase.api.common.exception.ConflictException;
-import com.peoplebase.api.payroll.repository.PayrollCoverageStore;
-import com.peoplebase.api.payroll.repository.PayrollCoverageStore.Candidate;
 import com.peoplebase.api.payroll.service.PayrollInputFoundation.Action;
 import com.peoplebase.api.payroll.service.PayrollInputFoundation.Authority;
 import java.math.BigDecimal;
@@ -52,7 +50,7 @@ public class PayrollInputValidation {
     }
 
     private final PayrollInputFoundation access;
-    private final PayrollCoverageStore coverage;
+    private final PayrollPlanEligibilityService eligibility;
     private final PayrollPolicyDecision decisions;
     private final Clock clock;
 
@@ -68,13 +66,12 @@ public class PayrollInputValidation {
     public boolean eligible(Authority authority, long employee) {
         if (authority.action() == Action.VIEW || !authority.employees().contains(employee))
             throw AuthorizationService.denied();
-        var days = coverage.candidates(authority.period().id(), employee);
-        return !days.isEmpty() && days.stream().allMatch(Candidate::compensationCovered);
+        return eligibility.acceptsInput(authority.period().id(), employee);
     }
 
     public void checkEmployee(Authority authority, long employee) {
         if (!eligible(authority, employee))
-            throw new BusinessRuleException("Nhân viên chưa đủ nguồn việc làm, hợp đồng hoặc lương trong kỳ.");
+            throw new BusinessRuleException("Nhân viên chưa đủ điều kiện kế hoạch lương, thiếu nguồn lương hoặc có vấn đề chặn.");
     }
 
     public void checkManualEntry(Authority authority, long employee, Manual input) {

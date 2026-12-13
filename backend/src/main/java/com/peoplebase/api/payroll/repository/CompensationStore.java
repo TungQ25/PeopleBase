@@ -14,7 +14,7 @@ import org.springframework.stereotype.Repository;
 public class CompensationStore {
     private final JdbcTemplate jdbc;
 
-    // No employee-to-plan mapping yet. Lock all intersecting periods in stable order.
+    // Compensation is shared across plans. Protect historical snapshots even without a V41 assignment.
     public boolean lockWritableRange(LocalDate from, LocalDate to) {
         var statuses = jdbc.queryForList("""
                 select status from payroll_periods where period_span && daterange(?,?,'[)')

@@ -23,16 +23,15 @@ public class PayrollContractResolver {
     public List<Day> resolve(long period, long employee) {
         var days = employment.resolve(period, employee);
         var sources = contracts.intersecting(period, employee);
-        return days.stream().map(day -> {
-            if (day.result() != PayrollEmploymentResolver.Result.ACTIVE)
-                return new Day(day, Result.EMPLOYMENT_NOT_ACTIVE, null);
-            for (var source : sources) {
-                if (source.covers(day.date())) {
-                    var result = "PENDING_EFFECTIVE".equals(source.status()) ? Result.PENDING_EFFECTIVE : Result.COVERED;
-                    return new Day(day, result, source);
-                }
-            }
-            return new Day(day, Result.MISSING_PRIMARY_CONTRACT, null);
-        }).toList();
+        return days.stream().map(day -> resolveDay(day, sources.stream()
+                .filter(source -> source.covers(day.date())).findFirst().orElse(null))).toList();
+    }
+
+    static Day resolveDay(PayrollEmploymentResolver.Day day, Contract source) {
+        if (day.result() != PayrollEmploymentResolver.Result.ACTIVE)
+            return new Day(day, Result.EMPLOYMENT_NOT_ACTIVE, null);
+        if (source == null) return new Day(day, Result.MISSING_PRIMARY_CONTRACT, null);
+        var result = "PENDING_EFFECTIVE".equals(source.status()) ? Result.PENDING_EFFECTIVE : Result.COVERED;
+        return new Day(day, result, source);
     }
 }

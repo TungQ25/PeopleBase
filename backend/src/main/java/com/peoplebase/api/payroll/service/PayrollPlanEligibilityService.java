@@ -5,6 +5,7 @@ import com.peoplebase.api.payroll.service.PayrollParticipationResolver.Day;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.time.LocalDate;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -27,6 +28,37 @@ public class PayrollPlanEligibilityService {
 
     public record Summary(long periodId, long employeeId, Outcome outcome, int eligibleDays,
                           List<Blocker> blockers, List<Evaluation> days) {}
+
+    record Candidate(long employee, LocalDate date, boolean joined, boolean salary, boolean allowancesValid,
+                     Evaluation evaluation) {
+        boolean compensationCovered() {
+            return evaluation.outcome() == Outcome.ELIGIBLE && salary && allowancesValid;
+        }
+    }
+
+    // Same rules as evaluate(), using a single statement for the organization or a locked input target.
+    List<Candidate> candidates(long period, Long employee) {
+        var result = new ArrayList<Candidate>();
+        for (var source : coverage.sources(period, employee)) {
+            var e = source.employment();
+            var employment = new PayrollEmploymentResolver.Day(e.date(), PayrollEmploymentResolver.classify(e),
+                    e.statusId(), e.placementId());
+            var contract = PayrollContractResolver.resolveDay(employment, source.contract());
+            var membership = source.membership();
+            var day = new Day(membership, contract, PayrollParticipationResolver.classify(membership, contract));
+            var evaluation = evaluateDay(day);
+            if (evaluation.outcome() != Outcome.EXCLUDED)
+                result.add(new Candidate(source.employee(), e.date(), e.joined() != null,
+                        source.salary(), source.allowancesValid(), evaluation));
+        }
+        return result;
+    }
+
+    boolean acceptsInput(long period, long employee) {
+        var days = candidates(period, employee);
+        return !days.isEmpty() && days.stream().allMatch(Candidate::compensationCovered)
+                && !coverage.hasBlockingIssue(period, employee);
+    }
 
     // Internal, after caller authorization. A period issue must not rewrite historical day outcomes.
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)

@@ -38,7 +38,7 @@ public class PayrollParticipationResolver {
         return List.copyOf(result);
     }
 
-    private Result classify(Membership membership, PayrollContractResolver.Day day) {
+    static Result classify(Membership membership, PayrollContractResolver.Day day) {
         return switch (day.employment().result()) {
             case BEFORE_JOIN, ONBOARDING_CANCELLED, AFTER_EXIT, CEO_EXCLUDED -> Result.OUTSIDE_EMPLOYMENT;
             case MISSING_EMPLOYMENT_CONTEXT, INACTIVE_POLICY_REVIEW, REHIRE_REVIEW, ACTIVE -> {

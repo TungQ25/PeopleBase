@@ -1394,6 +1394,7 @@ class ManualAttendanceIntegrationTests {
         long period = openSalaryPeriod();
         var start = LocalDate.of(2031, 2, 1);
         long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        assignInputPlan(employee);
         long contract = laborContract(employee, DAY, null);
         long asset = payrollDecision(ownerId);
         var initial = new Assign(employee, contract, BigDecimal.TEN, start, null, asset, "Initial");
@@ -1435,6 +1436,7 @@ class ManualAttendanceIntegrationTests {
         long period = openSalaryPeriod();
         var start = LocalDate.of(2031, 2, 1);
         long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        assignInputPlan(employee);
         long contract = laborContract(employee, DAY, null);
         long asset = payrollDecision(ownerId);
         compensationService.assignBaseSalary(new Assign(employee, contract, BigDecimal.TEN,
@@ -2174,6 +2176,7 @@ class ManualAttendanceIntegrationTests {
         long period = openSalaryPeriod();
         var join = LocalDate.of(2025, 2, 15);
         long employee = joined(join, departmentId, teamId);
+        assignInputPlan(employee);
         var start = LocalDate.of(2031, 2, 1);
         long contract = laborContract(employee, start, null);
         long decision = payrollDecision(ownerId);
@@ -2210,6 +2213,8 @@ class ManualAttendanceIntegrationTests {
         long outside = joined(join.plusMonths(1), departmentId, teamId);
         long contract = laborContract(employee, join, null);
         long period = salaryPeriods.create(new Create("HISTORY", "2025-02", policy, join.plusDays(15), "Check"), OWNER).id();
+        planAssignments.assign(new PayrollPlanDtos.Assign(employee, policy, join, join.withDayOfMonth(28).plusDays(1),
+                payrollDecision(ownerId), "Historical plan"), OWNER);
         compensationService.assignBaseSalary(new Assign(employee, contract, BigDecimal.ONE, join,
                 join.withDayOfMonth(28).plusDays(1), payrollDecision(ownerId), "Salary"), OWNER);
         var action = PayrollInputFoundation.Action.IMPORT;
@@ -2228,8 +2233,85 @@ class ManualAttendanceIntegrationTests {
                 .isInstanceOf(BusinessRuleException.class);
     }
 
+    @Test
+    void payrollPlanIntegrationSeparatesPeriodsAndIgnoresSalaryOutsideAssignedDays() {
+        long period = openSalaryPeriod();
+        long policy = id("select policy_id from payroll_periods where id=?", period);
+        var feb = LocalDate.of(2031, 2, 1);
+        var cut = feb.plusDays(10);
+        long b = salaryPolicy("B", 0, DAY, null,
+                id("select work_credit_policy_id from payroll_policies where id=?", policy),
+                id("select overtime_basis_policy_id from payroll_policies where id=?", policy));
+        long second = salaryPeriods.create(new Create("FEB-B", "2031-02", b, feb.plusMonths(1), "B"), OWNER).id();
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        long asset = payrollDecision(ownerId);
+        long contract = laborContract(employee, DAY, null);
+        compensationService.assignBaseSalary(new Assign(employee, contract, BigDecimal.TEN, DAY, cut,
+                asset, "First segment"), OWNER);
+        planAssignments.assign(new PayrollPlanDtos.Assign(employee, policy, DAY, cut, asset, "A"), OWNER);
+        planAssignments.assign(new PayrollPlanDtos.Assign(employee, b, cut, null, asset, "B"), OWNER);
+        var first = payrollReadiness.read(period, OWNER);
+        assertThat(first.requiredDays()).isEqualTo(10);
+        assertThat(first.compensationComplete()).isTrue();
+        assertThat(first.days().getLast().workDate()).isEqualTo(cut.minusDays(1));
+        assertThat(first.holds()).containsExactly("WORK_CREDIT", "OT_KPI_CAPTURE", "INPUT_LOCK");
+        var next = payrollReadiness.read(second, OWNER);
+        assertThat(next.requiredDays()).isEqualTo(18);
+        assertThat(next.days().getFirst().workDate()).isEqualTo(cut);
+        assertThat(next.blockers()).contains("MISSING_OR_OVERLAP_SALARY").doesNotContain("MISSING_PLAN_ASSIGNMENT");
+        payrollInputs.enterDeductions(period, deductionEntry(employee, 0, "A"), OWNER);
+        assertThatThrownBy(() -> payrollInputs.enterDeductions(second, deductionEntry(employee, 0, "B"), OWNER))
+                .isInstanceOf(BusinessRuleException.class);
+    }
+
+    @Test
+    void payrollPlanIntegrationRechecksAssignmentsOnConfirmImportAndManualEntry() throws Exception {
+        long period = openSalaryPeriod();
+        long employee = eligibleInputEmployee();
+        long assignment = id("select id from payroll_plan_assignments where employee_id=?", employee);
+        payrollInputs.enterDeductions(period, deductionEntry(employee, 0, "Before change"), OWNER);
+        planAssignments.end(assignment, new PayrollPlanDtos.End(employee, DAY, LocalDate.of(2031, 2, 1),
+                payrollDecision(ownerId), "End"), OWNER);
+        var missing = payrollReadiness.read(period, OWNER);
+        assertThat(missing.blockers()).contains("MISSING_PLAN_ASSIGNMENT", "INPUT_OUTSIDE_PAYROLL_POPULATION");
+        assertThat(missing.compensationComplete()).isFalse();
+        assertThat(missing.inputComplete()).isFalse();
+        assertThatThrownBy(() -> inputConfirmations.deductions(period, 1,
+                new ConfirmInput(employee, true, true), OWNER)).isInstanceOf(BusinessRuleException.class);
+        assertThatThrownBy(() -> payrollInputs.enterManual(period, new EnterManual(employee, "PROJECT_BONUS",
+                BigDecimal.ONE, "Manual", null, code()), OWNER)).isInstanceOf(BusinessRuleException.class);
+        long file = archiveWorkbook(ownerId, deductionWorkbook(inputCode(employee)));
+        var result = payrollImports.importDeductions(period, new ImportRequest(file, "Excel", code()), OWNER);
+        assertThat(result.errors().getFirst().code()).isEqualTo("INELIGIBLE");
+        assertThat(result.batchId()).isNull();
+        assertThat(count("select count(*) from payroll_deduction_inputs where not confirmed")).isOne();
+        assertThat(count("select count(*) from payroll_manual_inputs")).isZero();
+    }
+
+    @Test
+    void payrollPlanIntegrationRejectsBlockingIssuesOnlyForAffectedEmployees() {
+        long period = openSalaryPeriod();
+        long employee = eligibleInputEmployee();
+        long other = eligibleInputEmployee();
+        jdbc.update("""
+                insert into payroll_issues(period_id,employee_id,code,blocking,details,recorded_by_id,recorded_at)
+                values (?,?,'SOURCE',true,'Private',?,current_timestamp)
+                """, period, employee, ownerId);
+        assertThatThrownBy(() -> payrollInputs.enterDeductions(period, deductionEntry(employee, 0, "Blocked"), OWNER))
+                .isInstanceOf(BusinessRuleException.class);
+        payrollInputs.enterDeductions(period, deductionEntry(other, 0, "Other"), OWNER);
+        assertThat(payrollReadiness.read(period, OWNER).blockers()).contains("BLOCKING_PAYROLL_ISSUE");
+    }
+
+    private long assignInputPlan(long employee) {
+        return planAssignments.assign(new PayrollPlanDtos.Assign(employee,
+                id("select id from payroll_policies where plan_code='A' and version_no=1"),
+                DAY, null, payrollDecision(ownerId), "Payroll input plan"), OWNER).id();
+    }
+
     private long eligibleInputEmployee() {
         long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        assignInputPlan(employee);
         long contract = laborContract(employee, DAY, null);
         compensationService.assignBaseSalary(new Assign(employee, contract, BigDecimal.TEN,
                 DAY, null, payrollDecision(ownerId), "Salary"), OWNER);
