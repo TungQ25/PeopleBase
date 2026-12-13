@@ -197,6 +197,7 @@ class ManualAttendanceIntegrationTests {
     @DynamicPropertySource
     static void database(DynamicPropertyRegistry p) {
         p.add("app.payroll.input.archive-root", () -> archive.toString());
+        p.add("app.payroll.payslip.archive-root", () -> payslipArchive.toString());
         if (!URL.equals(System.getProperty("manual.entry.test.url")))
             throw new IllegalStateException("Requires isolated MANUAL fixture");
         p.add("spring.datasource.url", () -> URL);
@@ -221,6 +222,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired PayrollInputConfirmationService inputConfirmations;
     @Autowired PayrollImportService payrollImports;
     @org.junit.jupiter.api.io.TempDir static Path archive;
+    @org.junit.jupiter.api.io.TempDir static Path payslipArchive;
     @Autowired CompensationEligibility eligibility;
     @Autowired CompensationService compensationService;
     @Autowired WorkCreditPolicyService workCredit;
@@ -260,6 +262,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired com.peoplebase.api.payroll.service.PayrollRunService runCommands;
     @Autowired com.peoplebase.api.payroll.service.PayrollIssueService payrollIssues;
     @Autowired com.peoplebase.api.payroll.service.PayrollPayslipQueryService payslipQueries;
+    @Autowired com.peoplebase.api.payroll.service.PayrollPayslipPublicationService payslipPublications;
     @Autowired com.peoplebase.api.overtime.service.OvertimePolicyService calculationOtPolicies;
     @Autowired com.peoplebase.api.overtime.service.OvertimeRequestService calculationOtRequests;
     @Autowired com.peoplebase.api.overtime.service.OvertimeWorkflowService calculationOtWorkflow;
@@ -4119,6 +4122,11 @@ class ManualAttendanceIntegrationTests {
         verifyWorkCreditCalculation("M03_DETAIL");
     }
     @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"PUBLISH_RACE","PUBLISH_ROLLBACK","PUBLISH_CORRUPT"})
+    void payslipPublicationPreservesArtifactsAndRollsBackAtCommit(String mode) throws Exception {
+        verifyWorkCreditCalculation("M03_"+mode);
+    }
+    @ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings={"REVIEW","REJECT","REVIEW_SOURCE"})
     void payrollRunReviewAndRejectionPinExactRunAndSource(String mode) throws Exception {
         verifyWorkCreditCalculation("M02_"+mode);
@@ -4588,6 +4596,65 @@ class ManualAttendanceIntegrationTests {
         assertThat(detail.run().net()).isEqualByComparingTo(BigDecimal.valueOf(719000-pit));
         assertThat(count("select count(*) from payroll_run_commands")).isOne();
         assertThat(count("select count(*) from audit_logs where action='PAYROLL_RUN_EXECUTE'")).isOne();
+        if(mode.startsWith("M03_PUBLISH")) {
+            var publish=new com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Publish(UUID.randomUUID(),0,
+                    com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Operation.PUBLISH,"First publication");
+            assertThatThrownBy(()->payslipPublications.change(period,employee,1,publish,OWNER)).isInstanceOf(ConflictException.class);
+            grantPayrollApprover(approver);
+            runCommands.review(period,new com.peoplebase.api.payroll.dto.PayrollRunDtos.Change(UUID.randomUUID(),1L,1,1,"Review",null),OWNER);
+            runCommands.approve(period,new com.peoplebase.api.payroll.dto.PayrollRunDtos.Change(UUID.randomUUID(),2L,1,1,"Approve",
+                    payrollDecision(id("select id from user_accounts where username=?",approver))),approver);
+            long filesBefore; try(var files=Files.list(payslipArchive)){ filesBefore=files.count(); }
+            if(mode.endsWith("ROLLBACK")) {
+                jdbc.execute("create function fail_payslip_commit() returns trigger language plpgsql as $$ begin if NEW.action='PAYSLIP_PUBLISH' then raise exception 'publication commit rollback'; end if; return null; end $$");
+                jdbc.execute("create constraint trigger fail_payslip_commit after insert on audit_logs deferrable initially deferred for each row execute function fail_payslip_commit()");
+                assertThatThrownBy(()->payslipPublications.change(period,employee,1,publish,OWNER)).hasStackTraceContaining("publication commit rollback");
+                assertThat(count("select count(*) from payroll_payslip_publications")).isZero();
+                assertThat(count("select count(*) from document_assets where classification='PAYSLIP'")).isZero();
+                try(var files=Files.list(payslipArchive)){ assertThat(files.count()).isEqualTo(filesBefore); }
+                jdbc.execute("drop trigger fail_payslip_commit on audit_logs"); jdbc.execute("drop function fail_payslip_commit()");
+            }
+            if(mode.endsWith("RACE")) try(var pool=Executors.newFixedThreadPool(2)) {
+                var gate=new CyclicBarrier(2);
+                Callable<com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Publication> submit=()->{
+                    gate.await(10,TimeUnit.SECONDS);
+                    try{return payslipPublications.change(period,employee,1,publish,OWNER);}
+                    catch(org.springframework.dao.DataAccessException | ConflictException ex){return null;}
+                };
+                var a=pool.submit(submit); var b=pool.submit(submit);
+                var first=a.get(30,TimeUnit.SECONDS); var second=b.get(30,TimeUnit.SECONDS);
+                assertThat(first!=null || second!=null).isTrue();
+            }
+            var published=payslipPublications.change(period,employee,1,publish,OWNER);
+            assertThat(published.document().revision()).isOne();
+            assertThat(payslipPublications.change(period,employee,1,publish,OWNER)).isEqualTo(published);
+            var content=payslipPublications.download(period,employee,1,1,"Check artifact",OWNER);
+            assertThat(new String(content,java.nio.charset.StandardCharsets.UTF_8)).contains("719000","M03/1","Phiếu lương").doesNotContain("Statement","storage_key");
+            String key=jdbc.queryForObject("select storage_key from document_assets where classification='PAYSLIP'",String.class);
+            if(mode.endsWith("CORRUPT")) {
+                Files.write(payslipArchive.resolve(key),new byte[]{1,2,3});
+                assertThatThrownBy(()->payslipPublications.download(period,employee,1,1,"Detect corrupt",OWNER)).isInstanceOf(ConflictException.class);
+                return;
+            }
+            var replace=new com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Publish(UUID.randomUUID(),1,
+                    com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Operation.REPLACE,"New display version");
+            var replaced=payslipPublications.change(period,employee,1,replace,OWNER);
+            assertThat(replaced.document().revision()).isEqualTo(2);
+            assertThat(payslipPublications.download(period,employee,1,1,"Preserve old",OWNER)).isEqualTo(content);
+            var withdraw=new com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Publish(UUID.randomUUID(),2,
+                    com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Operation.WITHDRAW,"Withdraw display");
+            assertThat(payslipPublications.change(period,employee,1,withdraw,OWNER).document().operation()).isEqualTo("WITHDRAW");
+            var reissue=new com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Publish(UUID.randomUUID(),3,
+                    com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Operation.PUBLISH,"Reissue display");
+            assertThat(payslipPublications.change(period,employee,1,reissue,OWNER).document().revision()).isEqualTo(4);
+            assertThat(payslipPublications.history(period,employee,1,4,2,"History",OWNER)).extracting(x->x.revision()).containsExactly(3,2);
+            assertThatThrownBy(()->payslipPublications.change(period,employee,1,replace,approver)).isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
+            assertThatThrownBy(()->jdbc.update("delete from payroll_payslip_document_events")).isInstanceOf(org.springframework.dao.DataAccessException.class);
+            assertThat(payslipQueries.detail(period,employee,1,"Unchanged official money",OWNER).version().net()).isEqualByComparingTo("719000");
+            mvc.perform(get(path.replace("/runs","/employees/"+employee+"/payslips/1/documents/4")).with(user(OWNER)).param("purpose","Download"))
+                    .andExpect(status().isOk()).andExpect(header().string("Content-Security-Policy",org.hamcrest.Matchers.containsString("sandbox")));
+            return;
+        }
         if(mode.equals("M03_DETAIL")) {
             String detailPath="/api/payroll/periods/"+period+"/employees/"+employee+"/payslips/1";
             mvc.perform(get(detailPath).param("purpose","Review")).andExpect(status().isUnauthorized());

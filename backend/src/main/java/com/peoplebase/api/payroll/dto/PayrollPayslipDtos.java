@@ -3,6 +3,7 @@ package com.peoplebase.api.payroll.dto;
 import java.math.BigDecimal;
 import java.time.*;
 import java.util.*;
+import jakarta.validation.constraints.*;
 
 public final class PayrollPayslipDtos {
     private PayrollPayslipDtos() {}
@@ -22,4 +23,9 @@ public final class PayrollPayslipDtos {
     public record Source(long referenceId,String kind,LocalDate workDate,Long assignmentId,Long contractId,Long compensationId,
                          Long attendanceVersionId,Long leaveRequestId,Long overtimeDetailId,Long bonusProposalId,Integer bonusVersion,
                          Long manualInputId,Integer deductionVersion) {}
+    public enum Operation { PUBLISH,REPLACE,WITHDRAW }
+    public record Publish(@NotNull UUID requestKey,@NotNull @PositiveOrZero Integer expectedRevision,@NotNull Operation operation,
+                          @NotBlank @Size(max=2000) String reason) implements PayrollRunDtos.Input {}
+    public record Document(long payslipId,int revision,String operation,String templateVersion,Instant recordedAt,Long actorId) {}
+    public record Publication(long periodId,long employeeId,int runVersion,Document document) {}
 }
