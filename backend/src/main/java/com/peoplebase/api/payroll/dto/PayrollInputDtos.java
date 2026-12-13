@@ -3,10 +3,28 @@ package com.peoplebase.api.payroll.dto;
 import com.fasterxml.jackson.annotation.JsonAnySetter;
 import jakarta.validation.constraints.*;
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.List;
 
 public final class PayrollInputDtos {
     private PayrollInputDtos() {}
+
+    public record Decision(long enteredById, Instant enteredAt, boolean confirmed,
+                           Long confirmedById, Instant confirmedAt) {}
+
+    public record Deduction(int versionNo, Long importBatchId, BigDecimal bhxhAmount, BigDecimal bhytAmount,
+                            BigDecimal bhtnAmount, BigDecimal pitAmount, String sourceNote, Decision decision) {}
+
+    public record ManualItem(long id, String componentCode, BigDecimal amount, String sourceNote,
+                             Long evidenceAssetId, Decision decision) {}
+
+    public record Current(long periodId, long employeeId, Deduction deduction, List<ManualItem> manual) {}
+
+    public record InputEvent(String action, Long actorId, Instant occurredAt, Integer versionNo,
+                             Long manualId, Long importBatchId, Boolean sourceVerified, Boolean acknowledgeZero) {}
+
+    public record History(long periodId, long employeeId, List<Deduction> deductions, List<ManualItem> manual,
+                          List<InputEvent> events) {}
 
     public record ConfirmInput(@NotNull @Positive Long employeeId,
                                @NotNull @AssertTrue Boolean sourceVerified,

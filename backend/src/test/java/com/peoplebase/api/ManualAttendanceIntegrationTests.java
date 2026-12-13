@@ -2263,6 +2263,90 @@ class ManualAttendanceIntegrationTests {
                 .andExpect(jsonPath("$.inputRequiredEmployees").value(1));
     }
 
+    @Test
+    void payrollInputQueryFollowsLatestVersionAndIsolatesEmployeeHistoryAfterSnapshot() throws Exception {
+        long period = openSalaryPeriod();
+        long employee = eligibleInputEmployee();
+        long other = eligibleInputEmployee();
+        String actor = member();
+        String path = "/api/payroll/periods/" + period + "/inputs";
+        String emp = Long.toString(employee);
+        mvc.perform(get(path).param("employeeId", emp)).andExpect(status().isUnauthorized());
+        grant(actor, "ORGANIZATION", "payroll.view");
+        grant(actor, "ORGANIZATION", PayrollInputFoundation.Action.ENTER.permission);
+        grant(actor, "SELF", PayrollInputFoundation.Action.VIEW.permission);
+        for (String url : List.of(path, path + "/history"))
+            mvc.perform(get(url).param("employeeId", emp).with(user(actor))).andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", PayrollInputFoundation.Action.VIEW.permission);
+        mvc.perform(get(path).with(user(actor))).andExpect(status().isBadRequest());
+        mvc.perform(get(path).param("employeeId", "0").with(user(actor))).andExpect(status().isBadRequest());
+        mvc.perform(get("/api/payroll/periods/999999/inputs").param("employeeId", emp).with(user(actor)))
+                .andExpect(status().isNotFound());
+        mvc.perform(get(path).param("employeeId", emp).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.deduction").doesNotExist()).andExpect(jsonPath("$.manual.length()").value(0));
+        long asset = archiveWorkbook(ownerId, deductionWorkbook(inputCode(employee)));
+        var batch = payrollImports.importDeductions(period, new ImportRequest(asset, "Shared confidential note", code()), OWNER);
+        var confirm = new ConfirmInput(employee, true, true);
+        inputConfirmations.deductions(period, 1, confirm, OWNER);
+        payrollInputs.enterDeductions(period, new EnterDeductions(employee, 1, BigDecimal.ONE, BigDecimal.ONE,
+                BigDecimal.TEN, BigDecimal.TEN, "Corrected"), OWNER);
+        payrollInputs.enterDeductions(period, deductionEntry(other, 0, "Other confidential note"), OWNER);
+        long manual = payrollInputs.enterManual(period, new EnterManual(employee, "PROJECT_BONUS", BigDecimal.TEN,
+                "Project", null, "private-source-key"), OWNER).id();
+        inputConfirmations.manual(period, manual, confirm, OWNER);
+        payrollInputs.enterManual(period, new EnterManual(other, "OTHER_DEDUCTIONS", BigDecimal.ONE,
+                "Other confidential note", null, code()), OWNER);
+        prepareSalarySnapshot(period);
+        long auditCount = count("select count(*) from audit_logs");
+        mvc.perform(get(path).param("employeeId", emp).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.deduction.versionNo").value(2))
+                .andExpect(jsonPath("$.deduction.pitAmount").value(10))
+                .andExpect(jsonPath("$.deduction.decision.confirmed").value(false))
+                .andExpect(jsonPath("$.manual.length()").value(1))
+                .andExpect(jsonPath("$.manual[0].id").value(manual))
+                .andExpect(jsonPath("$.manual[0].decision.confirmedById").value(ownerId));
+        var result = mvc.perform(get(path + "/history").param("employeeId", emp).with(user(actor)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.deductions.length()").value(2))
+                .andExpect(jsonPath("$.deductions[0].sourceNote").value("Corrected"))
+                .andExpect(jsonPath("$.deductions[1].importBatchId").value(batch.batchId().intValue()))
+                .andExpect(jsonPath("$.deductions[1].decision.confirmed").value(true))
+                .andExpect(jsonPath("$.events.length()").value(5))
+                .andExpect(jsonPath("$.events[0].action").value("PAYROLL_INPUT_IMPORT"))
+                .andExpect(jsonPath("$.events[1].acknowledgeZero").value(true))
+                .andExpect(jsonPath("$.events[2].versionNo").value(2))
+                .andExpect(jsonPath("$.events[3].manualId").value(manual))
+                .andExpect(jsonPath("$.events[4].sourceVerified").value(true)).andReturn();
+        assertThat(result.getResponse().getContentAsString()).doesNotContain("Shared confidential note",
+                "Other confidential note", "private-source-key", "storageKey", "fileAssetId", "grant", "sha256");
+        assertThat(count("select count(*) from audit_logs")).isEqualTo(auditCount);
+    }
+
+    @Test
+    void payrollInputQueryProtectsHistoricalTargetsWithoutInventingAudit() throws Exception {
+        long period = openSalaryPeriod();
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        var mid = LocalDate.of(2031, 2, 15);
+        jdbc.update("update employee_assignments set effective_to=? where employee_id=?", mid, employee);
+        placement(employee, "CEO", null, null, mid, mid.plusDays(1));
+        placement(employee, "EMPLOYEE", departmentId, teamId, mid.plusDays(1), null);
+        jdbc.update("""
+                insert into payroll_deduction_inputs(period_id,employee_id,version_no,bhxh_amount,bhyt_amount,
+                    bhtn_amount,pit_amount,source_note,entered_by_id,entered_at)
+                values (?,?,1,1,2,3,4,'Legacy',?,current_timestamp)
+                """, period, employee, ownerId);
+        String actor = member();
+        grant(actor, "ORGANIZATION", PayrollInputFoundation.Action.VIEW.permission);
+        grant(actor, "ORGANIZATION", CompensationFoundation.UPDATE_PROTECTED);
+        String path = "/api/payroll/periods/" + period + "/inputs";
+        for (String url : List.of(path, path + "/history"))
+            mvc.perform(get(url).param("employeeId", Long.toString(employee)).with(user(actor)))
+                    .andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", CompensationFoundation.VIEW_PROTECTED);
+        mvc.perform(get(path + "/history").param("employeeId", Long.toString(employee)).with(user(actor)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.deductions[0].pitAmount").value(4))
+                .andExpect(jsonPath("$.events.length()").value(0));
+    }
+
     private long payrollDecision(long uploader) {
         return id("""
                 insert into document_assets(storage_key,sha256,content_type,byte_size,classification,uploaded_by_id,uploaded_at)

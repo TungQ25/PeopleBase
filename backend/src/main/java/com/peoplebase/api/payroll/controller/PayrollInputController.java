@@ -4,6 +4,7 @@ import com.peoplebase.api.payroll.dto.PayrollInputDtos.*;
 import com.peoplebase.api.payroll.service.PayrollInputService;
 import com.peoplebase.api.payroll.service.PayrollImportService;
 import com.peoplebase.api.payroll.service.PayrollInputConfirmationService;
+import com.peoplebase.api.payroll.service.PayrollInputQueryService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -17,6 +18,17 @@ public class PayrollInputController {
     private final PayrollInputService inputs;
     private final PayrollImportService imports;
     private final PayrollInputConfirmationService confirmations;
+    private final PayrollInputQueryService queries;
+
+    @GetMapping
+    public Current current(@PathVariable long periodId, @RequestParam long employeeId, Authentication actor) {
+        return queries.current(periodId, employeeId, actor.getName());
+    }
+
+    @GetMapping("/history")
+    public History history(@PathVariable long periodId, @RequestParam long employeeId, Authentication actor) {
+        return queries.history(periodId, employeeId, actor.getName());
+    }
 
     @PostMapping("/manual/{id}/confirm")
     public ManualReceipt confirmManual(@PathVariable long periodId, @PathVariable long id,
