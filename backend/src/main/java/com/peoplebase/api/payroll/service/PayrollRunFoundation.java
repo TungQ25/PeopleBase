@@ -58,6 +58,17 @@ public class PayrollRunFoundation {
         }
         return new Authority(actor.accountId(),action,grant,extra);
     }
+    public void authorizeEmployee(String username,long period,long employee,Action action) {
+        var actor=auth.access(username);
+        var range=compensationPeriod(period);
+        var target=new CompensationFoundation.Target(employee,range.start(),range.end().plusDays(1));
+        compensation.view(username,target); plans.view(username,target); inputs.view(username,period,List.of(employee));
+        var checks=java.util.stream.Stream.concat(range.start().datesUntil(range.end().plusDays(1)),java.util.stream.Stream.of(actor.date()))
+                .distinct().map(d->auth.employeeAccess(actor,employee,d)).toList();
+        grants.scopedRole(actor,action.permission,checks);
+        var sensitive=checks.stream().filter(AuthorizationService.EmployeeAccess::protectedTarget).toList();
+        if(!sensitive.isEmpty()) grants.scopedRole(actor,CompensationFoundation.UPDATE_PROTECTED,sensitive);
+    }
     private final com.peoplebase.api.payroll.repository.PayrollInputStore periods;
     private com.peoplebase.api.payroll.repository.PayrollInputStore.Period compensationPeriod(long id) { return periods.period(id); }
 }

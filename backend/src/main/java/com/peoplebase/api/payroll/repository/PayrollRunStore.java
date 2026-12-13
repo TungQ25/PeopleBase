@@ -27,8 +27,9 @@ public class PayrollRunStore {
         return jdbc.queryForList("""
                 select employee_id from payroll_payslips where period_id=?
                 union select employee_id from payroll_source_references where period_id=?
-                union select employee_id from payroll_snapshot_attendance_days where period_id=? order by employee_id
-                """,Long.class,period,period,period);
+                union select employee_id from payroll_snapshot_attendance_days where period_id=?
+                union select employee_id from payroll_issues where period_id=? and employee_id is not null order by employee_id
+                """,Long.class,period,period,period,period);
     }
     public List<Run> runs(long period,Integer version,Integer before,int limit) {
         return jdbc.query("""

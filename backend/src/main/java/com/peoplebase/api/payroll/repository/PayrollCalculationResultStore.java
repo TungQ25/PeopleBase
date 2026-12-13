@@ -67,7 +67,7 @@ public class PayrollCalculationResultStore {
                         or r.source_kind='LEAVE' and not exists(select from workflow_requests w where w.id=r.leave_request_id and w.status='APPROVED')
                         or r.source_kind='DEDUCTION' and exists(select from payroll_deduction_inputs n
                             where n.period_id=r.period_id and n.employee_id=r.employee_id and n.version_no>r.deduction_version_no)))
-                    or exists(select from payroll_issues i join payroll_source_snapshots s on s.period_id=i.period_id
+                    or exists(select from payroll_calculation_blockers i join payroll_source_snapshots s on s.period_id=i.period_id
                         where s.id=? and i.blocking and i.resolved_at is null and i.run_id is distinct from ?::bigint)
                     or exists(select from payroll_adjustments a join payroll_source_snapshots s on s.period_id=a.target_period_id
                         where s.id=? and a.status<>'REJECTED')

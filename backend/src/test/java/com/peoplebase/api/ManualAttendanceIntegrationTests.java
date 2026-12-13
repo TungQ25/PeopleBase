@@ -257,6 +257,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired com.peoplebase.api.payroll.repository.PayrollCalculationItemStore calculationItems;
     @Autowired com.peoplebase.api.payroll.service.PayrollCalculationService calculationEngine;
     @Autowired com.peoplebase.api.payroll.service.PayrollRunQueryService payrollRuns;
+    @Autowired com.peoplebase.api.payroll.service.PayrollIssueService payrollIssues;
     @Autowired com.peoplebase.api.overtime.service.OvertimePolicyService calculationOtPolicies;
     @Autowired com.peoplebase.api.overtime.service.OvertimeRequestService calculationOtRequests;
     @Autowired com.peoplebase.api.overtime.service.OvertimeWorkflowService calculationOtWorkflow;
@@ -4445,6 +4446,42 @@ class ManualAttendanceIntegrationTests {
         mvc.perform(get(path+"?beforeVersion=1").with(user(actor))).andExpect(status().isForbidden());
         grant(actor,"ORGANIZATION","payroll.view_protected");
         mvc.perform(get(path+"/1").with(user(actor))).andExpect(status().isOk());
+    }
+
+    @Test
+    void payrollIssueClassificationRetryAndApprovedWarningWaiverCommitAtomically() throws Exception {
+        long period=openSalaryPeriod();
+        var create=new com.peoplebase.api.payroll.dto.PayrollIssueDtos.Create(UUID.randomUUID(),null,null,
+                com.peoplebase.api.payroll.dto.PayrollIssueDtos.Code.REVIEW_NOTE,"Check supporting note",null,"Review note");
+        var note=payrollIssues.create(period,create,OWNER);
+        assertThat(payrollIssues.create(period,create,OWNER)).isEqualTo(note);
+        assertThat(note.stage()).isEqualTo("WARNING");
+        assertThat(note.calculationBlocking()).isFalse();
+        var payment=payrollIssues.create(period,new com.peoplebase.api.payroll.dto.PayrollIssueDtos.Create(UUID.randomUUID(),null,null,
+                com.peoplebase.api.payroll.dto.PayrollIssueDtos.Code.PAYMENT_REVIEW_REQUIRED,"Finance must reconcile",null,"Payment review"),OWNER);
+        assertThat(payment.paymentBlocking()).isTrue();
+        assertThat(payment.approvalBlocking()).isFalse();
+        var noPolicy=new com.peoplebase.api.payroll.dto.PayrollIssueDtos.Resolve(UUID.randomUUID(),"Waive non-material note",payrollDecision(ownerId));
+        assertThatThrownBy(()->payrollIssues.resolve(period,note.id(),noPolicy,true,OWNER)).isInstanceOf(ConflictException.class);
+        assertThatThrownBy(()->payrollIssues.resolve(period,payment.id(),noPolicy,true,OWNER)).isInstanceOf(ConflictException.class);
+        payrollIssues.register(new com.peoplebase.api.payroll.dto.PayrollIssueDtos.PolicyRegister(0,
+                LocalDate.ofInstant(clock.instant(),ZoneId.of("Asia/Ho_Chi_Minh")),null,payrollDecision(ownerId),"Approve non-material warning policy"),OWNER);
+        var waived=payrollIssues.resolve(period,note.id(),noPolicy,true,OWNER);
+        assertThat(waived.state()).isEqualTo("WAIVED");
+        assertThat(payrollIssues.resolve(period,note.id(),noPolicy,true,OWNER)).isEqualTo(waived);
+        assertThat(count("select count(*) from payroll_issue_events where issue_id=?",note.id())).isEqualTo(2);
+        assertThatThrownBy(()->jdbc.update("update payroll_issues set details='rewrite' where id=?",note.id()))
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+        var forged=new com.peoplebase.api.payroll.dto.PayrollIssueDtos.Create(UUID.randomUUID(),null,null,
+                com.peoplebase.api.payroll.dto.PayrollIssueDtos.Code.NEGATIVE_NET,"Fake negative",null,"Not allowed");
+        assertThatThrownBy(()->payrollIssues.create(period,forged,OWNER)).isInstanceOf(BusinessRuleException.class);
+        String actor=member();
+        String path="/api/payroll/periods/"+period+"/issues";
+        mvc.perform(get(path).with(user(actor))).andExpect(status().isForbidden());
+        grant(actor,"ORGANIZATION","payroll.view");
+        mvc.perform(get(path).with(user(actor))).andExpect(status().isOk()).andExpect(jsonPath("$.items[0].paymentBlocking").value(true));
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(json.writeValueAsString(create)))
+                .andExpect(status().isForbidden());
     }
 
     private String calculationReviewer(long period) {
