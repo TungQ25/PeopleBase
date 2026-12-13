@@ -27,7 +27,7 @@ class WorkCreditSourceTests {
                 "ABSENT".equals(presence) ? "NO_ATTENDANCE" : "COMPLETE", null, null, null,
                 BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, false, false, null);
         var row = new Row(DATE, 2, 1L, null, 1, 1, attendance);
-        return WorkCreditSourceService.match(schedule, List.of(PIN), List.of(row), List.of(leaves));
+        return WorkCreditSourceService.match(schedule, List.of(PIN), List.of(row), List.of(leaves), java.util.Map.of());
     }
 
     @Test

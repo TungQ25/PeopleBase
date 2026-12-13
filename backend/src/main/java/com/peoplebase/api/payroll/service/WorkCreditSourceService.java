@@ -5,6 +5,8 @@ import com.peoplebase.api.attendance.repository.AttendancePayrollSource.Day;
 import com.peoplebase.api.payroll.repository.WorkCreditSourceStore;
 import com.peoplebase.api.payroll.repository.WorkCreditSourceStore.*;
 import com.peoplebase.api.payroll.repository.WorkCreditStore.Policy;
+import com.peoplebase.api.payroll.repository.WorkCreditStore;
+import com.peoplebase.api.payroll.repository.WorkCreditStore.Latest;
 import com.peoplebase.api.payroll.service.StandardWorkMinutesService.Daily;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -21,8 +23,10 @@ public class WorkCreditSourceService {
     private final PayrollPlanEligibilityService eligibility;
     private final AttendancePayrollSource attendance;
     private final WorkCreditSourceStore store;
+    private final WorkCreditStore decisions;
 
-    public record Shift(String slot, Attendance attendance, Leave leave) {}
+    public record Applied(long id, int minutes) {}
+    public record Shift(String slot, Attendance attendance, Leave leave, int lastRevision, Applied decision) {}
     public record Sources(Daily schedule, boolean required, Day finalized, List<Shift> shifts, List<String> blockers) {}
     public record Result(long employeeId, Policy policy, Integer standardMinutes, List<Sources> days,
                          List<String> blockers) {}
@@ -47,18 +51,21 @@ public class WorkCreditSourceService {
                 .collect(Collectors.groupingBy(Row::date));
         var leaves = store.approved(employee, target.from(), target.to()).stream()
                 .collect(Collectors.groupingBy(Leave::date));
+        var latest = decisions.latest(context.policy().periodId(), employee).stream()
+                .collect(Collectors.groupingBy(Latest::date, Collectors.toMap(Latest::slot, d -> d)));
         var days = summary.days().stream().map(day -> {
             var date = day.source().date();
             if (!required.contains(date)) return new Sources(day, false, null, List.of(), List.of());
             return match(day, finalized.getOrDefault(date, List.of()), rows.getOrDefault(date, List.of()),
-                    leaves.getOrDefault(date, List.of()));
+                    leaves.getOrDefault(date, List.of()), latest.getOrDefault(date, Map.of()));
         }).toList();
         var blockers = new LinkedHashSet<>(summary.blockers());
         days.forEach(d -> blockers.addAll(d.blockers()));
         return new Result(employee, context.policy(), summary.standardMinutes(), days, List.copyOf(blockers));
     }
 
-    static Sources match(Daily day, List<Day> evidence, List<Row> rows, List<Leave> leaves) {
+    static Sources match(Daily day, List<Day> evidence, List<Row> rows, List<Leave> leaves,
+                         Map<String, Latest> latest) {
         var issues = new LinkedHashSet<>(day.blockers());
         var source = day.source();
         var pinned = evidence.size() == 1 ? evidence.getFirst() : null;
@@ -101,9 +108,18 @@ public class WorkCreditSourceService {
                 continue;
             }
             if (leave != null && !"ABSENT".equals(result.presence())) issues.add("LEAVE_CONFLICT_OR_HISTORY");
-            if ("INCOMPLETE".equals(result.completion()))
-                issues.add(result.acceptedIssueId() == null ? "UNRESOLVED_INCOMPLETE" : "WORK_CREDIT_DECISION_REQUIRED");
-            shifts.add(new Shift(slot.slot(), result, leave));
+            var last = latest.get(slot.slot());
+            Applied applied = null;
+            if ("INCOMPLETE".equals(result.completion())) {
+                if (result.acceptedIssueId() == null) issues.add("UNRESOLVED_INCOMPLETE");
+                else if (last != null && last.verified() && last.versionId() == pinned.periodVersionId()
+                        && last.sourceType().equals(pinned.correctedRunId() == null ? "BASE" : "CORRECTED")
+                        && last.resultId() == result.resultId() && last.issueId() == result.acceptedIssueId()
+                        && last.minutes() <= shift.minutes() && leave == null)
+                    applied = new Applied(last.id(), last.minutes());
+                else issues.add("WORK_CREDIT_DECISION_REQUIRED");
+            }
+            shifts.add(new Shift(slot.slot(), result, leave, last == null ? 0 : last.revision(), applied));
         }
         if (!results.isEmpty()) issues.add("ATTENDANCE_SCHEDULE_MISMATCH");
         if (!requests.isEmpty()) issues.add("LEAVE_CONFLICT_OR_HISTORY");

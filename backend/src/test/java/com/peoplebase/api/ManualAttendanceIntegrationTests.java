@@ -71,6 +71,8 @@ import com.peoplebase.api.payroll.dto.CompensationDtos.End;
 import com.peoplebase.api.payroll.dto.CompensationDtos.Revise;
 import java.math.BigDecimal;
 import com.peoplebase.api.payroll.service.WorkCreditPolicyService;
+import com.peoplebase.api.payroll.dto.WorkCreditDecisionDtos;
+import com.peoplebase.api.payroll.service.WorkCreditDecisionService;
 import com.peoplebase.api.payroll.service.WorkCreditFoundation;
 import com.peoplebase.api.payroll.service.StandardWorkMinutesService;
 import com.peoplebase.api.payroll.service.WorkCreditSourceService;
@@ -205,6 +207,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired CompensationEligibility eligibility;
     @Autowired CompensationService compensationService;
     @Autowired WorkCreditPolicyService workCredit;
+    @Autowired WorkCreditDecisionService creditDecisions;
     @Autowired WorkCreditFoundation credits;
     @Autowired StandardWorkMinutesService standardWork;
     @Autowired WorkCreditSourceService creditSources;
@@ -3089,7 +3092,6 @@ class ManualAttendanceIntegrationTests {
                 """, "fixture/" + code(), uploader);
     }
 
-    @Test
     private long januaryCreditPeriod() {
         var from = DAY.withDayOfMonth(1);
         long work = workCredit.register(new Register(0, from, null, payrollDecision(ownerId), "Work"), OWNER).id();
@@ -3284,6 +3286,102 @@ class ManualAttendanceIntegrationTests {
         long bad = salaryPeriods.create(new Create("BAD", "2031-02", policy, mid.plusMonths(1), "Legacy"), OWNER).id();
         assertThatThrownBy(() -> tx().execute(s -> credits.view(OWNER, bad, employee)))
                 .isInstanceOf(ConflictException.class);
+    }
+
+    @ParameterizedTest
+    @EnumSource(SourceType.class)
+    void workCreditDecisionRequiresExactAcceptedSourceAndSerializesRevisions(SourceType source) throws Exception {
+        long period = januaryCreditPeriod();
+        var f = fixture(true, true, false);
+        long employee = f.employee();
+        long schedule = f.schedule();
+        if (source == SourceType.CORRECTED) {
+            var correction = readerCorrection(f);
+            schedule = id("select schedule_id from schedule_source_corrections where id=?", correction.id());
+        }
+        long attendance = reviewOneDay(schedule);
+        manual.create(employee, input(CHECK_IN, 8, 0, 0), OWNER);
+        long issue = id("select id from attendance_issues where employee_id=? and state='OPEN' and code='INCOMPLETE'", employee);
+        reviews.review(employee, issue, new ReviewRequest(ReviewAction.ACCEPT_AS_INCOMPLETE, "Evidence"), OWNER);
+        var sealed = periodService.finalizePeriod(attendance, new FinalizeRequest(1L, "Finalize"), OWNER);
+        var shift = creditSources.read(OWNER, period, employee).days().get(5).shifts().getFirst();
+        var type = WorkCreditDecisionDtos.Source.valueOf(source.name());
+        long result = shift.attendance().resultId();
+        String actor = member();
+        long account = id("select id from user_accounts where username=?", actor);
+        long asset = payrollDecision(account);
+        var first = new WorkCreditDecisionDtos.Resolve(DAY, shift.slot(), type, sealed.periodVersionId(),
+                result, issue, 0, 0, asset, "  Accepted zero  ");
+        String path = "/api/payroll/periods/" + period + "/employees/" + employee + "/work-credit-decisions";
+        String body = json.writeValueAsString(first);
+        mvc.perform(post(path).contentType("application/json").content(body)).andExpect(status().isUnauthorized());
+        grant(actor, "ORGANIZATION", WorkCreditFoundation.VIEW);
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", WorkCreditFoundation.RESOLVE);
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isConflict());
+        laborContract(employee, DAY, null);
+        long policy = id("select policy_id from payroll_periods where id=?", period);
+        planAssignments.assign(new PayrollPlanDtos.Assign(employee, policy, DAY, null, payrollDecision(ownerId), "Plan"), OWNER);
+        var wrong = new WorkCreditDecisionDtos.Resolve(DAY, shift.slot(), type, sealed.periodVersionId(),
+                result + 1, issue, 0, 60, asset, "Wrong result");
+        assertThatThrownBy(() -> creditDecisions.resolve(period, employee, wrong, actor)).isInstanceOf(ConflictException.class);
+        var foreign = new WorkCreditDecisionDtos.Resolve(DAY, shift.slot(), type, sealed.periodVersionId(),
+                result, issue, 0, 60, payrollDecision(ownerId), "Wrong owner");
+        assertThatThrownBy(() -> creditDecisions.resolve(period, employee, foreign, actor)).isInstanceOf(BusinessRuleException.class);
+        var over = new WorkCreditDecisionDtos.Resolve(DAY, shift.slot(), type, sealed.periodVersionId(),
+                result, issue, 0, 241, asset, "Over limit");
+        assertThatThrownBy(() -> creditDecisions.resolve(period, employee, over, actor)).isInstanceOf(BusinessRuleException.class);
+        tx().executeWithoutResult(s -> {
+            creditDecisions.resolve(period, employee, first, actor);
+            s.setRollbackOnly();
+        });
+        assertThat(count("select count(*) from payroll_work_credit_decisions")).isZero();
+        assertThat(count("select count(*) from audit_logs where action='PAYROLL_WORK_CREDIT_RESOLVE'")).isZero();
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.revision").value(1));
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isConflict());
+        var resolved = creditSources.read(actor, period, employee).days().get(5);
+        assertThat(resolved.blockers()).isEmpty();
+        assertThat(resolved.shifts().getFirst().decision().minutes()).isZero();
+        var next = new WorkCreditDecisionDtos.Resolve(DAY, shift.slot(), type, sealed.periodVersionId(),
+                result, issue, 1, 240, asset, "Updated evidence");
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var waiting = tx().execute(s -> {
+                assertThat(creditDecisions.resolve(period, employee, next, actor).revision()).isEqualTo(2);
+                int pid = jdbc.queryForObject("select pg_backend_pid()", Integer.class);
+                var retry = pool.submit(() -> catchThrowable(() -> creditDecisions.resolve(period, employee, next, actor)));
+                try {
+                    awaitBlocked(pid);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
+                }
+                return retry;
+            });
+            assertThat(waiting.get(10, TimeUnit.SECONDS)).isInstanceOf(ConflictException.class);
+        }
+        assertThat(creditSources.read(actor, period, employee).days().get(5).shifts().getFirst()
+                .decision().minutes()).isEqualTo(240);
+        assertThat(count("select count(*) from payroll_work_credit_decisions")).isEqualTo(2);
+        assertThat(count("select count(*) from audit_logs where action='PAYROLL_WORK_CREDIT_RESOLVE'")).isEqualTo(2);
+        periodService.reopen(attendance, new ReopenRequest(2L, "Recheck"), OWNER);
+        var stale = new WorkCreditDecisionDtos.Resolve(DAY, shift.slot(), type, sealed.periodVersionId(),
+                result, issue, 2, 90, asset, "Old source");
+        assertThatThrownBy(() -> creditDecisions.resolve(period, employee, stale, actor)).isInstanceOf(ConflictException.class);
+        assertThat(creditSources.read(actor, period, employee).days().get(5).shifts()).isEmpty();
+        periodService.review(attendance, new StartReview(3L, "Verify again"), OWNER);
+        var revised = periodService.finalizePeriod(attendance, new FinalizeRequest(4L, "Republish"), OWNER);
+        var published = creditSources.read(actor, period, employee).days().get(5);
+        assertThat(published.blockers()).containsExactly("WORK_CREDIT_DECISION_REQUIRED");
+        assertThat(published.shifts().getFirst().decision()).isNull();
+        assertThat(published.shifts().getFirst().lastRevision()).isEqualTo(2);
+        assertThatThrownBy(() -> creditDecisions.resolve(period, employee, stale, actor)).isInstanceOf(ConflictException.class);
+        var current = new WorkCreditDecisionDtos.Resolve(DAY, shift.slot(), type, revised.periodVersionId(),
+                result, issue, 2, 90, asset, "New version");
+        assertThat(creditDecisions.resolve(period, employee, current, actor).revision()).isEqualTo(3);
     }
 
     @Test

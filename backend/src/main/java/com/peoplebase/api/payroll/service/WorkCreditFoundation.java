@@ -67,6 +67,8 @@ public class WorkCreditFoundation {
         values.put("periodId", Long.toString(policy.periodId()));
         values.put("employeeId", Long.toString(employee));
         values.put("workDate", row.date().toString());
+        values.put("slot", row.slot());
+        values.put("payableMinutes", Integer.toString(row.minutes()));
         values.put("policyId", Long.toString(policy.policyId()));
         values.put("workCreditPolicyId", Long.toString(policy.workCreditPolicyId()));
         values.put("attendanceVersionId", Long.toString(row.versionId()));
