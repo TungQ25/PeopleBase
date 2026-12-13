@@ -17,6 +17,12 @@ import static com.peoplebase.api.overtime.dto.OvertimeWorkflowDtos.Operation.*;
 
 import com.peoplebase.api.overtime.dto.OvertimePolicyDtos.*;
 import com.peoplebase.api.overtime.enums.*;
+import com.peoplebase.api.payroll.dto.CompensationDtos;
+import com.peoplebase.api.payroll.dto.PayrollPlanDtos;
+import com.peoplebase.api.payroll.service.CompensationService;
+import com.peoplebase.api.payroll.service.PayrollOvertimeEligibilityService;
+import com.peoplebase.api.payroll.service.PayrollOvertimeEligibilityService.Outcome;
+import com.peoplebase.api.payroll.service.PayrollPlanAssignmentService;
 import com.peoplebase.api.payroll.service.PayrollOvertimePostingService;
 import com.peoplebase.api.payroll.service.PayrollOvertimeSourceResolver;
 import java.math.BigDecimal;
@@ -125,6 +131,9 @@ class OvertimePolicyIntegrationTests {
     @Autowired ObjectMapper json;
     @Autowired Flyway flyway;
     private long ownerId;
+    @Autowired PayrollOvertimeEligibilityService payrollEligibility;
+    @Autowired PayrollPlanAssignmentService payrollPlans;
+    @Autowired CompensationService salaries;
     @Autowired PayrollOvertimePostingService payrollPostings;
     @Autowired PayrollOvertimeSourceResolver payrollSources;
 
@@ -1243,6 +1252,8 @@ class OvertimePolicyIntegrationTests {
         assertThat(granted.blockers()).isEmpty();
         assertThat(checked.checks().getLast().blockers()).containsExactly("OT_PAID_POSTING_MISSING");
         assertThat(payrollPostings.validate(OWNER,salary,t.id())).isEqualTo(checked);
+        assertThatThrownBy(() -> payrollEligibility.evaluate(actor,salary,t.id())).isInstanceOf(AccessDeniedException.class);
+        verifyPayrollEligibility(salary,t.id(),date);
         var change = new OvertimeCompensationDtos.Command(UUID.randomUUID(),CORRECT_TYPE,ids,COMPENSATORY_LEAVE,null,"correct");
         assertThatThrownBy(() -> compensation.act(t.id(),past.id(),change,actor)).isInstanceOf(ConflictException.class);
         var reverse = new OvertimeCompensationDtos.Command(UUID.randomUUID(),REVERSE_PAID,List.of(ids.getFirst()),null,null,"reverse");
@@ -1253,9 +1264,15 @@ class OvertimePolicyIntegrationTests {
         assertThat(reversed.paidPostingId()).isNull();
         assertThat(reversed.source().detail().current().grantId()).isEqualTo(granted.paidPostingId());
         assertThat(reversed.source().detail().current().reversalId()).isNotNull();
+        assertThat(payrollEligibility.evaluate(OWNER,salary,t.id()).details().getFirst().blockers())
+                .containsExactly("OT_PAID_POSTING_REVERSED");
         var partial = new OvertimeCompensationDtos.Command(UUID.randomUUID(),CORRECT_TYPE,List.of(ids.getFirst()),COMPENSATORY_LEAVE,null,"partial");
         assertThatThrownBy(() -> compensation.act(t.id(),past.id(),partial,actor)).isInstanceOf(ConflictException.class);
         var corrected = compensation.act(t.id(),past.id(),change,actor);
+        assertThat(payrollEligibility.evaluate(OWNER,salary,t.id()).details()).hasSize(2).allSatisfy(d -> {
+            assertThat(d.outcome()).isEqualTo(Outcome.EXCLUDED);
+            assertThat(d.multiplier()).isNull();
+        });
         assertThat(payrollPostings.validate(OWNER,salary,t.id()).checks()).hasSize(2).allSatisfy(check -> {
             assertThat(check.status()).isEqualTo(PayrollOvertimePostingService.Status.COMPENSATORY_LEAVE);
             assertThat(check.paidPostingId()).isNull();
@@ -1396,6 +1413,42 @@ class OvertimePolicyIntegrationTests {
                 select id,?,CURRENT_TIMESTAMP - interval '1 day',?,'Synthetic test grant' from user_accounts where username=?
                 """, role, ownerId, username);
         return role;
+    }
+
+    private void verifyPayrollEligibility(long period, long employee, LocalDate date) {
+        var missing = payrollEligibility.evaluate(OWNER,period,employee).details().getFirst();
+        assertThat(missing.outcome()).isEqualTo(Outcome.BLOCKED);
+        assertThat(missing.blockers()).containsExactly("MISSING_PLAN_ASSIGNMENT","MISSING_OR_OVERLAP_SALARY");
+        assertThat(missing.multiplier()).isNull();
+        long contract = count("select id from contracts where employee_id=?",employee);
+        long policy = count("select policy_id from payroll_periods where id=?",period);
+        long proof = count("select decision_asset_id from payroll_policies where id=?",policy);
+        long other = count("""
+                insert into payroll_policies(plan_code,version_no,effective_period,work_credit_policy_id,
+                    overtime_basis_policy_id,decision_asset_id,approved_by_id,approved_at)
+                select ?,1,effective_period,work_credit_policy_id,overtime_basis_policy_id,
+                       decision_asset_id,approved_by_id,approved_at from payroll_policies where id=? returning id
+                """,code(),policy);
+        payrollPlans.assign(new PayrollPlanDtos.Assign(employee,other,date,date.plusDays(1),proof,"Other plan"),OWNER);
+        assertThat(payrollEligibility.evaluate(OWNER,period,employee).details()).allSatisfy(d ->
+                assertThat(d.outcome()).isEqualTo(Outcome.EXCLUDED));
+        long assignment = payrollPlans.assign(new PayrollPlanDtos.Assign(employee,policy,date,date.plusDays(1),
+                proof,"OT day"),OWNER).id();
+        assertThat(payrollEligibility.evaluate(OWNER,period,employee).details().getFirst().blockers())
+                .containsExactly("MISSING_OR_OVERLAP_SALARY");
+        salaries.assignBaseSalary(new CompensationDtos.Assign(employee,contract,BigDecimal.TEN,date,
+                date.plusDays(1),proof,"OT salary"),OWNER);
+        var checks = payrollEligibility.evaluate(OWNER,period,employee).details();
+        assertThat(checks).hasSize(2);
+        var eligible = checks.getFirst();
+        assertThat(eligible.blockers()).isEmpty();
+        assertThat(eligible.outcome()).isEqualTo(Outcome.ELIGIBLE);
+        assertThat(eligible.assignmentId()).isEqualTo(assignment);
+        assertThat(eligible.contractId()).isEqualTo(contract);
+        assertThat(eligible.multiplier()).isEqualByComparingTo("2");
+        assertThat(eligible.posting().source().detail().policyRevision()).isOne();
+        assertThat(checks.getLast().blockers()).containsExactly("OT_PAID_POSTING_MISSING");
+        assertThat(checks.getLast().multiplier()).isNull();
     }
 
     private long count(String sql, Object... args) { return jdbc.queryForObject(sql, Long.class, args); }

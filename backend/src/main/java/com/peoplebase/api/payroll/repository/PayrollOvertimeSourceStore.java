@@ -20,7 +20,8 @@ public class PayrollOvertimeSourceStore {
 
     public record Detail(long requestId, long detailId, long approvalDecisionId, LocalDate workDate,
                          long scheduleId, long policyId, String dayContext, String originalType,
-                         String status, int lastVersion, Confirmation current) {}
+                         String status, int lastVersion, Confirmation current, String employeeType,
+                         Integer policyRevision, BigDecimal paidMultiplier) {}
 
     // Start with approved details so an absent or reopened confirmation cannot disappear.
     // The effective window and benefit can differ from the request after a correction.
@@ -32,8 +33,11 @@ public class PayrollOvertimeSourceStore {
                        b.period_id,b.calculation_id,b.confirmed_seconds,b.blocked,
                        not overtime_live_calculation(b.calculation_id) stale,
                        v.outcome_status,v.confirmed_at,v.confirmed_start,v.confirmed_end,
-                       b.posting_id,b.reversal_id,paid.posting_id is not null live_paid_grant
+                       b.posting_id,b.reversal_id,paid.posting_id is not null live_paid_grant,
+                       et.code employee_type,op.revision_no,w.paid_multiplier
                 from overtime_request_details d
+                join employees e on e.id=d.employee_id
+                join employee_types et on et.id=e.employee_type_id
                 join workflow_requests h on h.id=d.request_id and h.status in ('APPROVED','COMPLETED')
                 join overtime_approvals a on a.request_id=d.request_id and a.employee_id=d.employee_id
                 left join overtime_confirmation_deadlines t on t.detail_id=d.id
@@ -46,6 +50,14 @@ public class PayrollOvertimeSourceStore {
                 left join overtime_payroll_sources paid on paid.posting_id=b.posting_id
                     and paid.confirmation_id=v.id and paid.detail_id=d.id and paid.employee_id=d.employee_id
                     and paid.window_id=v.window_id and paid.confirmed_seconds=v.confirmed_seconds
+                left join overtime_policies op on op.id=d.policy_id and op.effective_period @> d.work_date
+                    and op.approved_at<=a.approved_at and op.approved_at<=v.confirmed_at
+                -- A human correction can change the actual interval and the compensation window.
+                -- Validate the approved interval without truncating confirmed seconds.
+                left join overtime_windows w on w.id=v.window_id and w.policy_id=op.id
+                    and w.schedule_id=d.schedule_id and w.day_context=d.day_context
+                    and w.compensation_type=v.compensation_outcome and w.compensation_type='PAID'
+                    and w.start_time<=d.approved_start and w.end_time>=d.approved_end
                 where d.employee_id=? and d.work_date>=? and d.work_date<? and d.approved_span is not null
                 order by d.work_date,d.request_id,d.detail_no
                 """, (rs, n) -> {
@@ -62,7 +74,8 @@ public class PayrollOvertimeSourceStore {
             return new Detail(rs.getLong("request_id"), rs.getLong("id"), rs.getLong("decision_id"),
                     rs.getObject("work_date", LocalDate.class), rs.getLong("schedule_id"), rs.getLong("policy_id"),
                     rs.getString("day_context"), rs.getString("compensation_type"), rs.getString("detail_status"),
-                    rs.getInt("last_confirmation_no"), current);
+                    rs.getInt("last_confirmation_no"), current, rs.getString("employee_type"),
+                    rs.getObject("revision_no", Integer.class), rs.getBigDecimal("paid_multiplier"));
         }, employee, from, to);
     }
 }
