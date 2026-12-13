@@ -1,9 +1,14 @@
 package com.peoplebase.api.employee.controller;
 
+import com.peoplebase.api.common.web.ApiError;
 import com.peoplebase.api.employee.dto.*;
 import com.peoplebase.api.employee.enums.EmployeeStatus;
 import com.peoplebase.api.employee.service.EmployeeService;
+import com.peoplebase.api.employee.service.EmployeeDirectory;
+import com.peoplebase.api.organization.enums.ManagementLevel;
+import org.springframework.http.ResponseEntity;
 import com.peoplebase.api.organization.service.EmployeeAssignmentService;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Min;
@@ -15,8 +20,11 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.method.annotation.HandlerMethodValidationException;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.Map;
 import java.util.List;
 
 @RestController
@@ -28,13 +36,31 @@ public class EmployeeController {
     private final EmployeeAssignmentService assignments;
 
     @GetMapping
-    public EmployeeService.DirectoryPage getAll(@RequestParam(required = false) Long departmentId,
+    public EmployeeDirectory.DirectoryPage getAll(@RequestParam(required = false) @Positive Long departmentId,
             @RequestParam(required = false) @Positive Long teamId,
             @RequestParam(required = false) EmployeeStatus status,
+            @RequestParam(required = false) @Size(max = 50) String employeeTypeCode,
+            @RequestParam(required = false) ManagementLevel managementLevel,
             @RequestParam(required = false) @Size(max = 150) String search,
             @RequestParam(defaultValue = "0") @Min(0) int page,
             @RequestParam(defaultValue = "25") @Min(1) @Max(100) int size, Authentication actor) {
-        return employees.getAll(departmentId, teamId, status, search, page, size, actor);
+        return employees.getAll(new EmployeeDirectory.Filters(departmentId, teamId, status,
+                employeeTypeCode, managementLevel, search), page, size, actor);
+    }
+
+    @ExceptionHandler(HandlerMethodValidationException.class)
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    public ApiError invalidParameters(HttpServletRequest request) {
+        return new ApiError(LocalDateTime.now(), 400, HttpStatus.BAD_REQUEST.name(),
+                "Bộ lọc hoặc tham số phân trang không hợp lệ.", request.getRequestURI(), Map.of());
+    }
+
+    // An IDENTITY history insert can fail inside EntityManager.persist, before repository translation.
+    @ExceptionHandler(org.hibernate.exception.ConstraintViolationException.class)
+    @ResponseStatus(HttpStatus.CONFLICT)
+    public ApiError writeConflict(HttpServletRequest request) {
+        return new ApiError(LocalDateTime.now(), 409, HttpStatus.CONFLICT.name(),
+                "Không thể lưu thay đổi do xung đột dữ liệu.", request.getRequestURI(), Map.of());
     }
 
     @GetMapping("/types")
@@ -71,9 +97,10 @@ public class EmployeeController {
     }
 
     @PutMapping("/{id}")
-    public EmployeeResponse update(@PathVariable Long id, @Valid @RequestBody EmployeeUpdateRequest request,
-                                   Authentication actor) {
-        return employees.update(id, request, actor);
+    public ResponseEntity<EmployeeResponse> update(@PathVariable Long id,
+            @Valid @RequestBody EmployeeUpdateRequest request, Authentication actor) {
+        var result = employees.update(id, request, actor);
+        return result == null ? ResponseEntity.noContent().build() : ResponseEntity.ok(result);
     }
 
     @PostMapping("/{id}/confirm-join")

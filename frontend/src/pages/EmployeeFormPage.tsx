@@ -6,7 +6,8 @@ import { departmentApi, employeeApi, positionApi } from "../api/peoplebase";
 import { ApiRequestError, errorMessage } from "../api/client";
 import { Alert, LoadingState, PageHeader } from "../components/Common";
 import { Icon } from "../components/Icon";
-import type { Department, EmployeeTypeOption, Gender, Position, TeamOption } from "../types";
+import { EmployeeWork } from "../components/EmployeeDetails";
+import type { Employee, Department, EmployeeTypeOption, Gender, Position, TeamOption } from "../types";
 
 const personalFields = [
   { name: "firstName", label: "Tên", maxLength: 75 },
@@ -27,7 +28,15 @@ const blank = {
 
 export function EmployeeFormPage() {
   const { id } = useParams();
+  const [reload, setReload] = useState(0);
   const editId = id ? Number(id) : null;
+  if (editId !== null && (!Number.isSafeInteger(editId) || editId <= 0)) return <Alert>Mã nhân viên không hợp lệ.</Alert>;
+  return <EmployeeForm key={id + "-" + reload} editId={editId} reload={() => setReload(reload + 1)} />;
+}
+
+function EmployeeForm({ editId, reload }: { editId: number | null; reload: () => void }) {
+  const [profile, setProfile] = useState<Employee>();
+  const [conflict, setConflict] = useState(false);
   const navigate = useNavigate();
   const [form, setForm] = useState(blank);
   const [departments, setDepartments] = useState<Department[]>([]);
@@ -47,11 +56,12 @@ export function EmployeeFormPage() {
       try {
         if (editId !== null) {
           const employee = await employeeApi.get(editId);
-          if (!employee.actions.includes("EDIT_PROFILE")) {
+          if (!employee.actions?.includes("EDIT_PROFILE")) {
             if (active) setError("Bạn không có quyền chỉnh sửa hồ sơ nhân viên này.");
             return;
           }
           if (active) {
+            setProfile(employee);
             setPersonalEmailEditable(employee.personalEmailEditable === true);
             setForm({
               ...blank, firstName: employee.firstName, lastName: employee.lastName,
@@ -96,7 +106,17 @@ export function EmployeeFormPage() {
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!form.gender) return;
+    if (!form.gender || submitting) return;
+    if (profile) {
+      const errors: Record<string, string> = {};
+      for (const { name } of personalFields) {
+        if (name !== "cccdNumber" && !form[name].trim()) errors[name] = "Vui lòng nhập thông tin này.";
+      }
+      if (form.dateOfBirth >= profile.hireDate || (profile.actualJoinDate && form.dateOfBirth >= profile.actualJoinDate)) {
+        errors.dateOfBirth = "Ngày sinh phải trước ngày tuyển dụng và ngày thực nhận việc.";
+      }
+      if (Object.keys(errors).length) { setFieldErrors(errors); return; }
+    }
     setSubmitting(true);
     setError("");
     setFieldErrors({});
@@ -109,6 +129,10 @@ export function EmployeeFormPage() {
         const updated = await employeeApi.update(editId, {
           ...personal, cccdNumber: form.cccdNumber.trim() || null, version: form.version,
         });
+        if (!updated) {
+          navigate("/employees", { replace: true });
+          return;
+        }
         navigate("/employees/" + updated.id, {
           replace: true, state: { success: "Đã cập nhật hồ sơ nhân viên." },
         });
@@ -126,7 +150,11 @@ export function EmployeeFormPage() {
       }
     } catch (requestError) {
       setError(errorMessage(requestError));
-      if (requestError instanceof ApiRequestError) setFieldErrors(requestError.fieldMessages);
+      if (requestError instanceof ApiRequestError) {
+        setFieldErrors(requestError.fieldMessages);
+        if (profile && requestError.status === 403) setReady(false);
+        if (profile && (requestError.status === 409 || requestError.fieldErrors.personalEmail)) setConflict(true);
+      }
     } finally {
       setSubmitting(false);
     }
@@ -139,18 +167,28 @@ export function EmployeeFormPage() {
     <div className="page form-page">
       <Link to={cancelPath} className="back-link"><Icon name="arrowLeft" /> {vi.common.back}</Link>
       <PageHeader title={editId === null ? vi.people.addEmployee : "Chỉnh sửa hồ sơ nhân viên"} />
-      {error && <Alert>{error}</Alert>}
+      {error && <Alert>{error} {editId && (conflict || !ready) &&
+        <button type="button" className="text-button" disabled={submitting} onClick={reload}>Tải lại hồ sơ</button>}</Alert>}
       {loading ? <LoadingState /> : ready && (
-        <form onSubmit={submit}>
+        <form onSubmit={submit} autoComplete="off" className={profile ? "employee-edit" : ""}>
+          {profile && <section className="panel employee-identity">
+            <h2>{profile.fullName}</h2>
+            <p>{vi.people.employeeCode} · <strong>{profile.employeeCode}</strong></p>
+            <p>Email công ty · <strong>{profile.companyEmail}</strong></p>
+            <p className="muted">Mã nhân viên và email công ty được giữ nguyên khi đổi tên. Thông tin công việc chỉ để xem.</p>
+          </section>}
           <section className="panel form-section">
             <div className="panel-heading"><h2>Thông tin cá nhân</h2></div>
+            {profile && <p className="field-hint">Các trường có dấu * là bắt buộc.</p>}
             <div className="form-grid">
               {personalFields.map((field) => (
                 <label key={field.name}>
-                  <span>{field.label}</span>
+                  <span>{field.label}{profile && field.name !== "cccdNumber" && " *"}</span>
                   <input
                     name={field.name}
-                  value={form[field.name]}
+                    value={form[field.name]}
+                    aria-invalid={Boolean(fieldErrors[field.name])}
+                    aria-errormessage={fieldErrors[field.name] ? "error-" + field.name : undefined}
                     onChange={(event) => setField(field.name, event.target.value)}
                     type={"type" in field ? field.type : "text"}
                     maxLength={"maxLength" in field ? field.maxLength : undefined}
@@ -165,17 +203,18 @@ export function EmployeeFormPage() {
                   {field.name === "cccdNumber" && editId !== null && (
                     <small className="field-hint">Để trống nếu muốn giữ nguyên số hiện tại.</small>
                   )}
-                  {fieldErrors[field.name] && <small className="field-error">{fieldErrors[field.name]}</small>}
+                  {fieldErrors[field.name] && <small id={"error-" + field.name} className="field-error">{fieldErrors[field.name]}</small>}
                 </label>
               ))}
               <label>
-                <span>{vi.people.gender}</span>
-                <select required value={form.gender} onChange={(event) => setField("gender", event.target.value as Gender | "")}>
+                <span>{vi.people.gender}{profile && " *"}</span>
+                <select name="gender" required value={form.gender} onChange={(event) => setField("gender", event.target.value as Gender | "")}>
                   <option value="">Chọn giới tính</option>
                   <option value="FEMALE">Nữ</option>
                   <option value="MALE">Nam</option>
                   <option value="OTHER">Khác</option>
                 </select>
+                {fieldErrors.gender && <small className="field-error">{fieldErrors.gender}</small>}
               </label>
             </div>
           </section>
@@ -231,6 +270,7 @@ export function EmployeeFormPage() {
               </div>
             </section>
           )}
+          {profile && <EmployeeWork employee={profile} readOnly />}
           <div className="form-footer">
             <Link to={cancelPath} className="button button-secondary">{vi.common.cancel}</Link>
             <button type="submit" className="button button-primary" disabled={submitting}>

@@ -51,6 +51,12 @@ public record EmployeeResponse(
         Long accountId,
         AccountStatus accountStatus,
         String accountUsername,
+        boolean accountVisible,
+        boolean canViewDepartment,
+        boolean canViewTeam,
+        String employeeTypeName,
+        LocalDate assignmentFrom,
+        LocalDate assignmentTo,
         boolean personalEmailEditable,
         List<Action> actions
 ) {

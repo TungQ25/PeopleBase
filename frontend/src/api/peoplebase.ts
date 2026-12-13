@@ -9,7 +9,7 @@ import type {
   AccessCatalog,
   DataScope,
   ManagementLevel,
-  PageResult,
+  EmployeeDirectory,
   RoleDefinition,
   RoleGrant,
   RoleGrantOptions,
@@ -115,16 +115,18 @@ export const organizationApi = {
 };
 
 export const employeeApi = {
-  list: (filters?: { departmentId?: number; teamId?: number; status?: EmployeeStatus; search?: string; page?: number }) => {
+  list: (filters?: { departmentId?: number; teamId?: number; status?: EmployeeStatus; employeeTypeCode?: string; managementLevel?: ManagementLevel; search?: string; page?: number }) => {
     const params = new URLSearchParams();
     if (filters?.departmentId)
       params.set("departmentId", String(filters.departmentId));
     if (filters?.teamId) params.set("teamId", String(filters.teamId));
+    if (filters?.employeeTypeCode) params.set("employeeTypeCode", filters.employeeTypeCode);
+    if (filters?.managementLevel) params.set("managementLevel", filters.managementLevel);
     if (filters?.status) params.set("status", filters.status);
     if (filters?.search) params.set("search", filters.search);
     if (filters?.page) params.set("page", String(filters.page));
     const query = params.toString();
-    return request<PageResult<Employee>>(`/api/employees${query ? `?${query}` : ""}`);
+    return request<EmployeeDirectory>(`/api/employees${query ? `?${query}` : ""}`);
   },
   get: (id: number) => request<Employee>(`/api/employees/${id}`),
   me: () => request<Employee>("/api/employees/me"),
@@ -139,7 +141,7 @@ export const employeeApi = {
       body: JSON.stringify(payload),
     }),
   update: (id: number, payload: EmployeeUpdatePayload) =>
-    request<Employee>(`/api/employees/${id}`, {
+    request<Employee | undefined>(`/api/employees/${id}`, {
       method: "PUT",
       body: JSON.stringify(payload),
     }),

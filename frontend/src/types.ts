@@ -112,7 +112,22 @@ interface ReportingManager {
   fullName: string;
 }
 
+export interface EmployeeDirectory extends PageResult<Pick<Employee,
+  "id" | "employeeCode" | "fullName" | "companyEmail" | "departmentName" | "teamId" | "teamName" | "positionName" |
+  "managementLevel" | "employeeTypeCode" | "employeeTypeName" | "status"> & { canEdit: boolean }> {
+  counts: Partial<Record<EmployeeStatus, number>>;
+  units: { departmentId: number; departmentName: string; teamId: number | null; teamName: string | null }[];
+  types: { code: string; name: string }[];
+  levels: ManagementLevel[];
+}
+
 export interface Employee extends EmployeePersonal {
+  accountVisible: boolean;
+  canViewDepartment: boolean;
+  canViewTeam: boolean;
+  employeeTypeName: string;
+  assignmentFrom: string | null;
+  assignmentTo: string | null;
   personalEmailEditable: boolean;
   actions: EmployeeAction[];
   id: number;

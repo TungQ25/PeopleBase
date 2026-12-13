@@ -6,6 +6,7 @@ import { accountApi, employeeApi } from "../api/peoplebase";
 import { errorMessage } from "../api/client";
 import { Alert, LoadingState, PageHeader } from "../components/Common";
 import { EmployeeDetails } from "../components/EmployeeDetails";
+import { canOpenRoute } from "../routes/permissions";
 import { useAuth } from "../context/AuthContext";
 import { Icon } from "../components/Icon";
 import type { Employee } from "../types";
@@ -21,7 +22,7 @@ export function EmployeeDetailPage() {
 }
 
 function EmployeeDetail({ employeeId }: { employeeId: number }) {
-  const { can } = useAuth();
+  const { account, can } = useAuth();
   const validId = Number.isSafeInteger(employeeId) && employeeId > 0;
   const location = useLocation();
   const navigationState = location.state as DetailState | null;
@@ -144,7 +145,7 @@ function EmployeeDetail({ employeeId }: { employeeId: number }) {
         title={vi.people.employeeProfile}
         description="Xem thông tin cá nhân, công việc và cơ cấu tổ chức."
         action={
-          employee?.actions.includes("EDIT_PROFILE") && can("employee.update") && (
+          employee?.actions?.includes("EDIT_PROFILE") && can("employee.update") && (
             <Link
               to={`/employees/${employee.id}/edit`}
               className="button button-primary"
@@ -190,7 +191,7 @@ function EmployeeDetail({ employeeId }: { employeeId: number }) {
       {loading ? (
         <LoadingState label="Đang tải hồ sơ nhân viên…" />
       ) : (
-        employee && <EmployeeDetails employee={employee} action={
+        employee && <EmployeeDetails employee={employee} linkPosition={canOpenRoute(account?.grants, "positions")} action={
           employee.actions.includes("PROVISION_ACCOUNT") && can("account.provision") ? (
             <button className="button button-secondary" disabled={accountWorking} onClick={() => void provision()}>
               {accountWorking ? "Đang tạo…" : "Thêm mới tài khoản"}

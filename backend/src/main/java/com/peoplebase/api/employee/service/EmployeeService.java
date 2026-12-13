@@ -4,6 +4,7 @@ import com.peoplebase.api.auth.service.AccountProvisioningService;
 import com.peoplebase.api.auth.service.AccountService;
 import com.peoplebase.api.auth.service.AuthorizationService;
 import com.peoplebase.api.auth.enums.AccountStatus;
+import com.peoplebase.api.auth.service.AuthorizationService.Access;
 import com.peoplebase.api.auth.service.AuthorizationService.EmployeeAccess;
 import com.peoplebase.api.auth.service.AuthorizationService.Location;
 import com.peoplebase.api.common.exception.BusinessRuleException;
@@ -37,11 +38,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
-import org.springframework.data.domain.Page;
-import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Sort;
-import org.springframework.data.jpa.domain.Specification;
+import org.springframework.transaction.annotation.Isolation;
 import java.util.Objects;
 import java.util.Map;
 import java.util.function.Consumer;
@@ -60,57 +57,27 @@ public class EmployeeService {
     private final AuthorizationService authorization;
     private final AccountService accounts;
     private final EmployeeIdentityProtection identityProtection;
+    private final EmployeeDirectory directory;
 
-    @Transactional(readOnly = true)
-    public DirectoryPage getAll(Long departmentId, EmployeeStatus status, String search, int page, int size, Authentication actor) {
-        return getAll(departmentId, null, status, search, page, size, actor);
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public EmployeeDirectory.DirectoryPage getAll(EmployeeDirectory.Filters filters, int page, int size, Authentication actor) {
+        return directory.list(authorization.access(actor.getName()), filters, page, size);
     }
 
-    @Transactional(readOnly = true)
-    public DirectoryPage getAll(Long departmentId, Long teamId, EmployeeStatus status, String search, int page, int size, Authentication actor) {
-        var access = authorization.access(actor.getName());
-        if (!access.has("employee.view")) throw AuthorizationService.denied();
-        Specification<Employee> scope = authorization.employeeScope(access, "employee.view", "employee.view_protected");
-        if (status != null) scope = scope.and((e, q, cb) -> cb.equal(e.get("status"), status));
-        if (departmentId != null || teamId != null) {
-            scope = scope.and((e, q, cb) -> {
-                var sub = q.subquery(Long.class);
-                var a = sub.from(EmployeeAssignment.class);
-                sub.select(a.get("id")).where(cb.equal(a.get("employee"), e),
-                        departmentId == null ? cb.conjunction() : cb.equal(a.get("department").get("id"), departmentId),
-                        teamId == null ? cb.conjunction() : cb.equal(a.get("team").get("id"), teamId),
-                        cb.lessThanOrEqualTo(a.get("effectiveFrom"), access.date()),
-                        cb.or(cb.isNull(a.get("effectiveTo")), cb.greaterThan(a.get("effectiveTo"), access.date())));
-                return cb.exists(sub);
-            });
-        }
-        if (search != null && !search.isBlank()) {
-            String escaped = search.strip().toLowerCase(Locale.ROOT).replace("!", "!!").replace("%", "!%").replace("_", "!_");
-            String pattern = "%" + escaped + "%";
-            scope = scope.and((e, q, cb) -> cb.or(
-                    cb.like(cb.lower(e.get("employeeCode")), pattern, '!'),
-                    cb.like(cb.lower(e.get("companyEmail")), pattern, '!'),
-                    cb.like(cb.lower(cb.concat(cb.concat(e.get("firstName"), " "), e.get("lastName"))), pattern, '!')));
-        }
-        Page<Employee> result = employees.findAll(scope, PageRequest.of(page, size, Sort.by("firstName", "lastName", "id")));
-        List<EmployeeResponse> items = result.map(e -> toResponse(e, assignments.effectiveAssignment(e.getId(), access.date()), access.date())).getContent();
-        return new DirectoryPage(items, result.getTotalElements(), result.getNumber(), result.getSize());
-    }
-
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public EmployeeResponse getById(Long id, Authentication actor) {
         var access = authorization.access(actor.getName());
-        Employee employee = getEntity(id);
         var target = authorization.employeeAccess(access, id, access.date());
         if (!target.allows("employee.view", "employee.view_protected")) throw AuthorizationService.denied();
-        return toResponse(employee, assignments.effectiveAssignment(id, access.date()), access.date(), target);
+        return toResponse(employees.findById(id).orElseThrow(AuthorizationService::denied),
+                assignments.effectiveAssignment(id, access.date()), access.date(), target);
     }
 
     @Transactional(readOnly = true)
     public EmployeeResponse getMe(Authentication actor) {
         var access = authorization.access(actor.getName());
         if (!authorization.canSelf(access, "employee.view_self", access.employeeId())) throw AuthorizationService.denied();
-        return readResponse(access.employeeId(), Instant.now());
+        return readResponse(access.employeeId(), Instant.now(), access);
     }
 
     @Transactional(readOnly = true)
@@ -152,17 +119,18 @@ public class EmployeeService {
 
     @Transactional
     public EmployeeResponse update(Long id, EmployeeUpdateRequest request, Authentication actor) {
+        Employee employee = employees.findByIdForUpdate(id).orElseThrow(AuthorizationService::denied);
         Instant time = Instant.now();
         LocalDate date = identity.businessDate(time);
-        Employee employee = getForUpdate(id);
-        EmployeeAssignment assignment = assignments.effectiveAssignment(id, date);
-        authorization.requireEmployee(authorization.access(actor.getName()), "employee.update", "employee.update_protected", employee);
+        var access = authorization.access(actor.getName());
+        var target = authorization.employeeAccess(access, id, access.date());
+        if (!date.equals(access.date()) || !target.allows("employee.update", "employee.update_protected")) throw AuthorizationService.denied();
         requireVersion(employee, request.version());
         // Provisioning also locks Employee first. Check the link while this row lock is held,
         // before applying any profile field or recording a successful update.
         if (!Objects.equals(TextNormalizer.email(employee.getPersonalEmail()), TextNormalizer.email(request.personalEmail()))
                 && employeeAccounts.findForEmployee(id) != null) {
-            String message = "Personal Email không thể thay đổi qua hồ sơ nhân viên. Vui lòng tải lại hồ sơ.";
+            String message = "Email cá nhân không thể thay đổi qua hồ sơ nhân viên. Vui lòng tải lại hồ sơ.";
             throw new BusinessRuleException(message, Map.of("personalEmail", message));
         }
         List<String> changed = applyProfile(employee, request.firstName(), request.lastName(), request.dateOfBirth(),
@@ -172,7 +140,8 @@ public class EmployeeService {
             record(employee, Action.PROFILE_UPDATED, actor, time, changed, null, null);
             employees.flush();
         }
-        return toResponse(employee, assignment, date);
+        if (!target.allows("employee.view", "employee.view_protected")) return null;
+        return toResponse(employee, assignments.effectiveAssignment(id, access.date()), access.date(), target);
     }
 
     @Transactional
@@ -203,7 +172,7 @@ public class EmployeeService {
             record(employee, Action.PROFILE_UPDATED, actor, time, changed, null, null);
             employees.flush();
         }
-        return readResponse(employee.getId(), time);
+        return readResponse(employee.getId(), time, access);
     }
 
     @Transactional
@@ -213,7 +182,8 @@ public class EmployeeService {
         LocalDate date = identity.businessDate(time);
         Employee employee = getForUpdate(id);
         EmployeeAssignment assignment = assignments.effectiveAssignment(id, date);
-        authorization.requireEmployee(authorization.access(actor.getName()), "employee.confirm_join", "employee.update_protected", employee);
+        var access = authorization.access(actor.getName());
+        authorization.requireEmployee(access, "employee.confirm_join", "employee.update_protected", employee);
         requireOpenOnboarding(employee);
         if (actualJoinDate.isAfter(date) || !actualJoinDate.isAfter(employee.getDateOfBirth())) {
             throw new BusinessRuleException("Ngày thực nhận việc phải hợp lệ và không được trong tương lai.");
@@ -227,7 +197,7 @@ public class EmployeeService {
         record(employee, Action.JOIN_CONFIRMED, actor, time, List.of("actualJoinDate", "status"),
                 TextNormalizer.nullable(reason), evidenceAssetId);
         employees.flush();
-        return toResponse(employee, assignment, date);
+        return toResponse(employee, assignment, date, authorization.employeeAccess(access, id, date), false);
     }
 
     @Transactional
@@ -236,14 +206,15 @@ public class EmployeeService {
         LocalDate date = identity.businessDate(time);
         Employee employee = getForUpdate(id);
         EmployeeAssignment assignment = assignments.effectiveAssignment(id, date);
-        authorization.requireEmployee(authorization.access(actor.getName()), "employee.cancel_onboarding", "employee.update_protected", employee);
+        var access = authorization.access(actor.getName());
+        authorization.requireEmployee(access, "employee.cancel_onboarding", "employee.update_protected", employee);
         requireOpenOnboarding(employee);
         employee.setOnboardingClosedAt(time);
         employeeAccounts.disableForEmployee(id);
         record(employee, Action.ONBOARDING_CANCELLED, actor, time,
                 List.of("onboardingClosedAt"), reason.strip(), evidenceAssetId);
         employees.flush();
-        return toResponse(employee, assignment, date);
+        return toResponse(employee, assignment, date, authorization.employeeAccess(access, id, date), false);
     }
 
     public EmployeeCreationResponse retryProvision(Long id, Authentication actor) {
@@ -257,23 +228,26 @@ public class EmployeeService {
                     ? "Tài khoản đang chờ kích hoạt. Gửi email thất bại, có thể gửi lại." : null;
         TransactionTemplate read = new TransactionTemplate(transactionManager);
         read.setReadOnly(true);
-        EmployeeResponse response = read.execute(transaction -> readResponse(id, Instant.now()));
+        EmployeeResponse response = read.execute(transaction -> readResponse(id, Instant.now(), authorization.access(actor)));
         return new EmployeeCreationResponse(response, warning);
     }
 
-    private EmployeeResponse readResponse(Long id, Instant time) {
+    private EmployeeResponse readResponse(Long id, Instant time, Access access) {
         LocalDate date = identity.businessDate(time);
-        return toResponse(getEntity(id), assignments.effectiveAssignment(id, date), date);
+        return toResponse(getEntity(id), assignments.effectiveAssignment(id, date), date,
+                authorization.employeeAccess(access, id, date), false);
     }
 
     private List<String> applyProfile(Employee employee, String firstName, String lastName, LocalDate dateOfBirth,
                                       Gender gender, String phone, String personalEmail, String address, String cccd) {
         if (!dateOfBirth.isBefore(employee.getHireDate())
                 || (employee.getActualJoinDate() != null && !dateOfBirth.isBefore(employee.getActualJoinDate()))) {
-            throw new BusinessRuleException("Ngày sinh phải trước ngày tuyển dụng và ngày thực nhận việc.");
+            String message = "Ngày sinh phải trước ngày tuyển dụng và ngày thực nhận việc.";
+            throw new BusinessRuleException(message, Map.of("dateOfBirth", message));
         }
         if (cccd != null && cccd.isBlank()) {
-            throw new BusinessRuleException("Số CCCD không được để trống.");
+            String message = "Số CCCD không được để trống.";
+            throw new BusinessRuleException(message, Map.of("cccdNumber", message));
         }
         List<String> changed = new ArrayList<>();
         change(changed, "firstName", employee.getFirstName(), firstName.strip(), employee::setFirstName);
@@ -330,16 +304,24 @@ public class EmployeeService {
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy nhân viên id=" + id));
     }
 
-    private EmployeeResponse toResponse(Employee employee, EmployeeAssignment assignment, LocalDate date) {
-        return toResponse(employee, assignment, date, null);
+    private EmployeeResponse toResponse(Employee employee, EmployeeAssignment assignment, LocalDate date, EmployeeAccess target) {
+        return toResponse(employee, assignment, date, target, true);
     }
 
-    private EmployeeResponse toResponse(Employee employee, EmployeeAssignment assignment, LocalDate date, EmployeeAccess target) {
+    private EmployeeResponse toResponse(Employee employee, EmployeeAssignment assignment, LocalDate date,
+                                        EmployeeAccess target, boolean managementProfile) {
         Department department = assignment == null ? null : assignment.getDepartment();
         Position position = assignment == null ? null : assignment.getPosition();
         Team team = assignment == null ? null : assignment.getTeam();
         var line = assignments.reportingLine(assignment, date);
-        Employee m1 = line.m1();
+        Employee m1 = visibleManager(line.m1(), target);
+        boolean accountVisible = target.allows("account.view", "account.manage_protected")
+                || (!managementProfile && employee.getId().equals(target.actor().employeeId()));
+        boolean departmentVisible = managementProfile && department != null
+                && target.actor().covers("organization.view", null, new Location(
+                        department.getId().equals(target.actor().teamDepartmentId()) ? target.actor().teamId() : null,
+                        department.getId()));
+        boolean teamVisible = managementProfile && team != null && target.actor().covers("organization.view", null, target.location());
         var account = employeeAccounts.findForEmployee(employee.getId());
         return new EmployeeResponse(
                 employee.getId(), employee.getEmployeeCode(), employee.getFirstName(), employee.getLastName(),
@@ -354,12 +336,14 @@ public class EmployeeService {
                 assignment == null ? null : assignment.getManagementLevel(),
                 assignment == null ? null : assignment.getReportingProfile(),
                 m1 == null ? null : m1.getId(), m1 == null ? null : m1.getEmployeeCode(), m1 == null ? null : m1.getFullName(),
-                reportingManager(line.m2()), reportingManager(line.m3()),
+                reportingManager(visibleManager(line.m2(), target)), reportingManager(visibleManager(line.m3(), target)),
                 employee.getCreatedAt(), employee.getUpdatedAt(), employee.getVersion(),
-                account == null ? null : account.accountId(), account == null ? null : account.status(),
-                account == null ? null : account.username(),
-                target != null && target.allows("employee.update", "employee.update_protected") && account == null,
-                target == null ? List.of() : availableActions(employee, account, target));
+                !accountVisible || account == null ? null : account.accountId(), !accountVisible || account == null ? null : account.status(),
+                !accountVisible || account == null ? null : account.username(),
+                accountVisible, departmentVisible, teamVisible, employee.getEmployeeType().getName(),
+                assignment == null ? null : assignment.getEffectiveFrom(), assignment == null ? null : assignment.getEffectiveTo(),
+                managementProfile && target.allows("employee.update", "employee.update_protected") && account == null,
+                managementProfile ? availableActions(employee, account, target) : List.of());
     }
 
     private List<EmployeeResponse.Action> availableActions(Employee employee, EmployeeAccountSummary account, EmployeeAccess target) {
@@ -374,11 +358,18 @@ public class EmployeeService {
                 actions.add(EmployeeResponse.Action.PROVISION_ACCOUNT);
             }
             if (account != null && account.status() == AccountStatus.PENDING_ACTIVATION
+                    && target.allows("account.view", "account.manage_protected")
                     && target.allows("account.resend_activation", "account.manage_protected")) {
                 actions.add(EmployeeResponse.Action.RESEND_ACTIVATION);
             }
         }
         return actions;
+    }
+
+    private Employee visibleManager(Employee manager, EmployeeAccess target) {
+        if (manager == null) return null;
+        return authorization.canEmployee(target.actor(), "employee.view", "employee.view_protected",
+                manager.getId(), target.actor().date()) ? manager : null;
     }
 
     private EmployeeResponse.ReportingManager reportingManager(Employee employee) {
@@ -387,9 +378,6 @@ public class EmployeeService {
     }
 
     private record Created(Long id, Long accountId) {
-    }
-
-    public record DirectoryPage(List<EmployeeResponse> items, long total, int page, int size) {
     }
 
     public record TypeOption(String code, String name, boolean autoCreateAccount) {
