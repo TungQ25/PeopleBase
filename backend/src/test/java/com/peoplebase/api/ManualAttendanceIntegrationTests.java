@@ -4113,6 +4113,11 @@ class ManualAttendanceIntegrationTests {
     void payrollRunRecalculationPreservesSnapshotsRunsAndSignedDifferences() throws Exception {
         verifyWorkCreditCalculation("M02_RECALCULATE");
     }
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"REVIEW","REJECT","REVIEW_SOURCE"})
+    void payrollRunReviewAndRejectionPinExactRunAndSource(String mode) throws Exception {
+        verifyWorkCreditCalculation("M02_"+mode);
+    }
 
     @Test
     void payrollCalculationUsesRealConfirmedPaidOtThroughCommittedItems() throws Exception {
@@ -4436,7 +4441,7 @@ class ManualAttendanceIntegrationTests {
             assertThat(count("select count(*) from payroll_periods where id=? and status='INPUT_LOCKED' and current_run_id is null and workflow_revision=0",period)).isOne();
             jdbc.execute("drop trigger fail_run_commit on audit_logs"); jdbc.execute("drop function fail_run_commit()");
         }
-        if(mode.endsWith("SOURCE")) {
+        if(mode.equals("M02_SOURCE")) {
             long manual=id("""
                     insert into payroll_manual_inputs(period_id,employee_id,component_code,amount,source_note,entered_by_id,entered_at,idempotency_key)
                     values (?,?,'OTHER_DEDUCTIONS',1,'Changed source',?,clock_timestamp(),?) returning id
@@ -4482,6 +4487,33 @@ class ManualAttendanceIntegrationTests {
         assertThat(detail.run().net()).isEqualByComparingTo(BigDecimal.valueOf(719000-pit));
         assertThat(count("select count(*) from payroll_run_commands")).isOne();
         assertThat(count("select count(*) from audit_logs where action='PAYROLL_RUN_EXECUTE'")).isOne();
+        if(Set.of("M02_REVIEW","M02_REJECT","M02_REVIEW_SOURCE").contains(mode)) {
+            var review=new com.peoplebase.api.payroll.dto.PayrollRunDtos.Change(UUID.randomUUID(),1L,1,1,"Review exact complete Run",null);
+            if(mode.endsWith("REVIEW_SOURCE")) jdbc.update("""
+                    insert into payroll_manual_inputs(period_id,employee_id,component_code,amount,source_note,entered_by_id,entered_at,idempotency_key)
+                    values (?,?,'OTHER_DEDUCTIONS',1,'Changed after Run',?,clock_timestamp(),?)
+                    """,period,employee,ownerId,code());
+            var reviewed=runCommands.review(period,review,OWNER);
+            assertThat(runCommands.review(period,review,OWNER)).isEqualTo(reviewed);
+            if(mode.endsWith("REVIEW_SOURCE")) {
+                assertThat(reviewed.accepted()).isFalse(); assertThat(reviewed.status()).isEqualTo("CALCULATED");
+                assertThat(count("select count(*) from payroll_issues where run_id=? and code='SOURCE_STALE' and state='OPEN'",result.runId())).isOne();
+                return;
+            }
+            assertThat(reviewed.status()).isEqualTo("IN_REVIEW"); assertThat(reviewed.revision()).isEqualTo(2);
+            var reviewedDetail=payrollRuns.detail(period,1,OWNER);
+            assertThat(reviewedDetail.run().reviewedById()).isEqualTo(ownerId);
+            assertThat(reviewedDetail.items()).hasSize(4);
+            if(mode.endsWith("REJECT")) {
+                var rejected=runCommands.reject(period,new com.peoplebase.api.payroll.dto.PayrollRunDtos.Change(UUID.randomUUID(),2L,1,1,"Return for correction",null),OWNER);
+                assertThat(rejected.status()).isEqualTo("INPUT_LOCKED"); assertThat(rejected.revision()).isEqualTo(3);
+                assertThat(payrollRuns.detail(period,1,OWNER).run().status()).isEqualTo("SUPERSEDED");
+                assertThat(payrollRuns.history(period,null,20,OWNER).period().currentRunId()).isNull();
+                assertThatThrownBy(()->runCommands.execute(period,new com.peoplebase.api.payroll.dto.PayrollRunDtos.Execute(UUID.randomUUID(),3L,1,"Cannot reuse snapshot"),OWNER))
+                        .isInstanceOf(ConflictException.class);
+            }
+            return;
+        }
         if(mode.endsWith("RECALCULATE")) {
             String oldHash=fingerprint(snapshot);
             var change=new com.peoplebase.api.payroll.dto.PayrollRunDtos.Change(UUID.randomUUID(),1L,1,1,"Correct confirmed statement",null);

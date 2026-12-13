@@ -200,3 +200,20 @@ END;
 $$;
 CREATE TRIGGER payroll_workflow_revision BEFORE UPDATE ON payroll_periods
     FOR EACH ROW EXECUTE FUNCTION protect_payroll_workflow_revision();
+
+CREATE FUNCTION protect_managed_payroll_transition() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF OLD.workflow_version=1 THEN
+        IF (NEW.status<>OLD.status AND NOT(
+            (OLD.status='CALCULATED' AND NEW.status IN ('IN_REVIEW','SUPERSEDED'))
+            OR (OLD.status='IN_REVIEW' AND NEW.status IN ('APPROVED','SUPERSEDED'))))
+            OR (OLD.reviewed_at IS NOT NULL AND ROW(NEW.reviewed_by_id,NEW.reviewed_at) IS DISTINCT FROM ROW(OLD.reviewed_by_id,OLD.reviewed_at))
+            OR (OLD.reviewed_at IS NULL AND NEW.reviewed_at IS NOT NULL AND NOT(OLD.status='CALCULATED' AND NEW.status='IN_REVIEW')) THEN
+            RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='Invalid managed Payroll transition or review history change';
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER payroll_managed_transition BEFORE UPDATE ON payroll_runs
+    FOR EACH ROW EXECUTE FUNCTION protect_managed_payroll_transition();

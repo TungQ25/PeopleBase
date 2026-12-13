@@ -27,6 +27,61 @@ public class PayrollRunService {
     private final PayrollIssueStore issues;
     private final PayrollFoundation payroll;
     private final PayrollInputLockService inputLocks;
+    private final PayrollCalculationStore snapshots;
+    private final PayrollCalculationFoundation sourceChecks;
+    private final PayrollCalculationResultStore calculated;
+
+    public Receipt review(@Positive long period,@NotNull @Valid Change input,String username) {
+        try {
+            try { return serial().execute(s->reviewLocked(period,input,username)); }
+            catch(BlockedSource ex) { return serial().execute(s->recordReviewBlocked(period,input,username,ex.getMessage())); }
+        } catch(ConcurrencyFailureException ex) { throw new ConflictException("Run hoặc nguồn đang thay đổi; kiểm tra lại phiên bản."); }
+    }
+    private Receipt reviewLocked(long period,Change input,String username) {
+        store.reserve(); long actor=access.begin(username,Action.REVIEW,true);
+        var header=store.period(period,true); var authority=access.authorize(username,header,Action.REVIEW);
+        var replay=commands.replay(input.requestKey(),period,actor,"REVIEW",input,Receipt.class);
+        if(replay.isPresent()) return replay.get();
+        if(input.evidenceAssetId()!=null) throw new BusinessRuleException("Chứng từ duyệt chỉ dùng cho lệnh approval.");
+        var run=store.run(period,input.expectedRunVersion());
+        PayrollRunLifecycle.require(PayrollRunLifecycle.Operation.REVIEW,header,run,input.expectedRevision(),input.expectedSnapshotVersion(),input.expectedRunVersion());
+        try { verifySources(header,run); } catch(ConflictException ex) { throw new BlockedSource(ex.getMessage()); }
+        store.review(run,actor);
+        var updated=store.transition(header,"IN_REVIEW",run.id(),null);
+        store.event(period,run.id(),"REVIEW",actor,input.reason().strip()); audit(authority,run.id(),"REVIEW",input.reason(),updated);
+        var result=receipt(updated,run,true,null); commands.record(input.requestKey(),period,actor,"REVIEW",input,result); return result;
+    }
+    private Receipt recordReviewBlocked(long period,Change input,String username,String message) {
+        store.reserve(); long actor=access.begin(username,Action.REVIEW,true);
+        var header=store.period(period,true); var authority=access.authorize(username,header,Action.REVIEW);
+        var replay=commands.replay(input.requestKey(),period,actor,"REVIEW",input,Receipt.class);
+        if(replay.isPresent()) return replay.get();
+        var run=store.run(period,input.expectedRunVersion());
+        PayrollRunLifecycle.require(PayrollRunLifecycle.Operation.REVIEW,header,run,input.expectedRevision(),input.expectedSnapshotVersion(),input.expectedRunVersion());
+        issues.system(period,run.id(),null,Code.SOURCE_STALE,message,actor,input.reason().strip());
+        store.event(period,run.id(),"REVIEW_BLOCKED",actor,input.reason().strip()); audit(authority,run.id(),"REVIEW_BLOCKED",input.reason(),header);
+        var result=receipt(header,run,false,"SOURCE_STALE"); commands.record(input.requestKey(),period,actor,"REVIEW",input,result); return result;
+    }
+    public Receipt reject(@Positive long period,@NotNull @Valid Change input,String username) {
+        return serial().execute(s->{
+            store.reserve(); long actor=access.begin(username,Action.REVIEW,true);
+            var header=store.period(period,true); var authority=access.authorize(username,header,Action.REVIEW);
+            var replay=commands.replay(input.requestKey(),period,actor,"REJECT",input,Receipt.class);
+            if(replay.isPresent()) return replay.get();
+            if(input.evidenceAssetId()!=null) throw new BusinessRuleException("Chứng từ duyệt chỉ dùng cho lệnh approval.");
+            var run=store.run(period,input.expectedRunVersion());
+            PayrollRunLifecycle.require(PayrollRunLifecycle.Operation.REJECT,header,run,input.expectedRevision(),input.expectedSnapshotVersion(),input.expectedRunVersion());
+            store.supersede(run);
+            var updated=store.transition(header,"INPUT_LOCKED",null,null);
+            store.event(period,run.id(),"REJECT",actor,input.reason().strip()); audit(authority,run.id(),"REJECT",input.reason(),updated);
+            var result=receipt(updated,run,true,null); commands.record(input.requestKey(),period,actor,"REJECT",input,result); return result;
+        });
+    }
+    private void verifySources(Period period,Run run) {
+        var captured=snapshots.loadCurrent(period.periodId(),run.snapshotId());
+        sourceChecks.verifyEmployees(captured.source());
+        calculated.verifyFresh(run.snapshotId(),run.id(),true);
+    }
 
     public Receipt recalculate(@Positive long period,@NotNull @Valid Change input,String username) {
         try { return serial().execute(s->{

@@ -24,6 +24,16 @@ public class PayrollRunController {
     public Receipt recalculate(@PathVariable long period,@Valid @RequestBody Change input,Authentication actor) {
         return commands.recalculate(period,input,actor.getName());
     }
+    @PostMapping("/review")
+    public Receipt review(@PathVariable long period,@Valid @RequestBody Change input,Authentication actor) {
+        var result=commands.review(period,input,actor.getName());
+        if(!result.accepted()) throw new com.peoplebase.api.common.exception.ConflictException("Không thể review: "+result.blocker());
+        return result;
+    }
+    @PostMapping("/reject")
+    public Receipt reject(@PathVariable long period,@Valid @RequestBody Change input,Authentication actor) {
+        return commands.reject(period,input,actor.getName());
+    }
     @GetMapping
     public History history(@PathVariable long period,@RequestParam(required=false) Integer beforeVersion,
                            @RequestParam(defaultValue="20") int limit,Authentication actor) {

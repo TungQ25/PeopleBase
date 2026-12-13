@@ -84,6 +84,17 @@ public class PayrollRunStore {
         if(jdbc.update("update payroll_runs set status='SUPERSEDED' where id=? and workflow_version=1 and status in ('CALCULATED','IN_REVIEW')",run.id())!=1)
             throw new ConflictException("Không thể thay thế Run đã duyệt hoặc không hiện hành.");
     }
+    public void review(Run run,long actor) {
+        if(jdbc.update("update payroll_runs set status='IN_REVIEW',reviewed_by_id=?,reviewed_at=clock_timestamp() where id=? and workflow_version=1 and status='CALCULATED'",
+                actor,run.id())!=1) throw new ConflictException("Run không còn ở trạng thái cho phép review.");
+    }
+    public List<Item> items(long run) {
+        return jdbc.query("""
+                select employee_id,component_code,direction,amount,source_reference_id,source_kind,basis_quantity,basis_rate,ot_multiplier,calculation_note
+                from payroll_items where run_id=? order by employee_id,component_code,source_reference_id
+                """,(rs,n)->new Item(rs.getLong(1),rs.getString(2),rs.getString(3),rs.getBigDecimal(4),rs.getLong(5),rs.getString(6),
+                rs.getBigDecimal(7),rs.getBigDecimal(8),rs.getBigDecimal(9),rs.getString(10)),run);
+    }
     public List<Difference> differences(long period,Run run) {
         return jdbc.query("""
                 with previous as (select id from payroll_runs where period_id=? and version_no<? order by version_no desc limit 1),
