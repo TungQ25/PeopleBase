@@ -1,5 +1,6 @@
 package com.peoplebase.api.payroll.repository;
 
+import com.peoplebase.api.payroll.dto.PayrollOvertimeDtos.Version;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -12,6 +13,34 @@ import org.springframework.stereotype.Repository;
 @RequiredArgsConstructor
 public class PayrollOvertimeSourceStore {
     private final JdbcTemplate jdbc;
+
+    // Read immutable versions, including confirmations no longer in overtime_benefit_sources.
+    public List<Version> history(long employee, LocalDate from, LocalDate to, LocalDate date, Long before, int limit) {
+        return jdbc.query("""
+                select v.id,d.request_id,d.id detail_id,d.work_date,v.version_no,v.confirmed_at,
+                       v.outcome_status,v.compensation_outcome,v.confirmed_seconds,
+                       d.current_confirmation_no=v.version_no and u.detail_id is null is_current,
+                       u.occurred_at,g.id posting_id,r.id reversal_id
+                from overtime_confirmation_versions v
+                join overtime_request_details d on d.id=v.detail_id and d.employee_id=v.employee_id
+                join workflow_requests h on h.id=d.request_id and h.status in ('APPROVED','COMPLETED')
+                join overtime_approvals a on a.request_id=d.request_id and a.employee_id=d.employee_id
+                left join overtime_unconfirmation_events u on u.detail_id=d.id and u.confirmation_no=v.version_no
+                left join overtime_postings g on g.confirmation_id=v.id and g.posting_kind='GRANT'
+                left join overtime_postings r on r.reverses_posting_id=g.id
+                where d.employee_id=? and d.approved_span is not null and d.work_date>=? and d.work_date<?
+                  and d.work_date=coalesce(?::date,d.work_date) and (?::bigint is null or v.id<?)
+                order by v.id desc limit ?
+                """, (rs, n) -> {
+            var reopened = rs.getTimestamp("occurred_at");
+            return new Version(rs.getLong("id"), rs.getLong("request_id"), rs.getLong("detail_id"),
+                    rs.getObject("work_date", LocalDate.class), rs.getInt("version_no"),
+                    rs.getTimestamp("confirmed_at").toInstant(), rs.getString("outcome_status"),
+                    rs.getString("compensation_outcome"), rs.getBigDecimal("confirmed_seconds"),
+                    rs.getBoolean("is_current"), reopened == null ? null : reopened.toInstant(),
+                    rs.getObject("posting_id", Long.class), rs.getObject("reversal_id", Long.class));
+        }, employee, from, to, date, before, before, limit);
+    }
 
     // Include unassigned and out-of-employment sources even if payroll coverage has no candidate.
     public List<Long> employees(long period) {

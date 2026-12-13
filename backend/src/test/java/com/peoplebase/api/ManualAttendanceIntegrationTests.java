@@ -553,7 +553,7 @@ class ManualAttendanceIntegrationTests {
     }
 
     @Test
-    void payrollOvertimeRequiresScopedPayrollViewAndRetainsPinnedBasis() {
+    void payrollOvertimeRequiresScopedPayrollViewAndRetainsPinnedBasis() throws Exception {
         long period = openSalaryPeriod();
         long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
         String actor = member();
@@ -572,6 +572,15 @@ class ManualAttendanceIntegrationTests {
         assertThat(context.basis().basisVersion()).isOne();
         assertThat(context.basis().componentCodes()).containsExactly("BASE_SALARY");
         assertThatThrownBy(() -> hourlyBasis.preview(actor, period, employee)).isInstanceOf(AccessDeniedException.class);
+        String url = "/api/payroll/periods/" + period + "/employees/" + employee + "/overtime-sources";
+        mvc.perform(get(url).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.details").isEmpty()).andExpect(jsonPath("$.basisVersion").value(1))
+                .andExpect(jsonPath("$.hourlyRate").doesNotExist());
+        mvc.perform(get(url + "/basis").with(user(actor))).andExpect(status().isForbidden());
+        mvc.perform(get(url + "/history").with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items").isEmpty());
+        for (var query : List.of("limit=101","limit=0","beforeId=0","workDate=2031-03-01"))
+            mvc.perform(get(url + "/history?" + query).with(user(actor))).andExpect(status().isBadRequest());
         long next = overtimeBasis.register(new OvertimeBasisPolicyDtos.Register(1, DAY.plusDays(1), null,
                 List.of("BASE_SALARY", "POSITION_ALLOWANCE"), payrollDecision(ownerId), "Next"), OWNER).id();
         assertThat(context.basis().basisId()).isNotEqualTo(next);
@@ -3248,6 +3257,11 @@ class ManualAttendanceIntegrationTests {
         assertThat(basis.actualSeconds()).isEqualByComparingTo("14399");
         assertThat(basis.earnedAmount()).isEqualByComparingTo("719000");
         assertThat(basis.hourlyRate()).isEqualByComparingTo("179762");
+        mvc.perform(get("/api/payroll/periods/" + salary + "/employees/" + employee + "/overtime-sources/basis")
+                        .with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.hourlyRate").value(179762))
+                .andExpect(jsonPath("$.earnedAmount").value(719000))
+                .andExpect(jsonPath("$.actualSeconds").value(14399));
         var response = mvc.perform(get("/api/payroll/periods/" + salary + "/source-readiness").with(user(OWNER)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.workCreditComplete").value(true))
                 .andExpect(jsonPath("$.overtimeComplete").value(true))

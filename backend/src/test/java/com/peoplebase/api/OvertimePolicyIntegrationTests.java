@@ -1015,6 +1015,13 @@ class OvertimePolicyIntegrationTests {
         var reopened = payrollSources.resolve(OWNER,salary,t.id()).sources().getFirst();
         assertThat(reopened.detail().current()).isNull();
         assertThat(reopened.detail().lastVersion()).isOne();
+        String url = "/api/payroll/periods/" + salary + "/employees/" + t.id() + "/overtime-sources";
+        mvc.perform(get(url + "/history").with(user(actor))).andExpect(status().isForbidden());
+        mvc.perform(get(url).with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.details[0].lastVersion").value(1))
+                .andExpect(jsonPath("$.details[0].confirmationId").doesNotExist())
+                .andExpect(jsonPath("$.details[0].status").value("BLOCKED"))
+                .andExpect(jsonPath("$.details[0].blockers[0]").value("OT_PENDING_CONFIRMATION"));
         assertThat(reopened.blockers()).containsExactly("OT_PENDING_CONFIRMATION");
         assertThat(payrollPostings.validate(OWNER,salary,t.id()).checks().getFirst().blockers())
                 .containsExactly("OT_PENDING_CONFIRMATION");
@@ -1033,6 +1040,19 @@ class OvertimePolicyIntegrationTests {
         var updated = payrollSources.resolve(OWNER,salary,t.id()).sources();
         assertThat(updated).hasSize(1);
         assertThat(updated.getFirst().blockers()).contains("OT_BLOCKED_SOURCE");
+        long latest = updated.getFirst().detail().current().id();
+        var page = mvc.perform(get(url + "/history").with(user(OWNER)).param("workDate", date.toString())
+                        .param("limit","1")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.nextBeforeId").value(latest))
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].current").value(true))
+                .andExpect(jsonPath("$.items[0].version").value(2)).andReturn();
+        assertThat(page.getResponse().getContentAsString()).doesNotContain("adjustmentAssetId","reason","actorId","hourlyRate");
+        mvc.perform(get(url + "/history").with(user(OWNER)).param("beforeId",Long.toString(latest)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].version").value(1))
+                .andExpect(jsonPath("$.items[0].current").value(false))
+                .andExpect(jsonPath("$.items[0].reopenedAt").isNotEmpty())
+                .andExpect(jsonPath("$.nextBeforeId").doesNotExist());
         assertThat(payrollPostings.validate(OWNER,salary,t.id()).checks().getFirst().blockers())
                 .containsExactly("OT_BLOCKED_SOURCE");
         assertThat(updated.getFirst().detail().current().id()).isEqualTo(blocked.confirmationId());
@@ -1277,6 +1297,10 @@ class OvertimePolicyIntegrationTests {
         assertThat(reversed.paidPostingId()).isNull();
         assertThat(reversed.source().detail().current().grantId()).isEqualTo(granted.paidPostingId());
         assertThat(reversed.source().detail().current().reversalId()).isNotNull();
+        String historyUrl = "/api/payroll/periods/" + salary + "/employees/" + t.id() + "/overtime-sources/history";
+        mvc.perform(get(historyUrl).with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[1].postingId").value(granted.paidPostingId()))
+                .andExpect(jsonPath("$.items[1].reversalId").value(reversed.source().detail().current().reversalId()));
         assertThat(payrollEligibility.evaluate(OWNER,salary,t.id()).details().getFirst().blockers())
                 .containsExactly("OT_PAID_POSTING_REVERSED");
         var partial = new OvertimeCompensationDtos.Command(UUID.randomUUID(),CORRECT_TYPE,List.of(ids.getFirst()),COMPENSATORY_LEAVE,null,"partial");
