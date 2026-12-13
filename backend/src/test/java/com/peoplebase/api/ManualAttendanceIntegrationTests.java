@@ -96,6 +96,7 @@ import com.peoplebase.api.payroll.service.PayrollPeriodService;
 import com.peoplebase.api.payroll.service.PayrollReadinessService;
 import com.peoplebase.api.payroll.service.PayrollEmployeeSnapshotService;
 import com.peoplebase.api.payroll.service.PayrollWorkCreditSnapshotService;
+import com.peoplebase.api.payroll.service.PayrollInputSnapshotService;
 import com.peoplebase.api.payroll.service.PayrollEmployeeSnapshotService.Kind;
 import com.peoplebase.api.payroll.dto.PayrollPeriodDtos.Create;
 import com.peoplebase.api.payroll.dto.PayrollPeriodDtos.UpdateMetadata;
@@ -243,6 +244,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired PayrollReadinessService payrollReadiness;
     @Autowired PayrollEmployeeSnapshotService employeeSnapshot;
     @Autowired PayrollWorkCreditSnapshotService workSnapshot;
+    @Autowired PayrollInputSnapshotService inputSnapshot;
     @Autowired OvertimeBasisPolicyService overtimeBasis;
     @Autowired AttendancePeriodService periodService;
     @Autowired AttendancePeriodReadinessService periodReadiness;
@@ -523,6 +525,90 @@ class ManualAttendanceIntegrationTests {
         assertThat(retry.authority().protectedGrant()).isNotNull();
         assertThat(retry.authority().context().period().firstLockedAt()).isNotNull();
         assertThatThrownBy(retry::requireReady).isInstanceOf(ConflictException.class);
+    }
+
+    @Test
+    void payrollInputSnapshotPinsConfirmedVersionsAndExactApprovedBonusInSameTransaction() {
+        long salary = openSalaryPeriod();
+        long policy = id("select policy_id from payroll_periods where id=?", salary);
+        long other = salaryPolicy("B", 0, DAY, null,
+                id("select work_credit_policy_id from payroll_policies where id=?", policy),
+                id("select overtime_basis_policy_id from payroll_policies where id=?", policy));
+        var f = fixture(false, true, false);
+        long employee = f.employee();
+        assignInputPlan(employee);
+        long contract = laborContract(employee, DAY, null);
+        compensationService.assignBaseSalary(new Assign(employee, contract, BigDecimal.TEN,
+                DAY, null, payrollDecision(ownerId), "Salary"), OWNER);
+        var start = LocalDate.of(2031, 2, 1);
+        var end = start.plusMonths(1);
+        long cycle = id("select cycle_id from attendance_cycle_schedules where schedule_id=?", f.schedule());
+        long period = periodService.create(new CreateRequest(cycle, start, "February"), OWNER).id();
+        generation.generate(employee, new GenerateRequest(start, end, "February schedule"), OWNER);
+        clock.time.set(at(end, 1, 0, 0));
+        start.datesUntil(end).filter(d -> d.getDayOfWeek() != DayOfWeek.SUNDAY).forEach(d ->
+                calculations.calculate(employee, new CalculateRequest(d, "February"), OWNER));
+        periodService.review(period, new StartReview(0L, "Review"), OWNER);
+        periodService.finalizePeriod(period, new FinalizeRequest(1L, "Close"), OWNER);
+        String maker = member();
+        String approver = member();
+        for (String user : List.of(maker, approver)) {
+            long person = id("select employee_id from user_accounts where username=?", user);
+            planAssignments.assign(new PayrollPlanDtos.Assign(person, other, DAY, null,
+                    payrollDecision(ownerId), "Separate payroll plan"), OWNER);
+        }
+        var fixture = bonusFixture(employee, maker, approver);
+        long award = fixture.setup();
+        long review = tx().execute(s -> fixture.lockReview(1));
+        long proposal = fixture.propose(award, review, 1, "FEB");
+        jdbc.update("update kpi_bonus_proposals set proposed_amount=123456.50,adjustment_reason='Adjusted' where id=?", proposal);
+        tx().executeWithoutResult(s -> {
+            fixture.submit(proposal);
+            fixture.approve(proposal);
+        });
+        grantLock(maker);
+        var consistent = tx();
+        consistent.setIsolationLevel(TransactionTemplate.ISOLATION_REPEATABLE_READ);
+        var confirm = new ConfirmInput(employee, true, true);
+        payrollInputs.enterDeductions(salary, deductionEntry(employee, 0, "Initial"), OWNER);
+        inputConfirmations.deductions(salary, 1, confirm, OWNER);
+        payrollInputs.enterDeductions(salary, deductionEntry(employee, 1, "Replacement"), OWNER);
+        assertThatThrownBy(() -> consistent.execute(s -> inputSnapshot.prepare(salary, OWNER)))
+                .isInstanceOf(ConflictException.class);
+        inputConfirmations.deductions(salary, 2, confirm, OWNER);
+        long manual = payrollInputs.enterManual(salary, new EnterManual(employee, "OTHER_DEDUCTIONS",
+                BigDecimal.ZERO, "Confirmed zero", null, code()), OWNER).id();
+        assertThatThrownBy(() -> consistent.execute(s -> inputSnapshot.prepare(salary, OWNER)))
+                .isInstanceOf(ConflictException.class);
+        inputConfirmations.manual(salary, manual, confirm, OWNER);
+        for (String permission : List.of("payroll.view", "payroll.view_plan_assignment", "payroll.view_compensation"))
+            grant(maker, "ORGANIZATION", permission);
+        assertThatThrownBy(() -> consistent.execute(s -> inputSnapshot.prepare(salary, maker)))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(maker, "ORGANIZATION", "payroll.view_input");
+        var prepared = consistent.execute(s -> inputSnapshot.prepare(salary, maker));
+        assertThat(prepared.inputs()).singleElement().satisfies(input -> {
+            assertThat(input.employeeId()).isEqualTo(employee);
+            assertThat(input.deduction().versionNo()).isEqualTo(2);
+            assertThat(input.deduction().pitAmount()).isZero();
+            assertThat(input.manual()).singleElement().satisfies(item -> {
+                assertThat(item.id()).isEqualTo(manual);
+                assertThat(item.decision().confirmed()).isTrue();
+            });
+        });
+        assertThat(prepared.overtime()).isEmpty();
+        assertThat(prepared.bonuses()).singleElement().satisfies(bonus -> {
+            assertThat(bonus.source().proposalId()).isEqualTo(proposal);
+            assertThat(bonus.source().awardId()).isEqualTo(award);
+            assertThat(bonus.approvedAmount()).isEqualByComparingTo("123456.50");
+            assertThat(bonus.previewVnd()).isEqualByComparingTo("123457");
+            var approval = bonus.source().approvedAt();
+            assertThatThrownBy(() -> prepared.verifyFirstLock(approval)).isInstanceOf(ConflictException.class);
+            prepared.verifyFirstLock(approval.plusSeconds(1));
+        });
+        assertThatThrownBy(prepared.work().employees().check()::requireReady).isInstanceOf(ConflictException.class);
+        assertThat(count("select count(*) from payroll_source_references")).isZero();
+        assertThat(count("select count(*) from payroll_earning_claims")).isZero();
     }
 
     @Test
