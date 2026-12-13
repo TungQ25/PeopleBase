@@ -1,0 +1,34 @@
+package com.peoplebase.api.payroll.controller;
+
+import com.peoplebase.api.payroll.dto.WorkCreditPolicyDtos.*;
+import com.peoplebase.api.payroll.service.WorkCreditPolicyService;
+import jakarta.validation.Valid;
+import java.time.LocalDate;
+import java.util.List;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping("/api/payroll/work-credit-policies")
+@RequiredArgsConstructor
+public class WorkCreditPolicyController {
+    private final WorkCreditPolicyService policies;
+
+    @GetMapping
+    public List<Policy> list(@RequestParam(required = false) LocalDate effectiveOn, Authentication actor) {
+        return policies.list(effectiveOn, actor.getName());
+    }
+
+    @GetMapping("/{id}")
+    public Policy detail(@PathVariable long id, Authentication actor) {
+        return policies.detail(id, actor.getName());
+    }
+
+    @PostMapping
+    @ResponseStatus(HttpStatus.CREATED)
+    public Policy register(@Valid @RequestBody Register request, Authentication actor) {
+        return policies.register(request, actor.getName());
+    }
+}

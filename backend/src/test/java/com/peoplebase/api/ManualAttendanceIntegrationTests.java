@@ -36,6 +36,8 @@ import com.peoplebase.api.attendance.service.*;
 import com.peoplebase.api.attendance.repository.AttendancePayrollSource;
 import com.peoplebase.api.attendance.service.AttendancePeriodFoundation.Action;
 import com.peoplebase.api.payroll.service.PayrollFoundation;
+import com.peoplebase.api.payroll.service.WorkCreditPolicyService;
+import com.peoplebase.api.payroll.dto.WorkCreditPolicyDtos.Register;
 import com.peoplebase.api.payroll.service.PayrollFoundation.Command;
 import com.peoplebase.api.attendance.service.AttendancePeriodFoundation.Target;
 import com.peoplebase.api.attendance.entity.AttendancePeriod.State;
@@ -137,6 +139,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired AttendanceExceptionFoundation exceptions;
     @Autowired AttendancePeriodFoundation periods;
     @Autowired PayrollFoundation payroll;
+    @Autowired WorkCreditPolicyService workCredit;
     @Autowired AttendancePeriodService periodService;
     @Autowired AttendancePeriodReadinessService periodReadiness;
     @Autowired AttendancePayrollSource payrollAttendance;
@@ -254,6 +257,103 @@ class ManualAttendanceIntegrationTests {
                                     permission))
                     .isZero();
         }
+    }
+
+    private long payrollDecision(long uploader) {
+        return id("""
+                insert into document_assets(storage_key,sha256,content_type,byte_size,classification,uploaded_by_id,uploaded_at)
+                values (?,repeat('a',64),'application/pdf',100,'PAYROLL_DECISION',?,CURRENT_TIMESTAMP) returning id
+                """, "fixture/" + code(), uploader);
+    }
+
+    @Test
+    void workCreditApiSeparatesReadAndRegistrationAndPinsEvidence() throws Exception {
+        String path = "/api/payroll/work-credit-policies";
+        String actor = member();
+        long account = id("select id from user_accounts where username=?", actor);
+        long decision = payrollDecision(account);
+        var request = new Register(0, DAY, DAY.plusMonths(1), decision, "  Approved  ");
+        String body = json.writeValueAsString(request);
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        grant(actor, "ORGANIZATION", Command.MANAGE_POLICY.permission);
+        grant(actor, "SELF", Command.MANAGE_WORK_CREDIT_POLICY.permission);
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", Command.MANAGE_WORK_CREDIT_POLICY.permission);
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.approvedById").value(account))
+                .andExpect(jsonPath("$.decisionAssetId").value(decision)).andExpect(jsonPath("$.versionNo").value(1));
+        long policy = id("select id from work_credit_policies");
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isConflict());
+        mvc.perform(get(path).with(user(actor))).andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", "payroll.view");
+        mvc.perform(get(path + "/" + policy).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.effectiveFrom").value(DAY.toString()));
+        mvc.perform(get(path + "/999999").with(user(actor))).andExpect(status().isNotFound());
+        mvc.perform(get(path).with(user(actor)).param("effectiveOn", DAY.toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].id").value(policy));
+        mvc.perform(get(path).with(user(actor)).param("effectiveOn", DAY.plusMonths(1).toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        assertThat(count("""
+                select count(*) from audit_logs where action='PAYROLL_MANAGE_WORK_CREDIT_POLICY'
+                and entity_id=? and actor_id=? and reason='Approved' and after_data->'values'->>'decisionAssetId'=?
+                """, policy, account, Long.toString(decision))).isOne();
+    }
+
+    @Test
+    void workCreditRejectsInvalidEvidenceDatesAndForgedApproval() throws Exception {
+        long asset = payrollDecision(ownerId);
+        long other = id("select id from user_accounts where username=?", member());
+        for (var request : List.of(new Register(0, DAY, DAY, asset, "Empty"),
+                new Register(0, LocalDate.of(2020, 1, 1), null, asset, "Past"),
+                new Register(0, DAY, null, asset(ownerId), "Wrong classification"),
+                new Register(0, DAY, null, payrollDecision(other), "Wrong uploader"),
+                new Register(0, DAY, null, 999999L, "Missing")))
+            assertThatThrownBy(() -> workCredit.register(request, OWNER)).isInstanceOf(BusinessRuleException.class);
+        String path = "/api/payroll/work-credit-policies";
+        String body = json.writeValueAsString(new Register(0, DAY, null, asset, "Evidence"));
+        mvc.perform(post(path).with(user(OWNER)).contentType("application/json")
+                .content(body.replace("{", "{\"approvedById\":1,"))).andExpect(status().isBadRequest());
+        mvc.perform(post(path).with(user(OWNER)).contentType("application/json").content("{}"))
+                .andExpect(status().isBadRequest());
+        assertThat(count("select count(*) from work_credit_policies")).isZero();
+    }
+
+    @Test
+    void workCreditRollsBackAndSerializesCompetingVersions() throws Exception {
+        long asset = payrollDecision(ownerId);
+        var first = new Register(0, DAY, null, asset, "First");
+        tx().executeWithoutResult(s -> {
+            workCredit.register(first, OWNER);
+            s.setRollbackOnly();
+        });
+        assertThat(count("select count(*) from work_credit_policies")).isZero();
+        assertThat(count("select count(*) from audit_logs where entity_type='WorkCreditPolicy'")).isZero();
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var next = new Register(0, DAY.plusMonths(1), null, payrollDecision(ownerId), "Competing");
+            var waiting = tx().execute(s -> {
+                workCredit.register(first, OWNER);
+                int pid = jdbc.queryForObject("select pg_backend_pid()", Integer.class);
+                var retry = pool.submit(() -> catchThrowable(() -> workCredit.register(next, OWNER)));
+                try {
+                    awaitBlocked(pid);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
+                }
+                return retry;
+            });
+            assertThat(waiting.get(10, TimeUnit.SECONDS)).isInstanceOf(ConflictException.class);
+        }
+        assertThatThrownBy(() -> workCredit.register(new Register(1, DAY, null, asset, "Duplicate"), OWNER))
+                .isInstanceOf(ConflictException.class);
+        var original = workCredit.list(null, OWNER).getFirst();
+        var second = workCredit.register(new Register(1, DAY.plusMonths(1), null, payrollDecision(ownerId), "Next"), OWNER);
+        assertThat(workCredit.list(DAY.plusMonths(1), OWNER)).containsExactly(second, original);
+        assertThat(workCredit.detail(original.id(), OWNER)).isEqualTo(original);
+        assertThatThrownBy(() -> jdbc.update("delete from work_credit_policies where id=?", original.id()))
+                .isInstanceOf(org.springframework.dao.DataAccessException.class);
     }
 
     @Test
