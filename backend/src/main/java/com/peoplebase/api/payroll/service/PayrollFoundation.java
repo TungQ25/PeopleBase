@@ -54,6 +54,19 @@ public class PayrollFoundation {
         return new View(actor.accountId(), grants.organizationRole(actor, "payroll.view"), null);
     }
 
+    // An organization grant already covers every location. Resolve protected IDs once per date,
+    // then use the normal scoped checks for the subset needing additional authority.
+    void checkOrganizationCoverage(String username, Collection<Target> targets) {
+        var actor = auth.access(username);
+        grants.organizationRole(actor, "payroll.view");
+        Map<LocalDate, List<Long>> protectedByDate = new HashMap<>();
+        var current = protectedByDate.computeIfAbsent(actor.date(), auth::protectedEmployees);
+        var sensitive = targets.stream().filter(t -> current.contains(t.employeeId())
+                || protectedByDate.computeIfAbsent(t.workDate(), auth::protectedEmployees).contains(t.employeeId()))
+                .toList();
+        if (!sensitive.isEmpty()) viewCoverage(username, sensitive);
+    }
+
     // Supply the complete server-resolved employee/date set, including historical targets.
     public View viewCoverage(String username, Collection<Target> targets) {
         var actor = auth.access(username);

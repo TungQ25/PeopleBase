@@ -39,6 +39,7 @@ import com.peoplebase.api.payroll.service.PayrollFoundation;
 import com.peoplebase.api.payroll.service.WorkCreditPolicyService;
 import com.peoplebase.api.payroll.service.PayrollPolicyService;
 import com.peoplebase.api.payroll.service.PayrollPeriodService;
+import com.peoplebase.api.payroll.service.PayrollReadinessService;
 import com.peoplebase.api.payroll.dto.PayrollPeriodDtos.Create;
 import com.peoplebase.api.payroll.dto.PayrollPeriodDtos.UpdateMetadata;
 import com.peoplebase.api.payroll.dto.PayrollPolicyDtos;
@@ -149,6 +150,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired WorkCreditPolicyService workCredit;
     @Autowired PayrollPolicyService payrollPolicies;
     @Autowired PayrollPeriodService salaryPeriods;
+    @Autowired PayrollReadinessService payrollReadiness;
     @Autowired OvertimeBasisPolicyService overtimeBasis;
     @Autowired AttendancePeriodService periodService;
     @Autowired AttendancePeriodReadinessService periodReadiness;
@@ -363,6 +365,101 @@ class ManualAttendanceIntegrationTests {
         assertThat(overtimeBasis.detail(original.id(), OWNER)).isEqualTo(original);
         assertThatThrownBy(() -> jdbc.update("delete from overtime_basis_policies where id=?", original.id()))
                 .isInstanceOf(org.springframework.dao.DataAccessException.class);
+    }
+
+    @Test
+    void payrollReadinessUsesOnlyCurrentFinalizedEmployeeDays() {
+        long salary = openSalaryPeriod();
+        var f = fixture(false, true, false);
+        var start = LocalDate.of(2031, 2, 1);
+        var end = start.plusMonths(1);
+        long cycle = id("select cycle_id from attendance_cycle_schedules where schedule_id=?", f.schedule());
+        long period = periodService.create(new CreateRequest(cycle, start, "February"), OWNER).id();
+        generation.generate(f.employee(), new GenerateRequest(start, end, "February schedule"), OWNER);
+        clock.time.set(at(end, 1, 0, 0));
+        start.datesUntil(end).filter(d -> d.getDayOfWeek() != DayOfWeek.SUNDAY).forEach(d ->
+                calculations.calculate(f.employee(), new CalculateRequest(d, "February"), OWNER));
+        periodService.review(period, new StartReview(0L, "Review"), OWNER);
+        var before = payrollReadiness.read(salary, OWNER);
+        assertThat(before.requiredDays()).isEqualTo(28);
+        assertThat(before.coveredDays()).isZero();
+        var version = periodService.finalizePeriod(period, new FinalizeRequest(1L, "Close"), OWNER);
+        var ready = payrollReadiness.read(salary, OWNER);
+        assertThat(ready.attendanceComplete()).isTrue();
+        assertThat(ready.coveredDays()).isEqualTo(28);
+        assertThat(ready.days()).allSatisfy(day -> {
+            assertThat(day.employeeId()).isEqualTo(f.employee());
+            assertThat(day.finalizedVersionId()).isEqualTo(version.periodVersionId());
+        });
+        assertThat(ready.blockers()).contains("MISSING_PRIMARY_CONTRACT", "MISSING_OR_OVERLAP_SALARY",
+                "UNCONFIRMED_DEDUCTIONS").doesNotContain("MISSING_FINALIZED_ATTENDANCE");
+        assertThat(ready.inputLockReady()).isFalse();
+        periodService.reopen(period, new ReopenRequest(2L, "Correction"), OWNER);
+        assertThat(payrollReadiness.read(salary, OWNER).coveredDays()).isZero();
+        assertThat(count("select count(*) from payroll_source_snapshots")).isZero();
+        assertThat(count("select count(*) from payroll_periods where status='OPEN'")).isOne();
+    }
+
+    @Test
+    void payrollReadinessSecuresWholePeriodIncludingIssueOnlyTargets() throws Exception {
+        long salary = openSalaryPeriod();
+        String path = "/api/payroll/periods/" + salary + "/source-readiness";
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        var empty = payrollReadiness.read(salary, OWNER);
+        assertThat(empty.attendanceComplete()).isFalse();
+        assertThat(empty.blockers()).contains("NO_CONFIRMED_EMPLOYEE_DAYS");
+        String actor = member();
+        grant(actor, "SELF", "payroll.view");
+        mvc.perform(get(path).with(user(actor))).andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", "payroll.view");
+        long ceo = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        jdbc.update("update employee_assignments set management_level='CEO',department_id=null,team_id=null where employee_id=?", ceo);
+        mvc.perform(get(path).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.employeeCount").value(1)).andExpect(jsonPath("$.requiredDays").value(28))
+                .andExpect(jsonPath("$.checkedSourcesReady").value(false));
+        jdbc.update("""
+                insert into payroll_issues(period_id,employee_id,code,blocking,details,recorded_by_id,recorded_at)
+                values (?,?,'SOURCE',true,'Private detail',?,current_timestamp)
+                """, salary, ceo, ownerId);
+        mvc.perform(get(path).with(user(actor))).andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", "payroll.view_protected");
+        mvc.perform(get(path).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.blockers").value(org.hamcrest.Matchers.hasItem("BLOCKING_PAYROLL_ISSUE")))
+                .andExpect(jsonPath("$.employeeCount").value(1));
+        mvc.perform(get("/api/payroll/periods/999999/source-readiness").with(user(actor)))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void payrollReadinessCountsActualJoinWithoutAccountAndUsesLatestDeductions() {
+        lockPayroll();
+        long policy = id("select id from payroll_policies");
+        var start = LocalDate.of(2025, 2, 15);
+        long employee = joined(start, departmentId, teamId);
+        long salary = salaryPeriods.create(new Create("HISTORY", "2025-02", policy, start.plusDays(15), "Check"), OWNER).id();
+        jdbc.update("""
+                insert into payroll_deduction_inputs(period_id,employee_id,version_no,bhxh_amount,bhyt_amount,
+                    bhtn_amount,pit_amount,source_note,entered_by_id,entered_at,confirmed_by_id,confirmed_at)
+                values (?,?,1,0,0,0,0,'Confirmed zero',?,current_timestamp,?,current_timestamp)
+                """, salary, employee, ownerId, ownerId);
+        var result = payrollReadiness.read(salary, OWNER);
+        assertThat(result.requiredDays()).isEqualTo(14);
+        assertThat(result.days().getFirst().workDate()).isEqualTo(start);
+        assertThat(result.days().getLast().workDate()).isEqualTo(start.plusDays(13));
+        assertThat(result.blockers()).doesNotContain("UNCONFIRMED_DEDUCTIONS", "MISSING_EMPLOYMENT_CONTEXT");
+        jdbc.update("""
+                insert into payroll_deduction_inputs(period_id,employee_id,version_no,bhxh_amount,bhyt_amount,
+                    bhtn_amount,pit_amount,source_note,entered_by_id,entered_at)
+                values (?,?,2,0,0,0,0,'Replacement',?,current_timestamp)
+                """, salary, employee, ownerId);
+        assertThat(payrollReadiness.read(salary, OWNER).blockers()).contains("UNCONFIRMED_DEDUCTIONS");
+    }
+
+    @Test
+    void payrollReadinessRejectsPartialLegacyPeriod() {
+        lockPayroll();
+        long period = id("select id from payroll_periods");
+        assertThatThrownBy(() -> payrollReadiness.read(period, OWNER)).isInstanceOf(ConflictException.class);
     }
 
     private long openSalaryPeriod() {
