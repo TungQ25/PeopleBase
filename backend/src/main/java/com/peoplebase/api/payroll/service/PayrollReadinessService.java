@@ -51,6 +51,7 @@ public class PayrollReadinessService {
         var days = new ArrayList<Day>();
         int required = 0;
         int covered = 0;
+        int compensationCovered = 0;
         for (var entry : employees.entrySet()) {
             var sources = attendance.inspect(entry.getKey(), start, end).stream()
                     .collect(Collectors.groupingBy(e -> e.day().workDate()));
@@ -74,6 +75,9 @@ public class PayrollReadinessService {
                 if ("TEMPORARILY_INACTIVE".equals(c.status())) reasons.add("INACTIVE_POLICY_REVIEW");
                 if (!c.contract()) reasons.add("MISSING_PRIMARY_CONTRACT");
                 if (!c.salary()) reasons.add("MISSING_OR_OVERLAP_SALARY");
+                if (!c.allowancesValid()) reasons.add("INVALID_ALLOWANCE_SOURCE");
+                if (c.assigned() && "ACTIVE".equals(c.status()) && c.contract() && c.salary() && c.allowancesValid())
+                    compensationCovered++;
                 if (!c.deductions()) reasons.add("UNCONFIRMED_DEDUCTIONS");
                 if (c.manualPending()) reasons.add("UNCONFIRMED_MANUAL_INPUT");
                 days.add(new Day(c.employee(), c.date(), source == null ? null : source.periodId(),
@@ -85,7 +89,8 @@ public class PayrollReadinessService {
         days.forEach(d -> blockers.addAll(d.blockers()));
         // No employee-to-plan binding or operational capture contract exists in V11.
         return new PayrollReadiness(id, "ORGANIZATION", employees.size(), required, covered,
-                required > 0 && required == covered, blockers.isEmpty(), false, List.copyOf(blockers),
+                required > 0 && required == covered, compensationCovered,
+                required > 0 && required == compensationCovered, blockers.isEmpty(), false, List.copyOf(blockers),
                 List.of("PLAN_ELIGIBILITY", "WORK_CREDIT", "OT_KPI_CAPTURE", "INPUT_LOCK"), List.copyOf(days));
     }
 }

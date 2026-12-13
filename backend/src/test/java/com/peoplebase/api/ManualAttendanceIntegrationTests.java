@@ -418,6 +418,7 @@ class ManualAttendanceIntegrationTests {
         mvc.perform(get(path)).andExpect(status().isUnauthorized());
         var empty = payrollReadiness.read(salary, OWNER);
         assertThat(empty.attendanceComplete()).isFalse();
+        assertThat(empty.compensationComplete()).isFalse();
         assertThat(empty.blockers()).contains("NO_CONFIRMED_EMPLOYEE_DAYS");
         String actor = member();
         grant(actor, "SELF", "payroll.view");
@@ -1345,6 +1346,75 @@ class ManualAttendanceIntegrationTests {
         assertThat(count("select count(*) from compensation_assignments where component_code='TRANSPORT_ALLOWANCE'"))
                 .isEqualTo(2);
         assertThat(count("select count(*) from audit_logs where action='COMPENSATION_END'")).isZero();
+    }
+
+    @Test
+    void compensationCoverageTracksRevisionsGapsAndConcurrentAllowanceCodes() throws Exception {
+        long period = openSalaryPeriod();
+        var start = LocalDate.of(2031, 2, 1);
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        long contract = laborContract(employee, DAY, null);
+        long asset = payrollDecision(ownerId);
+        var initial = new Assign(employee, contract, BigDecimal.TEN, start, null, asset, "Initial");
+        long original = compensationService.assignBaseSalary(initial, OWNER).id();
+        var before = payrollReadiness.read(period, OWNER);
+        assertThat(before.compensationComplete()).isTrue();
+        assertThat(before.compensationCoveredDays()).isEqualTo(28);
+        assertThat(before.coveredDays()).isZero();
+        for (var code : AllowanceCode.values()) compensationService.assignAllowance(code, initial, OWNER);
+        var cut = start.plusDays(10);
+        var next = new Assign(employee, contract, new BigDecimal("87654321"), cut, null, asset, "Change");
+        long replacement = compensationService.revise(original, new Revise(start, next), OWNER).id();
+        var complete = payrollReadiness.read(period, OWNER);
+        assertThat(complete.days()).hasSize(28);
+        assertThat(complete.compensationCoveredDays()).isEqualTo(28);
+        assertThat(complete.blockers()).doesNotContain("MISSING_OR_OVERLAP_SALARY", "INVALID_ALLOWANCE_SOURCE");
+        var gap = cut.plusDays(4);
+        compensationService.end(replacement, new End(employee, cut, gap, asset, "Stop"), OWNER);
+        compensationService.assignBaseSalary(new Assign(employee, contract, BigDecimal.ONE, gap.plusDays(1),
+                null, asset, "Resume"), OWNER);
+        var result = payrollReadiness.read(period, OWNER);
+        assertThat(result.days().stream().filter(d -> d.blockers().contains("MISSING_OR_OVERLAP_SALARY"))
+                .map(d -> d.workDate()).toList()).containsExactly(gap);
+        assertThat(result.compensationCoveredDays()).isEqualTo(27);
+        assertThat(result.compensationComplete()).isFalse();
+        assertThat(result.inputLockReady()).isFalse();
+        String viewer = member();
+        grant(viewer, "ORGANIZATION", "payroll.view");
+        var response = mvc.perform(get("/api/payroll/periods/" + period + "/source-readiness").with(user(viewer)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.compensationCoveredDays").value(27))
+                .andExpect(jsonPath("$.compensationComplete").value(false)).andReturn();
+        assertThat(response.getResponse().getContentAsString()).doesNotContain("87654321", "decisionAssetId",
+                "contractId", "componentCode", "PHONE_ALLOWANCE");
+        assertThat(count("select count(*) from payroll_source_snapshots")).isZero();
+    }
+
+    @Test
+    void compensationCoverageRechecksContractEndAndInvalidAllowanceEvidenceByDate() {
+        long period = openSalaryPeriod();
+        var start = LocalDate.of(2031, 2, 1);
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        long contract = laborContract(employee, DAY, null);
+        long asset = payrollDecision(ownerId);
+        compensationService.assignBaseSalary(new Assign(employee, contract, BigDecimal.TEN,
+                DAY, null, asset, "Initial"), OWNER);
+        jdbc.update("""
+                insert into compensation_assignments(employee_id,component_code,contract_id,rate,effective_from,
+                    effective_to,decision_asset_id,decided_by_id,decided_at)
+                select ?,'PHONE_ALLOWANCE',?,1,?,?,id,?,uploaded_at-interval '1 day' from document_assets where id=?
+                """, employee, contract, start.plusDays(1), start.plusDays(2), ownerId, asset);
+        jdbc.update("""
+                update contracts set status='TERMINATED',termination_date=?,termination_reason='Early exit',
+                    terminated_by_id=?,terminated_at=current_timestamp,version=version+1 where id=?
+                """, start.plusDays(9), ownerId, contract);
+        var result = payrollReadiness.read(period, OWNER);
+        assertThat(result.requiredDays()).isEqualTo(28);
+        assertThat(result.compensationCoveredDays()).isEqualTo(9);
+        assertThat(result.days().stream().filter(d -> d.blockers().contains("INVALID_ALLOWANCE_SOURCE"))
+                .map(d -> d.workDate()).toList()).containsExactly(start.plusDays(1));
+        assertThat(result.days().get(9).blockers()).doesNotContain("MISSING_PRIMARY_CONTRACT", "MISSING_OR_OVERLAP_SALARY");
+        assertThat(result.days().get(10).blockers()).contains("MISSING_PRIMARY_CONTRACT", "MISSING_OR_OVERLAP_SALARY");
+        assertThat(result.checkedSourcesReady()).isFalse();
     }
 
     private long payrollDecision(long uploader) {

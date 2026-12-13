@@ -12,7 +12,8 @@ public class PayrollCoverageStore {
     private final JdbcTemplate jdbc;
 
     public record Candidate(long employee, LocalDate date, boolean joined, boolean assigned, String status,
-                            boolean contract, boolean salary, boolean deductions, boolean manualPending) {}
+                            boolean contract, boolean salary, boolean allowancesValid,
+                            boolean deductions, boolean manualPending) {}
 
     // Company-wide diagnostic population. A missing source must not remove an employee from the check.
     public List<Candidate> candidates(long period) {
@@ -29,18 +30,34 @@ public class PayrollCoverageStore {
                     where period_id=? order by employee_id,version_no desc
                 )
                 select e.id,x.d,e.actual_join_date is not null,a.id is not null,h.status,
-                       c.id is not null,b.id is not null,coalesce(i.confirmed,false),
+                       c.id is not null,b.salary,b.allowances_valid,coalesce(i.confirmed,false),
                        exists(select from payroll_manual_inputs m where m.period_id=x.id
                               and m.employee_id=e.id and not m.confirmed)
                 from days x join employees e on coalesce(e.actual_join_date,e.hire_date)<=x.d
+                join employee_types t on t.id=e.employee_type_id
                 left join exits r on r.employee_id=e.id
                 left join employee_assignments a on a.employee_id=e.id and a.effective_period @> x.d
                 left join employee_status_periods h on h.employee_id=e.id and h.effective_from<=x.d
                     and (h.effective_to is null or x.d<h.effective_to)
                 left join contracts c on c.employee_id=e.id and c.effective_period @> x.d
                     and c.status in ('ACTIVE','EXPIRED','TERMINATED')
-                left join compensation_assignments b on b.employee_id=e.id and b.component_code='BASE_SALARY'
-                    and b.effective_period @> x.d and (b.contract_id is null or b.contract_id=c.id)
+                -- Keep one row per employee/day even when all four optional allowances are active.
+                cross join lateral (
+                    select count(*) filter (where code='BASE_SALARY')=1
+                               and bool_and(valid) filter (where code='BASE_SALARY') salary,
+                           coalesce(bool_and(valid) filter (where code<>'BASE_SALARY'),true) allowances_valid
+                    from (
+                        select ca.component_code code,
+                               c.id is not null and (ca.contract_id is null or ca.contract_id=c.id)
+                               and d.classification='PAYROLL_DECISION' and d.byte_size>0
+                               and d.uploaded_by_id=ca.decided_by_id and d.uploaded_at<=ca.decided_at
+                               and ca.component_code in ('BASE_SALARY','MEAL_ALLOWANCE','TRANSPORT_ALLOWANCE',
+                                                         'PHONE_ALLOWANCE','POSITION_ALLOWANCE')
+                               and (ca.component_code<>'MEAL_ALLOWANCE' or t.code<>'PART_TIME') valid
+                        from compensation_assignments ca join document_assets d on d.id=ca.decision_asset_id
+                        where ca.employee_id=e.id and ca.effective_period @> x.d
+                    ) active_rates
+                ) b
                 left join deductions i on i.employee_id=e.id
                 where (e.actual_join_date is not null or e.onboarding_closed_at is null)
                     and (e.termination_date is null or x.d<=e.termination_date)
@@ -49,7 +66,7 @@ public class PayrollCoverageStore {
                 order by e.id,x.d
                 """, (rs, n) -> new Candidate(rs.getLong(1), rs.getObject(2, LocalDate.class),
                 rs.getBoolean(3), rs.getBoolean(4), rs.getString(5), rs.getBoolean(6), rs.getBoolean(7),
-                rs.getBoolean(8), rs.getBoolean(9)), period, period);
+                rs.getBoolean(8), rs.getBoolean(9), rs.getBoolean(10)), period, period);
     }
 
     public record Issue(Long employee) {}
