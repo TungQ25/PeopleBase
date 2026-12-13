@@ -38,6 +38,8 @@ import com.peoplebase.api.attendance.service.AttendancePeriodFoundation.Action;
 import com.peoplebase.api.payroll.service.PayrollFoundation;
 import com.peoplebase.api.payroll.service.PayrollInputFoundation;
 import com.peoplebase.api.payroll.service.PayrollInputValidation;
+import com.peoplebase.api.payroll.service.PayrollInputService;
+import com.peoplebase.api.payroll.dto.PayrollInputDtos.EnterDeductions;
 import com.peoplebase.api.payroll.service.CompensationFoundation;
 import com.peoplebase.api.payroll.service.CompensationEligibility;
 import com.peoplebase.api.payroll.service.CompensationService;
@@ -160,6 +162,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired CompensationFoundation compensation;
     @Autowired PayrollInputFoundation inputAccess;
     @Autowired PayrollInputValidation inputValidation;
+    @Autowired PayrollInputService payrollInputs;
     @Autowired CompensationEligibility eligibility;
     @Autowired CompensationService compensationService;
     @Autowired WorkCreditPolicyService workCredit;
@@ -1665,6 +1668,116 @@ class ManualAttendanceIntegrationTests {
         assertThatThrownBy(() -> tx().executeWithoutResult(s -> inputValidation.checkEmployee(
                 inputValidation.lockPeriod(OWNER, action, period, List.of(outside)), outside)))
                 .isInstanceOf(BusinessRuleException.class);
+    }
+
+    private long eligibleInputEmployee() {
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        long contract = laborContract(employee, DAY, null);
+        compensationService.assignBaseSalary(new Assign(employee, contract, BigDecimal.TEN,
+                DAY, null, payrollDecision(ownerId), "Salary"), OWNER);
+        return employee;
+    }
+
+    private EnterDeductions deductionEntry(long employee, int previous, String note) {
+        return new EnterDeductions(employee, previous, new BigDecimal("12345678"), BigDecimal.TEN,
+                BigDecimal.ONE, BigDecimal.ZERO, note);
+    }
+
+    @Test
+    void payrollInputDeductionApiRequiresDedicatedPermissionAndCompleteExternalAmounts() throws Exception {
+        long period = openSalaryPeriod();
+        long employee = eligibleInputEmployee();
+        String actor = member();
+        String path = "/api/payroll/periods/" + period + "/inputs/deductions";
+        String body = json.writeValueAsString(deductionEntry(employee, 0, "  External statement  "));
+        mvc.perform(post(path).contentType("application/json").content(body)).andExpect(status().isUnauthorized());
+        grant(actor, "ORGANIZATION", PayrollInputFoundation.Action.IMPORT.permission);
+        grant(actor, "ORGANIZATION", PayrollInputFoundation.Action.CONFIRM.permission);
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", PayrollInputFoundation.Action.ENTER.permission);
+        for (String invalid : List.of(body.replace("12345678", "null"), body.replace("12345678", "-1"),
+                body.replace("12345678", "10.5"), body.replace("External statement", ""),
+                body.replace("{", "{\"confirmed\":true,"), body.replace("{", "{\"importBatchId\":1,"))) {
+            mvc.perform(post(path).with(user(actor)).contentType("application/json").content(invalid))
+                    .andExpect(status().isBadRequest());
+        }
+        assertThat(count("select count(*) from payroll_deduction_inputs")).isZero();
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.length()").value(4))
+                .andExpect(jsonPath("$.employeeId").value(employee)).andExpect(jsonPath("$.periodId").value(period))
+                .andExpect(jsonPath("$.versionNo").value(1)).andExpect(jsonPath("$.confirmed").value(false));
+        for (String duplicate : List.of(body, json.writeValueAsString(deductionEntry(employee, 1, "External statement"))))
+            mvc.perform(post(path).with(user(actor)).contentType("application/json").content(duplicate))
+                    .andExpect(status().isConflict());
+        assertThat(count("""
+                select count(*) from payroll_deduction_inputs d join user_accounts u on u.id=d.entered_by_id
+                where period_id=? and d.employee_id=? and u.username=? and version_no=1 and not confirmed
+                    and import_batch_id is null and source_note='External statement'
+                    and bhxh_amount=12345678 and bhyt_amount=10 and bhtn_amount=1 and pit_amount=0
+                """, period, employee, actor)).isOne();
+        assertThat(count("""
+                select count(*) from audit_logs where action='PAYROLL_INPUT_ENTER' and entity_id=?
+                    and actor_username=? and after_data->'values'->>'versionNo'='1'
+                    and after_data::text not like '%12345678%' and after_data::text not like '%External statement%'
+                """, period, actor)).isOne();
+    }
+
+    @Test
+    void payrollInputDeductionPreservesConfirmedVersionAndBlocksSnapshotWrites() {
+        long period = openSalaryPeriod();
+        long employee = eligibleInputEmployee();
+        payrollInputs.enterDeductions(period, deductionEntry(employee, 0, "Initial"), OWNER);
+        jdbc.update("""
+                update payroll_deduction_inputs set confirmed_by_id=?,confirmed_at=entered_at
+                where period_id=? and employee_id=? and version_no=1
+                """, ownerId, period, employee);
+        assertThat(payrollReadiness.read(period, OWNER).blockers()).doesNotContain("UNCONFIRMED_DEDUCTIONS");
+        var correction = new EnterDeductions(employee, 1, BigDecimal.ONE, BigDecimal.ZERO, BigDecimal.TEN,
+                BigDecimal.ONE, "Correction");
+        assertThat(payrollInputs.enterDeductions(period, correction, OWNER).versionNo()).isEqualTo(2);
+        assertThat(count("select count(*) from payroll_deduction_inputs where confirmed and version_no=1 and pit_amount=0"))
+                .isOne();
+        assertThat(count("""
+                select count(*) from payroll_deduction_inputs where version_no=2 and previous_version_no=1
+                    and not confirmed and pit_amount=1 and bhyt_amount=0
+                """)).isOne();
+        assertThat(payrollReadiness.read(period, OWNER).blockers()).contains("UNCONFIRMED_DEDUCTIONS");
+        prepareSalarySnapshot(period);
+        assertThatThrownBy(() -> payrollInputs.enterDeductions(period, deductionEntry(employee, 2, "Late"), OWNER))
+                .isInstanceOf(ConflictException.class);
+        assertThat(count("select count(*) from payroll_deduction_inputs")).isEqualTo(2);
+    }
+
+    @Test
+    void payrollInputDeductionSerializesCompetingVersionsAndRollsBackAudit() throws Exception {
+        long period = openSalaryPeriod();
+        long employee = eligibleInputEmployee();
+        var input = deductionEntry(employee, 0, "First");
+        var other = deductionEntry(employee, 0, "Competing");
+        tx().executeWithoutResult(s -> {
+            payrollInputs.enterDeductions(period, input, OWNER);
+            s.setRollbackOnly();
+        });
+        assertThat(count("select count(*) from payroll_deduction_inputs")).isZero();
+        assertThat(count("select count(*) from audit_logs where action='PAYROLL_INPUT_ENTER'")).isZero();
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var waiting = tx().execute(s -> {
+                payrollInputs.enterDeductions(period, input, OWNER);
+                int pid = jdbc.queryForObject("select pg_backend_pid()", Integer.class);
+                var retry = pool.submit(() -> catchThrowable(() -> payrollInputs.enterDeductions(period, other, OWNER)));
+                try {
+                    awaitBlocked(pid);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
+                }
+                return retry;
+            });
+            assertThat(waiting.get(10, TimeUnit.SECONDS)).isInstanceOf(ConflictException.class);
+        }
+        assertThat(count("select count(*) from payroll_deduction_inputs")).isOne();
+        assertThat(count("select count(*) from audit_logs where action='PAYROLL_INPUT_ENTER'")).isOne();
     }
 
     private long payrollDecision(long uploader) {
