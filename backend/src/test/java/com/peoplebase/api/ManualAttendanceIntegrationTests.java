@@ -249,6 +249,9 @@ class ManualAttendanceIntegrationTests {
     @Autowired PayrollInputSnapshotService inputSnapshot;
     @Autowired PayrollSnapshotSealService snapshotSeal;
     @Autowired com.peoplebase.api.payroll.repository.PayrollCalculationStore calculationStore;
+    @Autowired com.peoplebase.api.payroll.service.PayrollOfficialWorkCreditService officialWorkCredit;
+    @Autowired com.peoplebase.api.payroll.repository.PayrollRunCreditStore runCredits;
+    @Autowired com.peoplebase.api.payroll.service.PayrollInputLockService inputLocks;
     @Autowired OvertimeBasisPolicyService overtimeBasis;
     @Autowired AttendancePeriodService periodService;
     @Autowired AttendancePeriodReadinessService periodReadiness;
@@ -4040,8 +4043,9 @@ class ManualAttendanceIntegrationTests {
         assertThat(reopened.blockers()).contains("MISSING_FINALIZED_ATTENDANCE");
     }
 
-    @Test
-    void workCreditPreviewUsesFinalSecondsHolidayAndInclusiveLastWorkingDay() throws Exception {
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void workCreditPreviewUsesFinalSecondsHolidayAndInclusiveLastWorkingDay(boolean recordForRun) throws Exception {
         long salary = openSalaryPeriod();
         var start = LocalDate.of(2031, 2, 1);
         var last = start.plusDays(2);
@@ -4119,6 +4123,38 @@ class ManualAttendanceIntegrationTests {
                 .andExpect(jsonPath("$.hourlyRate").value(179762))
                 .andExpect(jsonPath("$.earnedAmount").value(719000))
                 .andExpect(jsonPath("$.actualSeconds").value(14399));
+        if (recordForRun) {
+        payrollInputs.enterDeductions(salary, deductionEntry(employee, 0, "Statement"), OWNER);
+        inputConfirmations.deductions(salary, 1, new ConfirmInput(employee, true, true), OWNER);
+        var seal = inputLocks.change(salary, com.peoplebase.api.payroll.service.PayrollInputLockFoundation.Action.LOCK,
+                new PayrollInputLockDtos.Change(0, "Calculation evidence"), OWNER);
+        long run = consistent.execute(s -> {
+            var snapshot = calculationStore.load(salary, seal.snapshotId()).source();
+            var computed = officialWorkCredit.calculate(snapshot);
+            assertThat(computed).singleElement().satisfies(e -> {
+                assertThat(e.standardMinutes()).isEqualTo(5760);
+                assertThat(e.payableMinutes()).isEqualTo(479);
+            });
+            long result = id("""
+                    insert into payroll_runs(period_id,snapshot_id,version_no,calculated_by_id,calculated_at,
+                        calculation_version,gross_amount,deduction_amount,net_amount)
+                    values (?,?,1,?,CURRENT_TIMESTAMP,'WORK-CREDIT-TEST-FIXTURE',0,0,0) returning id
+                    """, salary, seal.snapshotId(), ownerId);
+            runCredits.append(result, computed);
+            return result;
+        });
+        assertThat(count("select sum(standard_minutes) from payroll_run_work_credits where run_id=?", run)).isEqualTo(5760);
+        assertThat(count("select sum(payable_normal_minutes) from payroll_run_work_credits where run_id=?", run)).isEqualTo(479);
+        assertThat(count("select payable_normal_minutes from payroll_run_work_credits where run_id=? and reason_code='HOLIDAY'", run))
+                .isEqualTo(240);
+        assertThatThrownBy(() -> jdbc.update("update payroll_run_work_credits set payable_normal_minutes=0 where run_id=?", run))
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> consistent.executeWithoutResult(s -> runCredits.append(run,
+                officialWorkCredit.calculate(calculationStore.load(salary, seal.snapshotId()).source()))))
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+        assertThat(count("select count(*) from payroll_work_credit_results")).isZero();
+        return;
+        }
         var response = mvc.perform(get("/api/payroll/periods/" + salary + "/source-readiness").with(user(OWNER)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.workCreditComplete").value(true))
                 .andExpect(jsonPath("$.overtimeComplete").value(true))
