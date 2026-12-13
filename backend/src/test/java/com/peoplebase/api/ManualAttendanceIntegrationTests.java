@@ -52,6 +52,8 @@ import com.peoplebase.api.payroll.dto.PayrollInputDtos.EnterManual;
 import com.peoplebase.api.payroll.service.CompensationFoundation;
 import com.peoplebase.api.payroll.service.PayrollPlanFoundation;
 import com.peoplebase.api.payroll.service.PayrollEmploymentResolver;
+import com.peoplebase.api.payroll.service.PayrollContractResolver;
+import static com.peoplebase.api.payroll.service.PayrollContractResolver.Result.*;
 import com.peoplebase.api.payroll.service.PayrollEmploymentResolver.Result;
 import com.peoplebase.api.payroll.service.PayrollPlanAssignmentService;
 import com.peoplebase.api.payroll.dto.PayrollPlanDtos;
@@ -178,6 +180,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired PayrollInputFoundation inputAccess;
     @Autowired PayrollPlanFoundation plans;
     @Autowired PayrollEmploymentResolver employment;
+    @Autowired PayrollContractResolver payrollContracts;
     @Autowired PayrollPlanAssignmentService planAssignments;
     @Autowired PayrollInputValidation inputValidation;
     @Autowired PayrollInputService payrollInputs;
@@ -1527,6 +1530,95 @@ class ManualAttendanceIntegrationTests {
         grant(actor, "ORGANIZATION", CompensationFoundation.VIEW_PROTECTED);
         mvc.perform(get(history).param("employeeId", emp).with(user(actor))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.assignment.id").value(id)).andExpect(jsonPath("$.events.length()").value(0));
+    }
+
+    @Test
+    void payrollContractTracksEarlyTerminationGapsAndSuccessorWithoutRewritingTerms() {
+        long period = openSalaryPeriod();
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        var feb = LocalDate.of(2031, 2, 1);
+        long first = laborContract(employee, feb.plusDays(1), feb.plusDays(27));
+        jdbc.update("""
+                update contracts set status='TERMINATED',termination_date=?,termination_reason='Early exit',
+                    terminated_by_id=?,terminated_at=current_timestamp,version=version+1 where id=?
+                """, feb.plusDays(9), ownerId, first);
+        long next = laborContract(employee, feb.plusDays(11), null);
+        var days = payrollContracts.resolve(period, employee);
+        assertThat(days).hasSize(28);
+        assertThat(days.getFirst().result()).isEqualTo(MISSING_PRIMARY_CONTRACT);
+        assertThat(days.get(1).result()).isEqualTo(COVERED);
+        var last = days.get(9).contract();
+        assertThat(last.id()).isEqualTo(first);
+        assertThat(last.version()).isEqualTo(2);
+        assertThat(last.originalEnd()).isEqualTo(feb.plusDays(27));
+        assertThat(last.terminationDate()).isEqualTo(feb.plusDays(9));
+        assertThat(days.get(10).result()).isEqualTo(MISSING_PRIMARY_CONTRACT);
+        assertThat(days.get(11).contract().id()).isEqualTo(next);
+        assertThat(days.getLast().contract().type()).isEqualTo("INDEFINITE_TERM");
+        assertThat(days.getLast().contract().originalEnd()).isNull();
+    }
+
+    @Test
+    void payrollContractSeparatesProbationExpiryAndPendingFromActualEmployment() {
+        long period = openSalaryPeriod();
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        var feb = LocalDate.of(2031, 2, 1);
+        long trial = id("""
+                insert into contracts(contract_code,employee_id,contract_type,start_date,end_date,signed_date,updated_by_id)
+                values (?,?,'PROBATION',?,?,?,?) returning id
+                """, code(), employee, DAY, feb.plusDays(4), DAY, ownerId);
+        jdbc.update("""
+                update contracts set status='ACTIVE',finalized_by_id=?,finalized_at=current_timestamp,
+                    version=version+1 where id=?
+                """, ownerId, trial);
+        jdbc.update("update contracts set status='EXPIRED',version=version+1 where id=?", trial);
+        long pending = id("""
+                insert into contracts(contract_code,employee_id,contract_type,start_date,end_date,signed_date,
+                    previous_contract_id,updated_by_id) values (?,?,'FIXED_TERM',?,?,?,?,?) returning id
+                """, code(), employee, feb.plusDays(5), feb.plusMonths(3), DAY, trial, ownerId);
+        jdbc.update("""
+                update contracts set status='PENDING_EFFECTIVE',finalized_by_id=?,finalized_at=current_timestamp,
+                    version=version+1 where id=?
+                """, ownerId, pending);
+        approveExit(employee, feb.plusDays(7));
+        var days = payrollContracts.resolve(period, employee);
+        assertThat(days.get(4).result()).isEqualTo(COVERED);
+        assertThat(days.get(4).contract().type()).isEqualTo("PROBATION");
+        assertThat(days.get(4).contract().status()).isEqualTo("EXPIRED");
+        assertThat(days.get(5).result()).isEqualTo(PENDING_EFFECTIVE);
+        assertThat(days.get(7).contract().id()).isEqualTo(pending);
+        assertThat(days.get(8).result()).isEqualTo(EMPLOYMENT_NOT_ACTIVE);
+        assertThat(days.get(8).employment().result()).isEqualTo(Result.AFTER_EXIT);
+        assertThat(days.get(8).contract()).isNull();
+        assertThat(count("select count(*) from contracts where id=? and status='PENDING_EFFECTIVE'", pending)).isOne();
+    }
+
+    @Test
+    void payrollContractIgnoresDraftCancelledAndOtherEmployeesAndRequiresActualJoin() {
+        long period = openSalaryPeriod();
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        long other = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        long unconfirmed = pendingEmployee(DAY);
+        laborContract(other, DAY, null);
+        laborContract(unconfirmed, DAY, null);
+        String draft = """
+                insert into contracts(contract_code,employee_id,contract_type,start_date,updated_by_id)
+                values (?,?,'INDEFINITE_TERM',?,?) returning id
+                """;
+        long cancelled = id(draft, code(), employee, DAY, ownerId);
+        jdbc.update("""
+                update contracts set status='CANCELLED',cancellation_reason='Cancelled',cancelled_by_id=?,
+                    cancelled_at=current_timestamp,version=version+1 where id=?
+                """, ownerId, cancelled);
+        id(draft, code(), employee, DAY, ownerId);
+        assertThat(payrollContracts.resolve(period, employee)).extracting(PayrollContractResolver.Day::result)
+                .containsOnly(MISSING_PRIMARY_CONTRACT);
+        assertThat(payrollContracts.resolve(period, unconfirmed)).extracting(PayrollContractResolver.Day::result)
+                .containsOnly(EMPLOYMENT_NOT_ACTIVE);
+        assertThatThrownBy(() -> laborContract(other, DAY.plusDays(1), null))
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+        assertThat(payrollContracts.resolve(period, other)).extracting(PayrollContractResolver.Day::result)
+                .containsOnly(COVERED);
     }
 
     @Test
