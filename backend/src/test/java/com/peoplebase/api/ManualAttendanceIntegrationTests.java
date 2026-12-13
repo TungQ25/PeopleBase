@@ -259,6 +259,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired com.peoplebase.api.payroll.service.PayrollRunQueryService payrollRuns;
     @Autowired com.peoplebase.api.payroll.service.PayrollRunService runCommands;
     @Autowired com.peoplebase.api.payroll.service.PayrollIssueService payrollIssues;
+    @Autowired com.peoplebase.api.payroll.service.PayrollPayslipQueryService payslipQueries;
     @Autowired com.peoplebase.api.overtime.service.OvertimePolicyService calculationOtPolicies;
     @Autowired com.peoplebase.api.overtime.service.OvertimeRequestService calculationOtRequests;
     @Autowired com.peoplebase.api.overtime.service.OvertimeWorkflowService calculationOtWorkflow;
@@ -4113,6 +4114,10 @@ class ManualAttendanceIntegrationTests {
     void payrollRunRecalculationPreservesSnapshotsRunsAndSignedDifferences() throws Exception {
         verifyWorkCreditCalculation("M02_RECALCULATE");
     }
+    @Test
+    void payslipDetailPinsAmountsSourcesAndVersionedRunHistory() throws Exception {
+        verifyWorkCreditCalculation("M03_DETAIL");
+    }
     @ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings={"REVIEW","REJECT","REVIEW_SOURCE"})
     void payrollRunReviewAndRejectionPinExactRunAndSource(String mode) throws Exception {
@@ -4292,7 +4297,7 @@ class ManualAttendanceIntegrationTests {
                 DAY, start.plusDays(1), payrollDecision(ownerId), "First"), OWNER);
         compensationService.assignBaseSalary(new Assign(employee, contract, BigDecimal.valueOf(11520000),
                 start.plusDays(1), null, payrollDecision(ownerId), "Next"), OWNER);
-        String calculationActor="SECURITY".equals(mode) || mode.startsWith("M02_APPROVE") ? calculationReviewer(salary) : null;
+        String calculationActor="SECURITY".equals(mode) || mode.startsWith("M02_APPROVE") || mode.startsWith("M03_") ? calculationReviewer(salary) : null;
         generation.generate(employee, new GenerateRequest(start, last.plusDays(1), "February"), OWNER);
         approveExit(employee, last);
         long period = id("""
@@ -4384,7 +4389,7 @@ class ManualAttendanceIntegrationTests {
                 assertThat(count("select count(*) from account_roles")).isEqualTo(grantsBefore);
                 return;
             }
-            if(mode.startsWith("M02_")) {
+            if(mode.startsWith("M02_") || mode.startsWith("M03_")) {
                 exerciseManagedRun(mode,salary,seal.snapshotId(),employee,pit,actor);
                 return;
             }
@@ -4583,6 +4588,43 @@ class ManualAttendanceIntegrationTests {
         assertThat(detail.run().net()).isEqualByComparingTo(BigDecimal.valueOf(719000-pit));
         assertThat(count("select count(*) from payroll_run_commands")).isOne();
         assertThat(count("select count(*) from audit_logs where action='PAYROLL_RUN_EXECUTE'")).isOne();
+        if(mode.equals("M03_DETAIL")) {
+            String detailPath="/api/payroll/periods/"+period+"/employees/"+employee+"/payslips/1";
+            mvc.perform(get(detailPath).param("purpose","Review")).andExpect(status().isUnauthorized());
+            grant(approver,"ORGANIZATION","payroll.view");
+            mvc.perform(get(detailPath).param("purpose","Review").with(user(approver))).andExpect(status().isForbidden());
+            grant(approver,"SELF","payroll.view_payslip");
+            mvc.perform(get(detailPath).param("purpose","Review").with(user(approver))).andExpect(status().isForbidden());
+            grant(approver,"ORGANIZATION","payroll.view_payslip");
+            var slip=payslipQueries.detail(period,employee,1,"Inspect computed version",approver);
+            assertThat(slip.version().selected()).isFalse(); assertThat(slip.settlement()).isNull();
+            assertThat(slip.standardMinutes()).isEqualTo(5760); assertThat(slip.payableMinutes()).isEqualTo(479);
+            assertThat(slip.salarySegments()).hasSize(2); assertThat(slip.items()).hasSize(4);
+            assertThat(slip.confirmedDeductions().pit()).isEqualByComparingTo("0");
+            long reference=slip.items().stream().filter(x->x.component().equals("BASE_SALARY")).findFirst().orElseThrow().sourceReferenceId();
+            mvc.perform(get(detailPath+"/sources/"+reference).param("purpose","Inspect source").with(user(approver))).andExpect(status().isForbidden());
+            grant(approver,"ORGANIZATION","payroll.view_compensation");
+            mvc.perform(get(detailPath+"/sources/"+reference).param("purpose","Inspect source").with(user(approver)))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.kind").value("COMPENSATION"));
+            runCommands.recalculate(period,new com.peoplebase.api.payroll.dto.PayrollRunDtos.Change(UUID.randomUUID(),1L,1,1,"New version",null),OWNER);
+            inputLocks.change(period,com.peoplebase.api.payroll.service.PayrollInputLockFoundation.Action.LOCK,new PayrollInputLockDtos.Change(1,"Replacement"),OWNER);
+            runCommands.execute(period,new com.peoplebase.api.payroll.dto.PayrollRunDtos.Execute(UUID.randomUUID(),2L,2,"New version"),OWNER);
+            var history=payslipQueries.history(period,employee,null,1,"Review history",approver);
+            assertThat(history.items()).singleElement().satisfies(v->assertThat(v.runVersion()).isEqualTo(2));
+            assertThat(history.nextBeforeRunVersion()).isEqualTo(2);
+            assertThat(payslipQueries.history(period,employee,2,1,"Previous",approver).items()).singleElement()
+                    .satisfies(v->assertThat(v.runStatus()).isEqualTo("SUPERSEDED"));
+            assertThat(payslipQueries.detail(period,employee,1,"Retained",approver).items()).isEqualTo(slip.items());
+            grantPayrollApprover(approver);
+            runCommands.review(period,new com.peoplebase.api.payroll.dto.PayrollRunDtos.Change(UUID.randomUUID(),3L,2,2,"Review",null),OWNER);
+            runCommands.approve(period,new com.peoplebase.api.payroll.dto.PayrollRunDtos.Change(UUID.randomUUID(),4L,2,2,"Approve",
+                    payrollDecision(id("select id from user_accounts where username=?",approver))),approver);
+            var approved=payslipQueries.detail(period,employee,2,"Official",approver);
+            assertThat(approved.version().selected()).isTrue(); assertThat(approved.settlement().outstanding()).isEqualByComparingTo("719000");
+            assertThat(count("select count(*) from audit_logs where action='PAYSLIP_VIEW'")).isEqualTo(3);
+            mvc.perform(get(detailPath).with(user(approver))).andExpect(status().isBadRequest());
+            return;
+        }
         if(mode.startsWith("M02_APPROVE")) {
             if(mode.endsWith("SCOPE")) {
                 for(String permission:List.of("payroll.view","payroll.view_plan_assignment","payroll.view_compensation","payroll.view_input"))
