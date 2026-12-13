@@ -75,6 +75,7 @@ import com.peoplebase.api.payroll.dto.WorkCreditDecisionDtos;
 import com.peoplebase.api.payroll.service.WorkCreditDecisionService;
 import com.peoplebase.api.payroll.service.PayrollOvertimeBasisService;
 import com.peoplebase.api.payroll.service.PayrollOvertimeFoundation;
+import com.peoplebase.api.payroll.service.PayrollKpiBonusFoundation;
 import com.peoplebase.api.payroll.service.WorkCreditFoundation;
 import com.peoplebase.api.payroll.service.PayableWorkMinutesService;
 import com.peoplebase.api.payroll.service.StandardWorkMinutesService;
@@ -213,6 +214,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired WorkCreditDecisionService creditDecisions;
     @Autowired PayrollOvertimeBasisService hourlyBasis;
     @Autowired PayrollOvertimeFoundation payrollOvertime;
+    @Autowired PayrollKpiBonusFoundation kpiBonus;
     @Autowired WorkCreditFoundation credits;
     @Autowired PayableWorkMinutesService payableWork;
     @Autowired StandardWorkMinutesService standardWork;
@@ -617,9 +619,60 @@ class ManualAttendanceIntegrationTests {
     }
 
     @Test
+    void payrollKpiBonusScopesPayoutPeriodWithoutGrantingAccessFromCompensation() {
+        long period = openSalaryPeriod();
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        String actor = member();
+        grant(actor, "ORGANIZATION", CompensationFoundation.VIEW);
+        assertThatThrownBy(() -> tx().execute(s -> kpiBonus.view(actor, period, employee)))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(actor, "SELF", PayrollKpiBonusFoundation.VIEW);
+        assertThatThrownBy(() -> tx().execute(s -> kpiBonus.view(actor, period, employee)))
+                .isInstanceOf(AccessDeniedException.class);
+        long role = grant(actor, "ORGANIZATION", PayrollKpiBonusFoundation.VIEW);
+        var context = tx().execute(s -> kpiBonus.view(actor, period, employee));
+        assertThat(context.authority().grant().roleId()).isEqualTo(role);
+        assertThat(context.authority().target().employeeId()).isEqualTo(employee);
+        assertThat(context.authority().target().from()).isEqualTo(LocalDate.of(2031, 2, 1));
+        assertThat(context.authority().target().to()).isEqualTo(LocalDate.of(2031, 3, 1));
+        assertThat(context.periodId()).isEqualTo(period);
+        assertThat(context.payoutPeriodCode()).isEqualTo("FEB");
+        assertThat(context.planCode()).isEqualTo("A");
+        assertThat(context.policyId()).isEqualTo(id("select policy_id from payroll_periods where id=?", period));
+        assertThat(context.status().name()).isEqualTo("OPEN");
+        assertThatThrownBy(() -> tx().execute(s -> kpiBonus.view(actor, 0, employee)))
+                .isInstanceOf(BusinessRuleException.class);
+        assertThatThrownBy(() -> tx().execute(s -> kpiBonus.view(actor, period, -1)))
+                .isInstanceOf(BusinessRuleException.class);
+        assertThatThrownBy(() -> tx().execute(s -> kpiBonus.view(actor, Long.MAX_VALUE, employee)))
+                .isInstanceOf(ResourceNotFoundException.class);
+        assertThatThrownBy(() -> tx().execute(s -> kpiBonus.view(actor, period, Long.MAX_VALUE)))
+                .isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test
+    void payrollKpiBonusChecksProtectedTargetInsidePayoutMonth() {
+        long period = openSalaryPeriod();
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        var mid = LocalDate.of(2031, 2, 12);
+        jdbc.update("update employee_assignments set effective_to=? where employee_id=?", mid, employee);
+        placement(employee, "CEO", null, null, mid, mid.plusDays(1));
+        placement(employee, "EMPLOYEE", departmentId, teamId, mid.plusDays(1), null);
+        String actor = member();
+        grant(actor, "ORGANIZATION", PayrollKpiBonusFoundation.VIEW);
+        assertThatThrownBy(() -> tx().execute(s -> kpiBonus.view(actor, period, employee)))
+                .isInstanceOf(AccessDeniedException.class);
+        long role = grant(actor, "ORGANIZATION", CompensationFoundation.VIEW_PROTECTED);
+        var context = tx().execute(s -> kpiBonus.view(actor, period, employee));
+        assertThat(context.authority().protectedGrant().roleId()).isEqualTo(role);
+    }
+
+    @Test
     void payrollReadinessRejectsPartialLegacyPeriod() {
         lockPayroll();
         long period = id("select id from payroll_periods");
+        assertThatThrownBy(() -> tx().execute(s -> kpiBonus.view(OWNER, period, 1)))
+                .isInstanceOf(ConflictException.class).hasMessageContaining("trọn tháng");
         assertThatThrownBy(() -> tx().execute(s -> payrollOvertime.view(OWNER, period, 1)))
                 .isInstanceOf(ConflictException.class).hasMessageContaining("trọn tháng");
         assertThatThrownBy(() -> payrollReadiness.read(period, OWNER)).isInstanceOf(ConflictException.class);
