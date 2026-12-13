@@ -73,6 +73,7 @@ import java.math.BigDecimal;
 import com.peoplebase.api.payroll.service.WorkCreditPolicyService;
 import com.peoplebase.api.payroll.service.WorkCreditFoundation;
 import com.peoplebase.api.payroll.service.StandardWorkMinutesService;
+import com.peoplebase.api.payroll.service.WorkCreditSourceService;
 import com.peoplebase.api.payroll.service.WorkCreditScheduleResolver;
 import com.peoplebase.api.payroll.service.WorkCreditScheduleResolver.Pattern;
 import com.peoplebase.api.attendance.dto.WorkCalendarDtos.*;
@@ -206,6 +207,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired WorkCreditPolicyService workCredit;
     @Autowired WorkCreditFoundation credits;
     @Autowired StandardWorkMinutesService standardWork;
+    @Autowired WorkCreditSourceService creditSources;
     @Autowired WorkCreditScheduleResolver creditSchedules;
     @Autowired WorkCalendarService workCalendar;
     @Autowired WorkCalendarAdjustmentService calendarAdjustments;
@@ -448,6 +450,14 @@ class ManualAttendanceIntegrationTests {
         var ready = payrollReadiness.read(salary, OWNER);
         assertThat(ready.attendanceComplete()).isTrue();
         assertThat(ready.coveredDays()).isEqualTo(28);
+        var sources = creditSources.read(OWNER, salary, f.employee());
+        assertThat(sources.blockers()).isEmpty();
+        assertThat(sources.days()).hasSize(28).allSatisfy(day -> {
+            assertThat(day.required()).isTrue();
+            assertThat(day.finalized().periodVersionId()).isEqualTo(version.periodVersionId());
+            assertThat(day.shifts()).hasSameSizeAs(day.schedule().shifts());
+        });
+        assertThat(sources.days().get(1).shifts()).isEmpty();
         assertThat(ready.days()).allSatisfy(day -> {
             assertThat(day.employeeId()).isEqualTo(f.employee());
             assertThat(day.finalizedVersionId()).isEqualTo(version.periodVersionId());
@@ -3080,6 +3090,44 @@ class ManualAttendanceIntegrationTests {
     }
 
     @Test
+    private long januaryCreditPeriod() {
+        var from = DAY.withDayOfMonth(1);
+        long work = workCredit.register(new Register(0, from, null, payrollDecision(ownerId), "Work"), OWNER).id();
+        long policy = salaryPolicy("JAN", 0, from, null, work, registerBasis(from, null));
+        return salaryPeriods.create(new Create("JAN", "2031-01", policy, from.plusMonths(1), "Open"), OWNER).id();
+    }
+
+    @Test
+    void workCreditSourcesRequireCurrentFinalizationAndPinApprovedUnpaidLeave() {
+        long period = januaryCreditPeriod();
+        var f = fixture(true, true, false);
+        long request = approveMorningLeave(f);
+        calculations.calculate(f.employee(), new CalculateRequest(DAY, "After approval"), OWNER);
+        long attendance = reviewOneDay(f.schedule());
+        String actor = member();
+        assertThatThrownBy(() -> creditSources.read(actor, period, f.employee()))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(actor, "ORGANIZATION", WorkCreditFoundation.VIEW);
+        assertThat(creditSources.read(actor, period, f.employee()).days().get(5).blockers())
+                .contains("MISSING_FINALIZED_ATTENDANCE");
+        var sealed = periodService.finalizePeriod(attendance, new FinalizeRequest(1L, "Close"), OWNER);
+        var day = creditSources.read(actor, period, f.employee()).days().get(5);
+        assertThat(day.blockers()).isEmpty();
+        assertThat(day.finalized().periodVersionId()).isEqualTo(sealed.periodVersionId());
+        var shift = day.shifts().getFirst();
+        assertThat(shift.attendance().presence()).isEqualTo("ABSENT");
+        assertThat(shift.leave().requestId()).isEqualTo(request);
+        assertThat(shift.leave().type()).isEqualTo("UNPAID_LEAVE");
+        assertThat(shift.leave().decisionId()).isNotNull();
+        assertThat(shift.leave().scheduledShiftId()).isEqualTo(f.base());
+        periodService.reopen(attendance, new ReopenRequest(2L, "Correction"), OWNER);
+        var reopened = creditSources.read(actor, period, f.employee()).days().get(5);
+        assertThat(reopened.finalized()).isNull();
+        assertThat(reopened.shifts()).isEmpty();
+        assertThat(reopened.blockers()).contains("MISSING_FINALIZED_ATTENDANCE");
+    }
+
+    @Test
     void workCreditStandardMinutesKeepFullPeriodAfterExitAndScheduledHoliday() {
         long period = openSalaryPeriod();
         workCalendar.create(new CreateCalendarDayRequest(LocalDate.of(2031, 2, 3),
@@ -3148,10 +3196,7 @@ class ManualAttendanceIntegrationTests {
 
     @Test
     void workCreditSchedulePreservesGapsAndReplacesTheWholeCorrectedDay() {
-        var from = DAY.withDayOfMonth(1);
-        long work = workCredit.register(new Register(0, from, null, payrollDecision(ownerId), "Work"), OWNER).id();
-        long policy = salaryPolicy("JAN", 0, from, null, work, registerBasis(from, null));
-        long period = salaryPeriods.create(new Create("JAN", "2031-01", policy, from.plusMonths(1), "Open"), OWNER).id();
+        long period = januaryCreditPeriod();
         var f = fixture(true, true, false);
         var original = creditSchedules.resolve(OWNER, period, f.employee());
         assertThat(original).hasSize(31);
@@ -3257,6 +3302,9 @@ class ManualAttendanceIntegrationTests {
         periodService.review(attendance, new StartReview(0L, "Review"), OWNER);
         reviews.review(f.employee(), issue, new ReviewRequest(ReviewAction.ACCEPT_AS_INCOMPLETE, "Evidence"), OWNER);
         var sealed = periodService.finalizePeriod(attendance, new FinalizeRequest(1L, "Finalize"), OWNER);
+        var source = creditSources.read(OWNER, period, f.employee()).days().get(5);
+        assertThat(source.blockers()).containsExactly("WORK_CREDIT_DECISION_REQUIRED");
+        assertThat(source.shifts().getFirst().attendance().acceptedIssueId()).isEqualTo(issue);
         long evidence = payrollDecision(ownerId);
         String insert = """
                 insert into payroll_work_credit_decisions(period_id,policy_id,employee_id,work_date,slot,
@@ -3729,6 +3777,7 @@ class ManualAttendanceIntegrationTests {
     @ParameterizedTest
     @EnumSource(SourceType.class)
     void periodFinalizePinsExactRunAndProtectsPublishedDays(SourceType source) throws Exception {
+        long salary = januaryCreditPeriod();
         var f = fixture(true, true, false);
         long schedule = f.schedule();
         if (source == SourceType.CORRECTED) {
@@ -3755,6 +3804,13 @@ class ManualAttendanceIntegrationTests {
                 .andExpect(jsonPath("$.employeeDayCount").value(1));
         String run = source == SourceType.BASE ? "base_run_id" : "corrected_run_id";
         String table = source == SourceType.BASE ? "attendance_calculation_results" : "schedule_source_reconciliation_results";
+        var credit = creditSources.read(OWNER, salary, f.employee()).days().get(5);
+        assertThat(credit.blockers()).isEmpty();
+        assertThat(credit.finalized().correctedRunId() != null).isEqualTo(source == SourceType.CORRECTED);
+        var result = credit.shifts().getFirst().attendance();
+        assertThat(result.presence()).isEqualTo("ATTENDED");
+        assertThat(result.normalSeconds()).isEqualByComparingTo("14399");
+        assertThat(result.lateSeconds()).isEqualByComparingTo("1");
         assertThat(id("select " + run + " from attendance_finalized_days where period_id=?", period))
                 .isEqualTo(out.calculation().runId());
         assertThat(id("select normal_working_seconds from " + table + " where run_id=?", out.calculation().runId()))
