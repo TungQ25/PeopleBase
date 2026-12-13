@@ -19,4 +19,11 @@ public class CompensationController {
     public Assigned assignBaseSalary(@Valid @RequestBody Assign input, Authentication actor) {
         return compensation.assignBaseSalary(input, actor.getName());
     }
+
+    @PostMapping("/allowances/{code}")
+    @ResponseStatus(HttpStatus.CREATED)
+    public Assigned assignAllowance(@PathVariable AllowanceCode code, @Valid @RequestBody Assign input,
+                                    Authentication actor) {
+        return compensation.assignAllowance(code, input, actor.getName());
+    }
 }

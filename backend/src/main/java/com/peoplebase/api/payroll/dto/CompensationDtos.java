@@ -8,6 +8,10 @@ import java.time.LocalDate;
 public final class CompensationDtos {
     private CompensationDtos() {}
 
+    public enum AllowanceCode {
+        MEAL_ALLOWANCE, TRANSPORT_ALLOWANCE, PHONE_ALLOWANCE, POSITION_ALLOWANCE
+    }
+
     public record Assign(@NotNull @Positive Long employeeId, @Positive Long contractId,
                          @NotNull @PositiveOrZero BigDecimal rate,
                          @NotNull LocalDate effectiveFrom, LocalDate effectiveTo,
