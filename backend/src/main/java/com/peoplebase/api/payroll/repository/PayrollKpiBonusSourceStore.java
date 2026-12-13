@@ -11,6 +11,17 @@ import org.springframework.stereotype.Repository;
 public class PayrollKpiBonusSourceStore {
     private final JdbcTemplate jdbc;
 
+    public record Cutoff(Instant firstLockedAt, boolean historyUnknown) {}
+
+    public Cutoff cutoff(long period) {
+        return jdbc.queryForObject("""
+                select first_input_locked_at,input_lock_history_unknown from payroll_periods where id=?
+                """, (rs, n) -> {
+            var first = rs.getTimestamp("first_input_locked_at");
+            return new Cutoff(first == null ? null : first.toInstant(), rs.getBoolean("input_lock_history_unknown"));
+        }, period);
+    }
+
     public record Source(long awardId, long cycleId, long proposalId, int proposalVersion,
                          long reviewId, long reviewVersionId, int reviewVersion, long bonusPolicyId,
                          int bonusPolicyRevision, long tierId, long approvalDecisionId, Instant approvedAt,

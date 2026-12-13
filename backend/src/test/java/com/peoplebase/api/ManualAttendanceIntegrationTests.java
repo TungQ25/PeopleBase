@@ -78,6 +78,8 @@ import com.peoplebase.api.payroll.service.PayrollOvertimeFoundation;
 import com.peoplebase.api.payroll.service.PayrollKpiBonusFoundation;
 import com.peoplebase.api.payroll.service.PayrollKpiBonusSourceResolver;
 import com.peoplebase.api.payroll.service.PayrollKpiBonusEligibilityService;
+import com.peoplebase.api.payroll.service.PayrollKpiBonusCutoffService;
+import com.peoplebase.api.payroll.service.PayrollKpiBonusCutoffService.Timing;
 import com.peoplebase.api.payroll.service.WorkCreditFoundation;
 import com.peoplebase.api.payroll.service.PayableWorkMinutesService;
 import com.peoplebase.api.payroll.service.StandardWorkMinutesService;
@@ -219,6 +221,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired PayrollKpiBonusFoundation kpiBonus;
     @Autowired PayrollKpiBonusSourceResolver bonusSources;
     @Autowired PayrollKpiBonusEligibilityService bonusEligibility;
+    @Autowired PayrollKpiBonusCutoffService bonusCutoff;
     @Autowired WorkCreditFoundation credits;
     @Autowired PayableWorkMinutesService payableWork;
     @Autowired StandardWorkMinutesService standardWork;
@@ -667,6 +670,66 @@ class ManualAttendanceIntegrationTests {
         long actor = id("select id from user_accounts where username=?", maker);
         return new KpiBonusFixture(jdbc, employee, actor,
                 id("select id from user_accounts where username=?", approver), asset(actor));
+    }
+
+    @Test
+    void payrollKpiBonusPreservesFirstLockAcrossRollbackUnlockAndRelock() {
+        long period = openSalaryPeriod();
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        assignInputPlan(employee);
+        laborContract(employee, DAY, null);
+        var fixture = bonusFixture(employee, member(), member());
+        long award = fixture.setup();
+        long review = tx().execute(s -> fixture.lockReview(1));
+        long first = fixture.propose(award, review, 1, "FEB");
+        tx().executeWithoutResult(s -> {
+            fixture.submit(first);
+            fixture.approve(first);
+        });
+        long snapshot = sealedBonusSnapshot(period, 1);
+        String lock = "update payroll_periods set status='INPUT_LOCKED',input_snapshot_id=? where id=?";
+        String unlock = "update payroll_periods set status='OPEN',input_snapshot_id=null where id=?";
+        tx().executeWithoutResult(s -> {
+            jdbc.update(lock, snapshot, period);
+            s.setRollbackOnly();
+        });
+        var open = bonusCutoff.resolve(OWNER, period, employee);
+        assertThat(open.cutoff().firstLockedAt()).isNull();
+        assertThat(open.details().getFirst().timing()).isEqualTo(Timing.BEFORE_FIRST_LOCK);
+        assertThat(open.details().getFirst().candidate()).isTrue();
+        jdbc.update(lock, snapshot, period);
+        var locked = bonusCutoff.resolve(OWNER, period, employee);
+        assertThat(locked.cutoff().firstLockedAt()).isAfter(locked.details().getFirst().eligibility().source().approvedAt());
+        assertThat(locked.details().getFirst().timing()).isEqualTo(Timing.BEFORE_CUTOFF);
+        assertThat(locked.details().getFirst().candidate()).isFalse();
+        jdbc.update(unlock, period);
+        assertThat(bonusCutoff.resolve(OWNER, period, employee).details().getFirst().candidate()).isTrue();
+        long late = fixture.propose(award, review, 2, "FEB");
+        tx().executeWithoutResult(s -> {
+            fixture.submit(late);
+            fixture.approve(late);
+        });
+        var reopened = bonusCutoff.resolve(OWNER, period, employee);
+        assertThat(reopened.details().getFirst().timing()).isEqualTo(Timing.MISSED_CUTOFF);
+        assertThat(reopened.details().getFirst().candidate()).isFalse();
+        jdbc.update(lock, sealedBonusSnapshot(period, 2), period);
+        var relocked = bonusCutoff.resolve(OWNER, period, employee);
+        assertThat(relocked.cutoff()).isEqualTo(locked.cutoff());
+        assertThat(relocked.details().getFirst().timing()).isEqualTo(Timing.MISSED_CUTOFF);
+        assertThatThrownBy(() -> jdbc.update("update payroll_periods set first_input_locked_at=null where id=?", period))
+                .hasStackTraceContaining("Input lock history is immutable");
+    }
+
+    private long sealedBonusSnapshot(long period, int version) {
+        long snapshot = id("""
+                insert into payroll_source_snapshots(period_id,version_no,policy_id,work_credit_policy_id,
+                    overtime_basis_policy_id,prepared_by_id)
+                select p.id,?,v.id,v.work_credit_policy_id,v.overtime_basis_policy_id,?
+                from payroll_periods p join payroll_policies v on v.id=p.policy_id where p.id=? returning id
+                """, version, ownerId, period);
+        jdbc.update("update payroll_source_snapshots set sealed_by_id=?,sealed_at=clock_timestamp() where id=?",
+                ownerId, snapshot);
+        return snapshot;
     }
 
     @Test
@@ -4355,8 +4418,34 @@ class ManualAttendanceIntegrationTests {
                 ('payroll.view_plan_assignment','payroll.manage_plan_assignment')
                 """)).isEqualTo(2);
         var beforeCredit = jdbc.queryForList("select * from permissions order by id");
+        var v42 = Flyway.configure().dataSource(jdbc.getDataSource()).target("42").load();
+        assertThat(v42.migrate().migrationsExecuted).isOne();
+        assertThat(v42.info().current().getVersion().getVersion()).isEqualTo("42");
+        lockPayroll();
+        long lockedPeriod = id("select id from payroll_periods where plan_code='MISSING_TEST'");
+        long legacy = id("""
+                insert into payroll_periods(code,plan_code,start_date,end_date,payout_target_date,policy_id)
+                select 'FEB',plan_code,date '2031-02-01',date '2031-02-28',date '2031-03-01',policy_id
+                from payroll_periods where id=? returning id
+                """, lockedPeriod);
+        long untouched = id("""
+                insert into payroll_periods(code,plan_code,start_date,end_date,payout_target_date,policy_id)
+                select 'MAR',plan_code,date '2031-03-01',date '2031-03-31',date '2031-04-01',policy_id
+                from payroll_periods where id=? returning id
+                """, lockedPeriod);
+        jdbc.update("update payroll_periods set status='INPUT_LOCKED',input_snapshot_id=? where id=?",
+                sealedBonusSnapshot(legacy, 1), legacy);
+        jdbc.update("update payroll_periods set status='OPEN',input_snapshot_id=null where id=?", legacy);
         assertThat(flyway.migrate().migrationsExecuted).isOne();
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("42");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("43");
+        assertThat(count("""
+                select count(*) from payroll_periods where id in (?,?)
+                and input_lock_history_unknown and first_input_locked_at is null
+                """, legacy, lockedPeriod)).isEqualTo(2);
+        assertThat(count("""
+                select count(*) from payroll_periods where id=?
+                and not input_lock_history_unknown and first_input_locked_at is null
+                """, untouched)).isOne();
         assertThat(jdbc.queryForList("select * from permissions order by id"))
                 .hasSize(beforeCredit.size() + 1).containsAll(beforeCredit);
         assertThat(count("select count(*) from permissions where active and code='payroll.resolve_work_credit'")).isOne();
