@@ -256,6 +256,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired com.peoplebase.api.payroll.service.PayrollCompensationCalculator compensationCalculator;
     @Autowired com.peoplebase.api.payroll.repository.PayrollCalculationItemStore calculationItems;
     @Autowired com.peoplebase.api.payroll.service.PayrollCalculationService calculationEngine;
+    @Autowired com.peoplebase.api.payroll.service.PayrollRunQueryService payrollRuns;
     @Autowired com.peoplebase.api.overtime.service.OvertimePolicyService calculationOtPolicies;
     @Autowired com.peoplebase.api.overtime.service.OvertimeRequestService calculationOtRequests;
     @Autowired com.peoplebase.api.overtime.service.OvertimeWorkflowService calculationOtWorkflow;
@@ -4410,6 +4411,42 @@ class ManualAttendanceIntegrationTests {
                 """,period,snapshot,ownerId);
     }
 
+    @Test
+    void payrollRunHistorySecuresWholePeriodAndPreservesLegacyIdentity() throws Exception {
+        long period=openSalaryPeriod();
+        long employee=eligibleInputEmployee();
+        long snapshot=sealedBonusSnapshot(period,1);
+        jdbc.update("update payroll_periods set status='INPUT_LOCKED',input_snapshot_id=? where id=?",snapshot,period);
+        long run=id("""
+                insert into payroll_runs(period_id,snapshot_id,version_no,calculated_by_id,calculated_at,
+                    calculation_version,gross_amount,deduction_amount,net_amount)
+                values (?,?,1,?,current_timestamp,'LEGACY-FIXTURE',17,12,5) returning id
+                """,period,snapshot,ownerId);
+        jdbc.update("""
+                insert into payroll_payslips(run_id,period_id,snapshot_id,employee_id,gross_amount,deduction_amount,net_amount,original_due_date)
+                select ?,p.id,?,?,17,12,5,p.payout_target_date from payroll_periods p where p.id=?
+                """,run,snapshot,employee,period);
+        String path="/api/payroll/periods/"+period+"/runs";
+        String actor=member();
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        mvc.perform(get(path).with(user(actor))).andExpect(status().isForbidden());
+        grant(actor,"ORGANIZATION","payroll.view");
+        mvc.perform(get(path).with(user(actor))).andExpect(status().isForbidden());
+        for(String permission:List.of("payroll.view_compensation","payroll.view_plan_assignment","payroll.view_input"))
+            grant(actor,"ORGANIZATION",permission);
+        mvc.perform(get(path).with(user(actor))).andExpect(status().isOk()).andExpect(jsonPath("$.items[0].workflowVersion").value(0))
+                .andExpect(jsonPath("$.items[0].complete").value(false)).andExpect(jsonPath("$.period.currentRunId").doesNotExist());
+        mvc.perform(get(path+"/1").with(user(actor))).andExpect(status().isOk()).andExpect(jsonPath("$.employees[0].net").value(5));
+        mvc.perform(get(path+"?limit=101").with(user(actor))).andExpect(status().isBadRequest());
+        mvc.perform(get(path+"/2").with(user(actor))).andExpect(status().isNotFound());
+        assertThatThrownBy(()->jdbc.update("update payroll_runs set workflow_version=1 where id=?",run))
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+        jdbc.update("update employee_assignments set management_level='CEO',department_id=null,team_id=null where employee_id=?",employee);
+        mvc.perform(get(path+"?beforeVersion=1").with(user(actor))).andExpect(status().isForbidden());
+        grant(actor,"ORGANIZATION","payroll.view_protected");
+        mvc.perform(get(path+"/1").with(user(actor))).andExpect(status().isOk());
+    }
+
     private String calculationReviewer(long period) {
         String actor=member();
         var effectiveFrom=LocalDate.ofInstant(clock.instant(),ZoneId.of("Asia/Ho_Chi_Minh"));
@@ -4479,7 +4516,7 @@ class ManualAttendanceIntegrationTests {
                 "payroll_policies","work_credit_policies","role_permissions","management_level_permissions","audit_logs");
         var before=new LinkedHashMap<String,List<Map<String,Object>>>();
         for(String table:tables) before.put(table,jdbc.queryForList("select * from "+table));
-        assertThat(flyway.migrate().migrationsExecuted).isOne();
+        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(MigrationBaseline.COUNT-44);
         flyway.validate();
         assertThat(flyway.migrate().migrationsExecuted).isZero();
         for(String table:tables) assertThat(jdbc.queryForList("select * from "+table)).isEqualTo(before.get(table));

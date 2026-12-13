@@ -22,6 +22,14 @@ public class PayrollCalculationStore {
     public record Captured(long snapshotId, byte[] fingerprint, PayrollCalculationSnapshot source) {}
 
     public Captured load(long period, long snapshot) {
+        return load(period,snapshot,false);
+    }
+
+    public Captured loadCurrent(long period,long snapshot) {
+        return load(period,snapshot,true);
+    }
+
+    private Captured load(long period,long snapshot,boolean allowCalculated) {
         return jdbc.query("""
                 select m.source_bytes,m.fingerprint,m.format_version,s.policy_id,s.work_credit_policy_id,
                        s.overtime_basis_policy_id,p.code,p.start_date,p.end_date,
@@ -31,7 +39,8 @@ public class PayrollCalculationStore {
                 from payroll_source_snapshots s join payroll_snapshot_manifests m on m.snapshot_id=s.id
                 join payroll_periods p on p.id=s.period_id
                 where s.id=? and s.period_id=? and s.sealed and p.input_snapshot_id=s.id
-                  and p.status='INPUT_LOCKED' and p.first_input_locked_at is not null
+                  and (p.status='INPUT_LOCKED' or ? and p.status in ('CALCULATED','IN_REVIEW','APPROVED'))
+                  and p.first_input_locked_at is not null
                   and not p.input_lock_history_unknown
                 """, (rs, n) -> {
             var source = decode(rs.getBytes(1), rs.getBytes(2));
@@ -44,7 +53,7 @@ public class PayrollCalculationStore {
                     || !source.end().equals(rs.getObject(9, java.time.LocalDate.class)) || !rs.getBoolean(10))
                 throw invalid();
             return new Captured(snapshot, rs.getBytes(2), source);
-        }, snapshot, period).stream().findFirst().orElseThrow(PayrollCalculationStore::invalid);
+        }, snapshot, period,allowCalculated).stream().findFirst().orElseThrow(PayrollCalculationStore::invalid);
     }
 
     public static PayrollCalculationSnapshot decode(byte[] bytes, byte[] fingerprint) {

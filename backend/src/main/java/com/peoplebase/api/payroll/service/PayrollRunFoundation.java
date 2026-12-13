@@ -1,0 +1,63 @@
+package com.peoplebase.api.payroll.service;
+
+import com.peoplebase.api.auth.service.*;
+import com.peoplebase.api.auth.service.WorkflowGrantResolver.Proof;
+import com.peoplebase.api.payroll.repository.PayrollRunStore;
+import com.peoplebase.api.payroll.dto.PayrollRunDtos.Period;
+import java.util.*;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.*;
+
+@Component
+@RequiredArgsConstructor
+@Transactional(propagation=Propagation.MANDATORY)
+public class PayrollRunFoundation {
+    public enum Action {
+        VIEW("payroll.view"),RUN("payroll.run"),RECALCULATE("payroll.recalculate"),REVIEW("payroll.review"),
+        APPROVE("payroll.approve"),RESOLVE("payroll.resolve_issue"),WAIVE("payroll.waive_issue");
+        public final String permission;
+        Action(String permission) { this.permission=permission; }
+    }
+    public record Authority(long actorId,Action action,Proof grant,Proof protectedGrant) {}
+    private final PayrollFoundation payroll;
+    private final AuthorizationService auth;
+    private final WorkflowGrantResolver grants;
+    private final PayrollRunStore store;
+    private final CompensationFoundation compensation;
+    private final PayrollInputFoundation inputs;
+    private final PayrollPlanFoundation plans;
+
+    public long begin(String username,Action action,boolean write) {
+        var actor=write ? payroll.lockActor(username) : auth.access(username);
+        if(!actor.has(action.permission)) throw AuthorizationService.denied();
+        grants.organizationRole(actor,"payroll.view");
+        return actor.accountId();
+    }
+    public Authority authorize(String username,Period period,Action action) {
+        var actor=auth.access(username);
+        var ids=store.participants(period.periodId());
+        var dates=new ArrayList<PayrollFoundation.Target>();
+        var range=compensationPeriod(period.periodId());
+        for(long employee:ids) {
+            range.start().datesUntil(range.end().plusDays(1)).forEach(d->dates.add(new PayrollFoundation.Target(employee,d)));
+            var target=new CompensationFoundation.Target(employee,range.start(),range.end().plusDays(1));
+            compensation.view(username,target); plans.view(username,target);
+        }
+        Proof grant;
+        Proof extra=null;
+        if(dates.isEmpty()) grant=grants.organizationRole(actor,action.permission);
+        else {
+            payroll.viewCoverage(username,dates);
+            inputs.view(username,period.periodId(),ids);
+            var checks=dates.stream().flatMap(t->java.util.stream.Stream.of(t,new PayrollFoundation.Target(t.employeeId(),actor.date())))
+                    .distinct().map(t->auth.employeeAccess(actor,t.employeeId(),t.workDate())).toList();
+            grant=grants.scopedRole(actor,action.permission,checks);
+            var sensitive=checks.stream().filter(AuthorizationService.EmployeeAccess::protectedTarget).toList();
+            if(action!=Action.VIEW && !sensitive.isEmpty()) extra=grants.scopedRole(actor,CompensationFoundation.UPDATE_PROTECTED,sensitive);
+        }
+        return new Authority(actor.accountId(),action,grant,extra);
+    }
+    private final com.peoplebase.api.payroll.repository.PayrollInputStore periods;
+    private com.peoplebase.api.payroll.repository.PayrollInputStore.Period compensationPeriod(long id) { return periods.period(id); }
+}

@@ -1,0 +1,58 @@
+package com.peoplebase.api.payroll.repository;
+
+import com.peoplebase.api.common.exception.*;
+import com.peoplebase.api.payroll.dto.PayrollRunDtos.*;
+import java.time.Instant;
+import java.util.*;
+import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.*;
+
+@Repository
+@RequiredArgsConstructor
+@Transactional(propagation=Propagation.MANDATORY)
+public class PayrollRunStore {
+    private final JdbcTemplate jdbc;
+    public Period period(long id,boolean lock) {
+        return jdbc.query("""
+                select p.id,p.status,p.workflow_revision,p.current_run_id,p.selected_run_id,p.input_snapshot_id,s.version_no,
+                    (select max(version_no) from payroll_runs where period_id=p.id)
+                from payroll_periods p left join payroll_source_snapshots s on s.id=p.input_snapshot_id where p.id=?
+                """+(lock ? " for update of p" : ""),(rs,n)->new Period(rs.getLong(1),rs.getString(2),rs.getLong(3),
+                rs.getObject(4,Long.class),rs.getObject(5,Long.class),rs.getObject(6,Long.class),rs.getObject(7,Integer.class),
+                rs.getObject(8,Integer.class)),id).stream().findFirst().orElseThrow(()->new ResourceNotFoundException("Không tìm thấy kỳ lương."));
+    }
+    public List<Long> participants(long period) {
+        return jdbc.queryForList("""
+                select employee_id from payroll_payslips where period_id=?
+                union select employee_id from payroll_source_references where period_id=?
+                union select employee_id from payroll_snapshot_attendance_days where period_id=? order by employee_id
+                """,Long.class,period,period,period);
+    }
+    public List<Run> runs(long period,Integer version,Integer before,int limit) {
+        return jdbc.query("""
+                select r.id,r.version_no,r.snapshot_id,s.version_no,r.status,r.workflow_version,r.calculation_version,
+                    r.calculated_by_id,r.calculated_at,r.reviewed_by_id,r.reviewed_at,r.gross_amount,r.deduction_amount,r.net_amount,
+                    p.current_run_id=r.id,p.selected_run_id=r.id,c.run_id is not null
+                from payroll_runs r join payroll_periods p on p.id=r.period_id join payroll_source_snapshots s on s.id=r.snapshot_id
+                left join payroll_calculation_receipts c on c.run_id=r.id
+                where r.period_id=? and (?::int is null or r.version_no=?) and (?::int is null or r.version_no<?)
+                order by r.version_no desc limit ?
+                """,(rs,n)->new Run(rs.getLong(1),rs.getInt(2),rs.getLong(3),rs.getInt(4),rs.getString(5),rs.getInt(6),rs.getString(7),
+                rs.getLong(8),rs.getTimestamp(9).toInstant(),rs.getObject(10,Long.class),
+                rs.getTimestamp(11)==null ? null : rs.getTimestamp(11).toInstant(),rs.getBigDecimal(12),rs.getBigDecimal(13),
+                rs.getBigDecimal(14),rs.getBoolean(15),rs.getBoolean(16),rs.getBoolean(17)),period,version,version,before,before,limit);
+    }
+    public Run run(long period,int version) {
+        return runs(period,version,null,1).stream().findFirst().orElseThrow(()->new ResourceNotFoundException("Không tìm thấy phiên bản Run."));
+    }
+    public List<Employee> employees(long run) {
+        return jdbc.query("select employee_id,gross_amount,deduction_amount,net_amount from payroll_payslips where run_id=? order by employee_id",
+                (rs,n)->new Employee(rs.getLong(1),rs.getBigDecimal(2),rs.getBigDecimal(3),rs.getBigDecimal(4)),run);
+    }
+    public List<Event> events(long run) {
+        return jdbc.query("select id,action,actor_id,occurred_at,reason from payroll_run_events where run_id=? order by id",
+                (rs,n)->new Event(rs.getLong(1),rs.getString(2),rs.getLong(3),rs.getTimestamp(4).toInstant(),rs.getString(5)),run);
+    }
+}
