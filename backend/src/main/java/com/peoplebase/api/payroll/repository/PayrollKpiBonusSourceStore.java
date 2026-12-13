@@ -1,5 +1,6 @@
 package com.peoplebase.api.payroll.repository;
 
+import com.peoplebase.api.payroll.dto.PayrollKpiBonusDtos.Version;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
@@ -12,6 +13,34 @@ import org.springframework.stereotype.Repository;
 @RequiredArgsConstructor
 public class PayrollKpiBonusSourceStore {
     private final JdbcTemplate jdbc;
+
+    // History stays in the original payout period even when a later approval moves to another period.
+    public List<Version> history(long period, long employee, Long cycle, Long before, int limit) {
+        return jdbc.query("""
+                select p.id,p.version_no,p.award_id,p.cycle_id,v.review_id,v.id review_version_id,
+                       v.version_no review_version,p.bonus_policy_id,b.revision_no,p.tier_id,
+                       d.id decision_id,d.decided_at,a.current_approved_version_no=p.version_no published,
+                       v.locked and r.current_version_no=v.version_no current_review,s.id is not null claimed
+                from payroll_periods q
+                join kpi_bonus_proposals p on p.payout_period_code=q.code and p.status='APPROVED'
+                join kpi_bonus_awards a on a.id=p.award_id
+                join performance_review_versions v on v.id=p.review_version_id
+                join performance_reviews r on r.id=v.review_id
+                join kpi_bonus_policies b on b.id=p.bonus_policy_id
+                join kpi_bonus_decisions d on d.id=p.approval_decision_id
+                left join payroll_earning_claims c on c.bonus_award_id=a.id and c.period_id=q.id
+                left join payroll_source_references s on s.id=c.source_reference_id and s.bonus_proposal_id=p.id
+                    and s.employee_id=p.employee_id and s.bonus_version_no=p.version_no
+                where q.id=? and p.employee_id=? and (?::bigint is null or p.cycle_id=?)
+                    and (?::bigint is null or p.id<?)
+                order by p.id desc limit ?
+                """, (rs, n) -> new Version(rs.getLong("id"), rs.getInt("version_no"), rs.getLong("award_id"),
+                rs.getLong("cycle_id"), rs.getLong("review_id"), rs.getLong("review_version_id"),
+                rs.getInt("review_version"), rs.getLong("bonus_policy_id"), rs.getInt("revision_no"),
+                rs.getLong("tier_id"), rs.getLong("decision_id"), rs.getTimestamp("decided_at").toInstant(),
+                rs.getBoolean("published"), rs.getBoolean("current_review"), rs.getBoolean("claimed")),
+                period, employee, cycle, cycle, before, before, limit);
+    }
 
     // Include stale reviews and prior claims even if the current approved-source view is empty.
     public List<Long> employees(long period) {

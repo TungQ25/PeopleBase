@@ -25,13 +25,29 @@ public class PayrollKpiBonusReconciliationService {
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Result reconcile(String username, long period, long employee) {
-        var result = cutoff.resolve(username, period, employee);
+        return reconcile(cutoff.resolve(username, period, employee));
+    }
+
+    Result reconcile(PayrollKpiBonusCutoffService.Result result) {
         var candidates = result.details().stream().map(detail -> {
             var source = detail.eligibility().source();
             return new Candidate(source.awardId(), source.proposalId(), source.proposalVersion(),
                     amounts.blockers(result.context(), detail));
         }).toList();
-        return reconcile(period, employee, candidates, store.evidence(period, employee));
+        return reconcile(result.context(), candidates);
+    }
+
+    Result reconcile(PayrollKpiBonusAmountService.Result result) {
+        var candidates = result.checks().stream().map(check -> {
+            var source = check.detail().eligibility().source();
+            return new Candidate(source.awardId(), source.proposalId(), source.proposalVersion(), check.blockers());
+        }).toList();
+        return reconcile(result.context(), candidates);
+    }
+
+    private Result reconcile(PayrollKpiBonusFoundation.Context context, List<Candidate> candidates) {
+        long employee = context.authority().target().employeeId();
+        return reconcile(context.periodId(), employee, candidates, store.evidence(context.periodId(), employee));
     }
 
     static Result reconcile(long period, long employee, List<Candidate> candidates, List<Evidence> evidence) {

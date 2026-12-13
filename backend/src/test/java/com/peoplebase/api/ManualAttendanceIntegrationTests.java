@@ -721,6 +721,11 @@ class ManualAttendanceIntegrationTests {
                 from kpi_bonus_proposals where id=? returning id
                 """, ownerId, first);
         var blocked = bonusReconciliation.reconcile(viewer, period, employee);
+        String amountsUrl = "/api/payroll/periods/" + period + "/employees/" + employee + "/kpi-bonus-sources/amounts";
+        mvc.perform(get(amountsUrl).with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.entries[0].approvedAmount").doesNotExist())
+                .andExpect(jsonPath("$.entries[0].previewVnd").doesNotExist())
+                .andExpect(jsonPath("$.entries[0].blockers[0]").value("KPI_BLOCKING_SOURCE_ISSUE"));
         assertThat(blocked.blockers()).containsExactly("KPI_BLOCKING_SOURCE_ISSUE");
         assertThat(blocked.entries().getFirst().status()).isEqualTo(PayrollKpiBonusReconciliationService.Status.BLOCKED);
         assertThat(bonusReconciliation.reconcile(viewer, period, employee)).isEqualTo(blocked);
@@ -770,7 +775,7 @@ class ManualAttendanceIntegrationTests {
     }
 
     @Test
-    void payrollKpiBonusValidatesExactApprovalWithoutReplacingItWithSuggestion() {
+    void payrollKpiBonusValidatesExactApprovalWithoutReplacingItWithSuggestion() throws Exception {
         long period = openSalaryPeriod();
         long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
         assignInputPlan(employee);
@@ -781,6 +786,13 @@ class ManualAttendanceIntegrationTests {
         String viewer = member();
         grant(viewer, "ORGANIZATION", PayrollKpiBonusFoundation.VIEW);
         assertThatThrownBy(() -> bonusAmounts.validate(viewer, period, employee)).isInstanceOf(AccessDeniedException.class);
+        String url = "/api/payroll/periods/" + period + "/employees/" + employee + "/kpi-bonus-sources";
+        mvc.perform(get(url)).andExpect(status().isUnauthorized());
+        mvc.perform(get(url + "/amounts").with(user(viewer))).andExpect(status().isForbidden());
+        mvc.perform(get(url + "/history").with(user(viewer))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items").isEmpty());
+        for (String query : List.of("limit=0", "limit=101", "beforeId=0", "cycleId=-1"))
+            mvc.perform(get(url + "/history?" + query).with(user(viewer))).andExpect(status().isBadRequest());
         grant(viewer, "ORGANIZATION", CompensationFoundation.VIEW);
         assertThat(bonusAmounts.validate(viewer, period, employee).checks()).isEmpty();
         long first = fixture.propose(award, review, 1, "FEB");
@@ -796,6 +808,14 @@ class ManualAttendanceIntegrationTests {
         assertThat(valid.previewVnd()).isEqualByComparingTo("123457");
         assertThat(bonusAmounts.validate(viewer, period, employee)).isEqualTo(result);
         var source = valid.detail().eligibility().source();
+        var response = mvc.perform(get(url).with(user(viewer))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.entries[0].proposalId").value(first))
+                .andExpect(jsonPath("$.entries[0].status").value("READY"))
+                .andExpect(jsonPath("$.entries[0].timing").value("BEFORE_FIRST_LOCK")).andReturn();
+        assertThat(response.getResponse().getContentAsString()).doesNotContain("approvedAmount", "previewVnd", "123456");
+        mvc.perform(get(url + "/amounts").with(user(viewer))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.entries[0].approvedAmount").value(123456.5))
+                .andExpect(jsonPath("$.entries[0].previewVnd").value(123457));
         assertThat(bonusStore.amount(employee, "MAR", source)).isEmpty();
         long next = fixture.propose(award, review, 2, "FEB");
         tx().executeWithoutResult(s -> {
@@ -803,6 +823,21 @@ class ManualAttendanceIntegrationTests {
             fixture.approve(next, new BigDecimal("100000.01"));
         });
         assertThat(bonusStore.amount(employee, "FEB", source)).isEmpty();
+        var page = mvc.perform(get(url + "/history").with(user(viewer)).param("limit", "1")
+                        .param("cycleId", Long.toString(source.cycleId()))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].published").value(true))
+                .andExpect(jsonPath("$.items[0].currentReview").value(true))
+                .andExpect(jsonPath("$.items[0].claimed").value(false))
+                .andExpect(jsonPath("$.nextBeforeId").value(next)).andReturn();
+        assertThat(page.getResponse().getContentAsString()).doesNotContain(
+                "approvedAmount", "proposedAmount", "reviewerComment", "eligibilityNote", "idempotencyKey", "finalKpiScore");
+        mvc.perform(get(url + "/history").with(user(viewer)).param("beforeId", Long.toString(next)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].proposalId").value(first))
+                .andExpect(jsonPath("$.items[0].published").value(false))
+                .andExpect(jsonPath("$.nextBeforeId").doesNotExist());
+        mvc.perform(get(url + "/history").with(user(viewer)).param("cycleId", Long.toString(Long.MAX_VALUE)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty());
         var invalid = bonusAmounts.validate(viewer, period, employee).checks().getFirst();
         assertThat(invalid.blockers()).containsExactly("KPI_INVALID_APPROVED_AMOUNT");
         assertThat(bonusReconciliation.reconcile(viewer, period, employee).blockers())
@@ -916,7 +951,7 @@ class ManualAttendanceIntegrationTests {
     }
 
     @Test
-    void payrollKpiBonusResolvesOnlyPublishedApprovalForCurrentLockedReviewAndPayout() {
+    void payrollKpiBonusResolvesOnlyPublishedApprovalForCurrentLockedReviewAndPayout() throws Exception {
         long period = openSalaryPeriod();
         long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
         String maker = member();
@@ -959,6 +994,16 @@ class ManualAttendanceIntegrationTests {
         assertThat(bonusSources.resolve(OWNER, march, employee).sources()).isEmpty();
         assertThat(bonusReconciliation.reconcile(OWNER, period, employee).entries()).isEmpty();
         var stale = bonusReconciliation.reconcile(OWNER, march, employee);
+        String history = "/api/payroll/periods/{period}/employees/{employee}/kpi-bonus-sources/history";
+        mvc.perform(get(history, period, employee).with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].proposalId").value(proposal))
+                .andExpect(jsonPath("$.items[0].published").value(false));
+        mvc.perform(get(history, march, employee).with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[0].published").value(true))
+                .andExpect(jsonPath("$.items[0].currentReview").value(false));
+        mvc.perform(get(history, period, other).with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items").isEmpty());
         assertThat(payrollReadiness.read(period, OWNER).kpiBonusSummaries()).isEmpty();
         assertThat(payrollReadiness.read(march, OWNER).kpiBonusSummaries().getFirst().blockers())
                 .containsExactly("KPI_STALE_REVIEW");
@@ -967,7 +1012,7 @@ class ManualAttendanceIntegrationTests {
     }
 
     @Test
-    void payrollKpiBonusChecksProtectedTargetInsidePayoutMonth() {
+    void payrollKpiBonusChecksProtectedTargetInsidePayoutMonth() throws Exception {
         long period = openSalaryPeriod();
         long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
         var mid = LocalDate.of(2031, 2, 12);
@@ -978,6 +1023,9 @@ class ManualAttendanceIntegrationTests {
         grant(actor, "ORGANIZATION", PayrollKpiBonusFoundation.VIEW);
         assertThatThrownBy(() -> tx().execute(s -> kpiBonus.view(actor, period, employee)))
                 .isInstanceOf(AccessDeniedException.class);
+        String url = "/api/payroll/periods/" + period + "/employees/" + employee + "/kpi-bonus-sources";
+        for (var suffix : List.of("", "/history", "/amounts"))
+            mvc.perform(get(url + suffix).with(user(actor))).andExpect(status().isForbidden());
         long role = grant(actor, "ORGANIZATION", CompensationFoundation.VIEW_PROTECTED);
         var context = tx().execute(s -> kpiBonus.view(actor, period, employee));
         assertThat(context.authority().protectedGrant().roleId()).isEqualTo(role);

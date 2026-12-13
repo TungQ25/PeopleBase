@@ -29,9 +29,7 @@ public class PayrollKpiBonusAmountService {
         var result = cutoff.resolve(username, period, employee);
         var context = result.context();
         compensation.view(username, context.authority().target());
-        var checks = result.details().stream().map(detail -> {
-            return check(context, detail);
-        }).toList();
+        var checks = result.details().stream().map(detail -> check(context, detail)).toList();
         return new Result(context, checks);
     }
 
