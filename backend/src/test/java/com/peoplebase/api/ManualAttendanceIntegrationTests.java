@@ -264,6 +264,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired com.peoplebase.api.payroll.service.PayrollPayslipQueryService payslipQueries;
     @Autowired com.peoplebase.api.payroll.service.PayrollPayslipPublicationService payslipPublications;
     @Autowired com.peoplebase.api.payroll.service.PayrollEmployeePayslipService ownPayslips;
+    @Autowired com.peoplebase.api.payroll.service.PayrollReportService payrollReports;
     @Autowired com.peoplebase.api.overtime.service.OvertimePolicyService calculationOtPolicies;
     @Autowired com.peoplebase.api.overtime.service.OvertimeRequestService calculationOtRequests;
     @Autowired com.peoplebase.api.overtime.service.OvertimeWorkflowService calculationOtWorkflow;
@@ -4122,6 +4123,10 @@ class ManualAttendanceIntegrationTests {
     void payslipDetailPinsAmountsSourcesAndVersionedRunHistory() throws Exception {
         verifyWorkCreditCalculation("M03_DETAIL");
     }
+    @Test
+    void payrollReportsUseSelectedRunAndSeparateScopedExportAuthority() throws Exception {
+        verifyWorkCreditCalculation("M03_REPORT");
+    }
     @ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings={"PUBLISH_RACE","PUBLISH_ROLLBACK","PUBLISH_CORRUPT"})
     void payslipPublicationPreservesArtifactsAndRollsBackAtCommit(String mode) throws Exception {
@@ -4703,7 +4708,7 @@ class ManualAttendanceIntegrationTests {
                     .andExpect(status().isOk()).andExpect(header().string("Content-Security-Policy",org.hamcrest.Matchers.containsString("sandbox")));
             return;
         }
-        if(mode.equals("M03_DETAIL")) {
+        if(mode.equals("M03_DETAIL") || mode.equals("M03_REPORT")) {
             String detailPath="/api/payroll/periods/"+period+"/employees/"+employee+"/payslips/1";
             mvc.perform(get(detailPath).param("purpose","Review")).andExpect(status().isUnauthorized());
             grant(approver,"ORGANIZATION","payroll.view");
@@ -4738,6 +4743,7 @@ class ManualAttendanceIntegrationTests {
             assertThat(approved.version().selected()).isTrue(); assertThat(approved.settlement().outstanding()).isEqualByComparingTo("719000");
             assertThat(count("select count(*) from audit_logs where action='PAYSLIP_VIEW'")).isEqualTo(3);
             mvc.perform(get(detailPath).with(user(approver))).andExpect(status().isBadRequest());
+            if(mode.equals("M03_REPORT")) exercisePayrollReport(period,employee,approver);
             return;
         }
         if(mode.startsWith("M02_APPROVE")) {
@@ -4867,6 +4873,45 @@ class ManualAttendanceIntegrationTests {
         if(pit>0) assertThat(count("select count(*) from payroll_issues where run_id=? and stage='APPROVAL' and state='OPEN'",result.runId())).isOne();
         assertThatThrownBy(()->runCommands.execute(period,new com.peoplebase.api.payroll.dto.PayrollRunDtos.Execute(command.requestKey(),0L,1,"Different request"),OWNER))
                 .isInstanceOf(ConflictException.class);
+    }
+
+    private void exercisePayrollReport(long period,long employee,String actor) throws Exception {
+        String path="/api/payroll/periods/"+period+"/report";
+        mvc.perform(get(path).param("purpose","Review")).andExpect(status().isUnauthorized());
+        mvc.perform(get(path).param("purpose","Review").with(user(actor))).andExpect(status().isForbidden());
+        grant(actor,"ORGANIZATION","payroll.view_report");
+        var result=payrollReports.report(period,null,null,1,"Review selected only",actor);
+        assertThat(result.header().runVersion()).isEqualTo(2);
+        assertThat(result.totals().employees()).isOne(); assertThat(result.totals().gross()).isEqualByComparingTo("719000");
+        assertThat(result.totals().net()).isEqualByComparingTo("719000"); assertThat(result.employees()).hasSize(1);
+        assertThat(result.componentTotals().stream().filter(x->x.direction().equals("EARNING")).map(x->x.amount()).reduce(BigDecimal.ZERO,BigDecimal::add))
+                .isEqualByComparingTo(result.totals().gross());
+        var after=payrollReports.report(period,employee,employee,1,"Page after employee",actor);
+        assertThat(after.employees()).isEmpty(); assertThat(after.totals()).isEqualTo(result.totals());
+        mvc.perform(get(path+"/export").param("purpose","Export").param("expectedRunVersion","2").with(user(actor))).andExpect(status().isForbidden());
+        grant(actor,"SELF","payroll.export");
+        mvc.perform(get(path+"/export").param("purpose","Export").param("expectedRunVersion","2").with(user(actor))).andExpect(status().isForbidden());
+        grant(actor,"ORGANIZATION","payroll.export");
+        mvc.perform(get(path+"/export").param("purpose","Export").param("expectedRunVersion","1").with(user(actor))).andExpect(status().isConflict());
+        var exported=mvc.perform(get(path+"/export").param("purpose","Finance handover").param("expectedRunVersion","2").with(user(actor)))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store")).andReturn().getResponse().getContentAsByteArray();
+        try(var book=new XSSFWorkbook(new java.io.ByteArrayInputStream(exported))) {
+            assertThat(book.getNumberOfSheets()).isEqualTo(3);
+            assertThat(book.getSheet("Summary").getRow(1).getCell(4).getStringCellValue()).isEqualTo("2");
+            assertThat(new BigDecimal(book.getSheet("Summary").getRow(1).getCell(10).getStringCellValue())).isEqualByComparingTo("719000");
+            assertThat(book.getSheet("Payslips").getLastRowNum()).isOne();
+            assertThat(book.getSheet("Components").getLastRowNum()).isEqualTo(3);
+        }
+        assertThat(count("select count(*) from audit_logs where action='PAYROLL_REPORT_EXPORT'")).isOne();
+        jdbc.update("update employee_assignments set management_level='CEO',department_id=null,team_id=null where employee_id=?",employee);
+        mvc.perform(get(path).param("purpose","Hidden page").param("afterEmployeeId",Long.toString(employee)).with(user(actor))).andExpect(status().isForbidden());
+        grant(actor,"ORGANIZATION","payroll.view_protected");
+        mvc.perform(get(path).param("purpose","Authorized historical target").with(user(actor))).andExpect(status().isOk());
+        jdbc.execute("create function fail_export_commit() returns trigger language plpgsql as $$ begin if NEW.action='PAYROLL_REPORT_EXPORT' then raise exception 'export audit commit failure'; end if; return null; end $$");
+        jdbc.execute("create constraint trigger fail_export_commit after insert on audit_logs deferrable initially deferred for each row execute function fail_export_commit()");
+        assertThatThrownBy(()->payrollReports.export(period,null,2,"Must commit audit",actor)).hasStackTraceContaining("export audit commit failure");
+        assertThat(count("select count(*) from audit_logs where action='PAYROLL_REPORT_EXPORT'")).isOne();
+        jdbc.execute("drop trigger fail_export_commit on audit_logs"); jdbc.execute("drop function fail_export_commit()");
     }
 
     // Fixture boundary only: production Run creation/transitions remain M02.

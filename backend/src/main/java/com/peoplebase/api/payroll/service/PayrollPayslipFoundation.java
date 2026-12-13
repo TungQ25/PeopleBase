@@ -34,7 +34,10 @@ public class PayrollPayslipFoundation {
         var checks=employees.stream().distinct().sorted().flatMap(e->java.util.stream.Stream.concat(
                 p.start().datesUntil(p.end().plusDays(1)),java.util.stream.Stream.of(actor.date())).distinct()
                 .map(d->auth.employeeAccess(actor,e,d))).toList();
-        if(checks.isEmpty()) return new Authority(actor.accountId(),grants.organizationRole(actor,permission),null);
+        if(checks.isEmpty()) {
+            grants.organizationRole(actor,"payroll.view");
+            return new Authority(actor.accountId(),grants.organizationRole(actor,permission),null);
+        }
         grants.scopedRole(actor,"payroll.view",checks);
         var proof=grants.scopedRole(actor,permission,checks);
         var sensitive=checks.stream().filter(AuthorizationService.EmployeeAccess::protectedTarget).toList();
