@@ -97,6 +97,7 @@ import com.peoplebase.api.payroll.service.PayrollReadinessService;
 import com.peoplebase.api.payroll.service.PayrollEmployeeSnapshotService;
 import com.peoplebase.api.payroll.service.PayrollWorkCreditSnapshotService;
 import com.peoplebase.api.payroll.service.PayrollInputSnapshotService;
+import com.peoplebase.api.payroll.service.PayrollSnapshotSealService;
 import com.peoplebase.api.payroll.service.PayrollEmployeeSnapshotService.Kind;
 import com.peoplebase.api.payroll.dto.PayrollPeriodDtos.Create;
 import com.peoplebase.api.payroll.dto.PayrollPeriodDtos.UpdateMetadata;
@@ -245,6 +246,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired PayrollEmployeeSnapshotService employeeSnapshot;
     @Autowired PayrollWorkCreditSnapshotService workSnapshot;
     @Autowired PayrollInputSnapshotService inputSnapshot;
+    @Autowired PayrollSnapshotSealService snapshotSeal;
     @Autowired OvertimeBasisPolicyService overtimeBasis;
     @Autowired AttendancePeriodService periodService;
     @Autowired AttendancePeriodReadinessService periodReadiness;
@@ -344,6 +346,8 @@ class ManualAttendanceIntegrationTests {
                         Action.FINALIZE.protectedPermission,
                         Action.REOPEN.permission,
                         Action.REOPEN.protectedPermission,
+                        "payroll.lock_input",
+                        "payroll.unlock_input",
                         AttendanceReadService.PROTECTED)) {
             assertThat(
                             count(
@@ -489,10 +493,6 @@ class ManualAttendanceIntegrationTests {
     }
 
     private void grantLock(String actor) {
-        jdbc.update("""
-                insert into permissions(code,name,module) values ('payroll.lock_input','Fixture lock','payroll')
-                on conflict (code) do nothing
-                """);
         grant(actor, "ORGANIZATION", "payroll.lock_input");
     }
 
@@ -528,7 +528,7 @@ class ManualAttendanceIntegrationTests {
     }
 
     @Test
-    void payrollInputSnapshotPinsConfirmedVersionsAndExactApprovedBonusInSameTransaction() {
+    void payrollInputSnapshotPinsConfirmedVersionsAndExactApprovedBonusInSameTransaction() throws Exception {
         long salary = openSalaryPeriod();
         long policy = id("select policy_id from payroll_periods where id=?", salary);
         long other = salaryPolicy("B", 0, DAY, null,
@@ -609,6 +609,40 @@ class ManualAttendanceIntegrationTests {
         assertThatThrownBy(prepared.work().employees().check()::requireReady).isInstanceOf(ConflictException.class);
         assertThat(count("select count(*) from payroll_source_references")).isZero();
         assertThat(count("select count(*) from payroll_earning_claims")).isZero();
+        assertThatThrownBy(() -> consistent.execute(s -> snapshotSeal.seal(salary, maker, "No lock")))
+                .hasStackTraceContaining("Payroll snapshot requires complete membership and input lock");
+        assertThat(count("select count(*) from payroll_source_snapshots")).isZero();
+        assertThat(count("select count(*) from audit_logs where action='PAYROLL_SNAPSHOT_SEAL'")).isZero();
+        // Fixture transition until the Task 7 writer is available.
+        var first = consistent.execute(s -> sealAndLink(salary, maker));
+        assertThat(first.version()).isOne();
+        assertThat(first.fingerprint()).matches("[a-f0-9]{64}");
+        byte[] payload = jdbc.queryForObject("select source_bytes from payroll_snapshot_manifests where snapshot_id=?",
+                byte[].class, first.snapshotId());
+        assertThat(java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(payload)))
+                .isEqualTo(first.fingerprint());
+        assertThat(count("select count(*) from payroll_snapshot_attendance_days")).isEqualTo(28);
+        assertThat(count("select count(*) from payroll_source_references")).isEqualTo(6);
+        assertThat(count("select count(*) from payroll_source_references where bonus_proposal_id=?", proposal)).isOne();
+        assertThat(count("select count(*) from payroll_source_references where deduction_version_no=2")).isOne();
+        assertThatThrownBy(() -> jdbc.update("delete from payroll_snapshot_attendance_days where snapshot_id=?", first.snapshotId()))
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> jdbc.update("update payroll_snapshot_manifests set source_bytes='x'::bytea"))
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+        jdbc.update("update payroll_periods set status='OPEN',input_snapshot_id=null where id=?", salary);
+        var next = consistent.execute(s -> sealAndLink(salary, maker));
+        assertThat(next.version()).isEqualTo(2);
+        assertThat(next.snapshotId()).isNotEqualTo(first.snapshotId());
+        assertThat(next.fingerprint()).isEqualTo(first.fingerprint());
+        assertThat(count("select count(*) from audit_logs where action='PAYROLL_SNAPSHOT_SEAL'")).isEqualTo(2);
+        assertThat(count("select count(*) from payroll_work_credit_results")).isZero();
+    }
+
+    private PayrollSnapshotSealService.Sealed sealAndLink(long period, String actor) {
+        var sealed = snapshotSeal.seal(period, actor, "Seal sources");
+        jdbc.update("update payroll_periods set status='INPUT_LOCKED',input_snapshot_id=? where id=?",
+                sealed.snapshotId(), period);
+        return sealed;
     }
 
     @Test
@@ -3889,10 +3923,6 @@ class ManualAttendanceIntegrationTests {
         assertThat(preview.days().get(2).minutes()).isEqualTo(240);
         assertThat(preview.days().subList(3, 28)).allSatisfy(day -> assertThat(day.minutes()).isZero());
         assertThat(preview.payableMinutes()).isEqualTo(479);
-        jdbc.update("""
-                insert into permissions(code,name,module) values ('payroll.lock_input','Fixture lock','payroll')
-                on conflict (code) do nothing
-                """);
         var consistent = tx();
         consistent.setIsolationLevel(TransactionTemplate.ISOLATION_REPEATABLE_READ);
         var captured = consistent.execute(s -> workSnapshot.prepare(salary, OWNER));
@@ -4897,8 +4927,9 @@ class ManualAttendanceIntegrationTests {
         jdbc.update("update payroll_periods set status='INPUT_LOCKED',input_snapshot_id=? where id=?",
                 sealedBonusSnapshot(legacy, 1), legacy);
         jdbc.update("update payroll_periods set status='OPEN',input_snapshot_id=null where id=?", legacy);
-        assertThat(flyway.migrate().migrationsExecuted).isOne();
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("43");
+        var v43 = Flyway.configure().dataSource(jdbc.getDataSource()).target("43").load();
+        assertThat(v43.migrate().migrationsExecuted).isOne();
+        assertThat(v43.info().current().getVersion().getVersion()).isEqualTo("43");
         assertThat(count("""
                 select count(*) from payroll_periods where id in (?,?)
                 and input_lock_history_unknown and first_input_locked_at is null
@@ -4911,6 +4942,11 @@ class ManualAttendanceIntegrationTests {
                 .hasSize(beforeCredit.size() + 1).containsAll(beforeCredit);
         assertThat(count("select count(*) from permissions where active and code='payroll.resolve_work_credit'")).isOne();
         assertThat(count("select count(*) from payroll_work_credit_decisions")).isZero();
+        var oldSnapshots = jdbc.queryForList("select * from payroll_source_snapshots order by id");
+        assertThat(flyway.migrate().migrationsExecuted).isOne();
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("44");
+        assertThat(jdbc.queryForList("select * from payroll_source_snapshots order by id")).isEqualTo(oldSnapshots);
+        assertThat(count("select count(*) from payroll_snapshot_manifests")).isZero();
         assertThat(jdbc.queryForList("select * from pay_components order by code")).isEqualTo(components);
         assertThat(jdbc.queryForList("select * from role_permissions order by role_id,permission_id")).isEqualTo(roles);
         assertThat(jdbc.queryForList("select * from management_level_permissions order by id")).isEqualTo(levels);
