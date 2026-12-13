@@ -76,6 +76,7 @@ import com.peoplebase.api.payroll.service.WorkCreditDecisionService;
 import com.peoplebase.api.payroll.service.PayrollOvertimeBasisService;
 import com.peoplebase.api.payroll.service.PayrollOvertimeFoundation;
 import com.peoplebase.api.payroll.service.PayrollKpiBonusFoundation;
+import com.peoplebase.api.payroll.service.PayrollKpiBonusSourceResolver;
 import com.peoplebase.api.payroll.service.WorkCreditFoundation;
 import com.peoplebase.api.payroll.service.PayableWorkMinutesService;
 import com.peoplebase.api.payroll.service.StandardWorkMinutesService;
@@ -215,6 +216,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired PayrollOvertimeBasisService hourlyBasis;
     @Autowired PayrollOvertimeFoundation payrollOvertime;
     @Autowired PayrollKpiBonusFoundation kpiBonus;
+    @Autowired PayrollKpiBonusSourceResolver bonusSources;
     @Autowired WorkCreditFoundation credits;
     @Autowired PayableWorkMinutesService payableWork;
     @Autowired StandardWorkMinutesService standardWork;
@@ -648,6 +650,60 @@ class ManualAttendanceIntegrationTests {
                 .isInstanceOf(ResourceNotFoundException.class);
         assertThatThrownBy(() -> tx().execute(s -> kpiBonus.view(actor, period, Long.MAX_VALUE)))
                 .isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test
+    void payrollKpiBonusResolvesOnlyPublishedApprovalForCurrentLockedReviewAndPayout() {
+        long period = openSalaryPeriod();
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        String maker = member();
+        String approver = member();
+        jdbc.update("""
+                insert into permissions(code,name,module) values
+                    ('kpi.bonus_create','Fixture submit','kpi'),('kpi.bonus_approve','Fixture approve','kpi')
+                on conflict (code) do nothing
+                """);
+        grant(maker, "ORGANIZATION", "kpi.review");
+        grant(maker, "ORGANIZATION", "kpi.bonus_create");
+        grant(approver, "ORGANIZATION", "kpi.approve");
+        grant(approver, "ORGANIZATION", "kpi.bonus_approve");
+        long actor = id("select id from user_accounts where username=?", maker);
+        var fixture = new KpiBonusFixture(jdbc, employee, actor,
+                id("select id from user_accounts where username=?", approver), asset(actor));
+        long award = fixture.setup();
+        long review = tx().execute(s -> fixture.lockReview(1));
+        assertThat(bonusSources.resolve(OWNER, period, employee).sources()).isEmpty();
+        long proposal = fixture.propose(award, review, 1, "FEB");
+        tx().executeWithoutResult(s -> fixture.submit(proposal));
+        assertThat(bonusSources.resolve(OWNER, period, employee).sources()).isEmpty();
+        long decision = tx().execute(s -> fixture.approve(proposal));
+        assertThatThrownBy(() -> bonusSources.resolve(approver, period, employee))
+                .isInstanceOf(AccessDeniedException.class);
+        var published = bonusSources.resolve(OWNER, period, employee).sources();
+        assertThat(published).singleElement().satisfies(source -> {
+            assertThat(source.awardId()).isEqualTo(award);
+            assertThat(source.proposalId()).isEqualTo(proposal);
+            assertThat(source.proposalVersion()).isOne();
+            assertThat(source.reviewVersionId()).isEqualTo(review);
+            assertThat(source.reviewVersion()).isOne();
+            assertThat(source.approvalDecisionId()).isEqualTo(decision);
+            assertThat(source.approvedAt()).isNotNull();
+        });
+        long other = id("select employee_id from user_accounts where id=?", actor);
+        assertThat(bonusSources.resolve(OWNER, period, other).sources()).isEmpty();
+        long march = salaryPeriods.create(new Create("MAR", "2031-03", id("select policy_id from payroll_periods"),
+                LocalDate.of(2031, 4, 1), "March"), OWNER).id();
+        long next = fixture.propose(award, review, 2, "MAR");
+        assertThat(bonusSources.resolve(OWNER, period, employee).sources()).isEqualTo(published);
+        tx().executeWithoutResult(s -> {
+            fixture.submit(next);
+            fixture.approve(next);
+        });
+        assertThat(bonusSources.resolve(OWNER, period, employee).sources()).isEmpty();
+        assertThat(bonusSources.resolve(OWNER, march, employee).sources()).singleElement()
+                .satisfies(source -> assertThat(source.proposalId()).isEqualTo(next));
+        tx().executeWithoutResult(s -> fixture.lockReview(2));
+        assertThat(bonusSources.resolve(OWNER, march, employee).sources()).isEmpty();
     }
 
     @Test
