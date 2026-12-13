@@ -60,7 +60,9 @@ public class PayrollReadinessService {
         return evaluate(id, username, start, end, period.getStatus(), false).report();
     }
 
-    private record Evaluation(PayrollReadiness report, Set<Target> targets) {}
+    private record Evaluation(PayrollReadiness report, Set<Target> targets, List<Candidate> candidates) {}
+
+    record LockedSources(LockCheck check, List<Candidate> candidates) {}
 
     public record LockCheck(Authority authority, PayrollReadiness report, List<String> blockers) {
         public void requireReady() {
@@ -72,6 +74,11 @@ public class PayrollReadinessService {
     // Never call read() here: suspending the writer would lose its transaction-local changes.
     @Transactional(propagation = Propagation.MANDATORY)
     public LockCheck checkForLock(long id, String username) {
+        return lockedSources(id, username).check();
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    LockedSources lockedSources(long id, String username) {
         var context = locks.begin(username, id, Action.LOCK);
         foundation.viewConfiguration(username);
         var period = context.period();
@@ -91,7 +98,7 @@ public class PayrollReadinessService {
         report.kpiBonusSummaries().forEach(k -> reasons.addAll(k.blockers()));
         if (report.overtimeComplete() && report.overtimeSummaries().isEmpty()
                 && overtimeAccess.verifiedBasis(id).isEmpty()) reasons.add("INVALID_OT_BASIS_POLICY");
-        return new LockCheck(authority, report, List.copyOf(reasons));
+        return new LockedSources(new LockCheck(authority, report, List.copyOf(reasons)), evaluation.candidates());
     }
 
     private Evaluation evaluate(long id, String username, LocalDate start, LocalDate end,
@@ -250,7 +257,7 @@ public class PayrollReadinessService {
                 List.of("WORK_CREDIT", "OT_KPI_CAPTURE", "INPUT_LOCK"), List.copyOf(days),
                 required > 0 && previews.stream().allMatch(p -> p.payableMinutes() != null), List.copyOf(previews),
                 overtimeIssues.isEmpty(), List.copyOf(summaries), bonusComplete, bonusSummaries);
-        return new Evaluation(report, targets);
+        return new Evaluation(report, targets, candidates);
     }
 
     // Latest inputs are ordered by batch. Read each archive once and retain only the current workbook.

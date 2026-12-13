@@ -94,6 +94,8 @@ import com.peoplebase.api.attendance.enums.CalendarDayType;
 import com.peoplebase.api.payroll.service.PayrollPolicyService;
 import com.peoplebase.api.payroll.service.PayrollPeriodService;
 import com.peoplebase.api.payroll.service.PayrollReadinessService;
+import com.peoplebase.api.payroll.service.PayrollEmployeeSnapshotService;
+import com.peoplebase.api.payroll.service.PayrollEmployeeSnapshotService.Kind;
 import com.peoplebase.api.payroll.dto.PayrollPeriodDtos.Create;
 import com.peoplebase.api.payroll.dto.PayrollPeriodDtos.UpdateMetadata;
 import com.peoplebase.api.payroll.dto.PayrollPolicyDtos;
@@ -238,6 +240,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired PayrollPolicyService payrollPolicies;
     @Autowired PayrollPeriodService salaryPeriods;
     @Autowired PayrollReadinessService payrollReadiness;
+    @Autowired PayrollEmployeeSnapshotService employeeSnapshot;
     @Autowired OvertimeBasisPolicyService overtimeBasis;
     @Autowired AttendancePeriodService periodService;
     @Autowired AttendancePeriodReadinessService periodReadiness;
@@ -1987,6 +1990,56 @@ class ManualAttendanceIntegrationTests {
     }
 
     @Test
+    void payrollEmployeeSnapshotPinsPlanContractAndEveryRateWithoutMultiplyingDays() {
+        long period = openSalaryPeriod();
+        var start = LocalDate.of(2031, 2, 1);
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        long plan = assignInputPlan(employee);
+        long contract = laborContract(employee, DAY, null);
+        long asset = payrollDecision(ownerId);
+        var initial = new Assign(employee, contract, BigDecimal.TEN, start, null, asset, "Initial");
+        long original = compensationService.assignBaseSalary(initial, OWNER).id();
+        for (var code : AllowanceCode.values()) compensationService.assignAllowance(code, initial, OWNER);
+        var cut = start.plusDays(10);
+        var next = new Assign(employee, contract, new BigDecimal("87654321"), cut, null, asset, "Change");
+        long replacement = compensationService.revise(original, new Revise(start, next), OWNER).id();
+        var actor = account(employee);
+        grantLock(actor);
+        grant(actor, "ORGANIZATION", "payroll.view");
+        grant(actor, "ORGANIZATION", "payroll.view_plan_assignment");
+        var consistent = tx();
+        consistent.setIsolationLevel(TransactionTemplate.ISOLATION_REPEATABLE_READ);
+        assertThatThrownBy(() -> tx().execute(s -> employeeSnapshot.prepare(period, actor)))
+                .isInstanceOf(ConflictException.class);
+        assertThatThrownBy(() -> consistent.execute(s -> employeeSnapshot.prepare(period, actor)))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(actor, "ORGANIZATION", "payroll.view_compensation");
+        var result = consistent.execute(s -> employeeSnapshot.prepare(period, actor));
+        assertThat(result.policy().version()).isEqualTo(1);
+        String employeeCode = jdbc.queryForObject("select employee_code from employees where id=?", String.class, employee);
+        assertThat(result.days()).hasSize(28).allSatisfy(day -> {
+            assertThat(day.employeeId()).isEqualTo(employee);
+            assertThat(day.placement().employeeCode()).isEqualTo(employeeCode);
+            assertThat(day.planAssignmentId()).isEqualTo(plan);
+            assertThat(day.sourcePolicyVersion()).isEqualTo(1);
+            assertThat(day.contract().id()).isEqualTo(contract);
+            assertThat(day.rates()).hasSize(5);
+            var salary = day.rates().getFirst();
+            assertThat(salary.component()).isEqualTo("BASE_SALARY");
+            assertThat(salary.id()).isEqualTo(day.date().isBefore(cut) ? original : replacement);
+            assertThat(salary.amount()).isEqualByComparingTo(day.date().isBefore(cut) ? "10" : "87654321");
+        });
+        assertThat(result.references()).hasSize(8).doesNotHaveDuplicates();
+        assertThat(result.references()).filteredOn(r -> r.kind() == Kind.COMPENSATION).hasSize(6);
+        assertThatThrownBy(result.check()::requireReady).isInstanceOf(ConflictException.class);
+        compensationService.end(replacement, new End(employee, cut, cut.plusDays(4), asset, "Stop"), OWNER);
+        assertThatThrownBy(() -> consistent.execute(s -> employeeSnapshot.prepare(period, actor)))
+                .isInstanceOf(ConflictException.class);
+        assertThat(result.days().getLast().rates().getFirst().toExclusive()).isNull();
+        assertThat(count("select count(*) from payroll_source_snapshots")).isZero();
+    }
+
+    @Test
     void compensationCoverageTracksRevisionsGapsAndConcurrentAllowanceCodes() throws Exception {
         long period = openSalaryPeriod();
         var start = LocalDate.of(2031, 2, 1);
@@ -2941,6 +2994,15 @@ class ManualAttendanceIntegrationTests {
         assertThat(first.compensationComplete()).isTrue();
         assertThat(first.days().getLast().workDate()).isEqualTo(cut.minusDays(1));
         assertThat(first.holds()).containsExactly("WORK_CREDIT", "OT_KPI_CAPTURE", "INPUT_LOCK");
+        grantLock(account(employee));
+        var consistent = tx();
+        consistent.setIsolationLevel(TransactionTemplate.ISOLATION_REPEATABLE_READ);
+        var captured = consistent.execute(s -> employeeSnapshot.prepare(period, OWNER));
+        assertThat(captured.days()).extracting(PayrollEmployeeSnapshotService.Day::date)
+                .containsExactlyElementsOf(feb.datesUntil(cut).toList());
+        assertThat(captured.references()).hasSize(3);
+        assertThatThrownBy(() -> consistent.execute(s -> employeeSnapshot.prepare(second, OWNER)))
+                .isInstanceOf(ConflictException.class);
         var next = payrollReadiness.read(second, OWNER);
         assertThat(next.requiredDays()).isEqualTo(18);
         assertThat(next.days().getFirst().workDate()).isEqualTo(cut);
