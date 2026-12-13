@@ -12,8 +12,7 @@ public class PayrollCoverageStore {
     private final JdbcTemplate jdbc;
 
     public record Candidate(long employee, LocalDate date, boolean joined, boolean assigned, String status,
-                            boolean contract, boolean salary, boolean allowancesValid,
-                            boolean deductions, boolean manualPending) {
+                            boolean contract, boolean salary, boolean allowancesValid) {
         public boolean compensationCovered() {
             return joined && assigned && "ACTIVE".equals(status) && contract && salary && allowancesValid;
         }
@@ -33,14 +32,9 @@ public class PayrollCoverageStore {
                     select r.target_employee_id employee_id,min(r.approved_last_working_date) lwd
                     from resignation_requests r join workflow_requests w on w.id=r.request_id
                     where w.status in ('APPROVED','COMPLETED') group by r.target_employee_id
-                ), deductions as (
-                    select distinct on (employee_id) employee_id,confirmed from payroll_deduction_inputs
-                    where period_id=? order by employee_id,version_no desc
                 )
                 select e.id,x.d,e.actual_join_date is not null,a.id is not null,h.status,
-                       c.id is not null,b.salary,b.allowances_valid,coalesce(i.confirmed,false),
-                       exists(select from payroll_manual_inputs m where m.period_id=x.id
-                              and m.employee_id=e.id and not m.confirmed)
+                       c.id is not null,b.salary,b.allowances_valid
                 from days x join employees e on coalesce(e.actual_join_date,e.hire_date)<=x.d
                 join employee_types t on t.id=e.employee_type_id
                 left join exits r on r.employee_id=e.id
@@ -66,7 +60,6 @@ public class PayrollCoverageStore {
                         where ca.employee_id=e.id and ca.effective_period @> x.d
                     ) active_rates
                 ) b
-                left join deductions i on i.employee_id=e.id
                 where (?::bigint is null or e.id=?)
                     and (e.actual_join_date is not null or e.onboarding_closed_at is null)
                     and (e.termination_date is null or x.d<=e.termination_date)
@@ -75,7 +68,7 @@ public class PayrollCoverageStore {
                 order by e.id,x.d
                 """, (rs, n) -> new Candidate(rs.getLong(1), rs.getObject(2, LocalDate.class),
                 rs.getBoolean(3), rs.getBoolean(4), rs.getString(5), rs.getBoolean(6), rs.getBoolean(7),
-                rs.getBoolean(8), rs.getBoolean(9), rs.getBoolean(10)), period, period, employee, employee);
+                rs.getBoolean(8)), period, employee, employee);
     }
 
     public record Issue(Long employee) {}

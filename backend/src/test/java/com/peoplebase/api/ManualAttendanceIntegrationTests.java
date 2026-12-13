@@ -439,6 +439,8 @@ class ManualAttendanceIntegrationTests {
         var empty = payrollReadiness.read(salary, OWNER);
         assertThat(empty.attendanceComplete()).isFalse();
         assertThat(empty.compensationComplete()).isFalse();
+        assertThat(empty.inputComplete()).isFalse();
+        assertThat(empty.inputRequiredEmployees()).isZero();
         assertThat(empty.blockers()).contains("NO_CONFIRMED_EMPLOYEE_DAYS");
         String actor = member();
         grant(actor, "SELF", "payroll.view");
@@ -2174,6 +2176,91 @@ class ManualAttendanceIntegrationTests {
         }
         assertThat(count("select count(*) from payroll_manual_inputs where confirmed")).isOne();
         assertThat(count("select count(*) from audit_logs where action='PAYROLL_INPUT_CONFIRM'")).isOne();
+    }
+
+    @Test
+    void payrollInputCoverageCountsEmployeesAndOnlyLatestConfirmedInputs() throws Exception {
+        long period = openSalaryPeriod();
+        long employee = eligibleInputEmployee();
+        var absent = payrollReadiness.read(period, OWNER);
+        assertThat(absent.requiredDays()).isEqualTo(28);
+        assertThat(absent.inputRequiredEmployees()).isOne();
+        assertThat(absent.inputCoveredEmployees()).isZero();
+        assertThat(absent.blockers()).contains("MISSING_DEDUCTIONS", "UNCONFIRMED_DEDUCTIONS");
+        payrollInputs.enterDeductions(period, deductionEntry(employee, 0, "Private statement"), OWNER);
+        assertThat(payrollReadiness.read(period, OWNER).blockers())
+                .contains("UNCONFIRMED_DEDUCTIONS").doesNotContain("MISSING_DEDUCTIONS");
+        var confirm = new ConfirmInput(employee, true, true);
+        inputConfirmations.deductions(period, 1, confirm, OWNER);
+        assertThat(payrollReadiness.read(period, OWNER).inputComplete()).isTrue();
+        long manual = payrollInputs.enterManual(period, new EnterManual(employee, "OTHER_DEDUCTIONS",
+                BigDecimal.ZERO, "Private deduction", null, code()), OWNER).id();
+        var pending = payrollReadiness.read(period, OWNER);
+        assertThat(pending.inputCoveredEmployees()).isZero();
+        assertThat(pending.blockers()).contains("UNCONFIRMED_MANUAL_INPUT");
+        inputConfirmations.manual(period, manual, confirm, OWNER);
+        var response = mvc.perform(get("/api/payroll/periods/" + period + "/source-readiness").with(user(OWNER)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.inputComplete").value(true))
+                .andExpect(jsonPath("$.inputRequiredEmployees").value(1))
+                .andExpect(jsonPath("$.inputCoveredEmployees").value(1))
+                .andExpect(jsonPath("$.inputLockReady").value(false))
+                .andExpect(jsonPath("$.attendanceComplete").value(false)).andReturn();
+        assertThat(response.getResponse().getContentAsString()).doesNotContain("12345678", "Private statement",
+                "Private deduction", "OTHER_DEDUCTIONS", "sourceNote", "pitAmount", "acknowledgeZero");
+        payrollInputs.enterDeductions(period, deductionEntry(employee, 1, "Correction"), OWNER);
+        assertThat(payrollReadiness.read(period, OWNER).inputComplete()).isFalse();
+        assertThat(count("select count(*) from payroll_source_snapshots")).isZero();
+        assertThat(count("select count(*) from payroll_issues")).isZero();
+    }
+
+    @Test
+    void payrollInputCoverageRejectsTamperedArchiveAndIgnoresSupersededBatch() throws Exception {
+        long period = openSalaryPeriod();
+        long employee = eligibleInputEmployee();
+        var bytes = deductionWorkbook(inputCode(employee));
+        long asset = archiveWorkbook(ownerId, bytes);
+        payrollImports.importDeductions(period, new ImportRequest(asset, "Workbook", code()), OWNER);
+        var confirm = new ConfirmInput(employee, true, true);
+        inputConfirmations.deductions(period, 1, confirm, OWNER);
+        assertThat(payrollReadiness.read(period, OWNER).inputComplete()).isTrue();
+        String key = jdbc.queryForObject("select storage_key from document_assets where id=?", String.class, asset);
+        bytes[0] ^= 1;
+        Files.write(archive.resolve(Path.of(key).getFileName()), bytes);
+        var broken = payrollReadiness.read(period, OWNER);
+        assertThat(broken.blockers()).contains("INVALID_DEDUCTION_SOURCE");
+        assertThat(broken.inputComplete()).isFalse();
+        payrollInputs.enterDeductions(period, deductionEntry(employee, 1, "Replacement"), OWNER);
+        inputConfirmations.deductions(period, 2, confirm, OWNER);
+        assertThat(payrollReadiness.read(period, OWNER).inputComplete()).isTrue();
+    }
+
+    @Test
+    void payrollInputCoverageChecksLegacyEvidenceAndProtectedTargetsOutsidePopulation() throws Exception {
+        long period = openSalaryPeriod();
+        long employee = eligibleInputEmployee();
+        jdbc.update("""
+                insert into payroll_deduction_inputs(period_id,employee_id,version_no,bhxh_amount,bhyt_amount,
+                    bhtn_amount,pit_amount,source_note,entered_by_id,entered_at,confirmed_by_id,confirmed_at)
+                values (?,?,1,1,1,1,0,'Legacy',?,current_timestamp,?,current_timestamp)
+                """, period, employee, ownerId, ownerId);
+        jdbc.update("""
+                insert into payroll_manual_inputs(period_id,employee_id,component_code,amount,source_note,
+                    entered_by_id,entered_at,idempotency_key,confirmed_by_id,confirmed_at)
+                values (?,?,'ADVANCE_RECOVERY',10,'Legacy',?,current_timestamp,?,?,current_timestamp)
+                """, period, employee, ownerId, code(), ownerId);
+        var invalid = payrollReadiness.read(period, OWNER);
+        assertThat(invalid.blockers()).contains("INVALID_MANUAL_INPUT_SOURCE", "INVALID_DEDUCTION_SOURCE");
+        assertThat(invalid.inputCoveredEmployees()).isZero();
+        String actor = member();
+        grant(actor, "ORGANIZATION", "payroll.view");
+        jdbc.update("update employee_assignments set management_level='CEO',department_id=null,team_id=null where employee_id=?",
+                employee);
+        String url = "/api/payroll/periods/" + period + "/source-readiness";
+        mvc.perform(get(url).with(user(actor))).andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", "payroll.view_protected");
+        mvc.perform(get(url).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.blockers").value(org.hamcrest.Matchers.hasItem("INPUT_OUTSIDE_PAYROLL_POPULATION")))
+                .andExpect(jsonPath("$.inputRequiredEmployees").value(1));
     }
 
     private long payrollDecision(long uploader) {

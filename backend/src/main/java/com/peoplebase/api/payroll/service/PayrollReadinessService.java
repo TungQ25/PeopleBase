@@ -8,6 +8,9 @@ import com.peoplebase.api.payroll.enums.PayrollPeriodStatus;
 import com.peoplebase.api.payroll.repository.PayrollCoreRepository;
 import com.peoplebase.api.payroll.repository.PayrollCoverageStore;
 import com.peoplebase.api.payroll.repository.PayrollCoverageStore.Candidate;
+import com.peoplebase.api.payroll.repository.PayrollInputCoverageStore;
+import com.peoplebase.api.payroll.repository.PayrollInputCoverageStore.Deduction;
+import com.peoplebase.api.payroll.service.PayrollInputValidation.Deductions;
 import com.peoplebase.api.payroll.service.PayrollFoundation.Target;
 import java.time.YearMonth;
 import java.util.*;
@@ -23,6 +26,8 @@ public class PayrollReadinessService {
     private final PayrollCoreRepository periods;
     private final PayrollCoverageStore coverage;
     private final AttendancePayrollSource attendance;
+    private final PayrollInputCoverageStore inputs;
+    private final PayrollWorkbook workbook;
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ, propagation = Propagation.REQUIRES_NEW)
     public PayrollReadiness read(long id, String username) {
@@ -36,7 +41,14 @@ public class PayrollReadinessService {
 
         var candidates = coverage.candidates(id);
         var issues = coverage.blockers(id);
+        var deductions = inputs.deductions(id);
+        var manual = inputs.manual(id);
+        var inputEmployees = new HashSet<Long>();
+        deductions.forEach(d -> inputEmployees.add(d.employee()));
+        manual.forEach(m -> inputEmployees.add(m.employee()));
         var targets = new HashSet<Target>();
+        inputEmployees.forEach(employee -> start.datesUntil(end.plusDays(1))
+                .forEach(date -> targets.add(new Target(employee, date))));
         candidates.forEach(c -> targets.add(new Target(c.employee(), c.date())));
         issues.stream().filter(i -> i.employee() != null).forEach(i ->
                 start.datesUntil(end.plusDays(1)).forEach(d -> targets.add(new Target(i.employee(), d))));
@@ -48,6 +60,39 @@ public class PayrollReadinessService {
         if (!issues.isEmpty()) blockers.add("BLOCKING_PAYROLL_ISSUE");
         var employees = candidates.stream().collect(Collectors.groupingBy(
                 Candidate::employee, LinkedHashMap::new, Collectors.toList()));
+        var requiredInputs = candidates.stream().filter(Candidate::joined).map(Candidate::employee)
+                .collect(Collectors.toSet());
+        boolean outside = !requiredInputs.containsAll(inputEmployees);
+        if (outside) blockers.add("INPUT_OUTSIDE_PAYROLL_POPULATION");
+        var inputIssues = new HashMap<Long, List<String>>();
+        requiredInputs.forEach(employee -> inputIssues.put(employee, new ArrayList<>()));
+        var missing = new HashSet<>(requiredInputs);
+        Long lastBatch = null;
+        Map<String, List<PayrollWorkbook.RowData>> rows = Map.of();
+        for (var d : deductions) {
+            if (!missing.remove(d.employee())) continue;
+            var reasons = inputIssues.get(d.employee());
+            if (!d.confirmed()) reasons.add("UNCONFIRMED_DEDUCTIONS");
+            else if (!d.valid()) reasons.add("INVALID_DEDUCTION_SOURCE");
+            else if (d.batch() != null) {
+                if (!d.batch().equals(lastBatch)) {
+                    lastBatch = d.batch();
+                    rows = readBatch(d);
+                }
+                var matches = rows.getOrDefault(d.code(), List.of());
+                if (matches.size() != 1 || !new Deductions(d.bhxh(), d.bhyt(), d.bhtn(), d.pit())
+                        .equals(matches.getFirst().amounts())) reasons.add("INVALID_DEDUCTION_SOURCE");
+            }
+        }
+        for (long employee : missing)
+            inputIssues.get(employee).addAll(List.of("MISSING_DEDUCTIONS", "UNCONFIRMED_DEDUCTIONS"));
+        for (var m : manual) {
+            var reasons = inputIssues.get(m.employee());
+            if (reasons == null) continue;
+            if (m.pending()) reasons.add("UNCONFIRMED_MANUAL_INPUT");
+            if (m.invalid()) reasons.add("INVALID_MANUAL_INPUT_SOURCE");
+        }
+        int inputCovered = (int) inputIssues.values().stream().filter(List::isEmpty).count();
         var days = new ArrayList<Day>();
         int required = 0;
         int covered = 0;
@@ -78,8 +123,7 @@ public class PayrollReadinessService {
                 if (!c.allowancesValid()) reasons.add("INVALID_ALLOWANCE_SOURCE");
                 if (c.compensationCovered())
                     compensationCovered++;
-                if (!c.deductions()) reasons.add("UNCONFIRMED_DEDUCTIONS");
-                if (c.manualPending()) reasons.add("UNCONFIRMED_MANUAL_INPUT");
+                reasons.addAll(inputIssues.get(c.employee()));
                 days.add(new Day(c.employee(), c.date(), source == null ? null : source.periodId(),
                         source == null ? null : source.periodVersionId(), source == null ? null : source.versionNo(),
                         List.copyOf(reasons)));
@@ -90,7 +134,19 @@ public class PayrollReadinessService {
         // No employee-to-plan binding or operational capture contract exists in V11.
         return new PayrollReadiness(id, "ORGANIZATION", employees.size(), required, covered,
                 required > 0 && required == covered, compensationCovered,
-                required > 0 && required == compensationCovered, blockers.isEmpty(), false, List.copyOf(blockers),
+                required > 0 && required == compensationCovered, requiredInputs.size(), inputCovered,
+                !outside && inputCovered > 0 && inputCovered == requiredInputs.size(),
+                blockers.isEmpty(), false, List.copyOf(blockers),
                 List.of("PLAN_ELIGIBILITY", "WORK_CREDIT", "OT_KPI_CAPTURE", "INPUT_LOCK"), List.copyOf(days));
+    }
+
+    // Latest inputs are ordered by batch. Read each archive once and retain only the current workbook.
+    private Map<String, List<PayrollWorkbook.RowData>> readBatch(Deduction d) {
+        try {
+            return workbook.read(d.key(), d.size(), d.digest()).stream()
+                    .collect(Collectors.groupingBy(PayrollWorkbook.RowData::code));
+        } catch (BusinessRuleException | ConflictException unavailable) {
+            return Map.of();
+        }
     }
 }
