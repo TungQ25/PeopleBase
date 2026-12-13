@@ -149,4 +149,54 @@ CREATE CONSTRAINT TRIGGER payroll_issue_event_complete AFTER INSERT OR UPDATE ON
 
 CREATE VIEW payroll_calculation_blockers AS SELECT i.* FROM payroll_issues i
     WHERE i.blocking AND i.resolved_at IS NULL AND i.stage='CALCULATION'
-        AND (i.run_id IS NULL OR EXISTS(SELECT FROM payroll_runs r WHERE r.id=i.run_id AND r.status<>'SUPERSEDED'));
+        AND (i.run_id IS NULL OR EXISTS(SELECT FROM payroll_runs r WHERE r.id=i.run_id AND r.status<>'SUPERSEDED'))
+        AND NOT(i.origin='SYSTEM' AND i.code='CALCULATION_BLOCKED'
+            AND EXISTS(SELECT FROM payroll_periods p WHERE p.id=i.period_id AND p.status='OPEN'));
+
+CREATE FUNCTION check_managed_payroll_run() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE r payroll_runs%ROWTYPE; p payroll_periods%ROWTYPE;
+BEGIN
+    IF TG_TABLE_NAME='payroll_runs' THEN
+        SELECT * INTO r FROM payroll_runs WHERE id=NEW.id;
+        IF r.workflow_version=0 THEN RETURN NULL; END IF;
+        SELECT * INTO p FROM payroll_periods WHERE id=r.period_id;
+    ELSE
+        SELECT * INTO p FROM payroll_periods WHERE id=NEW.id;
+        IF p.current_run_id IS NULL THEN
+            IF EXISTS(SELECT FROM payroll_runs x WHERE x.period_id=p.id AND x.workflow_version=1 AND x.status<>'SUPERSEDED') THEN
+                RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='Managed Payroll period requires its current Run';
+            END IF;
+            RETURN NULL;
+        END IF;
+        SELECT * INTO r FROM payroll_runs WHERE id=p.current_run_id;
+        IF r.workflow_version=0 THEN RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='Cannot adopt legacy Payroll Run'; END IF;
+    END IF;
+    IF r.status='SUPERSEDED' THEN
+        IF p.current_run_id=r.id THEN RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='Superseded Run cannot remain current'; END IF;
+        RETURN NULL;
+    END IF;
+    IF p.current_run_id IS DISTINCT FROM r.id OR p.input_snapshot_id<>r.snapshot_id
+        OR p.status IS DISTINCT FROM (CASE r.status WHEN 'CALCULATED' THEN 'CALCULATED' WHEN 'IN_REVIEW' THEN 'IN_REVIEW' ELSE 'APPROVED' END)
+        OR NOT EXISTS(SELECT FROM payroll_calculation_receipts WHERE run_id=r.id)
+        OR NOT EXISTS(SELECT FROM payroll_run_events WHERE run_id=r.id AND action='EXECUTE') THEN
+        RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='Payroll Run, complete receipt and current period must agree at COMMIT';
+    END IF;
+    RETURN NULL;
+END;
+$$;
+CREATE CONSTRAINT TRIGGER payroll_managed_run_complete AFTER INSERT OR UPDATE ON payroll_runs
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_managed_payroll_run();
+CREATE CONSTRAINT TRIGGER payroll_managed_period_complete AFTER INSERT OR UPDATE ON payroll_periods
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_managed_payroll_run();
+
+CREATE FUNCTION protect_payroll_workflow_revision() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.workflow_revision<OLD.workflow_revision OR (NEW.current_run_id IS DISTINCT FROM OLD.current_run_id
+        AND NEW.workflow_revision<>OLD.workflow_revision+1) THEN
+        RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='Payroll workflow revision must advance with current Run';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER payroll_workflow_revision BEFORE UPDATE ON payroll_periods
+    FOR EACH ROW EXECUTE FUNCTION protect_payroll_workflow_revision();

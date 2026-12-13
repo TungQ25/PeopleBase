@@ -14,6 +14,7 @@ import org.springframework.transaction.annotation.*;
 @Transactional(propagation=Propagation.MANDATORY)
 public class PayrollRunStore {
     private final JdbcTemplate jdbc;
+    public void reserve() { jdbc.queryForObject("select id from user_accounts where account_type='SYSTEM_OWNER' for update nowait",Long.class); }
     public Period period(long id,boolean lock) {
         return jdbc.query("""
                 select p.id,p.status,p.workflow_revision,p.current_run_id,p.selected_run_id,p.input_snapshot_id,s.version_no,
@@ -55,5 +56,28 @@ public class PayrollRunStore {
     public List<Event> events(long run) {
         return jdbc.query("select id,action,actor_id,occurred_at,reason from payroll_run_events where run_id=? order by id",
                 (rs,n)->new Event(rs.getLong(1),rs.getString(2),rs.getLong(3),rs.getTimestamp(4).toInstant(),rs.getString(5)),run);
+    }
+    public Run create(Period period,long actor) {
+        if(period.latestRunVersion()!=null && period.latestRunVersion()==Integer.MAX_VALUE) throw new ConflictException("Không thể tăng phiên bản Run.");
+        if(Boolean.TRUE.equals(jdbc.queryForObject("select exists(select from payroll_runs where period_id=? and snapshot_id=?)",Boolean.class,period.periodId(),period.snapshotId())))
+            throw new ConflictException("Snapshot đã có Run; cần mở lại và tạo snapshot thay thế.");
+        int version=period.latestRunVersion()==null ? 1 : period.latestRunVersion()+1;
+        jdbc.update("""
+                insert into payroll_runs(period_id,snapshot_id,version_no,calculated_by_id,calculated_at,calculation_version,
+                    gross_amount,deduction_amount,net_amount,workflow_version)
+                values (?,?,?,?,clock_timestamp(),'M01/1',0,0,0,1)
+                """,period.periodId(),period.snapshotId(),version,actor);
+        return run(period.periodId(),version);
+    }
+    public Period transition(Period previous,String status,Long current,Long selected) {
+        if(jdbc.update("""
+                update payroll_periods set status=?,current_run_id=?,selected_run_id=?,workflow_revision=workflow_revision+1
+                where id=? and workflow_revision=? and status=?
+                """,status,current,selected,previous.periodId(),previous.revision(),previous.status())!=1)
+            throw new ConflictException("Phiên bản hoặc trạng thái kỳ lương đã đổi.");
+        return period(previous.periodId(),false);
+    }
+    public void event(long period,Long run,String action,long actor,String reason) {
+        jdbc.update("insert into payroll_run_events(period_id,run_id,action,actor_id,reason) values (?,?,?,?,?)",period,run,action,actor,reason);
     }
 }

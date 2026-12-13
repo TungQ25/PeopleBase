@@ -31,6 +31,7 @@ public class PayrollRunFoundation {
     public long begin(String username,Action action,boolean write) {
         var actor=write ? payroll.lockActor(username) : auth.access(username);
         if(!actor.has(action.permission)) throw AuthorizationService.denied();
+        if(action==Action.RUN) grants.organizationRole(actor,action.permission);
         grants.organizationRole(actor,"payroll.view");
         return actor.accountId();
     }

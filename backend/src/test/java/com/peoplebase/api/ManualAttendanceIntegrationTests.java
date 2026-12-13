@@ -257,6 +257,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired com.peoplebase.api.payroll.repository.PayrollCalculationItemStore calculationItems;
     @Autowired com.peoplebase.api.payroll.service.PayrollCalculationService calculationEngine;
     @Autowired com.peoplebase.api.payroll.service.PayrollRunQueryService payrollRuns;
+    @Autowired com.peoplebase.api.payroll.service.PayrollRunService runCommands;
     @Autowired com.peoplebase.api.payroll.service.PayrollIssueService payrollIssues;
     @Autowired com.peoplebase.api.overtime.service.OvertimePolicyService calculationOtPolicies;
     @Autowired com.peoplebase.api.overtime.service.OvertimeRequestService calculationOtRequests;
@@ -4102,6 +4103,12 @@ class ManualAttendanceIntegrationTests {
         verifyWorkCreditCalculation(mode);
     }
 
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"EXECUTE","RACE","ROLLBACK","NEGATIVE","ZERO","SOURCE"})
+    void payrollRunExecutesM01AtomicallyAndRetriesByRequest(String mode) throws Exception {
+        verifyWorkCreditCalculation("M02_"+mode);
+    }
+
     @Test
     void payrollCalculationUsesRealConfirmedPaidOtThroughCommittedItems() throws Exception {
         var start=LocalDate.now(ZoneId.of("Asia/Ho_Chi_Minh")).withDayOfMonth(1).minusMonths(1);
@@ -4264,13 +4271,17 @@ class ManualAttendanceIntegrationTests {
                 .andExpect(jsonPath("$.actualSeconds").value(14399));
         if (!"PREVIEW".equals(mode)) {
             long gross=719000;
-            long pit="NEGATIVE".equals(mode) ? 719001 : "ZERO".equals(mode) ? 719000 : 0;
+            long pit=mode.endsWith("NEGATIVE") ? 719001 : mode.endsWith("ZERO") ? 719000 : 0;
             payrollInputs.enterDeductions(salary,new EnterDeductions(employee,0,BigDecimal.ZERO,BigDecimal.ZERO,
                     BigDecimal.ZERO,BigDecimal.valueOf(pit),"Statement"),OWNER);
             inputConfirmations.deductions(salary,1,new ConfirmInput(employee,true,true),OWNER);
             String actor=calculationActor;
             var seal=inputLocks.change(salary,com.peoplebase.api.payroll.service.PayrollInputLockFoundation.Action.LOCK,
                     new PayrollInputLockDtos.Change(0,"Calculation evidence"),OWNER);
+            if(mode.startsWith("M02_")) {
+                exerciseManagedRun(mode,salary,seal.snapshotId(),employee,pit);
+                return;
+            }
             String path="/api/payroll/periods/"+salary+"/calculation-preview?expectedSnapshotVersion=1";
             mvc.perform(get(path)).andExpect(status().isUnauthorized());
             if(actor!=null) {
@@ -4401,6 +4412,74 @@ class ManualAttendanceIntegrationTests {
         assertThat(reopened.blockers()).contains("MISSING_FINALIZED_ATTENDANCE");
         assertThat(count("select count(*) from payroll_source_snapshots")).isZero();
         assertThat(count("select count(*) from payroll_work_credit_results")).isZero();
+    }
+
+    private void exerciseManagedRun(String mode,long period,long snapshot,long employee,long pit) throws Exception {
+        var command=new com.peoplebase.api.payroll.dto.PayrollRunDtos.Execute(UUID.randomUUID(),0L,1,"M02 calculation");
+        String path="/api/payroll/periods/"+period+"/runs";
+        mvc.perform(post(path).contentType("application/json").content(json.writeValueAsString(command))).andExpect(status().isUnauthorized());
+        if(mode.endsWith("ROLLBACK")) {
+            jdbc.execute("""
+                    create function fail_run_commit() returns trigger language plpgsql as $$
+                    begin if NEW.action='PAYROLL_RUN_EXECUTE' then raise exception using errcode='23514',message='M02_RUN_ROLLBACK'; end if;
+                    return new; end $$
+                    """);
+            jdbc.execute("create constraint trigger fail_run_commit after insert on audit_logs deferrable initially deferred for each row execute function fail_run_commit()");
+            mvc.perform(post(path).with(user(OWNER)).contentType("application/json").content(json.writeValueAsString(command))).andExpect(status().isConflict());
+            for(String table:List.of("payroll_runs","payroll_payslips","payroll_items","payroll_run_work_credits","payroll_run_commands","payroll_run_events","payroll_calculation_receipts"))
+                assertThat(count("select count(*) from "+table)).isZero();
+            assertThat(count("select count(*) from payroll_periods where id=? and status='INPUT_LOCKED' and current_run_id is null and workflow_revision=0",period)).isOne();
+            jdbc.execute("drop trigger fail_run_commit on audit_logs"); jdbc.execute("drop function fail_run_commit()");
+        }
+        if(mode.endsWith("SOURCE")) {
+            long manual=id("""
+                    insert into payroll_manual_inputs(period_id,employee_id,component_code,amount,source_note,entered_by_id,entered_at,idempotency_key)
+                    values (?,?,'OTHER_DEDUCTIONS',1,'Changed source',?,clock_timestamp(),?) returning id
+                    """,period,employee,ownerId,code());
+            var blocked=runCommands.execute(period,command,OWNER);
+            assertThat(blocked.accepted()).isFalse();
+            assertThat(runCommands.execute(period,command,OWNER)).isEqualTo(blocked);
+            assertThat(count("select count(*) from payroll_runs")).isZero();
+            assertThat(count("select count(*) from payroll_issues where code='CALCULATION_BLOCKED' and state='OPEN'")).isOne();
+            inputLocks.change(period,com.peoplebase.api.payroll.service.PayrollInputLockFoundation.Action.UNLOCK,
+                    new PayrollInputLockDtos.Change(1,"Correct missing source"),OWNER);
+            inputConfirmations.manual(period,manual,new ConfirmInput(employee,true,true),OWNER);
+            var seal=inputLocks.change(period,com.peoplebase.api.payroll.service.PayrollInputLockFoundation.Action.LOCK,
+                    new PayrollInputLockDtos.Change(1,"Relock corrected source"),OWNER);
+            assertThat(seal.version()).isEqualTo(2);
+            var success=runCommands.execute(period,new com.peoplebase.api.payroll.dto.PayrollRunDtos.Execute(UUID.randomUUID(),0L,2,"Corrected source"),OWNER);
+            assertThat(success.accepted()).isTrue();
+            assertThat(count("select count(*) from payroll_issues where code='CALCULATION_BLOCKED' and state='RESOLVED'")).isOne();
+            assertThat(count("select net_amount from payroll_runs where id=?",success.runId())).isEqualTo(718999);
+            return;
+        }
+        com.peoplebase.api.payroll.dto.PayrollRunDtos.Receipt result;
+        if(mode.endsWith("RACE")) {
+            try(var pool=Executors.newFixedThreadPool(2)) {
+                var gate=new CyclicBarrier(2);
+                Callable<com.peoplebase.api.payroll.dto.PayrollRunDtos.Receipt> submit=()->{
+                    gate.await(10,TimeUnit.SECONDS);
+                    try { return runCommands.execute(period,command,OWNER); }
+                    catch(org.springframework.dao.DataAccessException | ConflictException ex) { return null; }
+                };
+                var a=pool.submit(submit); var b=pool.submit(submit);
+                var first=a.get(30,TimeUnit.SECONDS); var second=b.get(30,TimeUnit.SECONDS);
+                assertThat(first!=null || second!=null).isTrue();
+                result=first!=null?first:second;
+                if(first!=null && second!=null) assertThat(first).isEqualTo(second);
+            }
+        } else result=runCommands.execute(period,command,OWNER);
+        assertThat(result.status()).isEqualTo("CALCULATED"); assertThat(result.revision()).isOne();
+        assertThat(runCommands.execute(period,command,OWNER)).isEqualTo(result);
+        var detail=payrollRuns.detail(period,1,OWNER);
+        assertThat(detail.period().currentRunId()).isEqualTo(result.runId());
+        assertThat(detail.run().complete()).isTrue(); assertThat(detail.run().workflowVersion()).isEqualTo(1);
+        assertThat(detail.run().net()).isEqualByComparingTo(BigDecimal.valueOf(719000-pit));
+        assertThat(count("select count(*) from payroll_run_commands")).isOne();
+        assertThat(count("select count(*) from audit_logs where action='PAYROLL_RUN_EXECUTE'")).isOne();
+        if(pit>0) assertThat(count("select count(*) from payroll_issues where run_id=? and stage='APPROVAL' and state='OPEN'",result.runId())).isOne();
+        assertThatThrownBy(()->runCommands.execute(period,new com.peoplebase.api.payroll.dto.PayrollRunDtos.Execute(command.requestKey(),0L,1,"Different request"),OWNER))
+                .isInstanceOf(ConflictException.class);
     }
 
     // Fixture boundary only: production Run creation/transitions remain M02.

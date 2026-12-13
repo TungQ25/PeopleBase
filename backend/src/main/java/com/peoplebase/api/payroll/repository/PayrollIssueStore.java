@@ -66,6 +66,12 @@ public class PayrollIssueStore {
                     and i.resolved_at is null and i.blocking and (i.stage='CALCULATION' or i.stage=?))
                 """,Boolean.class,period,run,stage));
     }
+    public void retryCalculation(long period,long actor,String reason) {
+        for(long id:jdbc.queryForList("select id from payroll_issues where period_id=? and run_id is null and origin='SYSTEM' and code='CALCULATION_BLOCKED' and resolved_at is null for update",
+                Long.class,period)) {
+            resolve(id,actor,reason,null,null); event(id,"RESOLVE",actor,reason,null);
+        }
+    }
     public List<Policy> policies() {
         return jdbc.query("select id,version_no,lower(effective_period),upper(effective_period),decision_asset_id,approved_by_id,approved_at from payroll_issue_waiver_policies order by version_no desc",
                 (rs,n)->new Policy(rs.getLong(1),rs.getInt(2),rs.getObject(3,java.time.LocalDate.class),rs.getObject(4,java.time.LocalDate.class),

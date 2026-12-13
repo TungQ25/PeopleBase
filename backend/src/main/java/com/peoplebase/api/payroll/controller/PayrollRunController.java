@@ -2,6 +2,8 @@ package com.peoplebase.api.payroll.controller;
 
 import com.peoplebase.api.payroll.dto.PayrollRunDtos.*;
 import com.peoplebase.api.payroll.service.PayrollRunQueryService;
+import com.peoplebase.api.payroll.service.PayrollRunService;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
@@ -11,6 +13,13 @@ import org.springframework.web.bind.annotation.*;
 @RequiredArgsConstructor
 public class PayrollRunController {
     private final PayrollRunQueryService queries;
+    private final PayrollRunService commands;
+    @PostMapping
+    public Receipt execute(@PathVariable long period,@Valid @RequestBody Execute input,Authentication actor) {
+        var result=commands.execute(period,input,actor.getName());
+        if(!result.accepted()) throw new com.peoplebase.api.common.exception.ConflictException("Không thể chạy lương: "+result.blocker());
+        return result;
+    }
     @GetMapping
     public History history(@PathVariable long period,@RequestParam(required=false) Integer beforeVersion,
                            @RequestParam(defaultValue="20") int limit,Authentication actor) {
