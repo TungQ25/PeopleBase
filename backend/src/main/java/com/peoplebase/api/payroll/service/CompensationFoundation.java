@@ -43,6 +43,10 @@ public class CompensationFoundation {
     private final CompensationScopeRepository scope;
     private final CompensationRepository assignments;
 
+    public void requireCatalogAccess(String username) {
+        grants.organizationRole(auth.access(username), CATALOG);
+    }
+
     public PayrollFoundation.View lockCatalog(String username) {
         var actor = payroll.lockActor(username);
         return new PayrollFoundation.View(actor.accountId(), grants.organizationRole(actor, CATALOG), null);

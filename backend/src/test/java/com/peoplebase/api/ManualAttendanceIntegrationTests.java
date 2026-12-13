@@ -919,6 +919,53 @@ class ManualAttendanceIntegrationTests {
                 """, assignment, actor, Long.toString(employee))).isOne();
     }
 
+    @Test
+    void payComponentCatalogRequiresOrganizationPermissionForBothRoutes() throws Exception {
+        String path = "/api/payroll/pay-components";
+        String actor = member();
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        grant(actor, "SELF", CompensationFoundation.CATALOG);
+        grant(actor, "ORGANIZATION", CompensationFoundation.MANAGE);
+        mvc.perform(get(path).with(user(actor))).andExpect(status().isForbidden());
+        mvc.perform(get(path + "/UNKNOWN").with(user(actor))).andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", CompensationFoundation.CATALOG);
+        mvc.perform(get(path).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(13))
+                .andExpect(jsonPath("$[0].code").value("ADVANCE_RECOVERY"));
+        mvc.perform(get(path + "/BASE_SALARY").with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(4))
+                .andExpect(jsonPath("$.direction").value("EARNING"))
+                .andExpect(jsonPath("$.calculationMethod").value("PRORATE_BY_PAYABLE_MINUTES"))
+                .andExpect(jsonPath("$.rateBased").value(true));
+        mvc.perform(get(path + "/UNKNOWN").with(user(actor))).andExpect(status().isNotFound());
+        mvc.perform(get(path + "/bad-code").with(user(actor))).andExpect(status().isBadRequest());
+        mvc.perform(get(path).param("direction", "INVALID").with(user(actor))).andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void payComponentFiltersIntersectAndCatalogRemainsImmutable() throws Exception {
+        String path = "/api/payroll/pay-components";
+        mvc.perform(get(path).param("rateBased", "true").with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(5))
+                .andExpect(jsonPath("$[0].code").value("BASE_SALARY"))
+                .andExpect(jsonPath("$[1].code").value("MEAL_ALLOWANCE"))
+                .andExpect(jsonPath("$[2].code").value("PHONE_ALLOWANCE"))
+                .andExpect(jsonPath("$[3].code").value("POSITION_ALLOWANCE"))
+                .andExpect(jsonPath("$[4].code").value("TRANSPORT_ALLOWANCE"));
+        mvc.perform(get(path).param("direction", "DEDUCTION").param("rateBased", "false").with(user(OWNER)))
+                .andExpect(jsonPath("$.length()").value(4));
+        mvc.perform(get(path).param("direction", "DEDUCTION").param("rateBased", "true").with(user(OWNER)))
+                .andExpect(jsonPath("$.length()").value(0));
+        mvc.perform(get(path).param("calculationMethod", "PER_ATTENDED_DAY").with(user(OWNER)))
+                .andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[0].code").value("MEAL_ALLOWANCE"))
+                .andExpect(jsonPath("$[1].code").value("TRANSPORT_ALLOWANCE"));
+        assertThatThrownBy(() -> jdbc.update("update pay_components set rate_based=true where code='KPI_BONUS'"))
+                .isInstanceOf(org.springframework.dao.DataAccessException.class);
+        assertThatThrownBy(() -> jdbc.update("delete from pay_components where code='PHONE_ALLOWANCE'"))
+                .isInstanceOf(org.springframework.dao.DataAccessException.class);
+    }
+
     private long payrollDecision(long uploader) {
         return id("""
                 insert into document_assets(storage_key,sha256,content_type,byte_size,classification,uploaded_by_id,uploaded_at)
