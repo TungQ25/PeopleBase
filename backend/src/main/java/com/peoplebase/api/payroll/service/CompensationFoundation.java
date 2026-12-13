@@ -53,20 +53,28 @@ public class CompensationFoundation {
     }
 
     public Authority view(String username, Target target) {
+        return view(username, target, VIEW);
+    }
+
+    Authority view(String username, Target target, String permission) {
         var actor = auth.access(username);
-        if (!actor.has(VIEW) || !employees.existsById(target.employeeId())) throw AuthorizationService.denied();
-        return authorize(actor, target, VIEW, VIEW_PROTECTED);
+        if (!actor.has(permission) || !employees.existsById(target.employeeId())) throw AuthorizationService.denied();
+        return authorize(actor, target, permission, VIEW_PROTECTED);
     }
 
     // The writer supplies the whole affected range, including the old range on revisions.
     public Authority lockAssignment(String username, Target target) {
+        return lockAssignment(username, target, MANAGE);
+    }
+
+    Authority lockAssignment(String username, Target target, String permission) {
         var actor = payroll.lockActor(username);
-        if (!actor.has(MANAGE) || Objects.equals(actor.employeeId(), target.employeeId()))
+        if (!actor.has(permission) || Objects.equals(actor.employeeId(), target.employeeId()))
             throw AuthorizationService.denied();
         employees.findByIdForUpdate(target.employeeId()).orElseThrow(AuthorizationService::denied);
         var current = auth.access(username);
         if (!actor.accountId().equals(current.accountId())) throw AuthorizationService.denied();
-        return authorize(current, target, MANAGE, UPDATE_PROTECTED);
+        return authorize(current, target, permission, UPDATE_PROTECTED);
     }
 
     // One grant must cover the whole result, even across different compensation components.

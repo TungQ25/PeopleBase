@@ -50,6 +50,7 @@ import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import com.peoplebase.api.payroll.dto.PayrollInputDtos.EnterDeductions;
 import com.peoplebase.api.payroll.dto.PayrollInputDtos.EnterManual;
 import com.peoplebase.api.payroll.service.CompensationFoundation;
+import com.peoplebase.api.payroll.service.PayrollPlanFoundation;
 import com.peoplebase.api.payroll.service.CompensationEligibility;
 import com.peoplebase.api.payroll.service.CompensationService;
 import com.peoplebase.api.payroll.dto.CompensationDtos.Assign;
@@ -171,6 +172,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired PayrollFoundation payroll;
     @Autowired CompensationFoundation compensation;
     @Autowired PayrollInputFoundation inputAccess;
+    @Autowired PayrollPlanFoundation plans;
     @Autowired PayrollInputValidation inputValidation;
     @Autowired PayrollInputService payrollInputs;
     @Autowired PayrollInputConfirmationService inputConfirmations;
@@ -1519,6 +1521,78 @@ class ManualAttendanceIntegrationTests {
         grant(actor, "ORGANIZATION", CompensationFoundation.VIEW_PROTECTED);
         mvc.perform(get(history).param("employeeId", emp).with(user(actor))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.assignment.id").value(id)).andExpect(jsonPath("$.events.length()").value(0));
+    }
+
+    @Test
+    void payrollPlanRequiresDedicatedScopeAndProtectsInteriorDates() {
+        String actor = member();
+        long self = id("select employee_id from user_accounts where username=?", actor);
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        var target = new CompensationFoundation.Target(employee, DAY, null);
+        grant(actor, "ORGANIZATION", CompensationFoundation.MANAGE);
+        grant(actor, "SELF", PayrollPlanFoundation.MANAGE);
+        assertThatThrownBy(() -> tx().execute(s -> plans.lock(actor, target)))
+                .isInstanceOf(AccessDeniedException.class);
+        long role = grant(actor, "ORGANIZATION", PayrollPlanFoundation.MANAGE);
+        assertThat(tx().execute(s -> plans.lock(actor, target)).grant().roleId()).isEqualTo(role);
+        assertThatThrownBy(() -> tx().execute(s -> plans.lock(actor,
+                new CompensationFoundation.Target(self, DAY, null)))).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> tx().execute(s -> plans.view(actor, target)))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(actor, "ORGANIZATION", PayrollPlanFoundation.VIEW);
+        var mid = DAY.plusDays(3);
+        jdbc.update("update employee_assignments set effective_to=? where employee_id=?", mid, employee);
+        placement(employee, "CEO", null, null, mid, mid.plusDays(1));
+        placement(employee, "EMPLOYEE", departmentId, teamId, mid.plusDays(1), null);
+        assertThatThrownBy(() -> tx().execute(s -> plans.view(actor, target)))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(actor, "ORGANIZATION", CompensationFoundation.VIEW_PROTECTED);
+        assertThat(tx().execute(s -> plans.view(actor, target)).protectedGrant()).isNotNull();
+        assertThatThrownBy(() -> tx().execute(s -> plans.lock(actor, target)))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(actor, "ORGANIZATION", CompensationFoundation.UPDATE_PROTECTED);
+        assertThat(tx().execute(s -> plans.lock(actor, target)).protectedGrant()).isNotNull();
+    }
+
+    @Test
+    void payrollPlanPreservesSourceHistoryAndRollsBackMismatchedAudit() {
+        openSalaryPeriod();
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        var target = new CompensationFoundation.Target(employee, DAY, null);
+        String insert = """
+                insert into payroll_plan_assignments(employee_id,plan_code,source_policy_version,effective_from,created_by_id)
+                values (?,'A',1,?,?) returning id
+                """;
+        assertThatThrownBy(() -> tx().executeWithoutResult(s -> {
+            var proof = plans.lock(OWNER, target);
+            long row = id(insert, employee, DAY.plusDays(1), ownerId);
+            plans.audit(OWNER, proof, row, PayrollPlanFoundation.Change.ASSIGN, "Assign");
+        })).isInstanceOf(AccessDeniedException.class);
+        assertThat(count("select count(*) from payroll_plan_assignments")).isZero();
+        long row = tx().execute(s -> {
+            var proof = plans.lock(OWNER, target);
+            long key = id(insert, employee, DAY, ownerId);
+            plans.audit(OWNER, proof, key, PayrollPlanFoundation.Change.ASSIGN, "Assign");
+            return key;
+        });
+        assertThatThrownBy(() -> id(insert, employee, DAY.plusDays(1), ownerId))
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+        String close = "update payroll_plan_assignments set effective_to=? where id=?";
+        tx().executeWithoutResult(s -> {
+            var proof = plans.lock(OWNER, target);
+            jdbc.update(close, DAY.plusDays(2), row);
+            plans.audit(OWNER, proof, row, PayrollPlanFoundation.Change.END, "End");
+        });
+        assertThat(count("""
+                select count(*) from audit_logs where entity_type='PayrollPlanAssignment' and entity_id=?
+                and after_data->'values'->>'planCode'='A' and after_data->'values'->>'employeeId'=?
+                and action in ('PAYROLL_PLAN_ASSIGN','PAYROLL_PLAN_END')
+                """, row, Long.toString(employee))).isEqualTo(2);
+        assertThatThrownBy(() -> jdbc.update(close, DAY.plusDays(3), row))
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> jdbc.update("delete from payroll_plan_assignments where id=?", row))
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+        assertThat(id(insert, employee, DAY.plusDays(2), ownerId)).isPositive();
     }
 
     @Test
@@ -2873,14 +2947,25 @@ class ManualAttendanceIntegrationTests {
         assertThat(v39.migrate().migrationsExecuted).isOne();
         assertThat(v39.info().current().getVersion().getVersion()).isEqualTo("39");
         var permissions = jdbc.queryForList("select * from permissions order by id");
-        assertThat(flyway.migrate().migrationsExecuted).isOne();
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("40");
+        var v40 = Flyway.configure().dataSource(jdbc.getDataSource()).target("40").load();
+        assertThat(v40.migrate().migrationsExecuted).isOne();
+        assertThat(v40.info().current().getVersion().getVersion()).isEqualTo("40");
         assertThat(jdbc.queryForList("select * from permissions order by id"))
                 .hasSize(permissions.size() + 4).containsAll(permissions);
         assertThat(count("""
                 select count(*) from permissions where active and module='payroll' and code in
                 ('payroll.view_input','payroll.manage_input','payroll.import_input','payroll.confirm_input')
                 """)).isEqualTo(4);
+        var previous = jdbc.queryForList("select * from permissions order by id");
+        assertThat(flyway.migrate().migrationsExecuted).isOne();
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("41");
+        assertThat(jdbc.queryForList("select * from permissions order by id"))
+                .hasSize(previous.size() + 2).containsAll(previous);
+        assertThat(count("select count(*) from payroll_plan_assignments")).isZero();
+        assertThat(count("""
+                select count(*) from permissions where active and module='payroll' and code in
+                ('payroll.view_plan_assignment','payroll.manage_plan_assignment')
+                """)).isEqualTo(2);
         assertThat(jdbc.queryForList("select * from pay_components order by code")).isEqualTo(components);
         assertThat(jdbc.queryForList("select * from role_permissions order by role_id,permission_id")).isEqualTo(roles);
         assertThat(jdbc.queryForList("select * from management_level_permissions order by id")).isEqualTo(levels);
