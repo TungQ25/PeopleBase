@@ -71,6 +71,7 @@ import com.peoplebase.api.payroll.dto.CompensationDtos.End;
 import com.peoplebase.api.payroll.dto.CompensationDtos.Revise;
 import java.math.BigDecimal;
 import com.peoplebase.api.payroll.service.WorkCreditPolicyService;
+import com.peoplebase.api.payroll.service.WorkCreditFoundation;
 import com.peoplebase.api.payroll.service.PayrollPolicyService;
 import com.peoplebase.api.payroll.service.PayrollPeriodService;
 import com.peoplebase.api.payroll.service.PayrollReadinessService;
@@ -198,6 +199,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired CompensationEligibility eligibility;
     @Autowired CompensationService compensationService;
     @Autowired WorkCreditPolicyService workCredit;
+    @Autowired WorkCreditFoundation credits;
     @Autowired PayrollPolicyService payrollPolicies;
     @Autowired PayrollPeriodService salaryPeriods;
     @Autowired PayrollReadinessService payrollReadiness;
@@ -3069,6 +3071,112 @@ class ManualAttendanceIntegrationTests {
     }
 
     @Test
+    void workCreditFoundationPinsPolicyAndSeparatesDecisionFromView() {
+        long period = openSalaryPeriod();
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        String actor = member();
+        long self = id("select employee_id from user_accounts where username=?", actor);
+        grant(actor, "ORGANIZATION", "payroll.manage_work_credit_policy");
+        grant(actor, "SELF", WorkCreditFoundation.RESOLVE);
+        assertThatThrownBy(() -> tx().execute(s -> credits.view(actor, period, employee)))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(actor, "ORGANIZATION", WorkCreditFoundation.VIEW);
+        var original = tx().execute(s -> credits.view(actor, period, employee));
+        workCredit.register(new Register(1, DAY.plusDays(1), null, payrollDecision(ownerId), "New"), OWNER);
+        assertThat(original.policy().workCreditVersion()).isOne();
+        assertThatThrownBy(() -> tx().execute(s -> credits.lockDecision(actor, period, employee)))
+                .isInstanceOf(AccessDeniedException.class);
+        long role = grant(actor, "ORGANIZATION", WorkCreditFoundation.RESOLVE);
+        var proof = tx().execute(s -> credits.lockDecision(actor, period, employee));
+        assertThat(proof.policy()).isEqualTo(original.policy());
+        assertThat(proof.authority().grant().roleId()).isEqualTo(role);
+        assertThatThrownBy(() -> tx().execute(s -> credits.lockDecision(actor, period, self)))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> tx().executeWithoutResult(s -> credits.auditDecision(actor, proof, 999999)))
+                .isInstanceOf(AccessDeniedException.class);
+        prepareSalarySnapshot(period);
+        assertThatThrownBy(() -> tx().execute(s -> credits.lockDecision(actor, period, employee)))
+                .isInstanceOf(ConflictException.class);
+        assertThat(tx().execute(s -> credits.view(actor, period, employee)).policy()).isEqualTo(original.policy());
+    }
+
+    @Test
+    void workCreditFoundationProtectsInteriorDatesAndRejectsUnverifiedPolicyEvidence() {
+        long period = openSalaryPeriod();
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        var mid = LocalDate.of(2031, 2, 12);
+        jdbc.update("update employee_assignments set effective_to=? where employee_id=?", mid, employee);
+        placement(employee, "CEO", null, null, mid, mid.plusDays(1));
+        placement(employee, "EMPLOYEE", departmentId, teamId, mid.plusDays(1), null);
+        String actor = member();
+        grant(actor, "ORGANIZATION", WorkCreditFoundation.VIEW);
+        grant(actor, "ORGANIZATION", WorkCreditFoundation.RESOLVE);
+        assertThatThrownBy(() -> tx().execute(s -> credits.view(actor, period, employee)))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(actor, "ORGANIZATION", CompensationFoundation.VIEW_PROTECTED);
+        assertThat(tx().execute(s -> credits.view(actor, period, employee)).authority().protectedGrant()).isNotNull();
+        assertThatThrownBy(() -> tx().execute(s -> credits.lockDecision(actor, period, employee)))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(actor, "ORGANIZATION", CompensationFoundation.UPDATE_PROTECTED);
+        assertThat(tx().execute(s -> credits.lockDecision(actor, period, employee)).authority().protectedGrant()).isNotNull();
+        long invalid = id("""
+                insert into work_credit_policies(version_no,effective_period,decision_asset_id,approved_by_id,approved_at)
+                values (2,daterange(?,null,'[)'),?,?,current_timestamp) returning id
+                """, DAY, asset(ownerId), ownerId);
+        long policy = salaryPolicy("B", 0, DAY, null, invalid, id("select id from overtime_basis_policies"));
+        long bad = salaryPeriods.create(new Create("BAD", "2031-02", policy, mid.plusMonths(1), "Legacy"), OWNER).id();
+        assertThatThrownBy(() -> tx().execute(s -> credits.view(OWNER, bad, employee)))
+                .isInstanceOf(ConflictException.class);
+    }
+
+    @Test
+    void workCreditFoundationBindsImmutableDecisionAndAuditToSealedAttendance() {
+        var from = DAY.withDayOfMonth(1);
+        long work = workCredit.register(new Register(0, from, null, payrollDecision(ownerId), "Work"), OWNER).id();
+        long policy = salaryPolicy("JAN", 0, from, null, work, registerBasis(from, null));
+        long period = salaryPeriods.create(new Create("JAN", "2031-01", policy, from.plusMonths(1), "Open"), OWNER).id();
+        var f = fixture(true, true, false);
+        long attendance = id("""
+                insert into attendance_periods(cycle_id,start_date,end_date,created_by_id)
+                select cycle_id,?,?,? from attendance_cycle_schedules where schedule_id=? returning id
+                """, DAY, DAY, ownerId, f.schedule());
+        manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        long issue = id("select id from attendance_issues where employee_id=? and state='OPEN'", f.employee());
+        periodService.review(attendance, new StartReview(0L, "Review"), OWNER);
+        reviews.review(f.employee(), issue, new ReviewRequest(ReviewAction.ACCEPT_AS_INCOMPLETE, "Evidence"), OWNER);
+        var sealed = periodService.finalizePeriod(attendance, new FinalizeRequest(1L, "Finalize"), OWNER);
+        long evidence = payrollDecision(ownerId);
+        String insert = """
+                insert into payroll_work_credit_decisions(period_id,policy_id,employee_id,work_date,slot,
+                    source_type,attendance_version_id,attendance_result_id,accepted_issue_id,revision_no,
+                    payable_minutes,evidence_asset_id,reason,decided_by_id,decided_at)
+                select ?,?,r.employee_id,r.work_date,r.slot,'BASE',?,r.id,i.id,1,
+                       30,?,'Credit evidence',?,current_timestamp
+                from attendance_issues i join attendance_calculation_results r on r.id=i.calculation_result_id
+                where i.id=? returning id
+                """;
+        assertThatThrownBy(() -> id(insert, period, policy, 999999L, evidence, ownerId, issue))
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> id(insert.replace("'BASE'", "'CORRECTED'"), period, policy,
+                sealed.periodVersionId(), evidence, ownerId, issue))
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+        long decision = tx().execute(s -> {
+            var proof = credits.lockDecision(OWNER, period, f.employee());
+            long key = id(insert, period, policy, sealed.periodVersionId(), evidence, ownerId, issue);
+            credits.auditDecision(OWNER, proof, key);
+            return key;
+        });
+        assertThat(count("""
+                select count(*) from audit_logs where action='PAYROLL_WORK_CREDIT_RESOLVE' and entity_id=?
+                and after_data->'values'->>'acceptedIssueId'=? and after_data->'values'->>'workCreditPolicyId'=?
+                """, decision, Long.toString(issue), Long.toString(work))).isOne();
+        assertThatThrownBy(() -> jdbc.update("delete from payroll_work_credit_decisions where id=?", decision))
+                .isInstanceOf(org.springframework.dao.DataAccessException.class);
+        assertThat(count("select count(*) from payroll_work_credit_results")).isZero();
+        assertThat(count("select count(*) from payroll_source_snapshots")).isZero();
+    }
+
+    @Test
     void workCreditApiSeparatesReadAndRegistrationAndPinsEvidence() throws Exception {
         String path = "/api/payroll/work-credit-policies";
         String actor = member();
@@ -3597,8 +3705,9 @@ class ManualAttendanceIntegrationTests {
                 ('payroll.view_input','payroll.manage_input','payroll.import_input','payroll.confirm_input')
                 """)).isEqualTo(4);
         var previous = jdbc.queryForList("select * from permissions order by id");
-        assertThat(flyway.migrate().migrationsExecuted).isOne();
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("41");
+        var v41 = Flyway.configure().dataSource(jdbc.getDataSource()).target("41").load();
+        assertThat(v41.migrate().migrationsExecuted).isOne();
+        assertThat(v41.info().current().getVersion().getVersion()).isEqualTo("41");
         assertThat(jdbc.queryForList("select * from permissions order by id"))
                 .hasSize(previous.size() + 2).containsAll(previous);
         assertThat(count("select count(*) from payroll_plan_assignments")).isZero();
@@ -3606,6 +3715,13 @@ class ManualAttendanceIntegrationTests {
                 select count(*) from permissions where active and module='payroll' and code in
                 ('payroll.view_plan_assignment','payroll.manage_plan_assignment')
                 """)).isEqualTo(2);
+        var beforeCredit = jdbc.queryForList("select * from permissions order by id");
+        assertThat(flyway.migrate().migrationsExecuted).isOne();
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("42");
+        assertThat(jdbc.queryForList("select * from permissions order by id"))
+                .hasSize(beforeCredit.size() + 1).containsAll(beforeCredit);
+        assertThat(count("select count(*) from permissions where active and code='payroll.resolve_work_credit'")).isOne();
+        assertThat(count("select count(*) from payroll_work_credit_decisions")).isZero();
         assertThat(jdbc.queryForList("select * from pay_components order by code")).isEqualTo(components);
         assertThat(jdbc.queryForList("select * from role_permissions order by role_id,permission_id")).isEqualTo(roles);
         assertThat(jdbc.queryForList("select * from management_level_permissions order by id")).isEqualTo(levels);
