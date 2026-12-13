@@ -37,7 +37,7 @@ class PayrollPolicyDecision {
         return now;
     }
 
-    private boolean lockDecision(long asset, long actor, Instant now) {
+    boolean lockDecision(long asset, long actor, Instant now) {
         return !jdbc.queryForList("""
                 select id from document_assets where id=? and uploaded_by_id=? and uploaded_at<=?
                     and byte_size>0 and classification='PAYROLL_DECISION' for share

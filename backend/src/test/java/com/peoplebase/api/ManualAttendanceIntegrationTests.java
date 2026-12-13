@@ -37,6 +37,8 @@ import com.peoplebase.api.attendance.repository.AttendancePayrollSource;
 import com.peoplebase.api.attendance.service.AttendancePeriodFoundation.Action;
 import com.peoplebase.api.payroll.service.PayrollFoundation;
 import com.peoplebase.api.payroll.service.CompensationFoundation;
+import com.peoplebase.api.payroll.service.CompensationEligibility;
+import java.math.BigDecimal;
 import com.peoplebase.api.payroll.service.WorkCreditPolicyService;
 import com.peoplebase.api.payroll.service.PayrollPolicyService;
 import com.peoplebase.api.payroll.service.PayrollPeriodService;
@@ -149,6 +151,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired AttendancePeriodFoundation periods;
     @Autowired PayrollFoundation payroll;
     @Autowired CompensationFoundation compensation;
+    @Autowired CompensationEligibility eligibility;
     @Autowired WorkCreditPolicyService workCredit;
     @Autowired PayrollPolicyService payrollPolicies;
     @Autowired PayrollPeriodService salaryPeriods;
@@ -964,6 +967,97 @@ class ManualAttendanceIntegrationTests {
                 .isInstanceOf(org.springframework.dao.DataAccessException.class);
         assertThatThrownBy(() -> jdbc.update("delete from pay_components where code='PHONE_ALLOWANCE'"))
                 .isInstanceOf(org.springframework.dao.DataAccessException.class);
+    }
+
+    private long laborContract(long employee, LocalDate start, LocalDate end) {
+        long contract = id("""
+                insert into contracts(contract_code,employee_id,contract_type,start_date,end_date,signed_date,updated_by_id)
+                values (?,?,?,?,?,?,?) returning id
+                """, code(), employee, end == null ? "INDEFINITE_TERM" : "FIXED_TERM", start, end, start, ownerId);
+        jdbc.update("""
+                update contracts set status='ACTIVE',finalized_by_id=?,finalized_at=current_timestamp,
+                    version=version+1 where id=?
+                """, ownerId, contract);
+        return contract;
+    }
+
+    @Test
+    void compensationEligibilityChecksWholeRangeAndPinsContract() {
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        long asset = payrollDecision(ownerId);
+        var target = new CompensationFoundation.Target(employee, DAY, DAY.plusDays(2));
+        assertThatThrownBy(() -> tx().execute(s -> eligibility.lockNew(OWNER, target, "BASE_SALARY",
+                BigDecimal.ONE, null, asset))).isInstanceOf(BusinessRuleException.class);
+        long contract = laborContract(employee, DAY, DAY.plusDays(1));
+        for (String code : List.of("BASE_SALARY", "MEAL_ALLOWANCE", "TRANSPORT_ALLOWANCE",
+                "PHONE_ALLOWANCE", "POSITION_ALLOWANCE")) {
+            var checked = tx().execute(s -> eligibility.lockNew(OWNER, target, code, BigDecimal.TEN, null, asset));
+            assertThat(checked.contractId()).isEqualTo(contract);
+        }
+        for (var invalid : List.of(new CompensationFoundation.Target(employee, DAY.minusDays(1), DAY.plusDays(1)),
+                new CompensationFoundation.Target(employee, DAY, DAY.plusDays(3)),
+                new CompensationFoundation.Target(employee, DAY, null))) {
+            assertThatThrownBy(() -> tx().execute(s -> eligibility.lockNew(OWNER, invalid, "BASE_SALARY",
+                    BigDecimal.ONE, contract, asset))).isInstanceOf(BusinessRuleException.class);
+        }
+        jdbc.update("update employee_assignments set effective_to=? where employee_id=?", DAY.plusDays(1), employee);
+        assertThatThrownBy(() -> tx().execute(s -> eligibility.lockNew(OWNER, target, "BASE_SALARY",
+                BigDecimal.ONE, contract, asset))).isInstanceOf(BusinessRuleException.class);
+    }
+
+    @Test
+    void compensationEligibilityRejectsInvalidRatesSourcesAndOverlap() {
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        long contract = laborContract(employee, DAY, null);
+        long asset = payrollDecision(ownerId);
+        var target = new CompensationFoundation.Target(employee, DAY, null);
+        for (String code : List.of("OVERTIME_PAY", "KPI_BONUS", "OTHER_DEDUCTIONS", "UNKNOWN"))
+            assertThatThrownBy(() -> tx().execute(s -> eligibility.lockNew(OWNER, target, code,
+                    BigDecimal.ONE, contract, asset))).isInstanceOf(BusinessRuleException.class);
+        for (var rate : List.of(new BigDecimal("0.01"), new BigDecimal("-1")))
+            assertThatThrownBy(() -> tx().execute(s -> eligibility.lockNew(OWNER, target, "BASE_SALARY",
+                    rate, contract, asset))).isInstanceOf(BusinessRuleException.class);
+        assertThatThrownBy(() -> tx().execute(s -> eligibility.lockNew(OWNER, target, "BASE_SALARY",
+                BigDecimal.ONE, contract + 1, asset))).isInstanceOf(BusinessRuleException.class);
+        assertThatThrownBy(() -> tx().execute(s -> eligibility.lockNew(OWNER, target, "BASE_SALARY",
+                BigDecimal.ONE, contract, -1))).isInstanceOf(BusinessRuleException.class);
+        jdbc.update("""
+                insert into compensation_assignments(employee_id,component_code,rate,effective_from,effective_to,
+                    decision_asset_id,decided_by_id,decided_at)
+                values (?,'BASE_SALARY',1,?,?,?,?,current_timestamp)
+                """, employee, DAY, DAY.plusDays(1), asset, ownerId);
+        assertThatThrownBy(() -> tx().execute(s -> eligibility.lockNew(OWNER, target, "BASE_SALARY",
+                BigDecimal.ONE, contract, asset))).isInstanceOf(ConflictException.class);
+        tx().executeWithoutResult(s -> eligibility.lockNew(OWNER,
+                new CompensationFoundation.Target(employee, DAY.plusDays(1), null),
+                "BASE_SALARY", BigDecimal.ONE, contract, asset));
+        tx().executeWithoutResult(s -> eligibility.lockNew(OWNER, target, "PHONE_ALLOWANCE",
+                BigDecimal.ONE, contract, asset));
+    }
+
+    @Test
+    void compensationEligibilityRespectsEarlyTerminationPartTimeAndCeo() {
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        long contract = laborContract(employee, DAY, DAY.plusMonths(1));
+        long asset = payrollDecision(ownerId);
+        jdbc.update("""
+                update contracts set status='TERMINATED',termination_date=?,termination_reason='Early exit',
+                    terminated_by_id=?,terminated_at=current_timestamp,version=version+1 where id=?
+                """, DAY, ownerId, contract);
+        var lastDay = new CompensationFoundation.Target(employee, DAY, DAY.plusDays(1));
+        var beyond = new CompensationFoundation.Target(employee, DAY, DAY.plusDays(2));
+        assertThatThrownBy(() -> tx().execute(s -> eligibility.lockNew(OWNER, beyond, "BASE_SALARY",
+                BigDecimal.ONE, contract, asset))).isInstanceOf(BusinessRuleException.class);
+        jdbc.update("update employees set employee_type_id=(select id from employee_types where code='PART_TIME') where id=?",
+                employee);
+        tx().executeWithoutResult(s -> eligibility.lockNew(OWNER, lastDay, "BASE_SALARY",
+                BigDecimal.ONE, contract, asset));
+        assertThatThrownBy(() -> tx().execute(s -> eligibility.lockNew(OWNER, lastDay, "MEAL_ALLOWANCE",
+                BigDecimal.ONE, contract, asset))).isInstanceOf(BusinessRuleException.class);
+        jdbc.update("update employee_assignments set management_level='CEO',department_id=null,team_id=null where employee_id=?",
+                employee);
+        assertThatThrownBy(() -> tx().execute(s -> eligibility.lockNew(OWNER, lastDay, "BASE_SALARY",
+                BigDecimal.ONE, contract, asset))).isInstanceOf(BusinessRuleException.class);
     }
 
     private long payrollDecision(long uploader) {
