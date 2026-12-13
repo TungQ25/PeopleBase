@@ -143,6 +143,8 @@ public class DepartmentService {
                 department.getCreatedAt(),
                 department.getUpdatedAt(),
                 canUpdate(access, department.getId()),
+                department.isActive() && access.covers("employee.create", null, new AuthorizationService.Location(
+                        department.getId().equals(access.teamDepartmentId()) ? access.teamId() : null, department.getId())),
                 OrganizationMutationSupport.revision(department)
         );
     }

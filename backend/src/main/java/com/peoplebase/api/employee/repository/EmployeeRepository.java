@@ -21,6 +21,8 @@ public interface EmployeeRepository extends JpaRepository<Employee, Long>, JpaSp
 
     Optional<Employee> findByEmployeeCodeIgnoreCase(String employeeCode);
 
+    boolean existsByCccdFingerprint(String cccdFingerprint);
+
     boolean existsByCompanyEmail(String companyEmail);
 
     @Query(value = "select nextval('employee_code_seq')", nativeQuery = true)

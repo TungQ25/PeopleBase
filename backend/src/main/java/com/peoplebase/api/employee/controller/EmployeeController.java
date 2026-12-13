@@ -1,6 +1,8 @@
 package com.peoplebase.api.employee.controller;
 
 import com.peoplebase.api.common.web.ApiError;
+import com.fasterxml.jackson.annotation.JsonAnySetter;
+import jakarta.validation.constraints.PositiveOrZero;
 import com.peoplebase.api.employee.dto.*;
 import com.peoplebase.api.employee.enums.EmployeeStatus;
 import com.peoplebase.api.employee.service.EmployeeService;
@@ -48,6 +50,13 @@ public class EmployeeController {
                 employeeTypeCode, managementLevel, search), page, size, actor);
     }
 
+    @ExceptionHandler(EmployeeService.DuplicateIdentity.class)
+    @ResponseStatus(HttpStatus.CONFLICT)
+    public ApiError duplicateIdentity(EmployeeService.DuplicateIdentity error, HttpServletRequest request) {
+        return new ApiError(LocalDateTime.now(), 409, HttpStatus.CONFLICT.name(), error.getMessage(),
+                request.getRequestURI(), Map.of("cccdNumber", error.getMessage()));
+    }
+
     @ExceptionHandler(HandlerMethodValidationException.class)
     @ResponseStatus(HttpStatus.BAD_REQUEST)
     public ApiError invalidParameters(HttpServletRequest request) {
@@ -69,10 +78,8 @@ public class EmployeeController {
     }
 
     @GetMapping("/teams")
-    public List<TeamOption> getTeams(@RequestParam Long departmentId, Authentication actor) {
-        return assignments.listTeams(departmentId, actor.getName()).stream()
-                .map(team -> new TeamOption(team.getId(), team.getName()))
-                .toList();
+    public List<EmployeeAssignmentService.TeamOption> getTeams(@RequestParam @Positive Long departmentId, Authentication actor) {
+        return assignments.listTeams(departmentId, actor.getName());
     }
 
     @GetMapping("/me")
@@ -106,7 +113,7 @@ public class EmployeeController {
     @PostMapping("/{id}/confirm-join")
     public EmployeeResponse confirmJoin(@PathVariable Long id, @Valid @RequestBody ConfirmJoin request,
                                         Authentication actor) {
-        return employees.confirmJoin(id, request.actualJoinDate(), request.reason(), request.evidenceAssetId(), actor);
+        return employees.confirmJoin(id, request.actualJoinDate(), request.reason(), request.evidenceAssetId(), request.version(), actor);
     }
 
     @PostMapping("/{id}/account")
@@ -117,17 +124,22 @@ public class EmployeeController {
     @PostMapping("/{id}/cancel-onboarding")
     public EmployeeResponse cancelOnboarding(@PathVariable Long id, @Valid @RequestBody CancelOnboarding request,
                                               Authentication actor) {
-        return employees.cancelOnboarding(id, request.reason(), request.evidenceAssetId(), actor);
+        return employees.cancelOnboarding(id, request.reason(), request.evidenceAssetId(), request.version(), actor);
     }
 
     public record ConfirmJoin(@NotNull LocalDate actualJoinDate, @Size(max = 2000) String reason,
-                              @Positive Long evidenceAssetId) {
+                              @Positive Long evidenceAssetId, @PositiveOrZero Long version) {
+        @JsonAnySetter
+        public void rejectUnknown(String field, Object value) {
+            throw new IllegalArgumentException("Trường không thuộc lệnh tiếp nhận.");
+        }
     }
 
     public record CancelOnboarding(@NotBlank @Size(max = 2000) String reason,
-                                  @NotNull @Positive Long evidenceAssetId) {
-    }
-
-    public record TeamOption(Long id, String name) {
+                                  @NotNull @Positive Long evidenceAssetId, @PositiveOrZero Long version) {
+        @JsonAnySetter
+        public void rejectUnknown(String field, Object value) {
+            throw new IllegalArgumentException("Trường không thuộc lệnh tiếp nhận.");
+        }
     }
 }

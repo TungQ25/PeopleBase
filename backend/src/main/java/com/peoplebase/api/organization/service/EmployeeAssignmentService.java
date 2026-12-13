@@ -35,13 +35,16 @@ public class EmployeeAssignmentService {
     @Transactional(propagation = Propagation.MANDATORY)
     public void createInitial(Employee employee, Long departmentId, Long teamId, Long positionId,
                               ReportingProfile profile, LocalDate effectiveFrom, Instant observedAt) {
+        Department department = entityManager.find(Department.class, departmentId, LockModeType.PESSIMISTIC_READ);
+        if (department == null || !department.isActive()) {
+            throw invalid("departmentId", "Phòng ban không hợp lệ hoặc đã ngừng hoạt động.");
+        }
         Team team = entityManager.find(Team.class, teamId, LockModeType.PESSIMISTIC_READ);
         if (team == null || !team.getDepartment().getId().equals(departmentId)) {
-            throw new BusinessRuleException("Team phải thuộc phòng ban đã chọn.");
+            throw invalid("teamId", "Nhóm phải thuộc phòng ban đã chọn.");
         }
-        Department department = entityManager.find(Department.class, departmentId, LockModeType.PESSIMISTIC_READ);
-        if (!department.isActive() || !team.isActive()) {
-            throw new BusinessRuleException("Phòng ban và team phải đang hoạt động khi phân công.");
+        if (!team.isActive()) {
+            throw invalid("teamId", "Nhóm đã ngừng hoạt động.");
         }
         if (profile == ReportingProfile.HR_SPECIALIST && !department.isHrDepartment()) {
             throw new BusinessRuleException("Tuyến báo cáo HR Specialist chỉ áp dụng trong phòng Nhân sự.");
@@ -51,7 +54,7 @@ public class EmployeeAssignmentService {
             throw new ResourceNotFoundException("Không tìm thấy chức danh id=" + positionId);
         }
         if (!position.isActive()) {
-            throw new BusinessRuleException("Chức danh mới phải đang hoạt động.");
+            throw invalid("positionId", "Chức danh đã ngừng hoạt động.");
         }
 
         EmployeeAssignment assignment = new EmployeeAssignment();
@@ -68,8 +71,14 @@ public class EmployeeAssignmentService {
         assignments.saveAndFlush(assignment);
     }
 
+    private static BusinessRuleException invalid(String field, String message) {
+        return new BusinessRuleException(message, java.util.Map.of(field, message));
+    }
+
+    public record TeamOption(Long id, String name, boolean canProvision) {}
+
     @Transactional(readOnly = true)
-    public List<Team> listTeams(Long departmentId, String username) {
+    public List<TeamOption> listTeams(Long departmentId, String username) {
         var access = authorization.access(username);
         boolean entireDepartment = access.covers("employee.create", null,
                 new AuthorizationService.Location(null, departmentId));
@@ -79,10 +88,12 @@ public class EmployeeAssignmentService {
             throw AuthorizationService.denied();
         }
         return entityManager.createQuery("""
-                select t from Team t where t.department.id = :departmentId and t.active = true
+                select t from Team t where t.department.id = :departmentId and t.active = true and t.department.active = true
                 and (:teamId is null or t.id = :teamId)
                 order by t.name, t.id
-                """, Team.class).setParameter("departmentId", departmentId).setParameter("teamId", onlyTeam).getResultList();
+                """, Team.class).setParameter("departmentId", departmentId).setParameter("teamId", onlyTeam).getResultList().stream()
+                .map(team -> new TeamOption(team.getId(), team.getName(), access.covers("account.provision", null,
+                        new AuthorizationService.Location(team.getId(), departmentId)))).toList();
     }
 
     public EmployeeAssignment effectiveAssignment(Long employeeId, LocalDate date) {

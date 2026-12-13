@@ -12,6 +12,7 @@ public record DepartmentResponse(
         LocalDateTime createdAt,
         LocalDateTime updatedAt,
         boolean canUpdate,
+        boolean canCreateEmployee,
         String revision
 ) {
 }

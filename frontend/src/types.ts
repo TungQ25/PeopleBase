@@ -66,6 +66,7 @@ export interface Department {
   description: string | null;
   active: boolean;
   hrDepartment: boolean;
+  canCreateEmployee: boolean;
   canUpdate: boolean;
   revision: string;
   createdAt: string;
@@ -122,6 +123,8 @@ export interface EmployeeDirectory extends PageResult<Pick<Employee,
 }
 
 export interface Employee extends EmployeePersonal {
+  businessDate: string;
+  profileVisible: boolean;
   accountVisible: boolean;
   canViewDepartment: boolean;
   canViewTeam: boolean;
@@ -188,6 +191,7 @@ export interface EmployeeTypeOption {
 }
 
 export interface TeamOption {
+  canProvision: boolean;
   id: number;
   name: string;
 }

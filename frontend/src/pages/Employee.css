@@ -83,3 +83,32 @@
   .employee-edit .form-grid, .employee-profile .detail-grid { grid-template-columns: minmax(0, 1fr); }
   .employee-edit .form-footer { flex-wrap: wrap; }
 }
+
+.employee-add {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+  align-items: start;
+}
+.employee-add .form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+.employee-add .form-grid > *, .employee-add > * { min-width: 0; }
+.employee-add select { text-overflow: ellipsis; }
+.employee-add .form-footer { grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: 12px; }
+.employee-policy p, .onboarding p { color: var(--muted); line-height: 1.55; font-size: var(--font-small); }
+.onboarding { padding: 20px 24px; margin-bottom: 16px; }
+.onboarding .row-actions { justify-content: start; flex-wrap: wrap; gap: 10px; }
+.onboarding .modal { text-align: left; }
+.onboarding .modal-footer { flex-wrap: wrap; background: var(--surface); position: sticky; bottom: 0; padding: 12px 0; }
+.onboarding .modal-form p { margin: 0; }
+.onboarding .modal-form input, .onboarding .modal-form textarea { min-width: 0; }
+.onboarding .modal-form, .onboarding .modal-form label { min-width: 0; }
+.onboarding .modal-form { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 1100px) {
+  .employee-add { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 620px) {
+  .employee-add .form-grid { grid-template-columns: minmax(0, 1fr); }
+  .employee-add .form-footer { flex-wrap: wrap; }
+  .onboarding { padding: 16px; }
+  .onboarding .row-actions .button { width: 100%; white-space: normal; }
+}

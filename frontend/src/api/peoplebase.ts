@@ -150,9 +150,9 @@ export const employeeApi = {
     request<TeamOption[]>("/api/employees/teams?departmentId=" + departmentId),
   provision: (id: number) =>
     request<EmployeeCreationResponse>("/api/employees/" + id + "/account", { method: "POST" }),
-  confirmJoin: (id: number, payload: { actualJoinDate: string; reason?: string; evidenceAssetId?: number }) =>
+  confirmJoin: (id: number, payload: { version: number; actualJoinDate: string; reason?: string; evidenceAssetId?: number }) =>
     request<Employee>("/api/employees/" + id + "/confirm-join", { method: "POST", body: JSON.stringify(payload) }),
-  cancelOnboarding: (id: number, payload: { reason: string; evidenceAssetId: number }) =>
+  cancelOnboarding: (id: number, payload: { version: number; reason: string; evidenceAssetId: number }) =>
     request<Employee>("/api/employees/" + id + "/cancel-onboarding", { method: "POST", body: JSON.stringify(payload) }),
 };
 

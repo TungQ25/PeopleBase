@@ -1,6 +1,6 @@
 import { vi } from "../locale/vi.ts";
 import { useEffect, useState } from "react";
-import type { FormEvent } from "react";
+import { EmployeeOnboarding } from "../components/EmployeeOnboarding";
 import { Link, useLocation, useParams } from "react-router-dom";
 import { accountApi, employeeApi } from "../api/peoplebase";
 import { errorMessage } from "../api/client";
@@ -29,16 +29,9 @@ function EmployeeDetail({ employeeId }: { employeeId: number }) {
   const [employee, setEmployee] = useState<Employee | null>(null);
   const [accountWorking, setAccountWorking] = useState(false);
   const [deliveryWarning, setDeliveryWarning] = useState(navigationState?.provisioningWarning ?? "");
-  const [notice, setNotice] = useState("");
-  const [onboarding, setOnboarding] = useState<"join" | "cancel" | null>(null);
-  const [working, setWorking] = useState(false);
+  const [notice, setNotice] = useState(navigationState?.success ?? "");
   const [loading, setLoading] = useState(validId);
   const [error, setError] = useState(validId ? "" : "Mã nhân viên không hợp lệ.");
-  const canConfirmJoin = employee?.actions.includes("CONFIRM_JOIN") && can("employee.confirm_join");
-  const canCancelOnboarding = employee?.actions.includes("CANCEL_ONBOARDING") && can("employee.cancel_onboarding");
-  const openOnboardingForm = (onboarding === "join" && canConfirmJoin) || (onboarding === "cancel" && canCancelOnboarding)
-    ? onboarding : null;
-
   useEffect(() => {
     let active = true;
     if (!validId) return;
@@ -107,34 +100,6 @@ function EmployeeDetail({ employeeId }: { employeeId: number }) {
     }
   }
 
-  async function submitOnboarding(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (openOnboardingForm === null) return;
-    const data = new FormData(event.currentTarget);
-    const actualJoinDate = String(data.get("actualJoinDate") ?? "");
-    const reason = String(data.get("reason") ?? "").trim();
-    const evidence = data.get("evidenceAssetId");
-    setWorking(true);
-    setError("");
-    setNotice("");
-    try {
-      if (openOnboardingForm === "join") {
-        await employeeApi.confirmJoin(employeeId, {
-          actualJoinDate, reason: reason || undefined, evidenceAssetId: evidence ? Number(evidence) : undefined,
-        });
-      } else {
-        await employeeApi.cancelOnboarding(employeeId, { reason, evidenceAssetId: Number(evidence) });
-      }
-      setNotice(openOnboardingForm === "join" ? "Đã xác nhận ngày nhận việc thực tế." : "Đã kết thúc tiếp nhận nhân viên.");
-      setOnboarding(null);
-      await reloadEmployee();
-    } catch (requestError) {
-      setError(errorMessage(requestError));
-    } finally {
-      setWorking(false);
-    }
-  }
-
   return (
     <div className="page">
       <Link to="/employees" className="back-link">
@@ -155,43 +120,28 @@ function EmployeeDetail({ employeeId }: { employeeId: number }) {
           )
         }
       />
-      {navigationState?.success && (
-        <Alert type="success">{navigationState.success}</Alert>
-      )}
       {deliveryWarning && <Alert type="warning">{deliveryWarning}</Alert>}
       {notice && <Alert type="success">{notice}</Alert>}
       {error && <Alert>{error}</Alert>}
-      {(canConfirmJoin || canCancelOnboarding) && (
-        <section className="panel form-section">
-          <div className="panel-heading"><h2>{vi.people.onboarding}</h2></div>
-          {openOnboardingForm === null ? (
-            <div className="row-actions">
-              {canConfirmJoin && <button className="button button-secondary" disabled={working} onClick={() => setOnboarding("join")}>Xác nhận ngày nhận việc thực tế</button>}
-              {canCancelOnboarding && <button className="button button-secondary" disabled={working} onClick={() => setOnboarding("cancel")}>Kết thúc tiếp nhận</button>}
-            </div>
-          ) : (
-            <form className="modal-form" onSubmit={submitOnboarding}>
-              {openOnboardingForm === "join" && <label><span>{vi.people.actualJoinDate}</span><input type="date" name="actualJoinDate" required /></label>}
-              <label><span>{vi.common.reason} {openOnboardingForm === "join" && "(bắt buộc nếu nhận việc muộn)"}</span>
-                <textarea name="reason" maxLength={2000} required={openOnboardingForm === "cancel"} />
-              </label>
-              <label><span>Mã tài liệu minh chứng {openOnboardingForm === "join" && "(bắt buộc nếu nhận việc muộn)"}</span>
-                <input type="number" name="evidenceAssetId" min="1" step="1" required={openOnboardingForm === "cancel"} />
-              </label>
-              <div className="modal-footer">
-                <button className="button button-secondary" type="button" disabled={working} onClick={() => setOnboarding(null)}>{vi.common.cancel}</button>
-                <button className="button button-primary" disabled={working}>
-                  {openOnboardingForm === "join" ? "Xác nhận ngày nhận việc" : "Ghi nhận trường hợp không đến nhận việc hoặc hủy nhận việc"}
-                </button>
-              </div>
-            </form>
-          )}
-        </section>
-      )}
       {loading ? (
         <LoadingState label="Đang tải hồ sơ nhân viên…" />
       ) : (
-        employee && <EmployeeDetails employee={employee} linkPosition={canOpenRoute(account?.grants, "positions")} action={
+        employee && <EmployeeDetails employee={employee} onboarding={
+          <EmployeeOnboarding key={employee.version} employee={employee} disabled={accountWorking}
+            onSaved={(updated, message) => {
+              setNotice(message);
+              setDeliveryWarning("");
+              setError("");
+              setEmployee(updated.profileVisible ? updated : null);
+            }}
+            onReload={() => {
+              setNotice("");
+              setDeliveryWarning("");
+              setEmployee(null);
+              setLoading(true);
+              void reloadEmployee().catch(cause => setError(errorMessage(cause))).finally(() => setLoading(false));
+            }} />
+        } linkPosition={canOpenRoute(account?.grants, "positions")} action={
           employee.actions.includes("PROVISION_ACCOUNT") && can("account.provision") ? (
             <button className="button button-secondary" disabled={accountWorking} onClick={() => void provision()}>
               {accountWorking ? "Đang tạo…" : "Thêm mới tài khoản"}

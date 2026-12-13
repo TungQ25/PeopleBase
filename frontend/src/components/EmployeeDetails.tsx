@@ -14,11 +14,13 @@ export function EmployeeDetails({
   employee,
   systemRoles,
   linkPosition,
+  onboarding,
   action,
 }: {
   employee: Employee;
   systemRoles?: string[];
   linkPosition?: boolean;
+  onboarding?: ReactNode;
   action?: ReactNode;
 }) {
   const [work, setWork] = useState(false);
@@ -29,7 +31,8 @@ export function EmployeeDetails({
         <div className="profile-title">
           <div className="profile-name-line">
             <h2>{employee.fullName}</h2>
-            <StatusBadge value={employee.status} />
+            {employee.onboardingClosedAt ? <span className="muted">Đã kết thúc tiếp nhận</span>
+              : <StatusBadge value={employee.status} />}
           </div>
           <p>
             {[employee.positionName, employee.departmentName].filter(Boolean).join(" · ")}
@@ -57,6 +60,7 @@ export function EmployeeDetails({
         <button aria-pressed={!work} onClick={() => setWork(false)}>Tổng quan</button>
         <button aria-pressed={work} onClick={() => setWork(true)}>Công việc</button>
       </div>
+      {!work && onboarding}
       {work ? <EmployeeWork employee={employee} linkPosition={linkPosition} /> : <div className={employee.accountVisible ? "detail-grid" : ""}>
         <section className="panel detail-section">
           <div className="panel-heading">

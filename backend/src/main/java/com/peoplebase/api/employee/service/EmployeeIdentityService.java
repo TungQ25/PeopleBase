@@ -112,6 +112,18 @@ public class EmployeeIdentityService {
 
     public record NamingPolicy(String prefix, int digits, String pattern, String domain) {}
 
+    /** Pin the allocation date to the approved revision even after waiting for a concurrent allocator. */
+    public BusinessDateContext assignAtCreation(Employee employee, Clock clock) {
+        Instant started = clock.instant();
+        OrganizationSettings selected = settingsAt(started);
+        assignIdentity(employee, started);
+        Instant checked = clock.instant();
+        if (!selected.getId().equals(settingsAt(checked).getId())) {
+            throw new ConflictException("Cấu hình tổ chức đã đổi hiệu lực. Vui lòng thực hiện lại.");
+        }
+        return new BusinessDateContext(selected.getId(), selected.getBusinessTimezone(), dateAt(selected, checked), checked);
+    }
+
     /** Use the same contract when saving Settings and consuming an approved revision. */
     public NamingPolicy namingPolicy(OrganizationSettings settings) {
         Map<String, Object> codeFormat = settings.getEmployeeCodeFormat();
@@ -141,7 +153,7 @@ public class EmployeeIdentityService {
             sequence = employees.nextEmployeeCode();
         } catch (org.springframework.dao.DataAccessException failure) {
             if (failure.getMostSpecificCause() instanceof java.sql.SQLException sql && "2200H".equals(sql.getSQLState()))
-                throw new ConflictException("Employee code sequence exhausted.");
+                throw new ConflictException("Dãy số mã nhân viên đã hết.");
             throw failure;
         }
         String code = prefix + String.format(Locale.ROOT, "%0" + digits + "d", sequence);
@@ -166,7 +178,7 @@ public class EmployeeIdentityService {
             }
             email = shorten(local, localLimit - suffix.length()) + suffix + "@" + emailDomain;
             if (employees.existsByCompanyEmail(email)) {
-                throw new ConflictException("Company email already allocated. Retry in a new transaction.");
+                throw new ConflictException("Email công ty đã được cấp. Vui lòng thử lại.");
             }
         }
         if (!validator.validateValue(Employee.class, "companyEmail", email).isEmpty()) {
