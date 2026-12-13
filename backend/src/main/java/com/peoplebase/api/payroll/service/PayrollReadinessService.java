@@ -76,7 +76,7 @@ public class PayrollReadinessService {
                 if (!c.contract()) reasons.add("MISSING_PRIMARY_CONTRACT");
                 if (!c.salary()) reasons.add("MISSING_OR_OVERLAP_SALARY");
                 if (!c.allowancesValid()) reasons.add("INVALID_ALLOWANCE_SOURCE");
-                if (c.assigned() && "ACTIVE".equals(c.status()) && c.contract() && c.salary() && c.allowancesValid())
+                if (c.compensationCovered())
                     compensationCovered++;
                 if (!c.deductions()) reasons.add("UNCONFIRMED_DEDUCTIONS");
                 if (c.manualPending()) reasons.add("UNCONFIRMED_MANUAL_INPUT");

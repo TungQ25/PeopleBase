@@ -13,10 +13,18 @@ public class PayrollCoverageStore {
 
     public record Candidate(long employee, LocalDate date, boolean joined, boolean assigned, String status,
                             boolean contract, boolean salary, boolean allowancesValid,
-                            boolean deductions, boolean manualPending) {}
+                            boolean deductions, boolean manualPending) {
+        public boolean compensationCovered() {
+            return joined && assigned && "ACTIVE".equals(status) && contract && salary && allowancesValid;
+        }
+    }
 
     // Company-wide diagnostic population. A missing source must not remove an employee from the check.
     public List<Candidate> candidates(long period) {
+        return candidates(period, null);
+    }
+
+    public List<Candidate> candidates(long period, Long employee) {
         return jdbc.query("""
                 with days as (
                     select p.id,p.start_date+n d from payroll_periods p
@@ -59,14 +67,15 @@ public class PayrollCoverageStore {
                     ) active_rates
                 ) b
                 left join deductions i on i.employee_id=e.id
-                where (e.actual_join_date is not null or e.onboarding_closed_at is null)
+                where (?::bigint is null or e.id=?)
+                    and (e.actual_join_date is not null or e.onboarding_closed_at is null)
                     and (e.termination_date is null or x.d<=e.termination_date)
                     and (r.lwd is null or x.d<=r.lwd)
                     and a.management_level is distinct from 'CEO'
                 order by e.id,x.d
                 """, (rs, n) -> new Candidate(rs.getLong(1), rs.getObject(2, LocalDate.class),
                 rs.getBoolean(3), rs.getBoolean(4), rs.getString(5), rs.getBoolean(6), rs.getBoolean(7),
-                rs.getBoolean(8), rs.getBoolean(9), rs.getBoolean(10)), period, period);
+                rs.getBoolean(8), rs.getBoolean(9), rs.getBoolean(10)), period, period, employee, employee);
     }
 
     public record Issue(Long employee) {}

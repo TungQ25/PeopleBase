@@ -37,6 +37,7 @@ import com.peoplebase.api.attendance.repository.AttendancePayrollSource;
 import com.peoplebase.api.attendance.service.AttendancePeriodFoundation.Action;
 import com.peoplebase.api.payroll.service.PayrollFoundation;
 import com.peoplebase.api.payroll.service.PayrollInputFoundation;
+import com.peoplebase.api.payroll.service.PayrollInputValidation;
 import com.peoplebase.api.payroll.service.CompensationFoundation;
 import com.peoplebase.api.payroll.service.CompensationEligibility;
 import com.peoplebase.api.payroll.service.CompensationService;
@@ -158,6 +159,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired PayrollFoundation payroll;
     @Autowired CompensationFoundation compensation;
     @Autowired PayrollInputFoundation inputAccess;
+    @Autowired PayrollInputValidation inputValidation;
     @Autowired CompensationEligibility eligibility;
     @Autowired CompensationService compensationService;
     @Autowired WorkCreditPolicyService workCredit;
@@ -1604,6 +1606,65 @@ class ManualAttendanceIntegrationTests {
                   and ((entity_type='PayrollManualInput' and entity_id=?) or (entity_type='PayrollDeductionInput'
                       and entity_id=? and after_data->'values'->>'versionNo'='1'))
                 """, account, Long.toString(employee), Long.toString(period), manual, period)).isEqualTo(2);
+    }
+
+    @Test
+    void payrollInputValidationChecksActualJoinAndEveryApplicableDayWithoutRequiringExistingInputs() {
+        long period = openSalaryPeriod();
+        var join = LocalDate.of(2025, 2, 15);
+        long employee = joined(join, departmentId, teamId);
+        var start = LocalDate.of(2031, 2, 1);
+        long contract = laborContract(employee, start, null);
+        long decision = payrollDecision(ownerId);
+        var action = PayrollInputFoundation.Action.ENTER;
+        assertThatThrownBy(() -> tx().executeWithoutResult(s -> inputValidation.checkEmployee(
+                inputValidation.lockPeriod(OWNER, action, period, List.of(employee)), employee)))
+                .isInstanceOf(BusinessRuleException.class);
+        long salary = compensationService.assignBaseSalary(new Assign(employee, contract, BigDecimal.TEN,
+                start, null, decision, "Salary"), OWNER).id();
+        var code = PayrollInputValidation.ManualComponent.ADVANCE_RECOVERY;
+        tx().executeWithoutResult(s -> inputValidation.checkManualEntry(
+                inputValidation.lockPeriod(OWNER, action, period, List.of(employee)), employee,
+                new PayrollInputValidation.Manual(code, BigDecimal.ONE, "Advance", decision, "key")));
+        long wrong = asset(ownerId);
+        assertThatThrownBy(() -> tx().executeWithoutResult(s -> inputValidation.checkManualEntry(
+                inputValidation.lockPeriod(OWNER, action, period, List.of(employee)), employee,
+                new PayrollInputValidation.Manual(code, BigDecimal.ONE, "Advance", wrong, "key"))))
+                .isInstanceOf(BusinessRuleException.class);
+        compensationService.end(salary, new End(employee, start, start.plusDays(27), decision, "One day gap"), OWNER);
+        assertThatThrownBy(() -> tx().executeWithoutResult(s -> inputValidation.checkEmployee(
+                inputValidation.lockPeriod(OWNER, action, period, List.of(employee)), employee)))
+                .isInstanceOf(BusinessRuleException.class);
+        assertThat(count("select count(*) from payroll_manual_inputs")).isZero();
+        assertThat(count("select count(*) from payroll_deduction_inputs")).isZero();
+    }
+
+    @Test
+    void payrollInputValidationLimitsImportToAuthorizedRowsAndActualEmployment() {
+        lockPayroll();
+        long policy = id("select id from payroll_policies");
+        long legacy = id("select id from payroll_periods");
+        var join = LocalDate.of(2025, 2, 15);
+        long employee = joined(join, departmentId, teamId);
+        long outside = joined(join.plusMonths(1), departmentId, teamId);
+        long contract = laborContract(employee, join, null);
+        long period = salaryPeriods.create(new Create("HISTORY", "2025-02", policy, join.plusDays(15), "Check"), OWNER).id();
+        compensationService.assignBaseSalary(new Assign(employee, contract, BigDecimal.ONE, join,
+                join.withDayOfMonth(28).plusDays(1), payrollDecision(ownerId), "Salary"), OWNER);
+        var action = PayrollInputFoundation.Action.IMPORT;
+        assertThatThrownBy(() -> tx().execute(s -> inputValidation.lockPeriod(OWNER, action, legacy, List.of(employee))))
+                .isInstanceOf(ConflictException.class);
+        tx().executeWithoutResult(s -> {
+            var authority = inputValidation.lockPeriod(OWNER, action, period, List.of(employee, outside));
+            assertThat(inputValidation.eligible(authority, outside)).isFalse();
+            assertThat(inputValidation.eligible(authority, employee)).isTrue();
+        });
+        assertThatThrownBy(() -> tx().executeWithoutResult(s -> inputValidation.checkEmployee(
+                inputValidation.lockPeriod(OWNER, action, period, List.of(employee)), outside)))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> tx().executeWithoutResult(s -> inputValidation.checkEmployee(
+                inputValidation.lockPeriod(OWNER, action, period, List.of(outside)), outside)))
+                .isInstanceOf(BusinessRuleException.class);
     }
 
     private long payrollDecision(long uploader) {
