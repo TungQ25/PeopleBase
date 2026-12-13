@@ -77,10 +77,14 @@ public class CompensationFoundation {
         return authorize(current, target, permission, UPDATE_PROTECTED);
     }
 
-    // One grant must cover the whole result, even across different compensation components.
     void checkReadScope(String username, long employee, LocalDate effectiveOn, List<Target> ranges) {
+        checkReadScope(username, employee, effectiveOn, ranges, VIEW);
+    }
+
+    // One grant must cover the whole result, even across different effective intervals.
+    void checkReadScope(String username, long employee, LocalDate effectiveOn, List<Target> ranges, String permission) {
         var actor = auth.access(username);
-        if (!actor.has(VIEW) || !employees.existsById(employee)) throw AuthorizationService.denied();
+        if (!actor.has(permission) || !employees.existsById(employee)) throw AuthorizationService.denied();
         var dates = new TreeSet<LocalDate>();
         dates.add(actor.date());
         if (effectiveOn != null) dates.add(effectiveOn);
@@ -97,7 +101,7 @@ public class CompensationFoundation {
                     dates.add(d);
             }
         }
-        authorizeDates(actor, employee, dates, VIEW, VIEW_PROTECTED);
+        authorizeDates(actor, employee, dates, permission, VIEW_PROTECTED);
     }
 
     private Authority authorize(Access actor, Target target, String permission, String protectedPermission) {

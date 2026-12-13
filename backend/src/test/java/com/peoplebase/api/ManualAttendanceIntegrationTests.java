@@ -1896,6 +1896,95 @@ class ManualAttendanceIntegrationTests {
     }
 
     @Test
+    void payrollPlanQueryFiltersAssignmentsAndIsolatesAuditAfterSnapshot() throws Exception {
+        long period = openSalaryPeriod();
+        long policy = id("select policy_id from payroll_periods where id=?", period);
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        long other = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        long asset = payrollDecision(ownerId);
+        long first = planAssignments.assign(new PayrollPlanDtos.Assign(employee, policy, DAY, null, asset, "First"), OWNER).id();
+        var cut = LocalDate.of(2031, 2, 12);
+        planAssignments.end(first, new PayrollPlanDtos.End(employee, DAY, cut, asset, "End"), OWNER);
+        long next = planAssignments.assign(new PayrollPlanDtos.Assign(employee, policy, cut, null, asset, "Next"), OWNER).id();
+        assignInputPlan(other);
+        prepareSalarySnapshot(period);
+        String path = "/api/payroll/plan-assignments";
+        String history = path + "/" + first + "/history";
+        String actor = member();
+        mvc.perform(get(path).param("employeeId", "" + employee)).andExpect(status().isUnauthorized());
+        grant(actor, "ORGANIZATION", PayrollPlanFoundation.MANAGE);
+        grant(actor, "ORGANIZATION", CompensationFoundation.VIEW);
+        grant(actor, "SELF", PayrollPlanFoundation.VIEW);
+        for (var url : List.of(path, history, path + "/eligibility"))
+            mvc.perform(get(url).with(user(actor)).param("employeeId", "" + employee).param("periodId", "" + period))
+                    .andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", PayrollPlanFoundation.VIEW);
+        mvc.perform(get(path).with(user(actor)).param("employeeId", "" + employee))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[0].id").value(next)).andExpect(jsonPath("$[1].id").value(first));
+        mvc.perform(get(path).with(user(actor)).param("employeeId", "" + employee)
+                        .param("planCode", "A").param("effectiveOn", cut.toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].id").value(next)).andExpect(jsonPath("$[0].sourcePolicyId").value(policy));
+        mvc.perform(get(path).with(user(actor)).param("employeeId", "" + employee).param("planCode", "a"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        mvc.perform(get(path).with(user(actor)).param("employeeId", "" + employee).param("planCode", " "))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get(history).with(user(actor)).param("employeeId", "" + other)).andExpect(status().isNotFound());
+        var response = mvc.perform(get(history).with(user(actor)).param("employeeId", "" + employee))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.assignment.id").value(first))
+                .andExpect(jsonPath("$.events.length()").value(2))
+                .andExpect(jsonPath("$.events[0].action").value("PAYROLL_PLAN_ASSIGN"))
+                .andExpect(jsonPath("$.events[0].decisionAssetId").value(asset))
+                .andExpect(jsonPath("$.events[1].action").value("PAYROLL_PLAN_END"))
+                .andExpect(jsonPath("$.events[1].effectiveTo").value(cut.toString())).andReturn();
+        assertThat(response.getResponse().getContentAsString()).doesNotContain("grant", "protectedGrant", "Next");
+    }
+
+    @Test
+    void payrollPlanQueryChecksHistoricalProtectionAndProjectsOnlyEligibilityFields() throws Exception {
+        long period = openSalaryPeriod();
+        String actor = member();
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        var mid = LocalDate.of(2031, 2, 15);
+        jdbc.update("update employee_assignments set effective_to=? where employee_id=?", mid, employee);
+        placement(employee, "CEO", null, null, mid, mid.plusDays(1));
+        placement(employee, "EMPLOYEE", departmentId, teamId, mid.plusDays(1), null);
+        long row = id("""
+                insert into payroll_plan_assignments(employee_id,plan_code,source_policy_version,effective_from,created_by_id)
+                values (?,'A',1,?,?) returning id
+                """, employee, DAY, ownerId);
+        String path = "/api/payroll/plan-assignments";
+        String history = path + "/" + row + "/history";
+        String eligibility = path + "/eligibility";
+        grant(actor, "ORGANIZATION", PayrollPlanFoundation.VIEW);
+        grant(actor, "ORGANIZATION", CompensationFoundation.UPDATE_PROTECTED);
+        for (var url : List.of(path, history, eligibility))
+            mvc.perform(get(url).with(user(actor)).param("employeeId", "" + employee)
+                            .param("effectiveOn", DAY.toString()).param("periodId", "" + period))
+                    .andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", CompensationFoundation.VIEW_PROTECTED);
+        mvc.perform(get(history).with(user(actor)).param("employeeId", "" + employee))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.events.length()").value(0));
+        mvc.perform(get(eligibility).with(user(actor)).param("employeeId", "" + employee).param("periodId", "0"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get(eligibility).with(user(actor)).param("employeeId", "" + employee).param("periodId", "999999"))
+                .andExpect(status().isNotFound());
+        mvc.perform(get(eligibility).with(user(actor)).param("employeeId", "" + employee).param("periodId", "" + period))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.outcome").value("BLOCKED"))
+                .andExpect(jsonPath("$.blockers[0]").value("MISSING_PRIMARY_CONTRACT"));
+        laborContract(employee, DAY, null);
+        var response = mvc.perform(get(eligibility).with(user(actor)).param("employeeId", "" + employee)
+                        .param("periodId", "" + period))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.outcome").value("ELIGIBLE"))
+                .andExpect(jsonPath("$.eligibleDays").value(27)).andExpect(jsonPath("$.days.length()").value(28))
+                .andExpect(jsonPath("$.days[14].outcome").value("EXCLUDED"))
+                .andExpect(jsonPath("$.days[15].assignmentId").value(row)).andReturn();
+        assertThat(response.getResponse().getContentAsString())
+                .doesNotContain("contractId", "sourcePolicyVersion", "statusPeriodId", "placementId", "decisionAssetId");
+    }
+
+    @Test
     void payrollPlanRequiresDedicatedScopeAndProtectsInteriorDates() {
         String actor = member();
         long self = id("select employee_id from user_accounts where username=?", actor);
