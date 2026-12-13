@@ -26,4 +26,16 @@ public class CompensationController {
                                     Authentication actor) {
         return compensation.assignAllowance(code, input, actor.getName());
     }
+
+    @PostMapping("/assignments/{id}/end")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void end(@PathVariable long id, @Valid @RequestBody End input, Authentication actor) {
+        compensation.end(id, input, actor.getName());
+    }
+
+    @PostMapping("/assignments/{id}/revisions")
+    @ResponseStatus(HttpStatus.CREATED)
+    public Assigned revise(@PathVariable long id, @Valid @RequestBody Revise input, Authentication actor) {
+        return compensation.revise(id, input, actor.getName());
+    }
 }

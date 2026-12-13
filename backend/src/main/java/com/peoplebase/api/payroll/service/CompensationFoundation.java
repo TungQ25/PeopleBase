@@ -82,18 +82,23 @@ public class CompensationFoundation {
 
     // Never copy rates, full entities or evidence contents into audit payloads.
     public void audit(String username, Authority authority, long assignmentId, Change change, String reason) {
+        audit(username, authority, assignmentId, change, reason, Map.of());
+    }
+
+    void audit(String username, Authority authority, long assignmentId, Change change, String reason,
+               Map<String, String> references) {
         var target = authority.target();
         if (!authority.equals(lockAssignment(username, target))) throw AuthorizationService.denied();
         if (!assignments.existsByIdAndEmployeeId(assignmentId, target.employeeId()))
             throw new BusinessRuleException("Mức lương hoặc phụ cấp không thuộc nhân viên đã kiểm tra.");
-        var data = new LinkedHashMap<String, String>();
+        var data = new LinkedHashMap<>(references);
         data.put("employeeId", Long.toString(target.employeeId()));
         data.put("effectiveFrom", target.from().toString());
-        data.put("effectiveTo", Objects.toString(target.to(), "OPEN"));
+        data.putIfAbsent("effectiveTo", Objects.toString(target.to(), "OPEN"));
         data.put("permission", MANAGE);
         data.put("grant", authority.grant().toString());
         if (authority.protectedGrant() != null) data.put("protectedGrant", authority.protectedGrant().toString());
         payroll.recordAudit(authority.actorId(), "COMPENSATION_" + change.name(), "CompensationAssignment",
-                assignmentId, reason, Map.of(), data);
+                assignmentId, reason, change == Change.ASSIGN ? Map.of() : Map.of("effectiveTo", "OPEN"), data);
     }
 }

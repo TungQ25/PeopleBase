@@ -4,6 +4,7 @@ import com.peoplebase.api.payroll.dto.CompensationDtos.Assign;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
@@ -26,6 +27,15 @@ public class CompensationStore {
                 select not exists(select from payroll_source_snapshots s join payroll_periods p on p.id=s.period_id
                                   where p.period_span && daterange(?,?,'[)'))
                 """, Boolean.class, from, to));
+    }
+
+    // V11 permits exactly one transition from open to bounded. Never rewrite the original decision.
+    public Optional<String> endOpen(long id, long employee, LocalDate expectedFrom, LocalDate end) {
+        return jdbc.queryForList("""
+                update compensation_assignments set effective_to=?
+                where id=? and employee_id=? and effective_from=? and effective_to is null
+                returning component_code
+                """, String.class, end, id, employee, expectedFrom).stream().findFirst();
     }
 
     public long insert(Assign input, String component, long contract, long actor, Instant decidedAt) {
