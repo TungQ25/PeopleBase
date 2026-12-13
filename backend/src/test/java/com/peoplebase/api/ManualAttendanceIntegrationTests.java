@@ -455,6 +455,72 @@ class ManualAttendanceIntegrationTests {
     }
 
     @Test
+    void payrollLockCheckUsesWriterTransactionAndKeepsOperationalHolds() {
+        long period = openSalaryPeriod();
+        String actor = member();
+        grant(actor, "ORGANIZATION", "payroll.view");
+        assertThatThrownBy(() -> payrollReadiness.checkForLock(period, actor))
+                .isInstanceOf(org.springframework.transaction.IllegalTransactionStateException.class);
+        assertThatThrownBy(() -> tx().execute(s -> payrollReadiness.checkForLock(period, actor)))
+                .isInstanceOf(AccessDeniedException.class);
+        grantLock(actor);
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        assignInputPlan(employee);
+        tx().executeWithoutResult(s -> {
+            jdbc.update("""
+                    insert into payroll_issues(period_id,employee_id,code,blocking,details,recorded_by_id,recorded_at)
+                    values (?,?,'SOURCE',true,'Pending source',?,current_timestamp)
+                    """, period, employee, ownerId);
+            var check = payrollReadiness.checkForLock(period, actor);
+            assertThat(check.blockers()).contains("BLOCKING_PAYROLL_ISSUE", "INCOMPLETE_ATTENDANCE",
+                    "INCOMPLETE_COMPENSATION", "INCOMPLETE_PAYROLL_INPUT", "INCOMPLETE_WORK_CREDIT");
+            assertThat(check.report().holds()).contains("WORK_CREDIT", "OT_KPI_CAPTURE", "INPUT_LOCK");
+            assertThatThrownBy(check::requireReady).isInstanceOf(ConflictException.class);
+            s.setRollbackOnly();
+        });
+        assertThat(payrollReadiness.read(period, actor).blockers()).doesNotContain("BLOCKING_PAYROLL_ISSUE");
+    }
+
+    private void grantLock(String actor) {
+        jdbc.update("""
+                insert into permissions(code,name,module) values ('payroll.lock_input','Fixture lock','payroll')
+                on conflict (code) do nothing
+                """);
+        grant(actor, "ORGANIZATION", "payroll.lock_input");
+    }
+
+    @Test
+    void payrollLockCheckRequiresProtectedWriteAndDistinguishesHistoricalSeals() {
+        long period = openSalaryPeriod();
+        String actor = member();
+        grantLock(actor);
+        grant(actor, "ORGANIZATION", "payroll.view");
+        grant(actor, "ORGANIZATION", "payroll.view_protected");
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        jdbc.update("update employee_assignments set management_level='CEO',department_id=null,team_id=null where employee_id=?", employee);
+        // CEO is outside this plan. An unresolved issue still makes this employee a lock target.
+        jdbc.update("""
+                insert into payroll_issues(period_id,employee_id,code,blocking,details,recorded_by_id,recorded_at)
+                values (?,?,'SOURCE',true,'Protected issue',?,current_timestamp)
+                """, period, employee, ownerId);
+        assertThatThrownBy(() -> tx().execute(s -> payrollReadiness.checkForLock(period, actor)))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(actor, "ORGANIZATION", "payroll.update_protected");
+        long snapshot = sealedBonusSnapshot(period, 1);
+        var initial = tx().execute(s -> payrollReadiness.checkForLock(period, actor));
+        assertThat(initial.blockers()).contains("SEALED_SNAPSHOT");
+        jdbc.update("update payroll_periods set status='INPUT_LOCKED',input_snapshot_id=? where id=?", snapshot, period);
+        assertThatThrownBy(() -> tx().execute(s -> payrollReadiness.checkForLock(period, actor)))
+                .isInstanceOf(ConflictException.class);
+        jdbc.update("update payroll_periods set status='OPEN',input_snapshot_id=null where id=?", period);
+        var retry = tx().execute(s -> payrollReadiness.checkForLock(period, actor));
+        assertThat(retry.blockers()).doesNotContain("SEALED_SNAPSHOT");
+        assertThat(retry.authority().protectedGrant()).isNotNull();
+        assertThat(retry.authority().context().period().firstLockedAt()).isNotNull();
+        assertThatThrownBy(retry::requireReady).isInstanceOf(ConflictException.class);
+    }
+
+    @Test
     void payrollReadinessUsesOnlyCurrentFinalizedEmployeeDays() {
         long salary = openSalaryPeriod();
         var f = fixture(false, true, false);
@@ -741,6 +807,10 @@ class ManualAttendanceIntegrationTests {
         var pending = payrollReadiness.read(period, viewer);
         assertThat(pending.blockers()).isEqualTo(baseline.blockers());
         assertThat(pending.days()).isEqualTo(baseline.days());
+        grantLock(viewer);
+        var check = tx().execute(s -> payrollReadiness.checkForLock(period, viewer));
+        assertThat(check.blockers()).contains("INCOMPLETE_KPI_BONUS", "KPI_BLOCKING_SOURCE_ISSUE");
+        assertThatThrownBy(check::requireReady).isInstanceOf(ConflictException.class);
         jdbc.update("update performance_issues set resolved_at=now(),resolved_by_id=?,resolution_reason='Fixed' where id=?",
                 ownerId, issue);
         assertThat(bonusReconciliation.reconcile(viewer, period, employee)).isEqualTo(ready);
