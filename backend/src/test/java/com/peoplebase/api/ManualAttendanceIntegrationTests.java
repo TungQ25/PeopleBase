@@ -51,6 +51,8 @@ import com.peoplebase.api.payroll.dto.PayrollInputDtos.EnterDeductions;
 import com.peoplebase.api.payroll.dto.PayrollInputDtos.EnterManual;
 import com.peoplebase.api.payroll.service.CompensationFoundation;
 import com.peoplebase.api.payroll.service.PayrollPlanFoundation;
+import com.peoplebase.api.payroll.service.PayrollEmploymentResolver;
+import com.peoplebase.api.payroll.service.PayrollEmploymentResolver.Result;
 import com.peoplebase.api.payroll.service.PayrollPlanAssignmentService;
 import com.peoplebase.api.payroll.dto.PayrollPlanDtos;
 import com.peoplebase.api.payroll.service.CompensationEligibility;
@@ -175,6 +177,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired CompensationFoundation compensation;
     @Autowired PayrollInputFoundation inputAccess;
     @Autowired PayrollPlanFoundation plans;
+    @Autowired PayrollEmploymentResolver employment;
     @Autowired PayrollPlanAssignmentService planAssignments;
     @Autowired PayrollInputValidation inputValidation;
     @Autowired PayrollInputService payrollInputs;
@@ -1524,6 +1527,94 @@ class ManualAttendanceIntegrationTests {
         grant(actor, "ORGANIZATION", CompensationFoundation.VIEW_PROTECTED);
         mvc.perform(get(history).param("employeeId", emp).with(user(actor))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.assignment.id").value(id)).andExpect(jsonPath("$.events.length()").value(0));
+    }
+
+    @Test
+    void payrollEmploymentKeepsCalendarAndRequiresConfirmedJoinAndPlacement() {
+        lockPayroll();
+        var start = LocalDate.of(2025, 2, 15);
+        long period = salaryPeriods.create(new Create("EMP", "2025-02", id("select id from payroll_policies"),
+                start.plusDays(15), "Employment"), OWNER).id();
+        long pending = pendingEmployee(start);
+        var planned = employment.resolve(period, pending);
+        assertThat(planned.get(13).result()).isEqualTo(Result.BEFORE_JOIN);
+        assertThat(planned.get(14).result()).isEqualTo(Result.MISSING_EMPLOYMENT_CONTEXT);
+        jdbc.update("update employees set onboarding_closed_at=CURRENT_TIMESTAMP where id=?", pending);
+        assertThat(employment.resolve(period, pending)).extracting(PayrollEmploymentResolver.Day::result)
+                .containsOnly(Result.ONBOARDING_CANCELLED);
+
+        long employee = joined(start, departmentId, teamId);
+        jdbc.update("update employee_assignments set effective_to=? where employee_id=?", start.plusDays(1), employee);
+        placement(employee, "CEO", null, null, start.plusDays(2), start.plusDays(3));
+        placement(employee, "EMPLOYEE", departmentId, teamId, start.plusDays(3), null);
+        var days = employment.resolve(period, employee);
+        assertThat(days).hasSize(28);
+        assertThat(days.get(14).date()).isEqualTo(start);
+        assertThat(days.get(14).statusPeriodId()).isNotNull();
+        assertThat(days.get(14).placementId()).isNotNull();
+        assertThat(days.subList(13, 18)).extracting(PayrollEmploymentResolver.Day::result)
+                .containsExactly(Result.BEFORE_JOIN, Result.ACTIVE, Result.MISSING_EMPLOYMENT_CONTEXT,
+                        Result.CEO_EXCLUDED, Result.ACTIVE);
+        assertThat(count("select count(*) from user_accounts where employee_id=?", employee)).isZero();
+    }
+
+    @Test
+    void payrollEmploymentRespectsApprovedExitBeforeAndAfterLifecycleAndRequiresRehireEvidence() {
+        long period = openSalaryPeriod();
+        var lwd = LocalDate.of(2031, 2, 13);
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        approveExit(employee, lwd);
+        var days = employment.resolve(period, employee);
+        assertThat(days.get(12).result()).isEqualTo(Result.ACTIVE);
+        assertThat(days.get(13).result()).isEqualTo(Result.AFTER_EXIT);
+
+        long former = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        resign(former, lwd);
+        var history = employment.resolve(period, former);
+        assertThat(history.get(12).result()).isEqualTo(Result.ACTIVE);
+        assertThat(history.get(13).result()).isEqualTo(Result.AFTER_EXIT);
+        var next = lwd.plusDays(3);
+        jdbc.update("update employee_status_periods set effective_to=? where employee_id=? and status='RESIGNED'",
+                next, former);
+        jdbc.update("""
+                insert into employee_status_periods(employee_id,status,effective_from,actor_username)
+                values (?,'ACTIVE',?,?)
+                """, former, next, OWNER);
+        assertThat(employment.resolve(period, former).get(15).result()).isEqualTo(Result.REHIRE_REVIEW);
+    }
+
+    @Test
+    void payrollEmploymentDoesNotAssumePayOrAbsenceWhileInactive() {
+        long period = openSalaryPeriod();
+        var start = LocalDate.of(2031, 2, 10);
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        tx().executeWithoutResult(s -> {
+            long source = id("""
+                    insert into workflow_requests(request_code,request_type,requester_id,target_employee_id,reason)
+                    values (?,'TEMPORARY_INACTIVE',?,?,'Inactive') returning id
+                    """, code(), ownerId, employee);
+            jdbc.update("""
+                    insert into temporary_inactive_requests(request_id,target_employee_id,start_date,end_date)
+                    values (?,?,?,?)
+                    """, source, employee, start, start.plusDays(5));
+            jdbc.update("""
+                    update workflow_requests set status='APPROVED',submitted_at=CURRENT_TIMESTAMP-interval '1 hour',
+                    routing_snapshot='{}',decided_at=CURRENT_TIMESTAMP,effective_date=? where id=?
+                    """, start, source);
+            jdbc.update("update employee_status_periods set effective_to=? where employee_id=?", start, employee);
+            jdbc.update("""
+                    insert into employee_status_periods(employee_id,status,effective_from,effective_to,
+                        source_request_id,actor_username) values (?,'TEMPORARILY_INACTIVE',?,?,?,?)
+                    """, employee, start, start.plusDays(6), source, OWNER);
+        });
+        var days = employment.resolve(period, employee);
+        assertThat(days.get(8).result()).isEqualTo(Result.ACTIVE);
+        assertThat(days.get(9).result()).isEqualTo(Result.INACTIVE_POLICY_REVIEW);
+        assertThat(days.get(15).result()).isEqualTo(Result.MISSING_EMPLOYMENT_CONTEXT);
+        approveExit(employee, start.plusDays(2));
+        var exit = employment.resolve(period, employee);
+        assertThat(exit.get(11).result()).isEqualTo(Result.INACTIVE_POLICY_REVIEW);
+        assertThat(exit.get(12).result()).isEqualTo(Result.AFTER_EXIT);
     }
 
     @Test
@@ -7635,7 +7726,7 @@ from attendance_manual_revision_days where revision_id=?
         return new TransactionTemplate(transactions);
     }
 
-    private long joined(LocalDate join, long department, long team) {
+    private long pendingEmployee(LocalDate join) {
         String unique = code();
         long employee =
                 id(
@@ -7648,6 +7739,11 @@ values (?,?,'Synthetic','Manual',DATE '1990-01-01','OTHER','fixture@personal.tes
                         unique.toLowerCase(Locale.ROOT) + "@peoplebase.test",
                         UUID.randomUUID().toString().replace("-", "").repeat(2),
                         join);
+        return employee;
+    }
+
+    private long joined(LocalDate join, long department, long team) {
+        long employee = pendingEmployee(join);
         placement(employee, "EMPLOYEE", department, team, join, null);
         employees.confirmJoin(
                 employee,
@@ -7722,33 +7818,40 @@ values (?,?,'Synthetic','Manual',DATE '1990-01-01','OTHER','fixture@personal.tes
                 uploader);
     }
 
+    private long approveExit(long employee, LocalDate lwd) {
+        return tx().execute(status -> {
+            long source =
+                    id(
+                            "insert into"
+                                + " workflow_requests(request_code,request_type,requester_id,target_employee_id,reason)"
+                                + " values (?,'RESIGNATION',?,?,'Approved LWD"
+                                + " fixture') returning id",
+                            code(),
+                            ownerId,
+                            employee);
+            jdbc.update(
+                    "insert into"
+                        + " resignation_requests(request_id,target_employee_id,proposed_last_working_date,approved_last_working_date)"
+                        + " values (?,?,?,?)",
+                    source,
+                    employee,
+                    lwd,
+                    lwd);
+            jdbc.update(
+                    "update workflow_requests set"
+                        + " status='APPROVED',submitted_at=CURRENT_TIMESTAMP-interval"
+                        + " '1 hour',routing_snapshot='{}',decided_at=CURRENT_TIMESTAMP,effective_date=?"
+                        + " where id=?",
+                    lwd.plusDays(1),
+                    source);
+            return source;
+        });
+    }
+
     private void resign(long employee, LocalDate lwd) {
         tx().executeWithoutResult(
                         status -> {
-                            long source =
-                                    id(
-                                            "insert into"
-                                                + " workflow_requests(request_code,request_type,requester_id,target_employee_id,reason)"
-                                                + " values (?,'RESIGNATION',?,?,'Approved LWD"
-                                                + " fixture') returning id",
-                                            code(),
-                                            ownerId,
-                                            employee);
-                            jdbc.update(
-                                    "insert into"
-                                        + " resignation_requests(request_id,target_employee_id,proposed_last_working_date,approved_last_working_date)"
-                                        + " values (?,?,?,?)",
-                                    source,
-                                    employee,
-                                    lwd,
-                                    lwd);
-                            jdbc.update(
-                                    "update workflow_requests set"
-                                        + " status='APPROVED',submitted_at=CURRENT_TIMESTAMP-interval"
-                                        + " '1 hour',routing_snapshot='{}',decided_at=CURRENT_TIMESTAMP,effective_date=?"
-                                        + " where id=?",
-                                    lwd.plusDays(1),
-                                    source);
+                            long source = approveExit(employee, lwd);
                             jdbc.update(
                                     "update employee_status_periods set effective_to=? where"
                                             + " employee_id=?",
