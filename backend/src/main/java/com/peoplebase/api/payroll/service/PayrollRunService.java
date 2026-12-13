@@ -110,7 +110,7 @@ public class PayrollRunService {
         var result=receipt(header,run,false,"SOURCE_STALE"); commands.record(input.requestKey(),period,actor,"REVIEW",input,result); return result;
     }
     public Receipt reject(@Positive long period,@NotNull @Valid Change input,String username) {
-        return serial().execute(s->{
+        try { return serial().execute(s->{
             store.reserve(); long actor=access.begin(username,Action.REVIEW,true);
             var header=store.period(period,true); var authority=access.authorize(username,header,Action.REVIEW);
             var replay=commands.replay(input.requestKey(),period,actor,"REJECT",input,Receipt.class);
@@ -122,7 +122,7 @@ public class PayrollRunService {
             var updated=store.transition(header,"INPUT_LOCKED",null,null);
             store.event(period,run.id(),"REJECT",actor,input.reason().strip()); audit(authority,run.id(),"REJECT",input.reason(),updated);
             var result=receipt(updated,run,true,null); commands.record(input.requestKey(),period,actor,"REJECT",input,result); return result;
-        });
+        }); } catch(ConcurrencyFailureException ex) { throw new ConflictException("Run hoặc nguồn đang thay đổi; kiểm tra lại phiên bản."); }
     }
     private void verifySources(Period period,Run run) {
         var captured=snapshots.loadCurrent(period.periodId(),run.snapshotId());
@@ -210,8 +210,10 @@ public class PayrollRunService {
                 period.snapshotVersion()==null && run!=null ? run.snapshotVersion() : period.snapshotVersion(),accepted,blocker);
     }
     private void audit(PayrollRunFoundation.Authority authority,long run,String action,String reason,Period period) {
-        payroll.recordAudit(authority.actorId(),"PAYROLL_RUN_"+action,"PayrollRun",run,reason,Map.of(),Map.of(
+        var values=new LinkedHashMap<String,String>(Map.of(
                 "periodId",Long.toString(period.periodId()),"revision",Long.toString(period.revision()),
                 "permission",authority.action().permission,"grant",authority.grant().toString()));
+        if(authority.protectedGrant()!=null) values.put("protectedGrant",authority.protectedGrant().toString());
+        payroll.recordAudit(authority.actorId(),"PAYROLL_RUN_"+action,"PayrollRun",run,reason,Map.of(),values);
     }
 }

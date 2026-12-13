@@ -14,7 +14,14 @@ import org.springframework.transaction.annotation.*;
 @Transactional(propagation=Propagation.MANDATORY)
 public class PayrollRunStore {
     private final JdbcTemplate jdbc;
-    public void reserve() { jdbc.queryForObject("select id from user_accounts where account_type='SYSTEM_OWNER' for update nowait",Long.class); }
+    public void reserve() {
+        try { jdbc.queryForObject("select id from user_accounts where account_type='SYSTEM_OWNER' for update nowait",Long.class); }
+        catch(org.springframework.dao.ConcurrencyFailureException ex) { throw new ConflictException("Kỳ đang có lệnh khác; kiểm tra phiên bản và thử lại."); }
+        catch(org.springframework.jdbc.UncategorizedSQLException ex) {
+            if("55P03".equals(ex.getSQLException().getSQLState())) throw new ConflictException("Kỳ đang có lệnh khác; kiểm tra phiên bản và thử lại.");
+            throw ex;
+        }
+    }
     public Period period(long id,boolean lock) {
         return jdbc.query("""
                 select p.id,p.status,p.workflow_revision,p.current_run_id,p.selected_run_id,p.input_snapshot_id,s.version_no,

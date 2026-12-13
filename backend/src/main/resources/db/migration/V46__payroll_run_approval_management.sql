@@ -176,7 +176,8 @@ BEGIN
         RETURN NULL;
     END IF;
     IF p.current_run_id IS DISTINCT FROM r.id OR p.input_snapshot_id<>r.snapshot_id
-        OR p.status IS DISTINCT FROM (CASE r.status WHEN 'CALCULATED' THEN 'CALCULATED' WHEN 'IN_REVIEW' THEN 'IN_REVIEW' ELSE 'APPROVED' END)
+        OR NOT((r.status='CALCULATED' AND p.status='CALCULATED') OR (r.status='IN_REVIEW' AND p.status='IN_REVIEW')
+            OR (r.status='APPROVED' AND p.status IN ('APPROVED','CLOSED')))
         OR NOT EXISTS(SELECT FROM payroll_calculation_receipts WHERE run_id=r.id)
         OR NOT EXISTS(SELECT FROM payroll_run_events WHERE run_id=r.id AND action='EXECUTE') THEN
         RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='Payroll Run, complete receipt and current period must agree at COMMIT';
@@ -288,7 +289,9 @@ BEGIN
     IF r.workflow_version=1 AND ((r.reviewed_at IS NOT NULL AND NOT EXISTS(SELECT FROM payroll_run_events
         WHERE run_id=r.id AND action='REVIEW' AND actor_id=r.reviewed_by_id))
         OR (r.status='APPROVED' AND NOT EXISTS(SELECT FROM payroll_run_events
-            WHERE run_id=r.id AND action='APPROVE' AND actor_id=r.approved_by_id))) THEN
+            WHERE run_id=r.id AND action='APPROVE' AND actor_id=r.approved_by_id))
+        OR (r.status='SUPERSEDED' AND NOT EXISTS(SELECT FROM payroll_run_events
+            WHERE run_id=r.id AND action IN ('REJECT','RECALCULATE')))) THEN
         RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='Payroll review and approval require atomic decision history';
     END IF;
     RETURN NULL;

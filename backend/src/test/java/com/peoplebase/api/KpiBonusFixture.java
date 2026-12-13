@@ -9,11 +9,15 @@ record KpiBonusFixture(JdbcTemplate jdbc, long employee, long maker, long approv
     }
 
     long setup() {
+        return setup(java.time.LocalDate.of(2031,1,1));
+    }
+
+    long setup(java.time.LocalDate cycleStart) {
         long cycle = id("""
                 insert into performance_cycles(code,start_date,scoring_policy_id,rating_policy_id,created_by_id)
-                select 'JAN','2031-01-01',s.id,r.id,? from kpi_scoring_policies s cross join kpi_rating_policies r
+                select 'JAN',?::date,s.id,r.id,? from kpi_scoring_policies s cross join kpi_rating_policies r
                 returning id
-                """, maker);
+                """, cycleStart,maker);
         long definition = id("""
                 insert into kpi_definitions(code,revision_no,name,measurement_unit,scoring_method,aggregation_method,created_by_id)
                 values ('QUALITY',1,'Quality','NUMBER','MANUAL','MANUAL',?) returning id
