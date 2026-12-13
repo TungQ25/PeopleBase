@@ -21,6 +21,7 @@ import com.peoplebase.api.payroll.dto.CompensationDtos;
 import com.peoplebase.api.payroll.dto.PayrollPlanDtos;
 import com.peoplebase.api.payroll.service.CompensationService;
 import com.peoplebase.api.payroll.service.PayrollOvertimeEligibilityService;
+import com.peoplebase.api.payroll.service.PayrollOvertimeReconciliationService;
 import com.peoplebase.api.payroll.service.PayrollOvertimeEligibilityService.Outcome;
 import com.peoplebase.api.payroll.service.PayrollPlanAssignmentService;
 import com.peoplebase.api.payroll.service.PayrollOvertimePostingService;
@@ -132,6 +133,7 @@ class OvertimePolicyIntegrationTests {
     @Autowired Flyway flyway;
     private long ownerId;
     @Autowired PayrollOvertimeEligibilityService payrollEligibility;
+    @Autowired PayrollOvertimeReconciliationService reconciliation;
     @Autowired PayrollPlanAssignmentService payrollPlans;
     @Autowired CompensationService salaries;
     @Autowired PayrollOvertimePostingService payrollPostings;
@@ -1253,6 +1255,7 @@ class OvertimePolicyIntegrationTests {
         assertThat(checked.checks().getLast().blockers()).containsExactly("OT_PAID_POSTING_MISSING");
         assertThat(payrollPostings.validate(OWNER,salary,t.id())).isEqualTo(checked);
         assertThatThrownBy(() -> payrollEligibility.evaluate(actor,salary,t.id())).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> reconciliation.reconcile(actor,salary,t.id())).isInstanceOf(AccessDeniedException.class);
         verifyPayrollEligibility(salary,t.id(),date);
         var change = new OvertimeCompensationDtos.Command(UUID.randomUUID(),CORRECT_TYPE,ids,COMPENSATORY_LEAVE,null,"correct");
         assertThatThrownBy(() -> compensation.act(t.id(),past.id(),change,actor)).isInstanceOf(ConflictException.class);
@@ -1269,6 +1272,10 @@ class OvertimePolicyIntegrationTests {
         var partial = new OvertimeCompensationDtos.Command(UUID.randomUUID(),CORRECT_TYPE,List.of(ids.getFirst()),COMPENSATORY_LEAVE,null,"partial");
         assertThatThrownBy(() -> compensation.act(t.id(),past.id(),partial,actor)).isInstanceOf(ConflictException.class);
         var corrected = compensation.act(t.id(),past.id(),change,actor);
+        var resolved = reconciliation.reconcile(OWNER,salary,t.id());
+        assertThat(resolved.blockers()).isEmpty();
+        assertThat(resolved.entries()).hasSize(2).allSatisfy(entry ->
+                assertThat(entry.status()).isEqualTo(PayrollOvertimeReconciliationService.Status.EXCLUDED));
         assertThat(payrollEligibility.evaluate(OWNER,salary,t.id()).details()).hasSize(2).allSatisfy(d -> {
             assertThat(d.outcome()).isEqualTo(Outcome.EXCLUDED);
             assertThat(d.multiplier()).isNull();
@@ -1449,6 +1456,12 @@ class OvertimePolicyIntegrationTests {
         assertThat(eligible.posting().source().detail().policyRevision()).isOne();
         assertThat(checks.getLast().blockers()).containsExactly("OT_PAID_POSTING_MISSING");
         assertThat(checks.getLast().multiplier()).isNull();
+        var report = reconciliation.reconcile(OWNER,period,employee);
+        assertThat(report.entries()).hasSize(2);
+        assertThat(report.entries().getFirst().status()).isEqualTo(PayrollOvertimeReconciliationService.Status.BLOCKED);
+        assertThat(report.entries().getFirst().blockers()).isNotEmpty();
+        assertThat(report.entries().getLast().blockers()).containsExactly("OT_PAID_POSTING_MISSING");
+        assertThat(reconciliation.reconcile(OWNER,period,employee)).isEqualTo(report);
     }
 
     private long count(String sql, Object... args) { return jdbc.queryForObject(sql, Long.class, args); }

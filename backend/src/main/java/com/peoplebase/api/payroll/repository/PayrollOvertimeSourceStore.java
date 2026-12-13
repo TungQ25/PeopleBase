@@ -13,6 +13,18 @@ import org.springframework.stereotype.Repository;
 public class PayrollOvertimeSourceStore {
     private final JdbcTemplate jdbc;
 
+    public record Claim(long detailId, long confirmationId, long postingId) {}
+
+    // A replacement confirmation cannot earn a second original claim, even across payroll periods.
+    public List<Claim> claims(long employee, LocalDate from, LocalDate to) {
+        return jdbc.query("""
+                select c.ot_detail_id, r.ot_confirmation_id, r.ot_posting_id
+                from payroll_earning_claims c
+                join payroll_source_references r on r.id=c.source_reference_id and r.employee_id=c.employee_id
+                where c.employee_id=? and c.ot_detail_id is not null and r.work_date>=? and r.work_date<?
+                """, (rs, n) -> new Claim(rs.getLong(1), rs.getLong(2), rs.getLong(3)), employee, from, to);
+    }
+
     public record Confirmation(long id, int version, String status, String outcome, long windowId,
                                long attendancePeriodId, Long calculationId, Instant confirmedAt,
                                Instant start, Instant end, BigDecimal seconds, boolean blocked, boolean stale,

@@ -56,8 +56,18 @@ public class PayrollOvertimeBasisService {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Preview preview(String username, long period, long employee) {
         var context = access.view(username, period, employee);
+        compensation.view(username, context.authority().target());
+        return resolve(context);
+    }
+
+    List<String> blockers(PayrollOvertimeFoundation.Context context) {
+        return resolve(context).blockers();
+    }
+
+    private Preview resolve(PayrollOvertimeFoundation.Context context) {
         var target = context.authority().target();
-        compensation.view(username, target);
+        long employee = target.employeeId();
+        long period = context.basis().periodId();
         var candidates = plans.candidates(period, employee);
         var evidence = attendance.inspect(employee, target.from(), target.to().minusDays(1));
         var policy = workPolicies.findPolicy(period);

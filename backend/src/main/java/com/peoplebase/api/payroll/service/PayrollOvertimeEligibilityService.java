@@ -24,12 +24,17 @@ public class PayrollOvertimeEligibilityService {
     public enum Outcome { ELIGIBLE, BLOCKED, EXCLUDED }
 
     public record Evaluation(Check posting, Outcome outcome, Long assignmentId, Long contractId,
-                             BigDecimal multiplier, List<String> blockers) {}
+                             BigDecimal multiplier, List<String> blockers, boolean otherPlan) {}
     public record Result(long employeeId, PeriodBasis basis, List<Evaluation> details) {}
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Result evaluate(String username, long period, long employee) {
-        var result = postings.validate(username, period, employee);
+        return evaluate(postings.validate(username, period, employee));
+    }
+
+    Result evaluate(PayrollOvertimePostingService.Result result) {
+        long employee = result.employeeId();
+        long period = result.basis().periodId();
         if (result.checks().isEmpty()) return new Result(employee, result.basis(), List.of());
         var candidates = plans.candidates(period, employee).stream()
                 .collect(Collectors.toMap(Candidate::date, c -> c));
@@ -46,9 +51,9 @@ public class PayrollOvertimeEligibilityService {
 
     static Evaluation evaluate(Check check, Candidate day, boolean otherPlan) {
         if (otherPlan || check.status() == Status.NO_OVERTIME || check.status() == Status.COMPENSATORY_LEAVE)
-            return new Evaluation(check, Outcome.EXCLUDED, null, null, null, List.of());
+            return new Evaluation(check, Outcome.EXCLUDED, null, null, null, List.of(), otherPlan);
         if (check.status() == Status.BLOCKED)
-            return new Evaluation(check, Outcome.BLOCKED, null, null, null, check.blockers());
+            return new Evaluation(check, Outcome.BLOCKED, null, null, null, check.blockers(), false);
 
         var detail = check.source().detail();
         var issues = new ArrayList<String>();
@@ -70,7 +75,7 @@ public class PayrollOvertimeEligibilityService {
         else if (detail.paidMultiplier() == null || detail.paidMultiplier().signum() <= 0)
             issues.add("OT_INVALID_MULTIPLIER");
         return issues.isEmpty()
-                ? new Evaluation(check, Outcome.ELIGIBLE, assignment, contract, detail.paidMultiplier(), List.of())
-                : new Evaluation(check, Outcome.BLOCKED, assignment, contract, null, List.copyOf(issues));
+                ? new Evaluation(check, Outcome.ELIGIBLE, assignment, contract, detail.paidMultiplier(), List.of(), false)
+                : new Evaluation(check, Outcome.BLOCKED, assignment, contract, null, List.copyOf(issues), false);
     }
 }
