@@ -30,15 +30,21 @@ public class PayrollKpiBonusAmountService {
         var context = result.context();
         compensation.view(username, context.authority().target());
         var checks = result.details().stream().map(detail -> {
-            var amount = store.amount(employee, context.payoutPeriodCode(), detail.eligibility().source());
-            return check(detail, amount.orElse(null), context.status());
+            return check(context, detail);
         }).toList();
         return new Result(context, checks);
     }
 
-    private static Check check(Detail detail, Amount amount, PayrollPeriodStatus status) {
+    // An already scoped payroll reader can reconcile blockers without receiving compensation values.
+    List<String> blockers(Context context, Detail detail) {
+        return check(context, detail).blockers();
+    }
+
+    private Check check(Context context, Detail detail) {
+        var amount = store.amount(context.authority().target().employeeId(), context.payoutPeriodCode(),
+                detail.eligibility().source()).orElse(null);
         var blockers = new ArrayList<>(detail.eligibility().blockers());
-        if (status != PayrollPeriodStatus.OPEN) blockers.add("PERIOD_NOT_OPEN");
+        if (context.status() != PayrollPeriodStatus.OPEN) blockers.add("PERIOD_NOT_OPEN");
         switch (detail.timing()) {
             case MISSED_CUTOFF -> blockers.add("KPI_MISSED_CUTOFF");
             case UNKNOWN -> blockers.add("KPI_CUTOFF_UNKNOWN");

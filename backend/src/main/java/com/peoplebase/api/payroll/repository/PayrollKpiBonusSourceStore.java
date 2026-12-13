@@ -13,6 +13,34 @@ import org.springframework.stereotype.Repository;
 public class PayrollKpiBonusSourceStore {
     private final JdbcTemplate jdbc;
 
+    public record Evidence(long awardId, long proposalId, int version, boolean publishedHere,
+                           boolean blockingIssue, boolean claimed, boolean sameClaim) {}
+
+    // Keep the old period visible after a correction, without disclosing the other period's proposal.
+    public List<Evidence> evidence(long period, long employee) {
+        return jdbc.query("""
+                select a.id award_id,coalesce(p.id,r.bonus_proposal_id) proposal_id,
+                       coalesce(p.version_no,r.bonus_version_no) version_no,p.id is not null published_here,
+                       exists(select from performance_issues i
+                              where i.cycle_id=a.cycle_id and i.blocking and i.resolved_at is null
+                                and (i.employee_id is null or i.employee_id=a.employee_id)
+                                and (i.review_version_id is null or i.review_version_id=p.review_version_id)
+                                and (i.proposal_id is null or i.proposal_id=p.id)) blocking_issue,
+                       c.item_id is not null claimed,
+                       c.period_id=q.id and r.bonus_proposal_id=p.id and r.bonus_version_no=p.version_no same_claim
+                from payroll_periods q
+                join kpi_bonus_awards a on a.employee_id=?
+                left join kpi_bonus_proposals p on p.award_id=a.id and p.version_no=a.current_approved_version_no
+                    and p.status='APPROVED' and p.payout_period_code=q.code
+                left join payroll_earning_claims c on c.bonus_award_id=a.id and c.employee_id=a.employee_id
+                left join payroll_source_references r on r.id=c.source_reference_id and r.employee_id=a.employee_id
+                where q.id=? and (p.id is not null or c.period_id=q.id)
+                order by a.cycle_id,a.id
+                """, (rs, n) -> new Evidence(rs.getLong("award_id"), rs.getLong("proposal_id"),
+                rs.getInt("version_no"), rs.getBoolean("published_here"), rs.getBoolean("blocking_issue"),
+                rs.getBoolean("claimed"), rs.getBoolean("same_claim")), employee, period);
+    }
+
     public record Amount(BigDecimal approved, BigDecimal proposed, String currency, boolean componentValid,
                          boolean traceValid) {}
 

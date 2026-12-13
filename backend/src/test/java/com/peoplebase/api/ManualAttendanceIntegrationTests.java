@@ -80,6 +80,7 @@ import com.peoplebase.api.payroll.service.PayrollKpiBonusSourceResolver;
 import com.peoplebase.api.payroll.service.PayrollKpiBonusEligibilityService;
 import com.peoplebase.api.payroll.service.PayrollKpiBonusCutoffService;
 import com.peoplebase.api.payroll.service.PayrollKpiBonusAmountService;
+import com.peoplebase.api.payroll.service.PayrollKpiBonusReconciliationService;
 import com.peoplebase.api.payroll.repository.PayrollKpiBonusSourceStore;
 import com.peoplebase.api.payroll.service.PayrollKpiBonusCutoffService.Timing;
 import com.peoplebase.api.payroll.service.WorkCreditFoundation;
@@ -225,6 +226,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired PayrollKpiBonusEligibilityService bonusEligibility;
     @Autowired PayrollKpiBonusCutoffService bonusCutoff;
     @Autowired PayrollKpiBonusAmountService bonusAmounts;
+    @Autowired PayrollKpiBonusReconciliationService bonusReconciliation;
     @Autowired PayrollKpiBonusSourceStore bonusStore;
     @Autowired WorkCreditFoundation credits;
     @Autowired PayableWorkMinutesService payableWork;
@@ -677,6 +679,48 @@ class ManualAttendanceIntegrationTests {
     }
 
     @Test
+    void payrollKpiBonusReconcilesScopedIssuesWithoutChangingTheSource() {
+        long period = openSalaryPeriod();
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        assignInputPlan(employee);
+        laborContract(employee, DAY, null);
+        var fixture = bonusFixture(employee, member(), member());
+        long award = fixture.setup();
+        long review = tx().execute(s -> fixture.lockReview(1));
+        long first = fixture.propose(award, review, 1, "FEB");
+        String viewer = member();
+        assertThatThrownBy(() -> bonusReconciliation.reconcile(viewer, period, employee))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(viewer, "ORGANIZATION", PayrollKpiBonusFoundation.VIEW);
+        assertThat(bonusReconciliation.reconcile(viewer, period, employee).entries()).isEmpty();
+        tx().executeWithoutResult(s -> {
+            fixture.submit(first);
+            fixture.approve(first);
+        });
+        var ready = bonusReconciliation.reconcile(viewer, period, employee);
+        assertThat(ready.blockers()).isEmpty();
+        assertThat(ready.entries()).singleElement().satisfies(entry -> {
+            assertThat(entry.status()).isEqualTo(PayrollKpiBonusReconciliationService.Status.READY);
+            assertThat(entry.proposalId()).isEqualTo(first);
+        });
+        assertThatThrownBy(() -> bonusAmounts.validate(viewer, period, employee)).isInstanceOf(AccessDeniedException.class);
+        long issue = id("""
+                insert into performance_issues(cycle_id,employee_id,proposal_id,code,blocking,detail,created_by_id)
+                select cycle_id,employee_id,id,'SOURCE_VERSION_CONFLICT',true,'Fixture',?
+                from kpi_bonus_proposals where id=? returning id
+                """, ownerId, first);
+        var blocked = bonusReconciliation.reconcile(viewer, period, employee);
+        assertThat(blocked.blockers()).containsExactly("KPI_BLOCKING_SOURCE_ISSUE");
+        assertThat(blocked.entries().getFirst().status()).isEqualTo(PayrollKpiBonusReconciliationService.Status.BLOCKED);
+        assertThat(bonusReconciliation.reconcile(viewer, period, employee)).isEqualTo(blocked);
+        jdbc.update("update performance_issues set resolved_at=now(),resolved_by_id=?,resolution_reason='Fixed' where id=?",
+                ownerId, issue);
+        assertThat(bonusReconciliation.reconcile(viewer, period, employee)).isEqualTo(ready);
+        assertThat(count("select count(*) from payroll_earning_claims")).isZero();
+        assertThat(count("select count(*) from payroll_issues")).isZero();
+    }
+
+    @Test
     void payrollKpiBonusValidatesExactApprovalWithoutReplacingItWithSuggestion() {
         long period = openSalaryPeriod();
         long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
@@ -712,6 +756,8 @@ class ManualAttendanceIntegrationTests {
         assertThat(bonusStore.amount(employee, "FEB", source)).isEmpty();
         var invalid = bonusAmounts.validate(viewer, period, employee).checks().getFirst();
         assertThat(invalid.blockers()).containsExactly("KPI_INVALID_APPROVED_AMOUNT");
+        assertThat(bonusReconciliation.reconcile(viewer, period, employee).blockers())
+                .containsExactly("KPI_INVALID_APPROVED_AMOUNT");
         assertThat(invalid.approvedAmount()).isNull();
         assertThat(invalid.previewVnd()).isNull();
         assertThat(count("select count(*) from payroll_items")).isZero();
@@ -862,6 +908,10 @@ class ManualAttendanceIntegrationTests {
                 .satisfies(source -> assertThat(source.proposalId()).isEqualTo(next));
         tx().executeWithoutResult(s -> fixture.lockReview(2));
         assertThat(bonusSources.resolve(OWNER, march, employee).sources()).isEmpty();
+        assertThat(bonusReconciliation.reconcile(OWNER, period, employee).entries()).isEmpty();
+        var stale = bonusReconciliation.reconcile(OWNER, march, employee);
+        assertThat(stale.blockers()).containsExactly("KPI_STALE_REVIEW");
+        assertThat(stale.entries().getFirst().proposalId()).isEqualTo(next);
     }
 
     @Test
