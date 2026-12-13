@@ -38,6 +38,8 @@ import com.peoplebase.api.attendance.service.AttendancePeriodFoundation.Action;
 import com.peoplebase.api.payroll.service.PayrollFoundation;
 import com.peoplebase.api.payroll.service.WorkCreditPolicyService;
 import com.peoplebase.api.payroll.service.PayrollPolicyService;
+import com.peoplebase.api.payroll.service.PayrollPeriodService;
+import com.peoplebase.api.payroll.dto.PayrollPeriodDtos.Create;
 import com.peoplebase.api.payroll.dto.PayrollPolicyDtos;
 import com.peoplebase.api.payroll.service.OvertimeBasisPolicyService;
 import com.peoplebase.api.payroll.dto.OvertimeBasisPolicyDtos;
@@ -145,6 +147,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired PayrollFoundation payroll;
     @Autowired WorkCreditPolicyService workCredit;
     @Autowired PayrollPolicyService payrollPolicies;
+    @Autowired PayrollPeriodService salaryPeriods;
     @Autowired OvertimeBasisPolicyService overtimeBasis;
     @Autowired AttendancePeriodService periodService;
     @Autowired AttendancePeriodReadinessService periodReadiness;
@@ -359,6 +362,105 @@ class ManualAttendanceIntegrationTests {
         assertThat(overtimeBasis.detail(original.id(), OWNER)).isEqualTo(original);
         assertThatThrownBy(() -> jdbc.update("delete from overtime_basis_policies where id=?", original.id()))
                 .isInstanceOf(org.springframework.dao.DataAccessException.class);
+    }
+
+    private long salaryPolicy(String plan, int expected, LocalDate start, LocalDate end, long work, long basis) {
+        return payrollPolicies.register(new PayrollPolicyDtos.Register(plan, expected, start, end, work, basis,
+                payrollDecision(ownerId), "Policy"), OWNER).id();
+    }
+
+    @Test
+    void payrollPeriodApiCreatesOnlyOpenCalendarMonthsWithDedicatedGrant() throws Exception {
+        long work = workCredit.register(new Register(0, DAY, null, payrollDecision(ownerId), "Work"), OWNER).id();
+        LocalDate leap = LocalDate.of(2032, 2, 29);
+        long policy = salaryPolicy("MONTHLY", 0, leap.withDayOfMonth(1), leap.plusDays(1), work, registerBasis(DAY, null));
+        String actor = member();
+        String path = "/api/payroll/periods";
+        String body = json.writeValueAsString(new Create(" FEB ", "2032-02", policy, leap, "Open February"));
+        mvc.perform(post(path).contentType("application/json").content(body)).andExpect(status().isUnauthorized());
+        grant(actor, "ORGANIZATION", Command.MANAGE_PERIOD.permission);
+        grant(actor, "SELF", Command.CREATE_PERIOD.permission);
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", Command.CREATE_PERIOD.permission);
+        for (var bad : List.of(body.replace("2032-02\"", "2032-13\""),
+                body.replace("2032-02-29", "2032-02-28"), body.replace("{", "{\"status\":\"INPUT_LOCKED\","),
+                body.replace("{", "{\"planCode\":\"OTHER\","), body.replace("Open February", " ")))
+            mvc.perform(post(path).with(user(actor)).contentType("application/json").content(bad))
+                    .andExpect(status().isBadRequest());
+        mvc.perform(post(path).with(user(actor)).contentType("application/json")
+                .content(json.writeValueAsString(new Create("FEB", "2032-02", 999999L, leap, "Missing"))))
+                .andExpect(status().isNotFound());
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.code").value("FEB"))
+                .andExpect(jsonPath("$.policyId").value(policy)).andExpect(jsonPath("$.policyVersionNo").value(1))
+                .andExpect(jsonPath("$.startDate").value("2032-02-01")).andExpect(jsonPath("$.endDate").value("2032-02-29"))
+                .andExpect(jsonPath("$.planCode").value("MONTHLY")).andExpect(jsonPath("$.status").value("OPEN"));
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isConflict());
+        assertThat(count("""
+                select count(*) from payroll_periods p join audit_logs a on a.entity_id=p.id
+                where a.entity_type='PayrollPeriod' and a.action='PAYROLL_CREATE_PERIOD' and a.actor_username=?
+                and a.reason='Open February' and a.after_data->'values'->>'policyId'=?
+                and p.status='OPEN' and p.input_snapshot_id is null and p.selected_run_id is null
+                """, actor, Long.toString(policy))).isOne();
+    }
+
+    @Test
+    void payrollPeriodRequiresExactCoverageAndSeparatesPlanFromPolicyVersion() {
+        long work = workCredit.register(new Register(0, DAY, null, payrollDecision(ownerId), "Work"), OWNER).id();
+        long basis = registerBasis(DAY, null);
+        var end = LocalDate.of(2031, 2, 28);
+        long late = salaryPolicy("A", 0, end.withDayOfMonth(2), null, work, basis);
+        long shortPolicy = salaryPolicy("A", 1, DAY, end, work, basis);
+        long valid = salaryPolicy("A", 2, DAY, null, work, basis);
+        long other = salaryPolicy("B", 0, DAY, null, work, basis);
+        for (long invalid : List.of(late, shortPolicy))
+            assertThatThrownBy(() -> salaryPeriods.create(new Create("FEB", "2031-02", invalid, end, "Gap"), OWNER))
+                    .isInstanceOf(ConflictException.class);
+        var feb = salaryPeriods.create(new Create("FEB", "2031-02", valid, end, "Valid"), OWNER);
+        assertThat(feb.endDate()).isEqualTo(end);
+        assertThat(feb.policyVersionNo()).isEqualTo(3);
+        assertThatThrownBy(() -> salaryPeriods.create(new Create("FEB", "2031-02", other, end, "Code"), OWNER))
+                .isInstanceOf(ConflictException.class);
+        salaryPeriods.create(new Create("FEB-B", "2031-02", other, end, "Different plan"), OWNER);
+        var march = new Create("MAR", "2031-03", late, end.plusDays(32), "Adjacent");
+        assertThat(salaryPeriods.create(march, OWNER).policyId()).isEqualTo(late);
+        assertThatThrownBy(() -> salaryPeriods.create(new Create("MAR2", "2031-03", valid, end.plusDays(32), "Overlap"), OWNER))
+                .isInstanceOf(ConflictException.class);
+        assertThat(count("select count(*) from payroll_periods")).isEqualTo(3);
+    }
+
+    @Test
+    void payrollPeriodRollsBackAndSerializesConcurrentCreation() throws Exception {
+        long work = workCredit.register(new Register(0, DAY, null, payrollDecision(ownerId), "Work"), OWNER).id();
+        long policy = salaryPolicy("A", 0, DAY, null, work, registerBasis(DAY, null));
+        var payout = LocalDate.of(2032, 1, 5);
+        var request = new Create("DEC", "2031-12", policy, payout, "Year end");
+        tx().executeWithoutResult(s -> {
+            salaryPeriods.create(request, OWNER);
+            s.setRollbackOnly();
+        });
+        assertThat(count("select count(*) from payroll_periods")).isZero();
+        assertThat(count("select count(*) from audit_logs where action='PAYROLL_CREATE_PERIOD'")).isZero();
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var waiting = tx().execute(s -> {
+                salaryPeriods.create(request, OWNER);
+                int pid = jdbc.queryForObject("select pg_backend_pid()", Integer.class);
+                var retry = pool.submit(() -> catchThrowable(() -> salaryPeriods.create(
+                        new Create("DEC2", "2031-12", policy, payout, "Concurrent"), OWNER)));
+                try {
+                    awaitBlocked(pid);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
+                }
+                return retry;
+            });
+            assertThat(waiting.get(10, TimeUnit.SECONDS)).isInstanceOf(ConflictException.class);
+        }
+        assertThat(count("select count(*) from payroll_periods")).isOne();
+        assertThat(count("select count(*) from audit_logs where action='PAYROLL_CREATE_PERIOD'")).isOne();
     }
 
     private long registerBasis(LocalDate start, LocalDate end) {
