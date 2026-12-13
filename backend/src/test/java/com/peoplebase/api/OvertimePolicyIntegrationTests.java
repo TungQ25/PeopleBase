@@ -17,6 +17,7 @@ import static com.peoplebase.api.overtime.dto.OvertimeWorkflowDtos.Operation.*;
 
 import com.peoplebase.api.overtime.dto.OvertimePolicyDtos.*;
 import com.peoplebase.api.overtime.enums.*;
+import com.peoplebase.api.payroll.service.PayrollOvertimePostingService;
 import com.peoplebase.api.payroll.service.PayrollOvertimeSourceResolver;
 import java.math.BigDecimal;
 import com.peoplebase.api.overtime.service.OvertimePolicyService;
@@ -124,6 +125,7 @@ class OvertimePolicyIntegrationTests {
     @Autowired ObjectMapper json;
     @Autowired Flyway flyway;
     private long ownerId;
+    @Autowired PayrollOvertimePostingService payrollPostings;
     @Autowired PayrollOvertimeSourceResolver payrollSources;
 
     private long salaryPeriod(LocalDate date) {
@@ -950,6 +952,7 @@ class OvertimePolicyIntegrationTests {
         String actor = reviewer();
         workflow.act(t.id(),past.id(),action(past.version(),APPROVE),actor);
         assertThatThrownBy(() -> payrollSources.resolve(actor,salary,t.id())).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> payrollPostings.validate(actor,salary,t.id())).isInstanceOf(AccessDeniedException.class);
         var pending = payrollSources.resolve(OWNER,salary,t.id()).sources().getFirst();
         assertThat(pending.blockers()).containsExactly("OT_PENDING_CONFIRMATION");
         assertThat(pending.detail().current()).isNull();
@@ -974,6 +977,10 @@ class OvertimePolicyIntegrationTests {
         assertThat(confirmed.detail().current().status()).isEqualTo("CONFIRMED_NO_OVERTIME");
         assertThat(confirmed.detail().current().seconds()).isZero();
         assertThat(confirmed.detail().current().start()).isNull();
+        var noWork = payrollPostings.validate(OWNER,salary,t.id()).checks().getFirst();
+        assertThat(noWork.status()).isEqualTo(PayrollOvertimePostingService.Status.NO_OVERTIME);
+        assertThat(noWork.paidPostingId()).isNull();
+        assertThat(noWork.blockers()).isEmpty();
         assertThat(payrollSources.resolve(OWNER,salaryPeriod(date.plusMonths(1)),t.id()).sources()).isEmpty();
         assertThat(first.overdue()).isTrue();
         assertThat(count("select count(*) from overtime_issues where detail_id=? and resolved_at is not null",detail)).isOne();
@@ -988,6 +995,8 @@ class OvertimePolicyIntegrationTests {
         assertThat(reopened.detail().current()).isNull();
         assertThat(reopened.detail().lastVersion()).isOne();
         assertThat(reopened.blockers()).containsExactly("OT_PENDING_CONFIRMATION");
+        assertThat(payrollPostings.validate(OWNER,salary,t.id()).checks().getFirst().blockers())
+                .containsExactly("OT_PENDING_CONFIRMATION");
         var start = date.atTime(12,0).atZone(java.time.ZoneId.of("Asia/Ho_Chi_Minh")).toInstant();
         var end = start.plusSeconds(8*3600+1);
         var missing = new OvertimeConfirmationDtos.Command(UUID.randomUUID(),CONFIRM,1,calc,start,end,null,"adjust");
@@ -1003,6 +1012,8 @@ class OvertimePolicyIntegrationTests {
         var updated = payrollSources.resolve(OWNER,salary,t.id()).sources();
         assertThat(updated).hasSize(1);
         assertThat(updated.getFirst().blockers()).contains("OT_BLOCKED_SOURCE");
+        assertThat(payrollPostings.validate(OWNER,salary,t.id()).checks().getFirst().blockers())
+                .containsExactly("OT_BLOCKED_SOURCE");
         assertThat(updated.getFirst().detail().current().id()).isEqualTo(blocked.confirmationId());
         assertThat(updated.getFirst().detail().current().version()).isEqualTo(2);
         assertThat(updated.getFirst().detail().current().seconds()).isEqualByComparingTo("28801");
@@ -1190,6 +1201,10 @@ class OvertimePolicyIntegrationTests {
         });
         assertThat(paidSources.getFirst().detail().current().start()).isEqualTo(start);
         assertThat(paidSources.getFirst().detail().current().seconds()).isEqualByComparingTo("3179");
+        assertThat(payrollPostings.validate(OWNER,salary,t.id()).checks()).hasSize(2).allSatisfy(check -> {
+            assertThat(check.blockers()).containsExactly("OT_PAID_POSTING_MISSING");
+            assertThat(check.paidPostingId()).isNull();
+        });
         assertThatThrownBy(() -> manual.create(t.id(),new CreateManualLogRequest(date,AttendanceEventType.CHECK_OUT,
                 start.plusSeconds(6600),"late evidence",code(),null),OWNER))
                 .isInstanceOf(ConflictException.class).hasMessageContaining("consumer");
@@ -1219,14 +1234,34 @@ class OvertimePolicyIntegrationTests {
         assertThat(compensation.act(t.id(),past.id(),post,actor).benefits().getFirst().postingId())
                 .isEqualTo(result.benefits().getFirst().postingId());
         assertThat(count("select confirmed_seconds from overtime_payroll_sources where request_id=?",past.id())).isEqualTo(3179);
+        var checked = payrollPostings.validate(OWNER,salary,t.id());
+        assertThat(checked.checks()).hasSize(2);
+        var granted = checked.checks().getFirst();
+        assertThat(granted.status()).isEqualTo(PayrollOvertimePostingService.Status.PAID_GRANT);
+        assertThat(granted.paidPostingId()).isEqualTo(result.benefits().getFirst().postingId());
+        assertThat(granted.source().detail().current().id()).isEqualTo(ids.getFirst());
+        assertThat(granted.blockers()).isEmpty();
+        assertThat(checked.checks().getLast().blockers()).containsExactly("OT_PAID_POSTING_MISSING");
+        assertThat(payrollPostings.validate(OWNER,salary,t.id())).isEqualTo(checked);
         var change = new OvertimeCompensationDtos.Command(UUID.randomUUID(),CORRECT_TYPE,ids,COMPENSATORY_LEAVE,null,"correct");
         assertThatThrownBy(() -> compensation.act(t.id(),past.id(),change,actor)).isInstanceOf(ConflictException.class);
         var reverse = new OvertimeCompensationDtos.Command(UUID.randomUUID(),REVERSE_PAID,List.of(ids.getFirst()),null,null,"reverse");
         compensation.act(t.id(),past.id(),reverse,actor);
         assertThat(count("select count(*) from overtime_payroll_sources where request_id=?",past.id())).isZero();
+        var reversed = payrollPostings.validate(OWNER,salary,t.id()).checks().getFirst();
+        assertThat(reversed.blockers()).containsExactly("OT_PAID_POSTING_REVERSED");
+        assertThat(reversed.paidPostingId()).isNull();
+        assertThat(reversed.source().detail().current().grantId()).isEqualTo(granted.paidPostingId());
+        assertThat(reversed.source().detail().current().reversalId()).isNotNull();
         var partial = new OvertimeCompensationDtos.Command(UUID.randomUUID(),CORRECT_TYPE,List.of(ids.getFirst()),COMPENSATORY_LEAVE,null,"partial");
         assertThatThrownBy(() -> compensation.act(t.id(),past.id(),partial,actor)).isInstanceOf(ConflictException.class);
         var corrected = compensation.act(t.id(),past.id(),change,actor);
+        assertThat(payrollPostings.validate(OWNER,salary,t.id()).checks()).hasSize(2).allSatisfy(check -> {
+            assertThat(check.status()).isEqualTo(PayrollOvertimePostingService.Status.COMPENSATORY_LEAVE);
+            assertThat(check.paidPostingId()).isNull();
+            assertThat(check.blockers()).isEmpty();
+        });
+        assertThat(count("select count(*) from payroll_source_snapshots where period_id=?",salary)).isZero();
         assertThat(payrollSources.resolve(OWNER,salary,t.id()).sources()).hasSize(2).allSatisfy(s -> {
             assertThat(s.detail().originalType()).isEqualTo("PAID");
             assertThat(s.detail().current().outcome()).isEqualTo("COMPENSATORY_LEAVE");

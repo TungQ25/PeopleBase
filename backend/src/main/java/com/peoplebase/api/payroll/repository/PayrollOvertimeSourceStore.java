@@ -15,7 +15,8 @@ public class PayrollOvertimeSourceStore {
 
     public record Confirmation(long id, int version, String status, String outcome, long windowId,
                                long attendancePeriodId, Long calculationId, Instant confirmedAt,
-                               Instant start, Instant end, BigDecimal seconds, boolean blocked, boolean stale) {}
+                               Instant start, Instant end, BigDecimal seconds, boolean blocked, boolean stale,
+                               Long grantId, Long reversalId, boolean livePaidGrant) {}
 
     public record Detail(long requestId, long detailId, long approvalDecisionId, LocalDate workDate,
                          long scheduleId, long policyId, String dayContext, String originalType,
@@ -30,7 +31,8 @@ public class PayrollOvertimeSourceStore {
                        d.last_confirmation_no,b.confirmation_id,b.version_no,b.compensation_outcome,b.window_id,
                        b.period_id,b.calculation_id,b.confirmed_seconds,b.blocked,
                        not overtime_live_calculation(b.calculation_id) stale,
-                       v.outcome_status,v.confirmed_at,v.confirmed_start,v.confirmed_end
+                       v.outcome_status,v.confirmed_at,v.confirmed_start,v.confirmed_end,
+                       b.posting_id,b.reversal_id,paid.posting_id is not null live_paid_grant
                 from overtime_request_details d
                 join workflow_requests h on h.id=d.request_id and h.status in ('APPROVED','COMPLETED')
                 join overtime_approvals a on a.request_id=d.request_id and a.employee_id=d.employee_id
@@ -41,6 +43,9 @@ public class PayrollOvertimeSourceStore {
                 left join overtime_confirmation_versions v on v.id=b.confirmation_id
                     and v.employee_id=d.employee_id and v.work_date=d.work_date and v.schedule_id=d.schedule_id
                     and v.approved_period=d.approved_span and v.day_context=d.day_context
+                left join overtime_payroll_sources paid on paid.posting_id=b.posting_id
+                    and paid.confirmation_id=v.id and paid.detail_id=d.id and paid.employee_id=d.employee_id
+                    and paid.window_id=v.window_id and paid.confirmed_seconds=v.confirmed_seconds
                 where d.employee_id=? and d.work_date>=? and d.work_date<? and d.approved_span is not null
                 order by d.work_date,d.request_id,d.detail_no
                 """, (rs, n) -> {
@@ -51,7 +56,9 @@ public class PayrollOvertimeSourceStore {
                     rs.getString("compensation_outcome"), rs.getLong("window_id"), rs.getLong("period_id"),
                     rs.getObject("calculation_id", Long.class), rs.getTimestamp("confirmed_at").toInstant(),
                     start == null ? null : start.toInstant(), end == null ? null : end.toInstant(),
-                    rs.getBigDecimal("confirmed_seconds"), rs.getBoolean("blocked"), rs.getBoolean("stale"));
+                    rs.getBigDecimal("confirmed_seconds"), rs.getBoolean("blocked"), rs.getBoolean("stale"),
+                    rs.getObject("posting_id", Long.class), rs.getObject("reversal_id", Long.class),
+                    rs.getBoolean("live_paid_grant"));
             return new Detail(rs.getLong("request_id"), rs.getLong("id"), rs.getLong("decision_id"),
                     rs.getObject("work_date", LocalDate.class), rs.getLong("schedule_id"), rs.getLong("policy_id"),
                     rs.getString("day_context"), rs.getString("compensation_type"), rs.getString("detail_status"),
