@@ -39,6 +39,8 @@ import com.peoplebase.api.payroll.service.PayrollFoundation;
 import com.peoplebase.api.payroll.service.PayrollInputFoundation;
 import com.peoplebase.api.payroll.service.PayrollInputValidation;
 import com.peoplebase.api.payroll.service.PayrollInputService;
+import com.peoplebase.api.payroll.service.PayrollInputConfirmationService;
+import com.peoplebase.api.payroll.dto.PayrollInputDtos.ConfirmInput;
 import com.peoplebase.api.payroll.service.PayrollImportService;
 import com.peoplebase.api.payroll.dto.PayrollInputDtos.ImportRequest;
 import java.nio.file.Files;
@@ -171,6 +173,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired PayrollInputFoundation inputAccess;
     @Autowired PayrollInputValidation inputValidation;
     @Autowired PayrollInputService payrollInputs;
+    @Autowired PayrollInputConfirmationService inputConfirmations;
     @Autowired PayrollImportService payrollImports;
     @org.junit.jupiter.api.io.TempDir static Path archive;
     @Autowired CompensationEligibility eligibility;
@@ -2033,6 +2036,144 @@ class ManualAttendanceIntegrationTests {
         }
         assertThat(count("select count(*) from payroll_manual_inputs")).isOne();
         assertThat(count("select count(*) from audit_logs where entity_type='PayrollManualInput'")).isOne();
+    }
+
+    @Test
+    void payrollInputConfirmationRequiresGrantAndExplicitZeroAndPreservesEarlierVersions() throws Exception {
+        long period = openSalaryPeriod();
+        long employee = eligibleInputEmployee();
+        String actor = member();
+        payrollInputs.enterDeductions(period, deductionEntry(employee, 0, "First"), OWNER);
+        payrollInputs.enterDeductions(period, deductionEntry(employee, 1, "Corrected"), OWNER);
+        String path = "/api/payroll/periods/" + period + "/inputs/deductions/2/confirm";
+        var request = new ConfirmInput(employee, true, true);
+        String body = json.writeValueAsString(request);
+        mvc.perform(post(path).contentType("application/json").content(body)).andExpect(status().isUnauthorized());
+        grant(actor, "ORGANIZATION", PayrollInputFoundation.Action.ENTER.permission);
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", PayrollInputFoundation.Action.CONFIRM.permission);
+        assertThatThrownBy(() -> inputConfirmations.deductions(period, 1, request, actor))
+                .isInstanceOf(ConflictException.class);
+        for (String invalid : List.of(json.writeValueAsString(new ConfirmInput(employee, true, false)),
+                json.writeValueAsString(new ConfirmInput(employee, false, true)),
+                body.replace("{", "{\"pitAmount\":10,"))) {
+            mvc.perform(post(path).with(user(actor)).contentType("application/json").content(invalid))
+                    .andExpect(status().isBadRequest());
+        }
+        assertThat(count("select count(*) from payroll_deduction_inputs where confirmed")).isZero();
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.confirmed").value(true))
+                .andExpect(jsonPath("$.versionNo").value(2)).andExpect(jsonPath("$.length()").value(4));
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isConflict());
+        assertThat(count("""
+                select count(*) from payroll_deduction_inputs d join user_accounts u on u.id=d.confirmed_by_id
+                where d.version_no=2 and d.confirmed and d.pit_amount=0 and d.entered_by_id=? and u.username=?
+                """, ownerId, actor)).isOne();
+        assertThat(count("select count(*) from payroll_deduction_inputs where version_no=1 and not confirmed")).isOne();
+        assertThat(count("""
+                select count(*) from audit_logs where action='PAYROLL_INPUT_CONFIRM' and actor_username=?
+                and after_data->'values'->>'versionNo'='2' and after_data->'values'->>'acknowledgeZero'='true'
+                and after_data::text not like '%12345678%'
+                """, actor)).isOne();
+        var readiness = payrollReadiness.read(period, OWNER);
+        assertThat(readiness.days()).filteredOn(d -> d.employeeId() == employee).hasSize(28)
+                .allSatisfy(d -> assertThat(d.blockers()).doesNotContain("UNCONFIRMED_DEDUCTIONS"));
+        long reviewer = id("select employee_id from user_accounts where username=?", actor);
+        assertThat(readiness.days()).filteredOn(d -> d.employeeId() == reviewer).hasSize(28)
+                .allSatisfy(d -> assertThat(d.blockers()).contains("UNCONFIRMED_DEDUCTIONS"));
+        assertThat(readiness.blockers()).contains("UNCONFIRMED_DEDUCTIONS");
+        assertThatThrownBy(() -> jdbc.update("update payroll_deduction_inputs set pit_amount=1 where version_no=2"))
+                .isInstanceOf(org.springframework.dao.DataAccessException.class);
+        payrollInputs.enterDeductions(period, deductionEntry(employee, 2, "Next"), OWNER);
+        assertThat(payrollReadiness.read(period, OWNER).days()).filteredOn(d -> d.employeeId() == employee).hasSize(28)
+                .allSatisfy(d -> assertThat(d.blockers()).contains("UNCONFIRMED_DEDUCTIONS"));
+        prepareSalarySnapshot(period);
+        assertThatThrownBy(() -> inputConfirmations.deductions(period, 3, request, actor))
+                .isInstanceOf(ConflictException.class);
+    }
+
+    @Test
+    void payrollInputConfirmationRechecksArchivedWorkbookAndPinsBatch() throws Exception {
+        long period = openSalaryPeriod();
+        long employee = eligibleInputEmployee();
+        var bytes = deductionWorkbook(inputCode(employee));
+        long file = archiveWorkbook(ownerId, bytes);
+        var batch = payrollImports.importDeductions(period, new ImportRequest(file, "Source", code()), OWNER);
+        String key = jdbc.queryForObject("select storage_key from document_assets where id=?", String.class, file);
+        var path = archive.resolve(Path.of(key).getFileName());
+        String actor = member();
+        grant(actor, "ORGANIZATION", PayrollInputFoundation.Action.CONFIRM.permission);
+        var request = new ConfirmInput(employee, true, true);
+        var changed = bytes.clone();
+        changed[0] ^= 1;
+        Files.write(path, changed);
+        assertThatThrownBy(() -> inputConfirmations.deductions(period, 1, request, actor))
+                .isInstanceOf(ConflictException.class);
+        assertThat(count("select count(*) from payroll_deduction_inputs where confirmed")).isZero();
+        Files.write(path, bytes);
+        assertThat(inputConfirmations.deductions(period, 1, request, actor).confirmed()).isTrue();
+        assertThat(count("""
+                select count(*) from audit_logs where action='PAYROLL_INPUT_CONFIRM'
+                    and after_data->'values'->>'importBatchId'=?
+                """, batch.batchId().toString())).isOne();
+    }
+
+    @Test
+    void payrollInputManualConfirmationChecksTargetAndOriginalEvidence() throws Exception {
+        long period = openSalaryPeriod();
+        long employee = eligibleInputEmployee();
+        long other = eligibleInputEmployee();
+        long id = payrollInputs.enterManual(period, new EnterManual(employee, "ADVANCE_RECOVERY",
+                BigDecimal.TEN, "Evidence", payrollDecision(ownerId), code()), OWNER).id();
+        String actor = member();
+        grant(actor, "ORGANIZATION", PayrollInputFoundation.Action.CONFIRM.permission);
+        String path = "/api/payroll/periods/" + period + "/inputs/manual/" + id + "/confirm";
+        mvc.perform(post(path).with(user(actor)).contentType("application/json")
+                .content(json.writeValueAsString(new ConfirmInput(other, true, false)))).andExpect(status().isConflict());
+        var body = json.writeValueAsString(new ConfirmInput(employee, true, false));
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.id").value(id))
+                .andExpect(jsonPath("$.confirmed").value(true)).andExpect(jsonPath("$.length()").value(4));
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(body))
+                .andExpect(status().isConflict());
+        assertThat(count("select count(*) from payroll_manual_inputs where id=? and amount=10 and confirmed", id)).isOne();
+        assertThatThrownBy(() -> jdbc.update("delete from payroll_manual_inputs where id=?", id))
+                .isInstanceOf(org.springframework.dao.DataAccessException.class);
+        assertThat(payrollReadiness.read(period, OWNER).blockers()).doesNotContain("UNCONFIRMED_MANUAL_INPUT");
+    }
+
+    @Test
+    void payrollInputConfirmationRollsBackAndSerializesConcurrentRequests() throws Exception {
+        long period = openSalaryPeriod();
+        long employee = eligibleInputEmployee();
+        long id = payrollInputs.enterManual(period, new EnterManual(employee, "PROJECT_BONUS",
+                BigDecimal.ONE, "Bonus", null, code()), OWNER).id();
+        var request = new ConfirmInput(employee, true, false);
+        tx().executeWithoutResult(s -> {
+            inputConfirmations.manual(period, id, request, OWNER);
+            s.setRollbackOnly();
+        });
+        assertThat(count("select count(*) from payroll_manual_inputs where confirmed")).isZero();
+        assertThat(count("select count(*) from audit_logs where action='PAYROLL_INPUT_CONFIRM'")).isZero();
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var waiting = tx().execute(s -> {
+                inputConfirmations.manual(period, id, request, OWNER);
+                int pid = jdbc.queryForObject("select pg_backend_pid()", Integer.class);
+                var other = pool.submit(() -> catchThrowable(() -> inputConfirmations.manual(period, id, request, OWNER)));
+                try {
+                    awaitBlocked(pid);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
+                }
+                return other;
+            });
+            assertThat(waiting.get(10, TimeUnit.SECONDS)).isInstanceOf(ConflictException.class);
+        }
+        assertThat(count("select count(*) from payroll_manual_inputs where confirmed")).isOne();
+        assertThat(count("select count(*) from audit_logs where action='PAYROLL_INPUT_CONFIRM'")).isOne();
     }
 
     private long payrollDecision(long uploader) {

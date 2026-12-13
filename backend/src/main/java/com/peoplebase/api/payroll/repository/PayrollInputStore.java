@@ -50,12 +50,16 @@ public class PayrollInputStore {
 
     // The employee lock serializes recovery across periods, including pending entries and re-uploaded evidence.
     public boolean advanceRecorded(long employee, long evidence) {
+        return advanceRecorded(employee, evidence, null);
+    }
+
+    public boolean advanceRecorded(long employee, long evidence, Long excludeId) {
         return Boolean.TRUE.equals(jdbc.queryForObject("""
                 select exists(select from payroll_manual_inputs m
                     join document_assets original on original.id=m.evidence_asset_id
                     join document_assets incoming on incoming.id=? and lower(incoming.sha256)=lower(original.sha256)
-                    where m.employee_id=? and m.component_code='ADVANCE_RECOVERY')
-                """, Boolean.class, evidence, employee));
+                    where m.employee_id=? and m.component_code='ADVANCE_RECOVERY' and m.id is distinct from ?::bigint)
+                """, Boolean.class, evidence, employee, excludeId));
     }
 
     public long insertManual(long period, long employee, String component, BigDecimal amount, String note,

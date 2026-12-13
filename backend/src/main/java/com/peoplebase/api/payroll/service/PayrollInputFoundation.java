@@ -83,16 +83,38 @@ public class PayrollInputFoundation {
     }
 
     public void auditManual(String username, Authority authority, long employee, long id) {
+        if (authority.action() != Action.ENTER) throw AuthorizationService.denied();
+        auditManual(username, authority, employee, id, false);
+    }
+
+    void auditManual(String username, Authority authority, long employee, long id, boolean acknowledgeZero) {
         verify(username, authority, employee);
         if (authority.action() == Action.IMPORT || !inputs.matchesManual(authority.period().id(), employee, id,
                 authority.actorId(), authority.action() == Action.CONFIRM)) throw AuthorizationService.denied();
-        record(authority, employee, "PayrollManualInput", id, new LinkedHashMap<>());
+        record(authority, employee, "PayrollManualInput", id, confirmationRefs(authority, acknowledgeZero));
     }
 
     // V11 deductions have a composite key. The period is the audit entity ID, with employee/version in the payload.
     public void auditDeduction(String username, Authority authority, long employee, int version, Long batch) {
+        if (authority.action() != Action.ENTER) throw AuthorizationService.denied();
         verify(username, authority, employee);
-        recordDeduction(authority, employee, version, batch);
+        recordDeduction(authority, employee, version, batch, false);
+    }
+
+    void auditConfirmation(String username, Authority authority, long employee, int version, Long batch,
+                           boolean acknowledgeZero) {
+        if (authority.action() != Action.CONFIRM) throw AuthorizationService.denied();
+        verify(username, authority, employee);
+        recordDeduction(authority, employee, version, batch, acknowledgeZero);
+    }
+
+    private Map<String, String> confirmationRefs(Authority authority, boolean acknowledgeZero) {
+        var refs = new LinkedHashMap<String, String>();
+        if (authority.action() == Action.CONFIRM) {
+            refs.put("sourceVerified", "true");
+            refs.put("acknowledgeZero", Boolean.toString(acknowledgeZero));
+        }
+        return refs;
     }
 
     public void auditImport(String username, Authority authority, long batch, Map<Long, Integer> versions) {
@@ -102,15 +124,15 @@ public class PayrollInputFoundation {
         var allowed = Set.copyOf(authority.employees());
         versions.forEach((employee, version) -> {
             if (!allowed.contains(employee)) throw AuthorizationService.denied();
-            recordDeduction(authority, employee, version, batch);
+            recordDeduction(authority, employee, version, batch, false);
         });
     }
 
-    private void recordDeduction(Authority authority, long employee, int version, Long batch) {
+    private void recordDeduction(Authority authority, long employee, int version, Long batch, boolean acknowledgeZero) {
         if (authority.action() == Action.IMPORT && batch == null || authority.action() == Action.ENTER && batch != null
                 || !inputs.matchesDeduction(authority.period().id(), employee, version, authority.actorId(),
                         authority.action() == Action.CONFIRM, batch)) throw AuthorizationService.denied();
-        var refs = new LinkedHashMap<String, String>();
+        var refs = confirmationRefs(authority, acknowledgeZero);
         refs.put("versionNo", Integer.toString(version));
         if (batch != null) refs.put("importBatchId", batch.toString());
         record(authority, employee, "PayrollDeductionInput", authority.period().id(), refs);

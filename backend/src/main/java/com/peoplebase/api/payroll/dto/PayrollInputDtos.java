@@ -8,6 +8,15 @@ import java.util.List;
 public final class PayrollInputDtos {
     private PayrollInputDtos() {}
 
+    public record ConfirmInput(@NotNull @Positive Long employeeId,
+                               @NotNull @AssertTrue Boolean sourceVerified,
+                               @NotNull Boolean acknowledgeZero) {
+        @JsonAnySetter
+        public void rejectUnknown(String field, Object value) {
+            throw new IllegalArgumentException("Trường không được hỗ trợ: " + field);
+        }
+    }
+
     public record EnterManual(@NotNull @Positive Long employeeId,
                               @NotBlank @Pattern(regexp = "PROJECT_BONUS|OTHER_EARNINGS|ADVANCE_RECOVERY|OTHER_DEDUCTIONS")
                               String componentCode,

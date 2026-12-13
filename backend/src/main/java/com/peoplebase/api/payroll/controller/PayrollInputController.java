@@ -3,6 +3,7 @@ package com.peoplebase.api.payroll.controller;
 import com.peoplebase.api.payroll.dto.PayrollInputDtos.*;
 import com.peoplebase.api.payroll.service.PayrollInputService;
 import com.peoplebase.api.payroll.service.PayrollImportService;
+import com.peoplebase.api.payroll.service.PayrollInputConfirmationService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -15,6 +16,19 @@ import org.springframework.web.bind.annotation.*;
 public class PayrollInputController {
     private final PayrollInputService inputs;
     private final PayrollImportService imports;
+    private final PayrollInputConfirmationService confirmations;
+
+    @PostMapping("/manual/{id}/confirm")
+    public ManualReceipt confirmManual(@PathVariable long periodId, @PathVariable long id,
+                                       @Valid @RequestBody ConfirmInput input, Authentication actor) {
+        return confirmations.manual(periodId, id, input, actor.getName());
+    }
+
+    @PostMapping("/deductions/{version}/confirm")
+    public DeductionReceipt confirmDeductions(@PathVariable long periodId, @PathVariable int version,
+                                              @Valid @RequestBody ConfirmInput input, Authentication actor) {
+        return confirmations.deductions(periodId, version, input, actor.getName());
+    }
 
     @PostMapping("/manual")
     @ResponseStatus(HttpStatus.CREATED)
