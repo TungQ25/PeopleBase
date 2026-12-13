@@ -72,6 +72,10 @@ import com.peoplebase.api.payroll.dto.CompensationDtos.Revise;
 import java.math.BigDecimal;
 import com.peoplebase.api.payroll.service.WorkCreditPolicyService;
 import com.peoplebase.api.payroll.service.WorkCreditFoundation;
+import com.peoplebase.api.payroll.service.WorkCreditScheduleResolver;
+import com.peoplebase.api.payroll.service.WorkCreditScheduleResolver.Pattern;
+import com.peoplebase.api.attendance.dto.WorkCalendarDtos.*;
+import com.peoplebase.api.attendance.enums.CalendarDayType;
 import com.peoplebase.api.payroll.service.PayrollPolicyService;
 import com.peoplebase.api.payroll.service.PayrollPeriodService;
 import com.peoplebase.api.payroll.service.PayrollReadinessService;
@@ -200,6 +204,9 @@ class ManualAttendanceIntegrationTests {
     @Autowired CompensationService compensationService;
     @Autowired WorkCreditPolicyService workCredit;
     @Autowired WorkCreditFoundation credits;
+    @Autowired WorkCreditScheduleResolver creditSchedules;
+    @Autowired WorkCalendarService workCalendar;
+    @Autowired WorkCalendarAdjustmentService calendarAdjustments;
     @Autowired PayrollPolicyService payrollPolicies;
     @Autowired PayrollPeriodService salaryPeriods;
     @Autowired PayrollReadinessService payrollReadiness;
@@ -3068,6 +3075,82 @@ class ManualAttendanceIntegrationTests {
                 insert into document_assets(storage_key,sha256,content_type,byte_size,classification,uploaded_by_id,uploaded_at)
                 values (?,repeat('a',64),'application/pdf',100,'PAYROLL_DECISION',?,CURRENT_TIMESTAMP) returning id
                 """, "fixture/" + code(), uploader);
+    }
+
+    @Test
+    void workCreditScheduleResolvesCalendarRevisionsAndOffDaysWithoutGeneratingShifts() {
+        long period = openSalaryPeriod();
+        var monday = LocalDate.of(2031, 2, 3);
+        var holiday = workCalendar.create(new CreateCalendarDayRequest(monday, CalendarDayType.PUBLIC_HOLIDAY,
+                "Holiday", "Approved"), OWNER);
+        calendarAdjustments.adjust(holiday.id(), new AdjustCalendarDayRequest(0, true,
+                CalendarDayType.COMPANY_DAY_OFF, "Company day", "Revised"), OWNER);
+        var removed = workCalendar.create(new CreateCalendarDayRequest(monday.plusDays(1),
+                CalendarDayType.PUBLIC_HOLIDAY, "Old", "Approved"), OWNER);
+        calendarAdjustments.adjust(removed.id(), new AdjustCalendarDayRequest(0, false,
+                CalendarDayType.PUBLIC_HOLIDAY, "Old", "Cancelled"), OWNER);
+        var f = fixture(false, false, false);
+        String actor = member();
+        assertThatThrownBy(() -> creditSchedules.resolve(actor, period, f.employee()))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(actor, "ORGANIZATION", WorkCreditFoundation.VIEW);
+        var days = creditSchedules.resolve(actor, period, f.employee());
+        assertThat(days).hasSize(28).allSatisfy(d -> {
+            assertThat(d.blockers()).isEmpty();
+            assertThat(d.scheduleId()).isEqualTo(f.schedule());
+            assertThat(d.inclusionId()).isNotNull();
+            assertThat(d.settingsId()).isNotNull();
+            assertThat(d.timezone()).isEqualTo("Asia/Ho_Chi_Minh");
+        });
+        assertThat(days.get(1).pattern()).isEqualTo(Pattern.OFF);
+        assertThat(days.get(1).slots()).isEmpty();
+        var day = days.get(2);
+        assertThat(day.date()).isEqualTo(monday);
+        assertThat(day.calendarId()).isEqualTo(holiday.id());
+        assertThat(day.calendarType()).isEqualTo("COMPANY_DAY_OFF");
+        assertThat(day.calendarRevision()).isOne();
+        assertThat(day.pattern()).isEqualTo(Pattern.SCHEDULED);
+        var slot = day.slots().getFirst();
+        assertThat(slot.shiftId()).isEqualTo(f.shift());
+        assertThat(slot.revisionId()).isNotNull();
+        assertThat(slot.start()).isEqualTo(LocalTime.of(8, 0));
+        assertThat(slot.end()).isEqualTo(LocalTime.NOON);
+        assertThat(slot.scheduledShiftId()).isNull();
+        assertThat(days.get(3).calendarId()).isNull();
+        assertThat(days.get(3).calendarType()).isNull();
+        assertThat(days.get(3).calendarRevision()).isOne();
+        assertThat(count("select count(*) from scheduled_shifts")).isZero();
+    }
+
+    @Test
+    void workCreditSchedulePreservesGapsAndReplacesTheWholeCorrectedDay() {
+        var from = DAY.withDayOfMonth(1);
+        long work = workCredit.register(new Register(0, from, null, payrollDecision(ownerId), "Work"), OWNER).id();
+        long policy = salaryPolicy("JAN", 0, from, null, work, registerBasis(from, null));
+        long period = salaryPeriods.create(new Create("JAN", "2031-01", policy, from.plusMonths(1), "Open"), OWNER).id();
+        var f = fixture(true, true, false);
+        var original = creditSchedules.resolve(OWNER, period, f.employee());
+        assertThat(original).hasSize(31);
+        assertThat(original.subList(0, 5)).allSatisfy(d -> {
+            assertThat(d.pattern()).isEqualTo(Pattern.UNRESOLVED);
+            assertThat(d.blockers()).contains("ASSIGNMENT_MISSING");
+        });
+        assertThat(original.get(5).date()).isEqualTo(DAY);
+        assertThat(original.get(5).slots().getFirst().scheduledShiftId()).isEqualTo(f.base());
+        manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        var correction = readerCorrection(f);
+        var before = readerCounts();
+        var days = creditSchedules.resolve(OWNER, period, f.employee());
+        var corrected = days.get(5);
+        assertThat(corrected.correctionId()).isEqualTo(correction.id());
+        assertThat(corrected.correctionRevision()).isOne();
+        assertThat(corrected.scheduleId()).isNotEqualTo(f.schedule());
+        assertThat(corrected.slots()).hasSize(1);
+        assertThat(corrected.slots().getFirst().scheduledShiftId()).isNull();
+        assertThat(corrected.slots().getFirst().revisionId()).isEqualTo(original.get(5).slots().getFirst().revisionId());
+        assertThat(corrected.blockers()).contains("PENDING_SOURCE_RECONCILIATION");
+        assertThat(days.get(6)).isEqualTo(original.get(6));
+        assertThat(readerCounts()).isEqualTo(before);
     }
 
     @Test
