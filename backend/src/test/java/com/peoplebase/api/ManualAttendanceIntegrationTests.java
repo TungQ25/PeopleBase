@@ -77,6 +77,7 @@ import com.peoplebase.api.payroll.service.PayrollOvertimeBasisService;
 import com.peoplebase.api.payroll.service.PayrollOvertimeFoundation;
 import com.peoplebase.api.payroll.service.PayrollKpiBonusFoundation;
 import com.peoplebase.api.payroll.service.PayrollKpiBonusSourceResolver;
+import com.peoplebase.api.payroll.service.PayrollKpiBonusEligibilityService;
 import com.peoplebase.api.payroll.service.WorkCreditFoundation;
 import com.peoplebase.api.payroll.service.PayableWorkMinutesService;
 import com.peoplebase.api.payroll.service.StandardWorkMinutesService;
@@ -217,6 +218,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired PayrollOvertimeFoundation payrollOvertime;
     @Autowired PayrollKpiBonusFoundation kpiBonus;
     @Autowired PayrollKpiBonusSourceResolver bonusSources;
+    @Autowired PayrollKpiBonusEligibilityService bonusEligibility;
     @Autowired WorkCreditFoundation credits;
     @Autowired PayableWorkMinutesService payableWork;
     @Autowired StandardWorkMinutesService standardWork;
@@ -652,12 +654,7 @@ class ManualAttendanceIntegrationTests {
                 .isInstanceOf(AccessDeniedException.class);
     }
 
-    @Test
-    void payrollKpiBonusResolvesOnlyPublishedApprovalForCurrentLockedReviewAndPayout() {
-        long period = openSalaryPeriod();
-        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
-        String maker = member();
-        String approver = member();
+    private KpiBonusFixture bonusFixture(long employee, String maker, String approver) {
         jdbc.update("""
                 insert into permissions(code,name,module) values
                     ('kpi.bonus_create','Fixture submit','kpi'),('kpi.bonus_approve','Fixture approve','kpi')
@@ -668,8 +665,56 @@ class ManualAttendanceIntegrationTests {
         grant(approver, "ORGANIZATION", "kpi.approve");
         grant(approver, "ORGANIZATION", "kpi.bonus_approve");
         long actor = id("select id from user_accounts where username=?", maker);
-        var fixture = new KpiBonusFixture(jdbc, employee, actor,
+        return new KpiBonusFixture(jdbc, employee, actor,
                 id("select id from user_accounts where username=?", approver), asset(actor));
+    }
+
+    @Test
+    void payrollKpiBonusChecksPlanContractEmployeeTypeAndExitBeforePayout() {
+        long period = openSalaryPeriod();
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        String approver = member();
+        var fixture = bonusFixture(employee, member(), approver);
+        long award = fixture.setup();
+        long review = tx().execute(s -> fixture.lockReview(1));
+        assertThat(bonusEligibility.evaluate(OWNER, period, employee).details()).isEmpty();
+        long proposal = fixture.propose(award, review, 1, "FEB");
+        tx().executeWithoutResult(s -> {
+            fixture.submit(proposal);
+            fixture.approve(proposal);
+        });
+        assertThatThrownBy(() -> bonusEligibility.evaluate(approver, period, employee))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThat(bonusEligibility.evaluate(OWNER, period, employee).details().getFirst().blockers())
+                .containsExactly("MISSING_PLAN_ASSIGNMENT", "MISSING_PRIMARY_CONTRACT");
+        assignInputPlan(employee);
+        assertThat(bonusEligibility.evaluate(OWNER, period, employee).details().getFirst().blockers())
+                .containsExactly("MISSING_PRIMARY_CONTRACT");
+        laborContract(employee, DAY, null);
+        var eligible = bonusEligibility.evaluate(OWNER, period, employee).details().getFirst();
+        assertThat(eligible.outcome()).isEqualTo(PayrollKpiBonusEligibilityService.Outcome.ELIGIBLE);
+        assertThat(eligible.blockers()).isEmpty();
+        assertThat(eligible.source().proposalId()).isEqualTo(proposal);
+        String changeType = "update employees set employee_type_id=(select id from employee_types where code=?) where id=?";
+        jdbc.update(changeType, "PART_TIME", employee);
+        assertThat(bonusEligibility.evaluate(OWNER, period, employee).details().getFirst().blockers())
+                .containsExactly("KPI_INELIGIBLE_EMPLOYEE_TYPE");
+        jdbc.update(changeType, "REGULAR", employee);
+        approveExit(employee, LocalDate.of(2031, 2, 28));
+        var exit = bonusEligibility.evaluate(OWNER, period, employee).details().getFirst();
+        assertThat(exit.blockers()).containsExactly("KPI_RESIGNED_REVIEW");
+        assertThat(exit.outcome()).isEqualTo(PayrollKpiBonusEligibilityService.Outcome.BLOCKED);
+        assertThat(exit.source().proposalId()).isEqualTo(proposal);
+    }
+
+    @Test
+    void payrollKpiBonusResolvesOnlyPublishedApprovalForCurrentLockedReviewAndPayout() {
+        long period = openSalaryPeriod();
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        String maker = member();
+        String approver = member();
+        long actor = id("select id from user_accounts where username=?", maker);
+        var fixture = bonusFixture(employee, maker, approver);
         long award = fixture.setup();
         long review = tx().execute(s -> fixture.lockReview(1));
         assertThat(bonusSources.resolve(OWNER, period, employee).sources()).isEmpty();
