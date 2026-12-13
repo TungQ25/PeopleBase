@@ -31,6 +31,23 @@ public class PayrollPayslipStore {
         return versions(period,employee,version,null,1).stream().findFirst()
                 .orElseThrow(()->new ResourceNotFoundException("Không tìm thấy phiên bản phiếu lương."));
     }
+    public Version owned(long payslip,long employee) {
+        var row=jdbc.query("""
+                select s.period_id,r.version_no from payroll_payslips s join payroll_runs r on r.id=s.run_id
+                where s.id=? and s.employee_id=?
+                """,(rs,n)->new long[]{rs.getLong(1),rs.getInt(2)},payslip,employee).stream().findFirst()
+                .orElseThrow(()->new ResourceNotFoundException("Không tìm thấy phiếu lương đã phát hành."));
+        return version(row[0],employee,Math.toIntExact(row[1]));
+    }
+    public List<Long> published(long employee,Long before,int limit) {
+        return jdbc.queryForList("""
+                select s.id from payroll_payslips s join payroll_periods p on p.id=s.period_id and p.selected_run_id=s.run_id
+                join payroll_runs r on r.id=s.run_id and r.status='APPROVED' and r.workflow_version=1
+                join payroll_calculation_receipts c on c.run_id=r.id
+                join lateral(select operation from payroll_payslip_document_events e where e.payslip_id=s.id order by revision_no desc limit 1) d on true
+                where s.employee_id=? and d.operation<>'WITHDRAW' and (?::bigint is null or s.id<?) order by s.id desc limit ?
+                """,Long.class,employee,before,before,limit);
+    }
     public Detail detail(Version v) {
         if(!v.complete()) throw new ConflictException("Phiếu lương cũ thiếu kết quả đầy đủ cần đối soát trước khi sử dụng.");
         var segments=jdbc.query("""

@@ -263,6 +263,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired com.peoplebase.api.payroll.service.PayrollIssueService payrollIssues;
     @Autowired com.peoplebase.api.payroll.service.PayrollPayslipQueryService payslipQueries;
     @Autowired com.peoplebase.api.payroll.service.PayrollPayslipPublicationService payslipPublications;
+    @Autowired com.peoplebase.api.payroll.service.PayrollEmployeePayslipService ownPayslips;
     @Autowired com.peoplebase.api.overtime.service.OvertimePolicyService calculationOtPolicies;
     @Autowired com.peoplebase.api.overtime.service.OvertimeRequestService calculationOtRequests;
     @Autowired com.peoplebase.api.overtime.service.OvertimeWorkflowService calculationOtWorkflow;
@@ -4140,6 +4141,13 @@ class ManualAttendanceIntegrationTests {
     @ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
     void payrollCalculationUsesRealConfirmedPaidOtThroughCommittedItems(boolean managed) throws Exception {
+        verifyRealPaidOt(managed,false);
+    }
+    @Test
+    void employeePayslipAccessRequiresOwnActivePublishedVersion() throws Exception {
+        verifyRealPaidOt(true,true);
+    }
+    private void verifyRealPaidOt(boolean managed,boolean payslipAccess) throws Exception {
         var start=LocalDate.now(ZoneId.of("Asia/Ho_Chi_Minh")).withDayOfMonth(1).minusMonths(1);
         var end=start.plusMonths(1);
         var effective=start.minusMonths(1);
@@ -4275,6 +4283,7 @@ class ManualAttendanceIntegrationTests {
             mvc.perform(post("/api/payroll/periods/"+salary+"/runs/approve").with(user(payrollApprover))
                     .contentType("application/json").content(json.writeValueAsString(approval))).andExpect(status().isOk())
                     .andExpect(jsonPath("$.status").value("APPROVED"));
+            if(payslipAccess) exerciseEmployeePayslip(salary,employee,ownAccount,payrollApprover);
             return;
         }
         var serial=tx();
@@ -4289,6 +4298,45 @@ class ManualAttendanceIntegrationTests {
         assertThat(count("select count(*) from payroll_calculation_receipts")).isOne();
         assertThat(count("select count(*) from payroll_earning_claims")).isZero();
         assertThat(count("select count(*) from payroll_payment_records")).isZero();
+    }
+
+    private void exerciseEmployeePayslip(long period,long employee,String ownAccount,String other) throws Exception {
+        long slip=id("select id from payroll_payslips where employee_id=? and period_id=?",employee,period);
+        mvc.perform(get("/api/me/payslips")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/me/payslips").with(user(ownAccount))).andExpect(status().isForbidden());
+        jdbc.update("""
+                insert into management_level_permissions(management_level,permission_id,scope)
+                select 'EMPLOYEE',id,'SELF' from permissions where code='payslip.view_self'
+                """);
+        mvc.perform(get("/api/me/payslips").with(user(ownAccount))).andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty());
+        mvc.perform(get("/api/me/payslips/"+slip).with(user(ownAccount))).andExpect(status().isNotFound());
+        var published=payslipPublications.change(period,employee,1,new com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Publish(UUID.randomUUID(),0,
+                com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Operation.PUBLISH,"Employee publication"),OWNER);
+        var response=mvc.perform(get("/api/me/payslips/"+slip).with(user(ownAccount))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.payslip.version.employeeId").value(employee)).andExpect(jsonPath("$.document.revision").value(1)).andReturn();
+        assertThat(response.getResponse().getContentAsString()).doesNotContain("storageKey","actorId","reviewerComment","Statement","sha256");
+        mvc.perform(get("/api/me/payslips/"+slip).with(user(other))).andExpect(status().isNotFound());
+        mvc.perform(get("/api/me/payslips/"+slip+"/document").with(user(other))).andExpect(status().isNotFound());
+        mvc.perform(get("/api/me/payslips/"+slip+"/document").with(user(ownAccount))).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control","no-store"));
+        mvc.perform(get("/api/payroll/periods/"+period+"/employees/"+employee+"/payslips/1/sources/1")
+                .with(user(ownAccount)).param("purpose","Forbidden raw source")).andExpect(status().isForbidden());
+        payslipPublications.change(period,employee,1,new com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Publish(UUID.randomUUID(),1,
+                com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Operation.REPLACE,"New display"),OWNER);
+        mvc.perform(get("/api/me/payslips/"+slip+"/document").with(user(ownAccount)).param("revision","1"))
+                .andExpect(status().isOk()).andExpect(content().string(org.hamcrest.Matchers.containsString("Bản hiển thị: 2")));
+        payslipPublications.change(period,employee,1,new com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Publish(UUID.randomUUID(),2,
+                com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Operation.WITHDRAW,"Withdraw display"),OWNER);
+        mvc.perform(get("/api/me/payslips/"+slip+"/document").with(user(ownAccount))).andExpect(status().isNotFound());
+        assertThat(ownPayslips.history(null,20,ownAccount).items()).isEmpty();
+        payslipPublications.change(period,employee,1,new com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Publish(UUID.randomUUID(),3,
+                com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Operation.PUBLISH,"Reissue"),OWNER);
+        assertThat(ownPayslips.detail(slip,ownAccount).document().revision()).isEqualTo(4);
+        jdbc.update("update user_accounts set status='DISABLED' where username=?",ownAccount);
+        mvc.perform(get("/api/me/payslips/"+slip).with(user(ownAccount))).andExpect(status().isForbidden());
+        assertThat(payslipPublications.download(period,employee,1,4,"Authorized delivery preparation",OWNER)).isNotEmpty();
+        assertThat(jdbc.queryForObject("select status from user_accounts where username=?",String.class,ownAccount)).isEqualTo("DISABLED");
+        assertThat(count("select count(*) from audit_logs where action='PAYSLIP_SELF_DOWNLOAD'")).isEqualTo(2);
     }
 
     private void verifyWorkCreditCalculation(String mode) throws Exception {

@@ -16,7 +16,18 @@ public class PayrollPayslipFoundation {
     private final WorkflowGrantResolver grants;
     private final PayrollFoundation payroll;
     private final PayrollInputStore periods;
+    private final org.springframework.jdbc.core.JdbcTemplate jdbc;
     public record Authority(long actorId,Proof grant,Proof protectedGrant) {}
+    public record Self(long actorId,long employeeId,Proof grant) {}
+    public Self self(String username) {
+        // READ COMMITTED callers re-read authority after these locks; no stale snapshot after waiting.
+        jdbc.queryForList("select id from user_accounts where account_type='SYSTEM_OWNER' for share",Long.class);
+        jdbc.queryForList("select id from user_accounts where lower(username)=lower(?) for share",Long.class,username);
+        var actor=auth.access(username);
+        if(actor.employeeId()==null || !auth.canSelf(actor,"payslip.view_self",actor.employeeId())) throw AuthorizationService.denied();
+        var proof=grants.proof(actor,"payslip.view_self",List.of(auth.employeeAccess(actor,actor.employeeId(),actor.date())));
+        return new Self(actor.accountId(),actor.employeeId(),proof);
+    }
     public Authority staff(String username,long period,Collection<Long> employees,String permission,boolean write) {
         var actor=write?payroll.lockActor(username):auth.access(username);
         var p=periods.period(period);

@@ -28,4 +28,8 @@ public final class PayrollPayslipDtos {
                           @NotBlank @Size(max=2000) String reason) implements PayrollRunDtos.Input {}
     public record Document(long payslipId,int revision,String operation,String templateVersion,Instant recordedAt,Long actorId) {}
     public record Publication(long periodId,long employeeId,int runVersion,Document document) {}
+    public record PublishedDocument(int revision,String templateVersion,Instant publishedAt) {}
+    public record PublishedPayslip(Version version,PublishedDocument document) {}
+    public record SelfHistory(List<PublishedPayslip> items,Long nextBeforeId) {}
+    public record SelfDetail(Detail payslip,PublishedDocument document) {}
 }
