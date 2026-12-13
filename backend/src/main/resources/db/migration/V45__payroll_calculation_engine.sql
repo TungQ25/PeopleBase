@@ -149,3 +149,15 @@ CREATE TRIGGER payroll_run_credit_history BEFORE UPDATE OR DELETE ON payroll_run
     FOR EACH ROW EXECUTE FUNCTION employee_history_immutable();
 CREATE TRIGGER payroll_run_credit_no_truncate BEFORE TRUNCATE ON payroll_run_work_credits
     FOR EACH STATEMENT EXECUTE FUNCTION employee_history_immutable();
+
+CREATE FUNCTION check_payroll_calculation_net() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.status='APPROVED' AND EXISTS(SELECT FROM payroll_calculation_receipts WHERE run_id=NEW.id)
+        AND EXISTS(SELECT FROM payroll_payslips WHERE run_id=NEW.id AND net_amount<0) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Negative Net blocks Payroll approval';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER payroll_calculation_net BEFORE UPDATE ON payroll_runs
+    FOR EACH ROW EXECUTE FUNCTION check_payroll_calculation_net();
