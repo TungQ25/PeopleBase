@@ -36,6 +36,7 @@ import com.peoplebase.api.attendance.service.*;
 import com.peoplebase.api.attendance.repository.AttendancePayrollSource;
 import com.peoplebase.api.attendance.service.AttendancePeriodFoundation.Action;
 import com.peoplebase.api.payroll.service.PayrollFoundation;
+import com.peoplebase.api.payroll.service.PayrollInputFoundation;
 import com.peoplebase.api.payroll.service.CompensationFoundation;
 import com.peoplebase.api.payroll.service.CompensationEligibility;
 import com.peoplebase.api.payroll.service.CompensationService;
@@ -156,6 +157,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired AttendancePeriodFoundation periods;
     @Autowired PayrollFoundation payroll;
     @Autowired CompensationFoundation compensation;
+    @Autowired PayrollInputFoundation inputAccess;
     @Autowired CompensationEligibility eligibility;
     @Autowired CompensationService compensationService;
     @Autowired WorkCreditPolicyService workCredit;
@@ -1499,6 +1501,111 @@ class ManualAttendanceIntegrationTests {
                 .andExpect(jsonPath("$.assignment.id").value(id)).andExpect(jsonPath("$.events.length()").value(0));
     }
 
+    @Test
+    void payrollInputRequiresDedicatedGrantsAndWholeBatchScope() {
+        long period = openSalaryPeriod();
+        String actor = member();
+        long self = id("select employee_id from user_accounts where username=?", actor);
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        var enter = PayrollInputFoundation.Action.ENTER;
+        var upload = PayrollInputFoundation.Action.IMPORT;
+        var confirm = PayrollInputFoundation.Action.CONFIRM;
+        grant(actor, "ORGANIZATION", "payroll.view");
+        grant(actor, "ORGANIZATION", CompensationFoundation.MANAGE);
+        grant(actor, "SELF", enter.permission);
+        assertThatThrownBy(() -> tx().execute(s -> inputAccess.view(actor, period, List.of(employee))))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> tx().execute(s -> inputAccess.lock(actor, enter, period, List.of(employee))))
+                .isInstanceOf(AccessDeniedException.class);
+        long role = grant(actor, "ORGANIZATION", enter.permission);
+        var authority = tx().execute(s -> inputAccess.lock(actor, enter, period, List.of(employee)));
+        assertThat(authority.grant().roleId()).isEqualTo(role);
+        assertThatThrownBy(() -> tx().execute(s -> inputAccess.lock(actor, enter, period, List.of(self))))
+                .isInstanceOf(AccessDeniedException.class);
+        for (var action : List.of(upload, confirm, PayrollInputFoundation.Action.VIEW))
+            assertThatThrownBy(() -> tx().execute(s -> inputAccess.lock(actor, action, period, List.of(employee))))
+                    .isInstanceOf(AccessDeniedException.class);
+        grant(actor, "ORGANIZATION", upload.permission);
+        assertThatThrownBy(() -> tx().execute(s -> inputAccess.lock(actor, upload, period, List.of(employee, self))))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> tx().execute(s -> inputAccess.lock(OWNER, upload, period, List.of())))
+                .isInstanceOf(BusinessRuleException.class);
+        long second = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        var batch = tx().execute(s -> inputAccess.lock(actor, upload, period, List.of(second, employee)));
+        assertThat(batch.employees()).containsExactly(employee, second);
+    }
+
+    @Test
+    void payrollInputProtectsInteriorDatesAndRejectsWritesAfterSnapshot() {
+        long period = openSalaryPeriod();
+        String actor = member();
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        var targets = List.of(employee);
+        var mid = LocalDate.of(2031, 2, 15);
+        jdbc.update("update employee_assignments set effective_to=? where employee_id=?", mid, employee);
+        placement(employee, "CEO", null, null, mid, mid.plusDays(1));
+        placement(employee, "EMPLOYEE", departmentId, teamId, mid.plusDays(1), null);
+        var confirm = PayrollInputFoundation.Action.CONFIRM;
+        grant(actor, "ORGANIZATION", PayrollInputFoundation.Action.VIEW.permission);
+        grant(actor, "ORGANIZATION", confirm.permission);
+        assertThatThrownBy(() -> tx().execute(s -> inputAccess.view(actor, period, targets)))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(actor, "ORGANIZATION", CompensationFoundation.VIEW_PROTECTED);
+        assertThatThrownBy(() -> tx().execute(s -> inputAccess.lock(actor, confirm, period, targets)))
+                .isInstanceOf(AccessDeniedException.class);
+        long extra = grant(actor, "ORGANIZATION", CompensationFoundation.UPDATE_PROTECTED);
+        var authority = tx().execute(s -> inputAccess.lock(actor, confirm, period, targets));
+        assertThat(authority.protectedGrant().roleId()).isEqualTo(extra);
+        prepareSalarySnapshot(period);
+        assertThatThrownBy(() -> tx().execute(s -> inputAccess.lock(actor, confirm, period, targets)))
+                .isInstanceOf(ConflictException.class);
+        var read = tx().execute(s -> inputAccess.view(actor, period, targets));
+        assertThat(read.protectedGrant()).isNotNull();
+    }
+
+    @Test
+    void payrollInputAuditChecksGrantAndSourceAndOmitsAmountsAndNotes() {
+        long period = openSalaryPeriod();
+        String actor = member();
+        long account = id("select id from user_accounts where username=?", actor);
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        var enter = PayrollInputFoundation.Action.ENTER;
+        long role = grant(actor, "ORGANIZATION", enter.permission);
+        long manual = id("""
+                insert into payroll_manual_inputs(period_id,employee_id,component_code,amount,source_note,
+                    entered_by_id,entered_at,idempotency_key)
+                values (?,?,'PROJECT_BONUS',87654321,'Sensitive fixture',?,current_timestamp,?) returning id
+                """, period, employee, account, code());
+        jdbc.update("""
+                insert into payroll_deduction_inputs(period_id,employee_id,version_no,bhxh_amount,bhyt_amount,
+                    bhtn_amount,pit_amount,source_note,entered_by_id,entered_at)
+                values (?,?,1,0,0,0,87654321,'Sensitive fixture',?,current_timestamp)
+                """, period, employee, account);
+        assertThatThrownBy(() -> tx().executeWithoutResult(s -> {
+            var authority = inputAccess.lock(actor, enter, period, List.of(employee));
+            jdbc.update("delete from role_permissions where role_id=?", role);
+            inputAccess.auditManual(actor, authority, employee, manual);
+        })).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> tx().executeWithoutResult(s -> {
+            var authority = inputAccess.lock(actor, enter, period, List.of(employee));
+            inputAccess.auditManual(actor, authority, employee, manual);
+            inputAccess.auditDeduction(actor, authority, employee, 2, null);
+        })).isInstanceOf(AccessDeniedException.class);
+        assertThat(count("select count(*) from audit_logs where action='PAYROLL_INPUT_ENTER'")).isZero();
+        tx().executeWithoutResult(s -> {
+            var authority = inputAccess.lock(actor, enter, period, List.of(employee));
+            inputAccess.auditManual(actor, authority, employee, manual);
+            inputAccess.auditDeduction(actor, authority, employee, 1, null);
+        });
+        assertThat(count("""
+                select count(*) from audit_logs where action='PAYROLL_INPUT_ENTER' and actor_id=?
+                  and after_data->'values'->>'employeeId'=? and after_data->'values'->>'periodId'=?
+                  and after_data::text not like '%87654321%' and after_data::text not like '%Sensitive fixture%'
+                  and ((entity_type='PayrollManualInput' and entity_id=?) or (entity_type='PayrollDeductionInput'
+                      and entity_id=? and after_data->'values'->>'versionNo'='1'))
+                """, account, Long.toString(employee), Long.toString(period), manual, period)).isEqualTo(2);
+    }
+
     private long payrollDecision(long uploader) {
         return id("""
                 insert into document_assets(storage_key,sha256,content_type,byte_size,classification,uploaded_by_id,uploaded_at)
@@ -2021,8 +2128,18 @@ class ManualAttendanceIntegrationTests {
         assertThat(v38.migrate().migrationsExecuted).isOne();
         assertThat(v38.info().current().getVersion().getVersion()).isEqualTo("38");
         var components = jdbc.queryForList("select * from pay_components order by code");
+        var v39 = Flyway.configure().dataSource(jdbc.getDataSource()).target("39").load();
+        assertThat(v39.migrate().migrationsExecuted).isOne();
+        assertThat(v39.info().current().getVersion().getVersion()).isEqualTo("39");
+        var permissions = jdbc.queryForList("select * from permissions order by id");
         assertThat(flyway.migrate().migrationsExecuted).isOne();
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("39");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("40");
+        assertThat(jdbc.queryForList("select * from permissions order by id"))
+                .hasSize(permissions.size() + 4).containsAll(permissions);
+        assertThat(count("""
+                select count(*) from permissions where active and module='payroll' and code in
+                ('payroll.view_input','payroll.manage_input','payroll.import_input','payroll.confirm_input')
+                """)).isEqualTo(4);
         assertThat(jdbc.queryForList("select * from pay_components order by code")).isEqualTo(components);
         assertThat(jdbc.queryForList("select * from role_permissions order by role_id,permission_id")).isEqualTo(roles);
         assertThat(jdbc.queryForList("select * from management_level_permissions order by id")).isEqualTo(levels);
