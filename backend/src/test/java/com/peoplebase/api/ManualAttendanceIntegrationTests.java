@@ -679,7 +679,7 @@ class ManualAttendanceIntegrationTests {
     }
 
     @Test
-    void payrollKpiBonusReconcilesScopedIssuesWithoutChangingTheSource() {
+    void payrollKpiBonusReconcilesScopedIssuesWithoutChangingTheSource() throws Exception {
         long period = openSalaryPeriod();
         long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
         assignInputPlan(employee);
@@ -693,11 +693,22 @@ class ManualAttendanceIntegrationTests {
                 .isInstanceOf(AccessDeniedException.class);
         grant(viewer, "ORGANIZATION", PayrollKpiBonusFoundation.VIEW);
         assertThat(bonusReconciliation.reconcile(viewer, period, employee).entries()).isEmpty();
+        String path = "/api/payroll/periods/" + period + "/source-readiness";
+        mvc.perform(get(path).with(user(viewer))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.kpiBonusComplete").value(true))
+                .andExpect(jsonPath("$.kpiBonusSummaries").isEmpty());
         tx().executeWithoutResult(s -> {
             fixture.submit(first);
             fixture.approve(first);
         });
         var ready = bonusReconciliation.reconcile(viewer, period, employee);
+        var baseline = payrollReadiness.read(period, viewer);
+        assertThat(baseline.kpiBonusComplete()).isTrue();
+        assertThat(baseline.kpiBonusSummaries()).singleElement().satisfies(summary -> {
+            assertThat(summary.employeeId()).isEqualTo(employee);
+            assertThat(summary.ready()).isOne();
+            assertThat(summary.blocked()).isZero();
+        });
         assertThat(ready.blockers()).isEmpty();
         assertThat(ready.entries()).singleElement().satisfies(entry -> {
             assertThat(entry.status()).isEqualTo(PayrollKpiBonusReconciliationService.Status.READY);
@@ -713,11 +724,49 @@ class ManualAttendanceIntegrationTests {
         assertThat(blocked.blockers()).containsExactly("KPI_BLOCKING_SOURCE_ISSUE");
         assertThat(blocked.entries().getFirst().status()).isEqualTo(PayrollKpiBonusReconciliationService.Status.BLOCKED);
         assertThat(bonusReconciliation.reconcile(viewer, period, employee)).isEqualTo(blocked);
+        var response = mvc.perform(get(path).with(user(viewer))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.kpiBonusComplete").value(false))
+                .andExpect(jsonPath("$.kpiBonusSummaries[0].blocked").value(1))
+                .andExpect(jsonPath("$.kpiBonusSummaries[0].ready").value(0))
+                .andExpect(jsonPath("$.kpiBonusSummaries[0].blockers[0]").value("KPI_BLOCKING_SOURCE_ISSUE"))
+                .andExpect(jsonPath("$.checkedSourcesReady").value(false))
+                .andExpect(jsonPath("$.inputLockReady").value(false)).andReturn();
+        assertThat(response.getResponse().getContentAsString()).doesNotContain(
+                "approvedAmount", "previewVnd", "proposalId", "reviewVersionId", "Fixture");
+        var pending = payrollReadiness.read(period, viewer);
+        assertThat(pending.blockers()).isEqualTo(baseline.blockers());
+        assertThat(pending.days()).isEqualTo(baseline.days());
         jdbc.update("update performance_issues set resolved_at=now(),resolved_by_id=?,resolution_reason='Fixed' where id=?",
                 ownerId, issue);
         assertThat(bonusReconciliation.reconcile(viewer, period, employee)).isEqualTo(ready);
+        assertThat(payrollReadiness.read(period, viewer)).isEqualTo(baseline);
         assertThat(count("select count(*) from payroll_earning_claims")).isZero();
         assertThat(count("select count(*) from payroll_issues")).isZero();
+    }
+
+    @Test
+    void payrollKpiBonusReadinessProtectsEmployeeOutsidePayrollPopulation() {
+        long period = openSalaryPeriod();
+        long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        var fixture = bonusFixture(employee, member(), member());
+        long award = fixture.setup();
+        long review = tx().execute(s -> fixture.lockReview(1));
+        long proposal = fixture.propose(award, review, 1, "FEB");
+        String viewer = member();
+        grant(viewer, "ORGANIZATION", PayrollKpiBonusFoundation.VIEW);
+        tx().executeWithoutResult(s -> fixture.submit(proposal));
+        assertThat(payrollReadiness.read(period, viewer).kpiBonusSummaries()).isEmpty();
+        tx().executeWithoutResult(s -> fixture.approve(proposal));
+        jdbc.update("update employee_assignments set management_level='CEO',department_id=null,team_id=null where employee_id=?", employee);
+        assertThatThrownBy(() -> payrollReadiness.read(period, viewer)).isInstanceOf(AccessDeniedException.class);
+        grant(viewer, "ORGANIZATION", CompensationFoundation.VIEW_PROTECTED);
+        var report = payrollReadiness.read(period, viewer);
+        assertThat(report.days()).noneMatch(day -> day.employeeId() == employee);
+        assertThat(report.kpiBonusComplete()).isFalse();
+        assertThat(report.kpiBonusSummaries()).singleElement().satisfies(summary -> {
+            assertThat(summary.employeeId()).isEqualTo(employee);
+            assertThat(summary.blockers()).contains("KPI_CEO_EXCLUDED", "KPI_OUTSIDE_PAYROLL_POPULATION");
+        });
     }
 
     @Test
@@ -910,6 +959,9 @@ class ManualAttendanceIntegrationTests {
         assertThat(bonusSources.resolve(OWNER, march, employee).sources()).isEmpty();
         assertThat(bonusReconciliation.reconcile(OWNER, period, employee).entries()).isEmpty();
         var stale = bonusReconciliation.reconcile(OWNER, march, employee);
+        assertThat(payrollReadiness.read(period, OWNER).kpiBonusSummaries()).isEmpty();
+        assertThat(payrollReadiness.read(march, OWNER).kpiBonusSummaries().getFirst().blockers())
+                .containsExactly("KPI_STALE_REVIEW");
         assertThat(stale.blockers()).containsExactly("KPI_STALE_REVIEW");
         assertThat(stale.entries().getFirst().proposalId()).isEqualTo(next);
     }
@@ -3582,6 +3634,8 @@ class ManualAttendanceIntegrationTests {
         var response = mvc.perform(get("/api/payroll/periods/" + salary + "/source-readiness").with(user(OWNER)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.workCreditComplete").value(true))
                 .andExpect(jsonPath("$.overtimeComplete").value(true))
+                .andExpect(jsonPath("$.kpiBonusComplete").value(true))
+                .andExpect(jsonPath("$.kpiBonusSummaries").isEmpty())
                 .andExpect(jsonPath("$.overtimeSummaries").isEmpty())
                 .andExpect(jsonPath("$.workCreditPreviews[0].employeeId").value(employee))
                 .andExpect(jsonPath("$.workCreditPreviews[0].workCreditPolicyId").value(preview.source().policy().workCreditPolicyId()))

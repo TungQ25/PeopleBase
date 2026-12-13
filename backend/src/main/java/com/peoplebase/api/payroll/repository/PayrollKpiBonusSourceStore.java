@@ -13,6 +13,20 @@ import org.springframework.stereotype.Repository;
 public class PayrollKpiBonusSourceStore {
     private final JdbcTemplate jdbc;
 
+    // Include stale reviews and prior claims even if the current approved-source view is empty.
+    public List<Long> employees(long period) {
+        return jdbc.queryForList("""
+                select a.employee_id
+                from payroll_periods q
+                join kpi_bonus_proposals p on p.payout_period_code=q.code and p.status='APPROVED'
+                join kpi_bonus_awards a on a.id=p.award_id and a.current_approved_version_no=p.version_no
+                where q.id=?
+                union
+                select employee_id from payroll_earning_claims where period_id=? and bonus_award_id is not null
+                order by employee_id
+                """, Long.class, period, period);
+    }
+
     public record Evidence(long awardId, long proposalId, int version, boolean publishedHere,
                            boolean blockingIssue, boolean claimed, boolean sameClaim) {}
 

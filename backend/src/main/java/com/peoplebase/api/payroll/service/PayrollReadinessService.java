@@ -6,6 +6,8 @@ import com.peoplebase.api.payroll.dto.PayrollReadiness;
 import com.peoplebase.api.payroll.dto.PayrollReadiness.Day;
 import com.peoplebase.api.payroll.dto.PayrollReadiness.WorkCreditPreview;
 import com.peoplebase.api.payroll.dto.PayrollReadiness.OvertimeSummary;
+import com.peoplebase.api.payroll.dto.PayrollReadiness.KpiBonusSummary;
+import com.peoplebase.api.payroll.repository.PayrollKpiBonusSourceStore;
 import com.peoplebase.api.payroll.repository.PayrollOvertimeSourceStore;
 import com.peoplebase.api.payroll.service.PayrollOvertimeReconciliationService.Status;
 import com.peoplebase.api.payroll.repository.WorkCreditStore;
@@ -39,6 +41,8 @@ public class PayrollReadinessService {
     private final PayrollOvertimeSourceStore overtimeSources;
     private final PayrollOvertimeFoundation overtimeAccess;
     private final PayrollOvertimeReconciliationService overtime;
+    private final PayrollKpiBonusSourceStore bonusSources;
+    private final PayrollKpiBonusReconciliationService bonuses;
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ, propagation = Propagation.REQUIRES_NEW)
     public PayrollReadiness read(long id, String username) {
@@ -58,6 +62,9 @@ public class PayrollReadinessService {
         deductions.forEach(d -> inputEmployees.add(d.employee()));
         manual.forEach(m -> inputEmployees.add(m.employee()));
         var targets = new HashSet<Target>();
+        var bonusEmployees = bonusSources.employees(id);
+        bonusEmployees.forEach(employee -> start.datesUntil(end.plusDays(1))
+                .forEach(date -> targets.add(new Target(employee, date))));
         var overtimeEmployees = new LinkedHashSet<>(overtimeSources.employees(id));
         overtimeEmployees.forEach(employee -> start.datesUntil(end.plusDays(1))
                 .forEach(date -> targets.add(new Target(employee, date))));
@@ -184,15 +191,23 @@ public class PayrollReadinessService {
             }
         }
         blockers.addAll(overtimeIssues);
+        // Bonus exceptions belong to their awards, not to unrelated employee days or base pay.
+        var bonusSummaries = bonusEmployees.stream().map(employee -> {
+            var report = bonuses.reconcile(username, id, employee);
+            int blocked = (int) report.entries().stream()
+                    .filter(entry -> entry.status() == PayrollKpiBonusReconciliationService.Status.BLOCKED).count();
+            return new KpiBonusSummary(employee, report.entries().size() - blocked, blocked, report.blockers());
+        }).toList();
+        boolean bonusComplete = bonusSummaries.stream().allMatch(summary -> summary.blocked() == 0);
         return new PayrollReadiness(id, "ORGANIZATION", employees.size(), required, covered,
                 required > 0 && required == covered, compensationCovered,
                 required > 0 && required == compensationCovered, requiredInputs.size(), inputCovered,
                 !outside && inputCovered > 0 && inputCovered == requiredInputs.size()
                         && candidates.stream().allMatch(c -> c.evaluation().outcome() == PayrollPlanEligibilityService.Outcome.ELIGIBLE),
-                blockers.isEmpty(), false, List.copyOf(blockers),
+                blockers.isEmpty() && bonusComplete, false, List.copyOf(blockers),
                 List.of("WORK_CREDIT", "OT_KPI_CAPTURE", "INPUT_LOCK"), List.copyOf(days),
                 required > 0 && previews.stream().allMatch(p -> p.payableMinutes() != null), List.copyOf(previews),
-                overtimeIssues.isEmpty(), List.copyOf(summaries));
+                overtimeIssues.isEmpty(), List.copyOf(summaries), bonusComplete, bonusSummaries);
     }
 
     // Latest inputs are ordered by batch. Read each archive once and retain only the current workbook.
