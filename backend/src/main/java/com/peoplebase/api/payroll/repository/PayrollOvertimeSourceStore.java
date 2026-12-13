@@ -1,0 +1,61 @@
+package com.peoplebase.api.payroll.repository;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
+import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Repository;
+
+@Repository
+@RequiredArgsConstructor
+public class PayrollOvertimeSourceStore {
+    private final JdbcTemplate jdbc;
+
+    public record Confirmation(long id, int version, String status, String outcome, long windowId,
+                               long attendancePeriodId, Long calculationId, Instant confirmedAt,
+                               Instant start, Instant end, BigDecimal seconds, boolean blocked, boolean stale) {}
+
+    public record Detail(long requestId, long detailId, long approvalDecisionId, LocalDate workDate,
+                         long scheduleId, long policyId, String dayContext, String originalType,
+                         String status, int lastVersion, Confirmation current) {}
+
+    // Start with approved details so an absent or reopened confirmation cannot disappear.
+    // The effective window and benefit can differ from the request after a correction.
+    public List<Detail> read(long employee, LocalDate from, LocalDate to) {
+        return jdbc.query("""
+                select d.request_id,d.id,d.work_date,d.schedule_id,d.policy_id,d.day_context,d.compensation_type,
+                       a.decision_id,coalesce(t.effective_status,d.confirmation_status) detail_status,
+                       d.last_confirmation_no,b.confirmation_id,b.version_no,b.compensation_outcome,b.window_id,
+                       b.period_id,b.calculation_id,b.confirmed_seconds,b.blocked,
+                       not overtime_live_calculation(b.calculation_id) stale,
+                       v.outcome_status,v.confirmed_at,v.confirmed_start,v.confirmed_end
+                from overtime_request_details d
+                join workflow_requests h on h.id=d.request_id and h.status in ('APPROVED','COMPLETED')
+                join overtime_approvals a on a.request_id=d.request_id and a.employee_id=d.employee_id
+                left join overtime_confirmation_deadlines t on t.detail_id=d.id
+                left join overtime_benefit_sources b on b.detail_id=d.id
+                    and not exists(select from overtime_unconfirmation_events u
+                        where u.detail_id=d.id and u.confirmation_no=b.version_no)
+                left join overtime_confirmation_versions v on v.id=b.confirmation_id
+                    and v.employee_id=d.employee_id and v.work_date=d.work_date and v.schedule_id=d.schedule_id
+                    and v.approved_period=d.approved_span and v.day_context=d.day_context
+                where d.employee_id=? and d.work_date>=? and d.work_date<? and d.approved_span is not null
+                order by d.work_date,d.request_id,d.detail_no
+                """, (rs, n) -> {
+            var start = rs.getTimestamp("confirmed_start");
+            var end = rs.getTimestamp("confirmed_end");
+            var current = rs.getString("outcome_status") == null ? null : new Confirmation(
+                    rs.getLong("confirmation_id"), rs.getInt("version_no"), rs.getString("outcome_status"),
+                    rs.getString("compensation_outcome"), rs.getLong("window_id"), rs.getLong("period_id"),
+                    rs.getObject("calculation_id", Long.class), rs.getTimestamp("confirmed_at").toInstant(),
+                    start == null ? null : start.toInstant(), end == null ? null : end.toInstant(),
+                    rs.getBigDecimal("confirmed_seconds"), rs.getBoolean("blocked"), rs.getBoolean("stale"));
+            return new Detail(rs.getLong("request_id"), rs.getLong("id"), rs.getLong("decision_id"),
+                    rs.getObject("work_date", LocalDate.class), rs.getLong("schedule_id"), rs.getLong("policy_id"),
+                    rs.getString("day_context"), rs.getString("compensation_type"), rs.getString("detail_status"),
+                    rs.getInt("last_confirmation_no"), current);
+        }, employee, from, to);
+    }
+}
