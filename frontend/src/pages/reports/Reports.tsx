@@ -2,13 +2,15 @@ import { useState } from "react";
 import { useAuth } from "../../context/AuthContext";
 import { Alert, PageHeader } from "../../components/Common";
 import { DateTimeField } from "../../components/DateTimeField";
-import { nonSelfScopes } from "../../routes/permissions";
+import { PayrollReport } from "./PayrollReport";
+import { canReadPayrollReport, nonSelfScopes } from "../../routes/permissions";
 import { date } from "../my-attendance/format";
 import { Work } from "./Work";
 import "../schedules/schedule.css";
 import "../attendance/management.css";
 import "../payroll/payroll.css";
 const titles = {
+  payroll: "Bảng lương",
   attendance: "Chấm công",
   leave: "Nghỉ phép",
   overtime: "Tăng ca",
@@ -17,7 +19,9 @@ export type Kind = keyof typeof titles;
 export default function Reports() {
   const { account, can } = useAuth();
   const allowed = (Object.keys(titles) as Kind[]).filter((k) =>
-    can(k + ".view", nonSelfScopes),
+    k === "payroll"
+      ? canReadPayrollReport(account?.grants)
+      : can(k + ".view", nonSelfScopes),
   );
   const [chosen, set] = useState<Kind>();
   const kind = chosen && allowed.includes(chosen) ? chosen : allowed[0];
@@ -47,7 +51,7 @@ export default function Reports() {
           key={JSON.stringify([kind, account?.grants])}
         >
           <h2>{titles[kind]}</h2>
-          <Filter kind={kind} />
+          {kind === "payroll" ? <PayrollReport /> : <Filter kind={kind} />}
         </section>
       )}
     </div>

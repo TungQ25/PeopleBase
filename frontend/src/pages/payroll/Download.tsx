@@ -1,8 +1,8 @@
 import { useState, useEffect, useRef } from "react";
-import { downloadHtml } from "../../api/client";
+import { downloadHtml,downloadWorkbook } from "../../api/client";
 import { Alert } from "../../components/Common";
 import { message } from "../my-attendance/data";
-export function Download({ path }: { path: string }) {
+export function Download({ path, workbook=false }: { path: string,workbook?:boolean }) {
   const [busy, set] = useState(false),
     [error, fail] = useState("");
   const controller = useRef<AbortController | null>(null);
@@ -18,11 +18,11 @@ export function Download({ path }: { path: string }) {
           set(true);
           fail("");
           try {
-            const blob = await downloadHtml(path, c.signal);
+            const blob = await (workbook?downloadWorkbook:downloadHtml)(path, c.signal);
             if (c.signal.aborted) return;
             const a = document.createElement("a");
             a.href = URL.createObjectURL(blob);
-            a.download = "phieu-luong.html";
+            a.download = workbook?"bao-cao-luong.xlsx":"phieu-luong.html";
             a.click();
             setTimeout(() => URL.revokeObjectURL(a.href), 1000);
           } catch (e) {
@@ -32,7 +32,7 @@ export function Download({ path }: { path: string }) {
           }
         }}
       >
-        {busy ? "Đang tải…" : "Tải phiếu HTML"}
+        {busy ? "Đang tải…" : workbook?"Xuất Excel":"Tải phiếu HTML"}
       </button>
       {error && <Alert>{error}</Alert>}
     </>

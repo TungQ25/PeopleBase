@@ -60,10 +60,15 @@ export function hasGrant(grants: readonly EffectiveGrant[] | undefined, permissi
   return grants?.some((grant) => grant.permission === permission && (!scopes || scopes.includes(grant.scope))) ?? false;
 }
 
+export function canReadPayrollReport(grants: readonly EffectiveGrant[] | undefined) {
+  return ["payroll.view", "payroll.view_report", "payroll.view_payslip"].every(p => hasGrant(grants, p, nonSelfScopes));
+}
+
 export function canOpenRoute(grants: readonly EffectiveGrant[] | undefined, route: RouteWithPermission) {
   if (!grants) return false;
   if (route === "schedules" && canViewPeriods(grants)) return true;
   if (route === "leaveApprovals" && !hasGrant(grants,"leave.view",nonSelfScopes)) return false;
+  if (route === "reports" && canReadPayrollReport(grants)) return true;
   if (route === "overview") return true;
   const requirements: readonly RequiredGrant[] = routePermissions[route];
   return requirements?.some(({ permission, scopes }) => hasGrant(grants, permission, scopes)) ?? false;
