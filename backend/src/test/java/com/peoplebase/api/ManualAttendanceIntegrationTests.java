@@ -5215,6 +5215,64 @@ class ManualAttendanceIntegrationTests {
     }
 
     @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"SELF","MANUAL","MISSING","UNMATCHED","LEAVE","OT"})
+    void selfCheckinIntegratesCalculationPendingAndCorrection(String mode) throws Exception {
+        var fixtureDay=mode.equals("OT")?LocalDate.now(ZoneId.of("Asia/Ho_Chi_Minh")).with(java.time.temporal.TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).minusWeeks(1):DAY;
+        if(mode.equals("OT"))clock.time.set(at(fixtureDay.minusDays(1),9,0,0));
+        var f=fixture(true,!mode.equals("MISSING"),false,fixtureDay);var date=mode.equals("LEAVE")||mode.equals("OT")?fixtureDay:fixtureDay.plusDays(1);String person=account(f.employee()),token=deviceKey();
+        Long leave=mode.equals("LEAVE")?approveMorningLeave(f):null;
+        grant(person,"SELF","attendance.register_device");grant(person,"SELF","attendance.self_checkin");
+        clock.time.set(at(date,8,0,0));
+        var device=deviceManagement.register(new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Register(UUID.randomUUID(),"Calculation browser",token),person);
+        deviceManagement.manage(f.employee(),device.id(),new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Manage(UUID.randomUUID(),com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.DeviceAction.ACTIVATE,"Independent activation"),OWNER);
+        long networkProof=mode.equals("OT")?id("insert into document_assets(storage_key,sha256,content_type,byte_size,classification,uploaded_by_id,uploaded_at) values (?,repeat('a',64),'application/pdf',1,'ATTENDANCE_EVIDENCE',?,?) returning id",code(),ownerId,Timestamp.from(clock.instant())):asset(ownerId);
+        deviceManagement.network(new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Network(UUID.randomUUID(),"MATCH",0,"192.0.2.0/24",clock.instant(),null,networkProof,"Fixture decision"),OWNER);
+        var peer=new org.springframework.mock.web.MockHttpServletRequest();peer.setRemoteAddr("192.0.2.1");
+        if(mode.equals("OT")) {
+            long contract=id("insert into contracts(contract_code,employee_id,contract_type,start_date,signed_date,updated_by_id) values (?,?,'INDEFINITE_TERM',?,?,?) returning id",code(),f.employee(),fixtureDay,fixtureDay,ownerId);
+            jdbc.update("update contracts set status='ACTIVE',finalized_by_id=?,finalized_at=?,version=version+1 where id=?",ownerId,Timestamp.from(clock.instant()),contract);
+        }
+        Long ot=mode.equals("OT")?calculationPaidOtRequest(f.employee(),f.schedule(),date,member()):null;
+        if(mode.equals("UNMATCHED"))clock.time.set(at(date,10,0,0));
+        var first=selfCheckin.record(new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Checkin(UUID.randomUUID(),CHECK_IN,device.id()),token,peer,person);
+        assertThat(first.status()).isEqualTo(mode.equals("MISSING")?"PENDING_SOURCE":"PENDING_SHIFT_END");
+        assertThat(reader.current(f.employee(),date,date.plusDays(1),OWNER).days().getFirst().lastAttempt().status()).isEqualTo(first.status());
+        assertThat(reader.log(f.employee(),first.logId(),0,50,OWNER).raw().workDate()).isEqualTo(date);
+        assertThat(reader.log(f.employee(),first.logId(),0,50,OWNER).raw().dateSource()).isEqualTo("PINNED");
+        if(mode.equals("MISSING"))policy();
+        clock.time.set(at(date,12,0,0));
+        if(mode.equals("MANUAL"))manual.create(f.employee(),new CreateManualLogRequest(date,CHECK_OUT,clock.instant(),"Authorized manual counterpart",code(),null),OWNER);
+        else assertThat(selfCheckin.record(new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Checkin(UUID.randomUUID(),CHECK_OUT,device.id()),token,peer,person).status()).isEqualTo("CALCULATED");
+        var current=calculations.calculate(f.employee(),new CalculateRequest(date,"Verify integrated sources"),OWNER);
+        assertThat(current.matches()).anyMatch(m->m.logId().equals(first.logId()));
+        if(mode.equals("UNMATCHED") || mode.equals("LEAVE")) {
+            missingPeriod(f);
+            long issue=id("select issue_id from reviewable_attendance_issues where log_id=? and code=?",first.logId(),mode.equals("LEAVE")?"LEAVE_ATTENDANCE_CONFLICT":"UNMATCHED");
+            if(leave!=null)assertThat(count("select count(*) from leave_effective_slots where request_id=?",leave)).isOne();
+            review(f,issue,OWNER,"ATTENDANCE_CORRECTION","Invalid self punch confirmed").andExpect(status().isOk());
+            assertThat(reader.log(f.employee(),first.logId(),0,50,OWNER).excluded()).isTrue();
+            assertThat(count("select count(*) from attendance_log_revisions where log_id=?",first.logId())).isZero();
+            assertThat(calculations.calculate(f.employee(),new CalculateRequest(date,"Verify exclusion"),OWNER).matches()).anyMatch(m->m.logId().equals(first.logId())&&"EXCLUDED".equals(m.status()));
+        } else {
+            assertThat(current.results().getFirst().normalWorkingSeconds()).isEqualByComparingTo("14400");
+            assertThat(count("select count(*) from attendance_issues where employee_id=? and code='ATTENDANCE_CALCULATION_PENDING' and state='OPEN'",f.employee())).isZero();
+            if(mode.equals("MISSING"))assertThat(count("select count(*) from attendance_issues where log_id=? and resolution='SOURCE_RESOLVED'",first.logId())).isOne();
+        }
+        assertThat(count("select count(*) from attendance_self_calculation_receipts where log_id=?",first.logId())).isOne();
+        assertThat(count("select count(*) from attendance_logs where id=? and source='SELF_CHECKIN'",first.logId())).isOne();
+        if(ot!=null) {
+            clock.time.set(at(date,18,0,0));
+            var otIn=selfCheckin.record(new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Checkin(UUID.randomUUID(),CHECK_IN,device.id()),token,peer,person);
+            clock.time.set(at(date,19,0,0));
+            selfCheckin.record(new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Checkin(UUID.randomUUID(),CHECK_OUT,device.id()),token,peer,person);
+            long detail=id("select id from overtime_request_details where request_id=?",ot);
+            var actual=calculationOt.calculate(f.employee(),ot,detail,OWNER);
+            assertThat(actual.exceptionCode()).isNull();assertThat(actual.start()).isEqualTo(at(date,18,0,0));assertThat(actual.end()).isEqualTo(at(date,19,0,0));
+            assertThat(count("select count(*) from attendance_logs where id=? and source='SELF_CHECKIN'",otIn.logId())).isOne();
+        }
+    }
+
+    @ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings={"NORMAL","REJECT","CANCEL","STALE","ROLLBACK","RACE"})
     void deviceChangeUsesOneIndependentApprovalAndAtomicSwap(String mode) throws Exception {
         String person=member();long employee=id("select employee_id from user_accounts where username=?",person);
@@ -10786,6 +10844,9 @@ from attendance_manual_revision_days where revision_id=?
     private record Fixture(long employee, long schedule, long shift, Long base) {}
 
     private Fixture fixture(boolean materialize, boolean withPolicy, boolean broad) {
+        return fixture(materialize,withPolicy,broad,DAY);
+    }
+    private Fixture fixture(boolean materialize, boolean withPolicy, boolean broad, LocalDate fixtureDay) {
         long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
         var shift =
                 catalogs.createShift(
@@ -10806,10 +10867,10 @@ from attendance_manual_revision_days where revision_id=?
                                 "Manual fixture"),
                         OWNER);
         long schedule = schedule(shift.id());
-        cycle(schedule);
+        cycle(schedule,fixtureDay);
         assignments.create(
                 employee,
-                new AssignmentCreateRequest(schedule, DAY, "Manual fixture assignment"),
+                new AssignmentCreateRequest(schedule, fixtureDay, "Manual fixture assignment"),
                 OWNER);
         if (withPolicy) policy();
         Long base = null;
@@ -10819,12 +10880,12 @@ from attendance_manual_revision_days where revision_id=?
                             .generate(
                                     employee,
                                     new GenerateRequest(
-                                            DAY, DAY.plusDays(7), "Manual fixture generation"),
+                                            fixtureDay, fixtureDay.plusDays(7), "Manual fixture generation"),
                                     OWNER)
                             .shifts()
                             .getFirst()
                             .id();
-        endDay();
+        clock.time.set(at(fixtureDay.plusDays(1),0,0,0));
         return new Fixture(employee, schedule, shift.id(), base);
     }
 
@@ -10840,15 +10901,18 @@ from attendance_manual_revision_days where revision_id=?
     }
 
     private void cycle(long schedule) {
+        cycle(schedule,DAY);
+    }
+    private void cycle(long schedule,LocalDate effective) {
         cycles.create(
                 new CycleCreateRequest(
                         code(),
                         (short) 1,
                         null,
                         (short) 0,
-                        DAY,
+                        effective,
                         null,
-                        List.of(new InclusionCreateRequest(schedule, DAY, null)),
+                        List.of(new InclusionCreateRequest(schedule, effective, null)),
                         "Manual fixture cycle"),
                 OWNER);
     }

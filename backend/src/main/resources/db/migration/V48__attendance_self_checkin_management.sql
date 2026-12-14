@@ -152,3 +152,81 @@ DO $$ DECLARE t text; BEGIN
   EXECUTE format('CREATE TRIGGER %I BEFORE TRUNCATE ON %I FOR EACH STATEMENT EXECUTE FUNCTION employee_history_immutable()',t||'_no_truncate',t);
  END LOOP;
 END $$;
+
+-- SELF outcomes use the same typed calculation provenance without pretending to be MANUAL.
+CREATE TABLE attendance_self_calculation_receipts (
+    log_id BIGINT PRIMARY KEY,
+    employee_id BIGINT NOT NULL,
+    work_date DATE NOT NULL CHECK(isfinite(work_date)),
+    work_day DATERANGE GENERATED ALWAYS AS (daterange(work_date,work_date+1,'[)')) STORED,
+    organization_settings_id BIGINT NOT NULL, business_timezone VARCHAR(80) NOT NULL,
+    status VARCHAR(24) NOT NULL CHECK(status IN ('CALCULATED','PENDING_SHIFT_END','PENDING_SOURCE')),
+    source_type VARCHAR(10) NOT NULL CHECK(source_type IN ('BASE','CORRECTED')),
+    base_run_id BIGINT, reconciliation_run_id BIGINT, correction_id BIGINT,
+    pending_code VARCHAR(80), pending_issue_id BIGINT UNIQUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    FOREIGN KEY(log_id,employee_id) REFERENCES attendance_logs(id,employee_id),
+    FOREIGN KEY(organization_settings_id,business_timezone,PERIOD work_day) REFERENCES organization_settings(id,business_timezone,PERIOD effective_period),
+    FOREIGN KEY(base_run_id,employee_id,work_date) REFERENCES attendance_calculation_runs(id,employee_id,work_date),
+    FOREIGN KEY(reconciliation_run_id,employee_id,work_date) REFERENCES schedule_source_reconciliations(id,employee_id,work_date),
+    FOREIGN KEY(reconciliation_run_id,correction_id) REFERENCES schedule_source_reconciliations(id,correction_id),
+    FOREIGN KEY(correction_id,employee_id,work_date) REFERENCES schedule_source_corrections(id,employee_id,work_date),
+    FOREIGN KEY(pending_issue_id,employee_id) REFERENCES attendance_issues(id,employee_id),
+    CHECK((source_type='BASE' AND correction_id IS NULL AND reconciliation_run_id IS NULL)
+        OR (source_type='CORRECTED' AND correction_id IS NOT NULL AND base_run_id IS NULL)),
+    CHECK((status='CALCULATED' AND num_nonnulls(base_run_id,reconciliation_run_id)=1)
+        OR (status<>'CALCULATED' AND base_run_id IS NULL AND reconciliation_run_id IS NULL)),
+    CHECK((status='PENDING_SOURCE' AND pending_issue_id IS NOT NULL AND pending_code IS NOT NULL AND btrim(pending_code)<>'')
+        OR (status<>'PENDING_SOURCE' AND pending_issue_id IS NULL AND pending_code IS NULL))
+);
+CREATE INDEX idx_self_calculation_day ON attendance_self_calculation_receipts(employee_id,work_date);
+ALTER TABLE attendance_self_calculation_receipts ADD FOREIGN KEY(log_id) REFERENCES attendance_self_log_receipts(log_id);
+
+CREATE FUNCTION assert_self_calculation_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF NOT EXISTS(SELECT FROM attendance_self_log_receipts r JOIN attendance_logs l ON l.id=r.log_id
+   WHERE r.log_id=NEW.log_id AND r.employee_id=NEW.employee_id AND r.work_date=NEW.work_date
+     AND r.organization_settings_id=NEW.organization_settings_id AND r.business_timezone=NEW.business_timezone
+     AND (NEW.status<>'CALCULATED' OR (NEW.source_type='BASE' AND EXISTS(
+       SELECT FROM current_attendance_calculations c WHERE c.id=NEW.base_run_id AND c.actor_id=l.actor_id))
+       OR (NEW.source_type='CORRECTED' AND EXISTS(SELECT FROM current_schedule_source_reconciliations c
+         WHERE c.id=NEW.reconciliation_run_id AND c.actor_id=l.actor_id)))
+     AND (NEW.status<>'PENDING_SOURCE' OR EXISTS(SELECT FROM attendance_issues i WHERE i.id=NEW.pending_issue_id
+       AND i.employee_id=l.employee_id AND i.log_id=l.id AND i.code='ATTENDANCE_CALCULATION_PENDING'
+       AND i.state='OPEN' AND i.blocking AND i.created_by_id=l.actor_id))) THEN
+  RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='SELF_CALCULATION_RECEIPT_INVALID';
+ END IF;
+ RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER self_calculation_receipt_complete AFTER INSERT ON attendance_self_calculation_receipts
+ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION assert_self_calculation_receipt();
+
+CREATE FUNCTION require_managed_self_log() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF NEW.source='SELF_CHECKIN' AND NEW.idempotency_key LIKE 'self:%' AND NOT EXISTS(
+   SELECT FROM attendance_self_log_receipts r JOIN attendance_self_calculation_receipts c USING(log_id) WHERE r.log_id=NEW.id) THEN
+  RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='Managed SELF_CHECKIN requires atomic security and calculation receipts';
+ END IF;
+ RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER managed_self_log_complete AFTER INSERT ON attendance_logs
+ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION require_managed_self_log();
+
+CREATE OR REPLACE FUNCTION manual_pending_issue_for_day(issue BIGINT,target BIGINT,day DATE) RETURNS BOOLEAN LANGUAGE sql STABLE AS $$
+ SELECT EXISTS(SELECT FROM attendance_manual_log_receipts r WHERE r.pending_issue_id=issue AND r.employee_id=target AND r.work_date=day)
+ OR EXISTS(SELECT FROM attendance_manual_revision_days d WHERE d.pending_issue_id=issue AND d.employee_id=target AND d.work_date=day)
+ OR EXISTS(SELECT FROM attendance_self_calculation_receipts r WHERE r.pending_issue_id=issue AND r.employee_id=target AND r.work_date=day)
+$$;
+CREATE OR REPLACE FUNCTION assert_manual_pending_issue() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF NEW.code='ATTENDANCE_CALCULATION_PENDING'
+ AND NOT EXISTS(SELECT FROM attendance_manual_log_receipts r WHERE r.pending_issue_id=NEW.id AND r.log_id=NEW.log_id AND r.employee_id=NEW.employee_id AND r.status='PENDING_SOURCE')
+ AND NOT EXISTS(SELECT FROM attendance_manual_revision_days d JOIN attendance_manual_revision_commands c ON c.revision_id=d.revision_id
+   WHERE d.pending_issue_id=NEW.id AND c.log_id=NEW.log_id AND d.employee_id=NEW.employee_id AND d.status='PENDING_SOURCE')
+ AND NOT EXISTS(SELECT FROM attendance_self_calculation_receipts r WHERE r.pending_issue_id=NEW.id AND r.log_id=NEW.log_id AND r.employee_id=NEW.employee_id AND r.status='PENDING_SOURCE') THEN
+  RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='ATTENDANCE_PENDING_ISSUE_REQUIRES_RECEIPT';
+ END IF;
+ RETURN NEW;
+END $$;
+CREATE TRIGGER immutable BEFORE UPDATE OR DELETE ON attendance_self_calculation_receipts FOR EACH ROW EXECUTE FUNCTION employee_history_immutable();
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON attendance_self_calculation_receipts FOR EACH STATEMENT EXECUTE FUNCTION employee_history_immutable();

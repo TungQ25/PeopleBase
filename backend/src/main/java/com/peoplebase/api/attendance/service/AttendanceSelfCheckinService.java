@@ -2,6 +2,7 @@ package com.peoplebase.api.attendance.service;
 
 import com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.*;
 import com.peoplebase.api.attendance.dto.ScheduledShiftPreviewDtos.PreviewRequest;
+import com.peoplebase.api.attendance.dto.AttendanceCalculationDtos.CalculateRequest;
 import com.peoplebase.api.attendance.repository.AttendanceDeviceStore;
 import com.peoplebase.api.auth.service.AuthorizationService;
 import com.peoplebase.api.common.exception.*;
@@ -29,6 +30,7 @@ public class AttendanceSelfCheckinService {
  private final AttendanceCycleScheduleLock schedules;
  private final WorkCalendarDateLock dates;
  private final ManualAttendanceService employment;
+ private final AttendanceCalculationService calculations;
  private final JdbcTemplate jdbc;
  @Transactional(isolation=Isolation.READ_COMMITTED)
  public SelfLog record(@NotNull @Valid Checkin input,String deviceKey,HttpServletRequest request,String username) {
@@ -69,7 +71,25 @@ public class AttendanceSelfCheckinService {
    """,log,employee,input.deviceId(),networks.getFirst(),input.eventType().name(),Timestamp.from(time.at()),time.date(),time.settingsId(),time.timezone(),fingerprint);
   foundation.audit(actor,"ATTENDANCE_SELF_LOG_RECORDED","AttendanceLog",log,"Authenticated employee self check-in",Map.of("workDate",time.date().toString(),
     "deviceId",input.deviceId().toString(),"networkId",networks.getFirst().toString(),"protocol","M04/1","grant",proof.toString()));
-  var result=new SelfLog(log,employee,"SELF_CHECKIN",input.eventType().name(),time.at(),time.date(),"RECORDED");
+  String status,source=day.sourceCorrectionId()==null?"BASE":"CORRECTED",pendingCode=null;
+  Long base=null,corrected=null,correction=day.sourceCorrectionId(),pendingIssue=null;
+  try {
+   var calculated=calculations.calculateForCommand(employee,new CalculateRequest(time.date(),"Authenticated self check-in"),username,SELF,PROTECTED);
+   status=calculated.status();source=calculated.sourceType();correction=calculated.sourceCorrectionId();
+   if("BASE".equals(source))base=calculated.id();else corrected=calculated.id();
+  } catch(AttendanceCalculationNotReadyException notReady) {
+   // Preparation-only failure: retain authenticated raw evidence and a blocking source issue.
+   status="PENDING_SOURCE";pendingCode=notReady.code();
+   pendingIssue=jdbc.queryForObject("""
+    insert into attendance_issues(employee_id,log_id,code,blocking,details,created_by_id)
+    values (?,?,'ATTENDANCE_CALCULATION_PENDING',true,?,?) returning id
+    """,Long.class,employee,log,"SELF_CHECKIN log="+log+"; workDate="+time.date()+"; "+pendingCode+"; "+notReady.getMessage(),actor.accountId());
+  }
+  jdbc.update("""
+   insert into attendance_self_calculation_receipts(log_id,employee_id,work_date,organization_settings_id,business_timezone,status,source_type,
+    base_run_id,reconciliation_run_id,correction_id,pending_code,pending_issue_id) values (?,?,?,?,?,?,?,?,?,?,?,?)
+   """,log,employee,time.date(),time.settingsId(),time.timezone(),status,source,base,corrected,correction,pendingCode,pendingIssue);
+  var result=new SelfLog(log,employee,"SELF_CHECKIN",input.eventType().name(),time.at(),time.date(),status);
   journal.record(input.requestKey(),actor.accountId(),"SELF_CHECKIN",payload,result);return result;
  }
 }
