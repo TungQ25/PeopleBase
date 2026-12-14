@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { useAuth } from "../../context/AuthContext";
 import { PageHeader, Alert } from "../../components/Common";
-import { organizationScope } from "../../routes/permissions";
+import { Inputs } from "./Inputs";
+import { nonSelfScopes, organizationScope } from "../../routes/permissions";
 import { useData } from "../my-attendance/data";
 import { date } from "../my-attendance/format";
 import { url, labels, type Period, type Context } from "./model";
@@ -147,6 +148,12 @@ function List() {
 }
 function Detail({ ctx }: { ctx: Context }) {
   const r = ctx.period;
+  const { can } = useAuth();
+  const [tab, choose] = useState("Thông tin");
+  const tabs = [
+    "Thông tin",
+    ...(can("payroll.view_input", nonSelfScopes) ? ["Đầu vào"] : []),
+  ];
   return (
     <section className="panel ws-panel">
       <h2>
@@ -173,7 +180,22 @@ function Detail({ ctx }: { ctx: Context }) {
           Dự kiến trả<strong>{date(r.payoutTargetDate)}</strong>
         </div>
       </div>
-      <Overview ctx={ctx} />
+      <nav className="ws-tools">
+        {tabs.map((t) => (
+          <button
+            key={t}
+            aria-pressed={t === tab}
+            className={
+              "button " + (t === tab ? "button-primary" : "button-secondary")
+            }
+            onClick={() => choose(t)}
+          >
+            {t}
+          </button>
+        ))}
+      </nav>
+      {tab === "Thông tin" && <Overview ctx={ctx} />}
+      {tab === "Đầu vào" && <Inputs ctx={ctx} />}
     </section>
   );
 }

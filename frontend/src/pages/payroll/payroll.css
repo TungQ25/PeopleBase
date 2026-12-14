@@ -57,3 +57,24 @@
     justify-self: start;
   }
 }
+.pr-box,
+.am-detail .pr-fields {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--border, #dce3ef);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.am-detail label.pr-check {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+}
+.am-detail .pr-check input {
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+}

@@ -41,3 +41,10 @@ export function checkMonth(
   )
     throw Error("Chính sách lương phải bao phủ toàn bộ tháng.");
 }
+export function money(v: number | null) {
+  return v == null
+    ? "Chưa có số liệu"
+    : Number.isSafeInteger(v)
+      ? v.toLocaleString("vi-VN") + " ₫"
+      : "Ngoài giới hạn hiển thị chính xác";
+}
