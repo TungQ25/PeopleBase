@@ -1,3 +1,4 @@
+import { PeriodHistory } from "./PeriodHistory";
 import { Closing } from "./Closing";
 import { useState } from "react";
 import { Alert } from "../../components/Common";
@@ -229,6 +230,7 @@ function PeriodCard({ p, done }: PeriodProps) {
           )}
       </div>
       {p.state !== "FINALIZED" && <Closing p={p} done={done} />}
+      <PeriodHistory p={p} done={done} />
       {recalc && (
         <Command
           title={"Tính lại kỳ #" + p.id}

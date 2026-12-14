@@ -1,3 +1,4 @@
+import "../schedules/schedule.css";
 import { Exceptions } from "./Exceptions";
 import { Devices } from "./Devices";
 import { useAuth } from "../../context/AuthContext";

@@ -1,6 +1,6 @@
-import { SchedulePage } from "./pages/schedules/SchedulePage";
+import { lazy, Suspense } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
-import { Management } from "./pages/attendance/Management";
+import { LoadingState } from "./components/Common";
 import { AttendancePage } from "./pages/my-attendance/AttendancePage";
 import "./App.css";
 import { navigationItems } from "./routes/navigation";
@@ -22,6 +22,9 @@ import { AccessPage } from "./pages/AccessPage";
 import { ManagementLevelsPage } from "./pages/ManagementLevelsPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
 
+const Management = lazy(() => import("./pages/attendance/Management").then(m => ({ default: m.Management })));
+const SchedulePage = lazy(() => import("./pages/schedules/SchedulePage").then(m => ({ default: m.SchedulePage })));
+
 function App() {
   return (
     <BrowserRouter>
@@ -39,9 +42,9 @@ function App() {
             }
           >
             <Route index element={<Navigate to="/dashboard" replace />} />
-            <Route path="attendance" element={<NavigationRoute id="attendance-management"><Management /></NavigationRoute>} />
+            <Route path="attendance" element={<NavigationRoute id="attendance-management"><Suspense fallback={<LoadingState label="Đang tải chấm công…" />}><Management /></Suspense></NavigationRoute>} />
             <Route path="my-attendance" element={<NavigationRoute id="my-attendance"><AttendancePage /></NavigationRoute>} />
-            <Route path="work-schedules" element={<NavigationRoute id="work-schedules"><SchedulePage /></NavigationRoute>} />
+            <Route path="work-schedules" element={<NavigationRoute id="work-schedules"><Suspense fallback={<LoadingState label="Đang tải lịch…" />}><SchedulePage /></Suspense></NavigationRoute>} />
             <Route path="dashboard" element={<NavigationRoute id="overview"><DashboardPage /></NavigationRoute>} />
             <Route
               path="departments"
