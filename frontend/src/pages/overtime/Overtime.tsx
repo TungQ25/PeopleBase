@@ -6,6 +6,7 @@ import { date } from "../my-attendance/format";
 import { timestamp } from "../../utils/localDateTime";
 import { seconds } from "../leave-balances/units";
 import { states, types, type Order, type Row, type Context } from "./model";
+import { Actual } from "./Actual";
 import { Actions } from "./Actions";
 import { Editor, Send } from "./Form";
 import "../schedules/schedule.css";
@@ -233,6 +234,7 @@ function Detail({
                 {instant(d.confirmedEnd)}{" "}
                 {d.confirmedSeconds != null && seconds(d.confirmedSeconds)}
               </span>
+              <Actual ctx={ctx} r={r} d={d} />
               {d.deadline && (
                 <small>Hạn xác nhận · {instant(d.deadline)}</small>
               )}
