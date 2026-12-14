@@ -1,3 +1,4 @@
+import { timestamp } from "../../utils/localDateTime";
 import { useState } from "react";
 import { useAuth } from "../../context/AuthContext";
 import { Alert, Modal } from "../../components/Common";
@@ -96,8 +97,7 @@ export function Corrections({ path, day, done }: Props) {
                 </strong>
                 <p>{h.reason}</p>
                 <small>
-                  Người ghi #{h.createdById} ·{" "}
-                  {new Date(h.createdAt).toLocaleString("vi-VN")}
+                  Người ghi #{h.createdById} · {timestamp(h.createdAt)}
                 </small>
                 {h.invalidations.map((i) => (
                   <p key={i.id}>

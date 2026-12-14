@@ -1,3 +1,4 @@
+import { DateTimeField } from "../../components/DateTimeField";
 import { useState } from "react";
 import { useAuth } from "../../context/AuthContext";
 import { Alert } from "../../components/Common";
@@ -127,7 +128,7 @@ function Timeline({ id }: { id: number }) {
           <ScheduleField items={schedules.data} />
           <label className="wide">
             Hiệu lực từ
-            <input type="date" required name="effectiveFrom" />
+            <DateTimeField kind="date" required name="effectiveFrom" />
           </label>
           <small className="wide">
             Chọn ngày trong tương lai. Khi thay đổi, phân công cũ kết thúc trước

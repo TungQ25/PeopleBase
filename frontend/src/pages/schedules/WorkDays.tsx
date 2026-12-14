@@ -1,3 +1,4 @@
+import { DateTimeField } from "../../components/DateTimeField";
 import { Corrections } from "./Corrections";
 import { useState } from "react";
 import { request, errorMessage } from "../../api/client";
@@ -84,27 +85,27 @@ function Days({ id }: { id: number }) {
       <div className="ws-tools">
         <label>
           Từ ngày
-          <input
+          <DateTimeField
             name="from"
-            type="date"
-            value={from}
+            kind="date"
+            required
             disabled={busy}
-            onChange={(e) => {
+            onValue={(value) => {
               reset();
-              start(e.target.value);
+              start(value);
             }}
           />
         </label>
         <label>
           Đến hết ngày
-          <input
+          <DateTimeField
             name="last"
-            type="date"
-            value={last}
+            kind="date"
+            required
             disabled={busy}
-            onChange={(e) => {
+            onValue={(value) => {
               reset();
-              end(e.target.value);
+              end(value);
             }}
           />
         </label>

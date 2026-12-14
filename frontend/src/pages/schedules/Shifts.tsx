@@ -1,3 +1,5 @@
+import { validateShift } from "./dates";
+import { DateTimeField } from "../../components/DateTimeField";
 import { slots, type Slot, date, post } from "./data";
 import { useState } from "react";
 import { Modal } from "../../components/Common";
@@ -152,18 +154,7 @@ export function Shifts({ items, saved }: { items: Shift[]; saved: Saved }) {
               lateGraceMinutes: Number(v.lateGraceMinutes),
               earlyGraceMinutes: Number(v.earlyGraceMinutes),
             };
-            if (
-              v.startTime >= v.endTime ||
-              v.checkinFrom > v.startTime ||
-              v.checkinTo < v.startTime ||
-              v.checkoutFrom > v.endTime ||
-              v.checkoutTo < v.endTime ||
-              v.checkinFrom >= v.checkinTo ||
-              v.checkoutFrom >= v.checkoutTo
-            )
-              throw Error(
-                "Kiểm tra giờ ca và khoảng nhận giờ vào, ra tương ứng.",
-              );
+            validateShift(v);
             await post(
               edit ? "shifts/" + edit.id + "/revisions" : "shifts",
               prev ? { expectedRevisionId: prev.id, definition } : definition,
@@ -196,20 +187,29 @@ export function Shifts({ items, saved }: { items: Shift[]; saved: Saved }) {
           )}
           <label>
             Hiệu lực từ
-            <input required type="date" name="effectiveFrom" />
+            <DateTimeField required kind="date" name="effectiveFrom" />
           </label>
           <label>
             Đến trước ngày (tùy chọn)
-            <input
-              type="date"
+            <DateTimeField
+              kind="date"
               name="effectiveTo"
               defaultValue={prev?.effectiveTo ?? ""}
             />
           </label>
+          <small className="wide">
+            Giờ 24h · 00:00 là nửa đêm, 12:00 là giữa trưa. Có thể nhập 1330 để
+            điền 13:30.
+          </small>
           {(Object.keys(times) as (keyof typeof times)[]).map((k) => (
             <label key={k}>
               {times[k]}
-              <input name={k} type="time" required defaultValue={prev?.[k]} />
+              <DateTimeField
+                name={k}
+                kind="time"
+                required
+                defaultValue={prev?.[k]}
+              />
             </label>
           ))}
           <label>

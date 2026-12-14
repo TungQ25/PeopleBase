@@ -1,3 +1,4 @@
+import { DateTimeField } from "../../components/DateTimeField";
 import { useAuth } from "../../context/AuthContext";
 import { useState } from "react";
 import { root, post, useList, date } from "./data";
@@ -49,12 +50,13 @@ export function Calendar() {
       <div className="ws-tools">
         <label>
           Tháng
-          <input
-            type="month"
+          <DateTimeField
+            kind="month"
             required
-            value={month}
-            onChange={(e) => {
-              change(e.target.value);
+            key={revision}
+            defaultValue={month}
+            onValue={(value) => {
+              change(value);
               message("");
             }}
           />
@@ -203,8 +205,8 @@ export function Calendar() {
         >
           <label>
             Ngày
-            <input
-              type="date"
+            <DateTimeField
+              kind="date"
               required
               name="date"
               readOnly={!!edit.item}

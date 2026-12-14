@@ -1,7 +1,9 @@
 export function rangeForApi(from: string, last: string) {
   const count = (Date.parse(last) - Date.parse(from)) / 86400000 + 1;
-  if (!Number.isInteger(count) || count < 1 || count > 366)
-    throw Error("Chọn từ 1 đến 366 ngày.");
+  if (!Number.isInteger(count))
+    throw Error("Nhập đủ hai ngày theo DD/MM/YYYY.");
+  if (count < 1) throw Error("Đến hết ngày phải bằng hoặc sau Từ ngày.");
+  if (count > 366) throw Error("Khoảng xem lịch tối đa là 366 ngày.");
   const to = new Date(Date.parse(last) + 86400000).toISOString().slice(0, 10);
   if (to <= last) throw Error("Ngày kết thúc ngoài phạm vi hỗ trợ.");
   return { from, to };
@@ -25,3 +27,35 @@ export const diagnostics: Record<string, string> = {
   PUBLIC_HOLIDAY: "Ngày lễ",
   COMPANY_DAY_OFF: "Công ty nghỉ",
 };
+
+export function validateShift(v: Record<string, string>) {
+  if (v.effectiveTo && v.effectiveTo <= v.effectiveFrom)
+    throw Error("Ngày kết thúc hiệu lực phải sau ngày bắt đầu hiệu lực.");
+  // Normalize optional seconds from existing revisions before comparing times.
+  const time = (s: string) => (s.length === 5 ? s + ":00" : s);
+  if (time(v.endTime) <= time(v.startTime))
+    throw Error(
+      "Kết thúc ca phải sau " +
+        v.startTime.slice(0, 5) +
+        ". Ca qua đêm chưa được hỗ trợ.",
+    );
+  for (const [label, lower, upper, anchor] of [
+    ["vào", v.checkinFrom, v.checkinTo, v.startTime],
+    ["ra", v.checkoutFrom, v.checkoutTo, v.endTime],
+  ]) {
+    if (time(lower) >= time(upper))
+      throw Error(
+        "Giờ nhận " + label + " đến phải sau " + lower.slice(0, 5) + ".",
+      );
+    if (time(lower) > time(anchor) || time(upper) < time(anchor))
+      throw Error(
+        "Khoảng nhận giờ " +
+          label +
+          " phải bao gồm giờ " +
+          (label === "vào" ? "bắt đầu" : "kết thúc") +
+          " ca (" +
+          anchor.slice(0, 5) +
+          ").",
+      );
+  }
+}

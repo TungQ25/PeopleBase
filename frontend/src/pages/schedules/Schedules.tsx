@@ -1,3 +1,4 @@
+import { DateTimeField } from "../../components/DateTimeField";
 import { scheduleName, post, date, slots, type Slot } from "./data";
 import { useState } from "react";
 import { Modal } from "../../components/Common";
@@ -158,7 +159,7 @@ export function Schedules({
           {edit ? (
             <label>
               Hiệu lực từ
-              <input type="date" required name="effectiveFrom" />
+              <DateTimeField kind="date" required name="effectiveFrom" />
             </label>
           ) : (
             <label>
