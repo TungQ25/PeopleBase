@@ -95,15 +95,17 @@ jobs:
         run: echo 'COMPOSE_FILE=backend/compose.yaml:compose.ci.yaml' >> "$GITHUB_ENV"
       - name: Start disposable PostgreSQL databases
         id: databases
-        run: docker compose up -d --wait --wait-timeout 120 postgres upgrade
+        run: |
+          docker compose up -d --wait --wait-timeout 120 postgres upgrade
+          docker compose exec -T postgres createdb -U er01_test peoplebase_api_ci
       - name: Verify backend with H2, PostgreSQL and Flyway
         working-directory: backend
         run: |
-          sh ./mvnw -B -ntp -DexcludedGroups=unit -DfailIfNoTests=true \
+          sh ./mvnw -B -ntp -DexcludedGroups=unit -Dapi.test=true -DfailIfNoTests=true \
             -Der01.test.url=jdbc:postgresql://127.0.0.1:55463/peoplebase_er01_c1cde0000001 \
             -Ddeclarations.test.upgrade.url=jdbc:postgresql://127.0.0.1:55441/peoplebase_declarations_upgrade_ci \
             clean verify
-      - name: Verify all four integration suites and reject skipped tests
+      - name: Verify integration and API suites and reject skipped tests
         if: always() && steps.databases.outcome == 'success'
         working-directory: backend/target/surefire-reports
         run: |
@@ -111,26 +113,36 @@ jobs:
           from pathlib import Path
           from xml.etree import ElementTree
 
+          import os
+
+          api = "PeopleBaseApiTests"
           expected = {
+              api: 20,
               "PeoplebaseApiApplicationTests": 1,
               "EntityDeclarationsTests": 4,
               "FoundationPersistenceTests": 8,
               "EntityDeclarationMigrationTests": 1,
           }
+          totals = {"Integration": 0, "API": 0}
           for report in Path(".").glob("TEST-*.xml"):
               suite = ElementTree.parse(report).getroot()
               name = suite.attrib["name"].removeprefix("com.peoplebase.api.")
               if name not in expected:
-                  raise SystemExit(f"Unexpected integration suite: {name}")
+                  raise SystemExit(f"Unexpected backend suite: {name}")
               minimum = expected.pop(name)
               tests = int(suite.attrib["tests"])
+              totals["API" if name == api else "Integration"] += tests
               print(f"{name}: {tests} tests")
               if tests < minimum or tests != len(suite.findall("testcase")) or any(
                   int(suite.attrib[key]) for key in ("failures", "errors", "skipped")
               ):
                   raise SystemExit(f"{name} did not pass in full (expected at least {minimum} tests)")
           if expected:
-              raise SystemExit(f"Missing integration suites: {list(expected)}")
+              raise SystemExit(f"Missing backend suites: {list(expected)}")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              print("### Backend CI", file=summary)
+              for group, count in totals.items():
+                  print(f"- {group} — {count}/{count} passed, 0 skipped", file=summary)
           PY
       - name: Upload Surefire reports
         if: always()
