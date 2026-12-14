@@ -4,7 +4,9 @@ const browser=require('./life01-browser.cjs');
 async function run({signIn,resize,go,click,fill,exists,has,wait,shot,evaluate,network}) {
   sql('select 1');
   for(const n of [0,7,4])tokens.set(n,await login(n));
-  const [minor,major,cancel,reject,stale]=await Promise.all([[team],[move],[team],[team],[team]].map(x=>draft(x)));
+  const [minor,major,cancel,reject,stale]=await Promise.all([
+    draft([team],9108),draft([move],9109),draft([team]),draft([team]),draft([team],9110)
+  ]);
   const button=verb=>'[data-command="'+verb+'"]';
   const confirm='.pc-confirm button[type=submit]';
   const path=r=>'/personnel-changes/'+r.entry.id;
