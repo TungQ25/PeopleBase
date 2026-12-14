@@ -1,5 +1,6 @@
 import { SchedulePage } from "./pages/schedules/SchedulePage";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { Management } from "./pages/attendance/Management";
 import { AttendancePage } from "./pages/my-attendance/AttendancePage";
 import "./App.css";
 import { navigationItems } from "./routes/navigation";
@@ -38,6 +39,7 @@ function App() {
             }
           >
             <Route index element={<Navigate to="/dashboard" replace />} />
+            <Route path="attendance" element={<NavigationRoute id="attendance-management"><Management /></NavigationRoute>} />
             <Route path="my-attendance" element={<NavigationRoute id="my-attendance"><AttendancePage /></NavigationRoute>} />
             <Route path="work-schedules" element={<NavigationRoute id="work-schedules"><SchedulePage /></NavigationRoute>} />
             <Route path="dashboard" element={<NavigationRoute id="overview"><DashboardPage /></NavigationRoute>} />
