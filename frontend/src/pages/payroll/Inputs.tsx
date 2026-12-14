@@ -90,6 +90,7 @@ function Employee({ ctx, id }: { ctx: Context; id: number }) {
               </button>
             </div>
           )}
+          <History id={id} path={path} rev={rev} />
           <h3>Bảo hiểm và thuế</h3>
           {!d ? (
             <p>Chưa nhập khấu trừ.</p>
@@ -280,5 +281,55 @@ function RecordView({
         </p>
       )}
     </div>
+  );
+}
+type HistoryData = {
+  deductions: Deduction[];
+  manual: Manual[];
+  events: {
+    action: string;
+    actorId: number;
+    occurredAt: string;
+    sourceVerified: boolean | null;
+    acknowledgeZero: boolean | null;
+    versionNo: number | null;
+    manualId: number | null;
+    importBatchId: number | null;
+  }[];
+};
+function History({ path, id, rev }: { path: string; id: number; rev: number }) {
+  const [open, set] = useState(false);
+  const { data, state } = useData<HistoryData>(
+    open ? path + "/history?employeeId=" + id : null,
+    rev,
+  );
+  return (
+    <>
+      <button className="text-button" onClick={() => set(!open)}>
+        {open ? "Ẩn lịch sử" : "Lịch sử đầu vào"}
+      </button>
+      {state}
+      {data && (
+        <details open>
+          <summary>Phiên bản và sự kiện</summary>
+          {data.deductions.map((d) => (
+            <RecordView key={d.versionNo} item={d} />
+          ))}
+          {data.manual.map((m) => (
+            <RecordView key={m.id} item={m} />
+          ))}
+          {data.events.map((e, i) => (
+            <p key={i}>
+              {timestamp(e.occurredAt)} · {e.action} · #{e.actorId}{" "}
+              {e.versionNo && " · Phiên " + e.versionNo}{" "}
+              {e.importBatchId && " · Lô #" + e.importBatchId}{" "}
+              {e.manualId && " · Khoản #" + e.manualId}{" "}
+              {e.sourceVerified && " · Đã kiểm tra nguồn"}{" "}
+              {e.acknowledgeZero && " · Đã xác nhận số 0"}
+            </p>
+          ))}
+        </details>
+      )}
+    </>
   );
 }
