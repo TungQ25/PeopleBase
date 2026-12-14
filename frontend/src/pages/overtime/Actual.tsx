@@ -8,6 +8,7 @@ import { field } from "../attendance/field";
 import { Form } from "./Form";
 import type { Order, Context, Line } from "./model";
 const labels: Record<string, string> = {
+  UNCONFIRM: "Hủy xác nhận",
   CALCULATE: "Tính thực tế",
   CONFIRM: "Xác nhận giờ",
   CONFIRM_NO_OVERTIME: "Không phát sinh OT",
@@ -27,6 +28,14 @@ export function Actual({ ctx, r, d }: { ctx: Context; r: Order; d: Line }) {
   const choices: string[] = [];
   if (
     ctx.management &&
+    independent &&
+    d.confirmationId &&
+    d.calculationId &&
+    can("overtime.unconfirm", nonSelfScopes)
+  )
+    choices.push("UNCONFIRM");
+  if (
+    ctx.management &&
     r.status === "APPROVED" &&
     !d.confirmationId &&
     account?.employeeId !== ctx.employee
@@ -37,6 +46,12 @@ export function Actual({ ctx, r, d }: { ctx: Context; r: Order; d: Line }) {
   return (
     <>
       <div className="ws-tools">
+        {d.stale && <p>Nguồn chấm công đã thay đổi, cần tính lại.</p>}
+        {d.resignationConflict && <p>Xung đột ngày nghỉ việc.</p>}
+        {d.calculationException && <p>Ngoại lệ · {d.calculationException}</p>}
+        {d.confirmationStatus === "OVERDUE_CONFIRMATION" && (
+          <p>Quá hạn xác nhận</p>
+        )}
         {choices.map((k) => (
           <button
             className="button button-secondary"
@@ -141,6 +156,7 @@ export function Actual({ ctx, r, d }: { ctx: Context; r: Order; d: Line }) {
                   min="1"
                   max={Number.MAX_SAFE_INTEGER}
                   name="asset"
+                  disabled={op === "UNCONFIRM"}
                 />
               </label>
               <label>

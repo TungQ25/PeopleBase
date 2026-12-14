@@ -6,6 +6,7 @@ import { date } from "../my-attendance/format";
 import { timestamp } from "../../utils/localDateTime";
 import { seconds } from "../leave-balances/units";
 import { states, types, type Order, type Row, type Context } from "./model";
+import { History } from "./History";
 import { Actual } from "./Actual";
 import { Actions } from "./Actions";
 import { Editor, Send } from "./Form";
@@ -213,6 +214,7 @@ function Detail({
           </strong>
           <p>{r.reason}</p>
           {r.decisionReason && <p>Quyết định · {r.decisionReason}</p>}
+          <History ctx={ctx} r={r} />
           <Actions ctx={ctx} r={r} />
           {r.details.map((d) => (
             <div className="ot-line" key={d.id}>
