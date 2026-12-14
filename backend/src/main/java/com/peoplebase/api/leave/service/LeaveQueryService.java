@@ -25,6 +25,42 @@ public class LeaveQueryService {
 
     private record Row(Summary summary, String reason, List<LocalDate> dates) {}
 
+    public Reconciliation reconciliation(long employee,long id,String username) {
+        detail(employee,id,username); // Includes current and historical resource-date scope and protected target.
+        var slots=jdbc.query("""
+                select l.scheduled_shift_id,l.work_date,l.slot,l.correction_revision,c.id correction_id,
+                  e.actual_join_date is null or l.work_date<e.actual_join_date or e.onboarding_closed_at is not null before_join,
+                  e.termination_date is not null and l.work_date>e.termination_date after_termination,
+                  exists(select from leave_resignation_exceptions x where x.request_id=l.request_id
+                    and x.scheduled_shift_id=l.scheduled_shift_id) after_lwd,
+                  exists(select from employee_status_periods p where p.employee_id=l.employee_id
+                    and p.status='TEMPORARILY_INACTIVE' and daterange(p.effective_from,p.effective_to,'[)') @> l.work_date)
+                  or exists(select from temporary_inactive_requests t join workflow_requests w on w.id=t.request_id
+                    where t.target_employee_id=l.employee_id and w.status in ('APPROVED','APPLIED','COMPLETED')
+                      and l.work_date between t.start_date and coalesce(t.actual_end_date,t.end_date)) inactive,
+                  exists(select from payroll_source_references where leave_request_id=l.request_id)
+                    or exists(select from kpi_evidence where leave_request_id=l.request_id) downstream,
+                  exists(select from scheduled_shifts s join attendance_cycle_schedules cs on cs.schedule_id=s.schedule_id
+                      and cs.effective_period @> l.work_date join attendance_periods p on p.cycle_id=cs.cycle_id
+                    where s.id=l.scheduled_shift_id and p.period_span @> l.work_date and p.state='FINALIZED') sealed
+                from leave_workflow_slots l join employees e on e.id=l.employee_id left join current_schedule_source_corrections c
+                  on c.employee_id=l.employee_id and c.work_date=l.work_date where l.request_id=? order by l.work_date,l.slot
+                """,(r,n)->{
+            var blockers=new ArrayList<String>();
+            if(r.getBoolean("before_join")) blockers.add("EMPLOYMENT_CONTEXT_INVALID");
+            if(r.getBoolean("after_termination")) blockers.add("AFTER_TERMINATION");
+            if(r.getBoolean("after_lwd")) blockers.add("AFTER_APPROVED_LWD");
+            if(r.getBoolean("inactive")) blockers.add("TEMPORARILY_INACTIVE");
+            if(r.getObject("correction_id")!=null) blockers.add("SCHEDULE_SOURCE_REQUIRES_RECONCILIATION");
+            if(r.getBoolean("downstream")) blockers.add("DOWNSTREAM_CORRECTION_REQUIRED");
+            if(r.getBoolean("sealed")) blockers.add("ATTENDANCE_REOPEN_REQUIRED");
+            return new ReconciliationSlot(r.getLong(1),r.getObject(2,LocalDate.class),Unit.valueOf(r.getString(3)),
+                    r.getLong(4),r.getObject(5,Long.class),List.copyOf(blockers));
+        },id);
+        return jdbc.queryForObject("select status,actual_join_date,termination_date from employees where id=?",
+                (r,n)->new Reconciliation(id,r.getString(1),r.getObject(2,LocalDate.class),r.getObject(3,LocalDate.class),slots),employee);
+    }
+
     private Access viewer(String username, long employee) {
         var actor = auth.access(username);
         if (!allowed(actor,employee,actor.date())) throw AuthorizationService.denied();

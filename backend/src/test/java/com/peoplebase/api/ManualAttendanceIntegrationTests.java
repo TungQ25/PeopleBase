@@ -314,6 +314,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired com.peoplebase.api.attendance.service.AttendanceAutomationProcessor automationProcessor;
     @Autowired com.peoplebase.api.overtime.service.OvertimeAutomationService overtimeAutomation;
     @Autowired com.peoplebase.api.attendance.service.ScheduleConsumerReconciliationService consumerReconciliation;
+    @Autowired ScheduleSourceReconciliationService reconciliations;
     @Autowired com.peoplebase.api.employee.service.EmployeeIdentityService automationCalendar;
     @Autowired org.springframework.context.ApplicationContext automationContext;
     @Autowired com.peoplebase.api.auth.security.JwtTokenService deviceJwt;
@@ -5577,6 +5578,24 @@ class ManualAttendanceIntegrationTests {
         assertThat(consumerReconciliation.read(f.employee(),DAY,OWNER).sourceType()).isEqualTo("CORRECTED");
         assertThat(count("select count(*) from attendance_schedule_consumer_reviews where correction_id=?",corrected.id())).isPositive();
         if(!Set.of("MISSING","APPLIED").contains(mode))assertThat(count("select count(*) from attendance_schedule_consumer_reviews where correction_id=? and status='REQUIRES_REVIEW'",corrected.id())).isPositive();
+    }
+
+    @Test
+    void approvedLeaveCorrectionReleasesCorrectedDayWithoutErasingSourceHistory() throws Exception {
+        var f=fixture(true,true,false);
+        long request=approveMorningLeave(f);
+        var corrected=readerCorrection(f);
+        clock.time.set(at(DAY.plusDays(2),9,0,0));
+        mvc.perform(get("/api/leave/employees/{employee}/requests/{request}/reconciliation",f.employee(),request).with(user(OWNER)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.slots[0].correctionId").value(corrected.id()));
+        var moved=leaveCorrections.correct(f.employee(),request,new LeaveRequestDtos.Correction(UUID.randomUUID(),0L,f.base(),
+                new LeaveRequestDtos.Detail(DAY.plusDays(1),LeaveRequestDtos.Unit.MORNING_SHIFT),asset(ownerId),"Move leave off corrected source"),OWNER);
+        var run=reconciliations.reconcile(f.employee(),DAY,new com.peoplebase.api.attendance.dto.ScheduleReconciliationDtos.ReconcileRequest(corrected.id(),"Reconcile after rights correction"),OWNER);
+        assertThat(run.id()).isPositive();
+        assertThat(count("select scheduled_shift_id from leave_effective_slots where request_id=?",request)).isEqualTo(moved.afterShiftId());
+        assertThat(count("select scheduled_shift_id from leave_request_days where request_id=?",request)).isEqualTo(f.base());
+        assertThat(count("select count(*) from attendance_schedule_consumer_reviews where correction_id=? and leave_request_id=?",corrected.id(),request)).isOne();
+        assertThat(consumerReconciliation.read(f.employee(),DAY,OWNER).consumers()).isEmpty();
     }
 
     @ParameterizedTest

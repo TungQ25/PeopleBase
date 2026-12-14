@@ -22,4 +22,8 @@ public final class LeaveQueryDtos {
     public record History(Summary request, String reason, List<Shift> shifts,
                           List<Cancellation> cancellations, List<Event> events,
                           List<LeaveRequestDtos.Revision> corrections, List<Shift> effectiveShifts) {}
+    public record Reconciliation(long requestId, String employeeStatus, LocalDate actualJoinDate,
+                                 LocalDate terminationDate, List<ReconciliationSlot> slots) {}
+    public record ReconciliationSlot(long scheduledShiftId, LocalDate date, Unit unit,
+                                     long revision, Long correctionId, List<String> blockers) {}
 }

@@ -548,12 +548,14 @@ union select schedule_id from current_schedule_source_corrections where work_dat
         return (Boolean)
                         em.createNativeQuery(
                                         """
-select (not :proposal and exists(select 1 from leave_schedule_dependencies where employee_id=:employee and work_date=:date)
+select (not :proposal and exists(select 1 from leave_current_days l join workflow_requests w on w.id=l.request_id
+        where l.employee_id=:employee and l.work_date=:date and w.status in ('DRAFT','PENDING','APPROVED'))
         and (not :allowLeave or exists(select from current_schedule_source_corrections
             where employee_id=:employee and work_date=:date)))
     or exists(select 1 from overtime_request_details d join workflow_requests w on w.id=d.request_id
         where d.employee_id=:employee and d.work_date=:date
-          and ((not :proposal and (not :baseEvidence or w.status<>'APPROVED' or d.approved_span is null))
+          and ((not :proposal and w.status not in ('REJECTED','CANCELLED')
+                and (not :baseEvidence or w.status<>'APPROVED' or d.approved_span is null))
                or d.last_confirmation_no<>0 or exists(select from overtime_postings p where p.detail_id=d.id)))
     or exists(select 1 from payroll_work_credit_results where employee_id=:employee and work_date=:date)
     or exists(select 1 from missing_attendance_requests m join workflow_requests w on w.id=m.request_id

@@ -13,6 +13,11 @@ import org.springframework.web.bind.annotation.*;
 public class LeaveQueryController {
     private final LeaveQueryService queries;
 
+    @GetMapping("/{id}/reconciliation")
+    public Reconciliation reconciliation(@PathVariable Long employeeId, @PathVariable Long id, Authentication actor) {
+        return queries.reconciliation(employeeId,id,actor.getName());
+    }
+
     @GetMapping
     public Page list(@PathVariable Long employeeId, @Valid @ModelAttribute Filter filter, Authentication actor) {
         return queries.list(employeeId,filter,actor.getName());

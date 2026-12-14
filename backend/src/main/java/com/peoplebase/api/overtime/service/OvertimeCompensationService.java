@@ -115,7 +115,7 @@ public class OvertimeCompensationService {
             }
             case CORRECT_TYPE -> {
                 if (!"APPROVED".equals(header.status()) || current.size()!=rows.size()) throw conflict();
-                var resolved = sources.review(employee,request,input.targetType(),
+                var resolved = sources.reviewCompensation(employee,request,input.targetType(),
                         rows.stream().map(r -> r.source().detail()).toList(),now);
                 if (resolved.policy().id()!=header.policy()) throw conflict();
                 for (int i=0;i<rows.size();i++) {

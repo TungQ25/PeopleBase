@@ -270,3 +270,45 @@ BEGIN
     END IF;
     RETURN NEW;
 END $$;
+
+CREATE FUNCTION overtime_lifecycle_eligible(employee BIGINT, day DATE) RETURNS BOOLEAN LANGUAGE sql STABLE AS $$
+ SELECT EXISTS(SELECT FROM employees e WHERE e.id=employee AND e.actual_join_date<=day AND e.onboarding_closed_at IS NULL
+   AND (e.termination_date IS NULL OR day<=e.termination_date)
+   AND NOT EXISTS(SELECT FROM employee_status_periods p WHERE p.employee_id=e.id AND p.status IN ('TEMPORARILY_INACTIVE','RESIGNED')
+      AND daterange(p.effective_from,p.effective_to,'[)') @> day)
+   AND NOT EXISTS(SELECT FROM temporary_inactive_requests r JOIN workflow_requests w ON w.id=r.request_id
+      WHERE r.target_employee_id=e.id AND w.status IN ('APPROVED','APPLIED','COMPLETED')
+        AND day BETWEEN r.start_date AND coalesce(r.actual_end_date,r.end_date))
+   AND NOT EXISTS(SELECT FROM resignation_requests r JOIN workflow_requests w ON w.id=r.request_id
+      WHERE r.target_employee_id=e.id AND w.status IN ('APPROVED','COMPLETED') AND (r.approved_last_working_date IS NULL OR day>r.approved_last_working_date)))
+$$;
+CREATE OR REPLACE VIEW overtime_benefit_sources AS
+SELECT d.request_id,d.id AS detail_id,d.employee_id,d.work_date,d.policy_id,d.day_context,
+    v.id AS confirmation_id,v.version_no,v.calculation_id,v.confirmed_seconds,v.compensation_outcome,
+    v.confirmed_period,v.window_id,v.period_id,v.adjustment_asset_id,v.effective_in_match_id,v.effective_out_match_id,
+    w.paid_multiplier,w.compensatory_policy_id,p.credit_minutes_per_ot_minute,
+    v.confirmed_seconds*p.credit_minutes_per_ot_minute AS credit_seconds,
+    g.id AS posting_id,r.id AS reversal_id,
+    EXISTS(SELECT FROM overtime_issues i WHERE i.detail_id=d.id AND i.blocking AND i.resolved_at IS NULL)
+        OR EXISTS(SELECT FROM overtime_resignation_exceptions x WHERE x.detail_id=d.id)
+        OR EXISTS(SELECT FROM workflow_issues i WHERE i.request_id=d.request_id AND i.blocking AND i.state='OPEN') OR (v.confirmed_seconds>0 AND NOT overtime_lifecycle_eligible(d.employee_id,d.work_date)) AS blocked
+FROM overtime_request_details d JOIN workflow_requests h ON h.id=d.request_id AND h.status IN ('APPROVED','COMPLETED')
+JOIN overtime_confirmation_versions v ON v.detail_id=d.id AND v.version_no=d.current_confirmation_no
+JOIN overtime_windows w ON w.id=v.window_id
+LEFT JOIN compensatory_policies p ON p.id=w.compensatory_policy_id AND p.effective_period @> d.work_date
+LEFT JOIN overtime_postings g ON g.confirmation_id=v.id AND g.posting_kind='GRANT'
+LEFT JOIN overtime_postings r ON r.reverses_posting_id=g.id;
+
+CREATE OR REPLACE VIEW leave_effective_slots AS
+SELECT l.*,a.decision_id,a.approved_at,'EXCUSED_LEAVE'::text AS presence,
+       'APPROVED_LEAVE'::text AS covering_reason,l.leave_type_code AS reason_code,
+       l.leave_type_code IN ('ANNUAL_LEAVE','COMPENSATORY_LEAVE') AS payable
+FROM leave_workflow_slots l
+JOIN leave_approval_evidence a USING (request_id,employee_id)
+JOIN employees e ON e.id=l.employee_id
+WHERE l.status='APPROVED' AND e.actual_join_date<=l.work_date AND e.onboarding_closed_at IS NULL AND (e.termination_date IS NULL OR l.work_date<=e.termination_date)
+AND NOT EXISTS (SELECT FROM leave_resignation_exceptions x WHERE x.request_id=l.request_id
+                AND x.scheduled_shift_id=l.scheduled_shift_id)
+AND NOT EXISTS (SELECT FROM employee_status_periods p WHERE p.employee_id=l.employee_id
+                AND p.status IN ('TEMPORARILY_INACTIVE','RESIGNED')
+                AND daterange(p.effective_from,p.effective_to,'[)') @> l.work_date);

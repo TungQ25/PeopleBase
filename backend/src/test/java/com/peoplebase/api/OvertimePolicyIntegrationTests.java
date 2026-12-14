@@ -1222,11 +1222,21 @@ class OvertimePolicyIntegrationTests {
         grant(actor,"ORGANIZATION","overtime.correct_compensation");
         attendancePolicy();
         period(t,date);
+        // Lifecycle facts are fixtures owned by the other backend; rights writers below are real.
+        resign(t,date);
+        new org.springframework.transaction.support.TransactionTemplate(transactionManager).executeWithoutResult(tx->{
+            long exit=count("select request_id from resignation_requests where target_employee_id=?",t.id());
+            jdbc.update("update employee_status_periods set effective_to=? where employee_id=? and effective_to is null",date.plusDays(1),t.id());
+            jdbc.update("insert into employee_status_periods(employee_id,status,effective_from,source_request_id,actor_username) values (?,'RESIGNED',?,?,?)",
+                    t.id(),date.plusDays(1),exit,OWNER);
+            jdbc.update("update employees set status='RESIGNED',termination_date=? where id=?",date,t.id());
+            jdbc.update("update user_accounts set status='DISABLED' where employee_id=?",t.id());
+        });
         var start = date.atTime(18,7,1).atZone(java.time.ZoneId.of("Asia/Ho_Chi_Minh")).toInstant();
         manual.create(t.id(),new CreateManualLogRequest(date,AttendanceEventType.CHECK_IN,start,
-                "OT check in",code(),null),OWNER);
+                "OT check in",code(),asset()),OWNER);
         manual.create(t.id(),new CreateManualLogRequest(date,AttendanceEventType.CHECK_OUT,start.plusSeconds(6500),
-                "OT check out",code(),null),OWNER);
+                "OT check out",code(),asset()),OWNER);
         var details = jdbc.queryForList("select id from overtime_request_details where request_id=? order by detail_no",Long.class,past.id());
         for (long detail : details) {
             long calc = calculations.calculate(t.id(),past.id(),detail,OWNER).calculationId();
@@ -1248,7 +1258,7 @@ class OvertimePolicyIntegrationTests {
             assertThat(check.paidPostingId()).isNull();
         });
         assertThatThrownBy(() -> manual.create(t.id(),new CreateManualLogRequest(date,AttendanceEventType.CHECK_OUT,
-                start.plusSeconds(6600),"late evidence",code(),null),OWNER))
+                start.plusSeconds(6600),"late evidence",code(),asset()),OWNER))
                 .isInstanceOf(ConflictException.class).hasMessageContaining("consumer");
         assertThat(count("select count(*) from attendance_logs where employee_id=?",t.id())).isEqualTo(2);
         var post = new OvertimeCompensationDtos.Command(UUID.randomUUID(),POST_PAID,List.of(ids.getFirst()),null,null,"post");
