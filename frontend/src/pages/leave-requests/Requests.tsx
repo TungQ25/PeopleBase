@@ -16,7 +16,7 @@ import {
   type Summary,
   type Context,
 } from "./data";
-export function Requests(ctx: Context & { available: string[] }) {
+export function Requests(ctx: Context & { available?: string[] }) {
   const [creating, open] = useState(false);
   const { can } = useAuth();
   const [query, set] = useState(""),
@@ -36,7 +36,7 @@ export function Requests(ctx: Context & { available: string[] }) {
   );
   return (
     <div className="panel ws-panel">
-      {can("leave.create", ["SELF"]) && (
+      {!ctx.management && can("leave.create", ["SELF"]) && (
         <button className="button button-primary" onClick={() => open(true)}>
           Tạo đơn nghỉ
         </button>
@@ -138,7 +138,9 @@ export function Detail(ctx: Context & { id: number; close: () => void }) {
     ctx.revision,
   );
   const editable =
-    data?.request.status === "DRAFT" && can("leave.create", ["SELF"]);
+    data?.request.status === "DRAFT" &&
+    !ctx.management &&
+    can("leave.create", ["SELF"]);
   if (data && editable && mode) {
     const Comp = mode === "edit" ? Draft : Submit;
     return (
@@ -164,6 +166,21 @@ export function Detail(ctx: Context & { id: number; close: () => void }) {
               · {data.request.requestedDays} ngày
             </h3>
             <p>{data.reason}</p>
+            {data.steps.map((s) => (
+              <p key={s.workflowId}>
+                #{s.workflowId} · {s.code} ·{" "}
+                {s.assigned
+                  ? "Giao tài khoản #" + s.assigned
+                  : "Chưa phân công"}{" "}
+                {s.blocked && "· Bị chặn"}
+              </p>
+            ))}
+            {data.decisions.map((d, i) => (
+              <p key={i}>
+                {timestamp(d.decidedAt)} ·{" "}
+                {operations[d.decision] ?? d.decision} · {d.reason}
+              </p>
+            ))}
             {editable && (
               <div className="ws-tools">
                 <button

@@ -41,7 +41,23 @@ export type Summary = {
   lastDate: string;
   requestedDays: number;
 };
+export type Step = {
+  workflowId: number;
+  code: string;
+  assigned: number | null;
+  mine: boolean;
+  blocked: boolean;
+  reason: string;
+};
 export type Details = {
+  createdByMe: boolean;
+  steps: Step[];
+  decisions: {
+    workflowId: number;
+    decision: string;
+    decidedAt: string;
+    reason: string;
+  }[];
   request: Summary;
   reason: string;
   shifts: Shift[];
@@ -61,6 +77,7 @@ export type Details = {
   }[];
 };
 export type Context = {
+  management?: boolean;
   employee: number;
   revision: number;
   done: (text: string) => void;

@@ -124,7 +124,70 @@ public class LeaveQueryService {
                 select work_date,slot,scheduled_shift_id from leave_effective_slots where request_id=?
                 order by work_date,case slot when 'MORNING_SHIFT' then 1 else 2 end
                 """,(rs,n) -> new Shift(rs.getObject(1,LocalDate.class),Unit.valueOf(rs.getString(2)),rs.getLong(3)),id);
-        return new History(row.summary(),row.reason(),shifts,cancellations,events,corrections,effective);
+        boolean mine = Boolean.TRUE.equals(jdbc.queryForObject(
+                "select requester_id=? from workflow_requests where id=?",Boolean.class,actor.accountId(),id));
+        var decisions = jdbc.query("""
+                select request_id,decision,reason,decided_at from approval_decisions
+                where request_id=? or request_id in (select request_id from leave_cancellation_requests
+                    where original_leave_request_id=?) order by decided_at,id
+                """,(r,n)->new Decision(r.getLong(1),r.getString(2),r.getString(3),r.getTimestamp(4).toInstant()),id,id);
+        return new History(row.summary(),row.reason(),shifts,cancellations,events,corrections,effective,
+                mine,steps(actor,id),decisions);
+    }
+
+    private List<Step> steps(Access actor,long original) {
+        return jdbc.query("""
+                select w.id,t.step_code,t.assigned_to_id,w.requester_id,w.reason,
+                    exists(select from workflow_issues i where i.request_id=w.id and i.blocking and i.state='OPEN'
+                        and not (t.step_code='MANAGER' and i.code='LEAVE_HR_UNAVAILABLE'))
+                from workflow_requests w join approval_tasks t on w.current_step_no=t.step_no and t.request_id=w.id
+                where w.status='PENDING' and t.status='PENDING' and (w.id=? or w.id in
+                    (select request_id from leave_cancellation_requests where original_leave_request_id=?))
+                """,(r,n)->new Step(r.getLong(1),r.getString(2),r.getObject(3,Long.class),
+                r.getLong(4)==actor.accountId(),r.getBoolean(6),r.getString(5)),original,original);
+    }
+
+    public QueuePage queue(boolean cancellations, Long beforeId, String username) {
+        var actor = auth.access(username);
+        if (!actor.has("leave.view") || java.util.stream.Stream.of("leave.approve_hr","leave.approve_manager",
+                "leave.reject","leave.cancel_approve","leave.reroute").noneMatch(actor::has))
+            throw AuthorizationService.denied();
+        if (beforeId!=null && beforeId<1) throw new BusinessRuleException("Mốc phân trang không hợp lệ.");
+        record Candidate(long id,long employee,long original) {}
+        long cursor=beforeId==null?Long.MAX_VALUE:beforeId;
+        var result=new ArrayList<QueueRow>();
+        var filter=new Filter(null,null,null,null,null,null);
+        while (true) {
+            var batch=jdbc.query("""
+                    select w.id,l.employee_id,l.request_id from workflow_requests w
+                    left join leave_cancellation_requests c on c.request_id=w.id
+                    join leave_requests l on l.request_id=coalesce(c.original_leave_request_id,w.id)
+                    where w.status='PENDING' and w.id<? and (c.request_id is not null)=?
+                    order by w.id desc limit 50
+                    """,(r,n)->new Candidate(r.getLong(1),r.getLong(2),r.getLong(3)),cursor,cancellations);
+            for (var candidate:batch) {
+                cursor=candidate.id();
+                long employee=candidate.employee();
+                if (Objects.equals(actor.employeeId(),employee)||!allowed(actor,employee,actor.date())) continue;
+                var row=rows(employee,filter,null,candidate.original(),1).stream().findFirst().orElse(null);
+                if (row==null||!row.dates().stream().allMatch(d->allowed(actor,employee,d))) continue;
+                var step=steps(actor,candidate.original()).stream().filter(s->s.workflowId()==candidate.id()).findFirst().orElse(null);
+                if (step==null||step.mine()) continue;
+                String needed=switch (step.code()) {
+                    case "HR" -> "leave.approve_hr";
+                    case "CANCELLATION" -> "leave.cancel_approve";
+                    default -> "leave.approve_manager";
+                };
+                boolean decision=row.dates().stream().allMatch(d->
+                        auth.canEmployee(actor,needed,"leave.approve_protected",employee,d));
+                boolean routing=!cancellations && row.dates().stream().allMatch(d->
+                        auth.canEmployee(actor,"leave.reroute","leave.approve_protected",employee,d));
+                if (!decision && !routing) continue;
+                if (result.size()==20) return new QueuePage(result,result.getLast().step().workflowId());
+                result.add(new QueueRow(employee,row.summary(),step));
+            }
+            if(batch.size()<50) return new QueuePage(result,null);
+        }
     }
 
     private List<Row> rows(long employee, Filter f, Long before, Long id, int limit) {

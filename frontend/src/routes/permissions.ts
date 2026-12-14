@@ -43,7 +43,7 @@ const routePermissions = {
     { permission: "attendance.preview_schedule", scopes: organizationScope },
     { permission: "attendance.view_schedule_source", scopes: nonSelfScopes },
   ],
-  leaveApprovals: [{ permission: "leave.approve", scopes: nonSelfScopes }, { permission: "leave.reject", scopes: nonSelfScopes }],
+  leaveApprovals: ["approve_hr","approve_manager","reroute","reject","cancel_approve","correct_request"].map(k=>({permission:"leave."+k,scopes:nonSelfScopes})),
   leaveBalances: [{ permission: "leave.view_compensatory", scopes: organizationScope }, { permission: "leave.administer_balance", scopes: organizationScope }, { permission: "leave.manage_assignment", scopes: organizationScope }, { permission: "leave.manage_policy", scopes: organizationScope }],
   overtime: [{ permission: "overtime.view", scopes: nonSelfScopes }, { permission: "overtime.approve", scopes: nonSelfScopes }],
   personnel: [{ permission: "lifecycle.view", scopes: nonSelfScopes }],
@@ -62,6 +62,7 @@ export function hasGrant(grants: readonly EffectiveGrant[] | undefined, permissi
 export function canOpenRoute(grants: readonly EffectiveGrant[] | undefined, route: RouteWithPermission) {
   if (!grants) return false;
   if (route === "schedules" && canViewPeriods(grants)) return true;
+  if (route === "leaveApprovals" && !hasGrant(grants,"leave.view",nonSelfScopes)) return false;
   if (route === "overview") return true;
   const requirements: readonly RequiredGrant[] = routePermissions[route];
   return requirements?.some(({ permission, scopes }) => hasGrant(grants, permission, scopes)) ?? false;

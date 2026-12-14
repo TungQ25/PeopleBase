@@ -40,4 +40,14 @@ class LeaveConsoleIntegrationTests {
         mvc.perform(get("/api/leave/employees/"+other+"/requests").with(user("fe06qa")))
                 .andExpect(status().isForbidden());
     }
+
+    @Test void queueRequiresReviewPermission() throws Exception {
+        String path = "/api/leave/approval-queue";
+        mvc.perform(get(path).with(user("fe06qa"))).andExpect(status().isForbidden());
+        mvc.perform(get(path).with(user("fe06hr"))).andExpect(status().isForbidden());
+        mvc.perform(get(path).with(user("fe06review"))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items").isArray());
+        mvc.perform(get(path).param("cancellations","true").with(user("fe01owner")))
+                .andExpect(status().isOk());
+    }
 }
