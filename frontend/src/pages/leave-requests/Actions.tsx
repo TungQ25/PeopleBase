@@ -3,14 +3,7 @@ import { field } from "../attendance/field";
 import { post } from "../my-attendance/data";
 import { useAuth } from "../../context/AuthContext";
 import { nonSelfScopes } from "../../routes/permissions";
-import {
-  path,
-  types,
-  statuses,
-  operations,
-  type Details,
-  type Context,
-} from "./data";
+import { path, types, statuses, type Details, type Context } from "./data";
 
 export type Choice = {
   operation: string;
@@ -32,9 +25,52 @@ export function Buttons({
   const actions: Choice[] = [];
   const other = account?.employeeId !== ctx.employee;
   const grant = (name: string) => can("leave." + name, nonSelfScopes);
+  const requester =
+    (!other && !ctx.management) ||
+    (other && data.createdByMe && grant("create_for_others"));
+  if (requester && (r.status === "DRAFT" || r.status.startsWith("PENDING")))
+    actions.push({
+      operation: "WITHDRAW",
+      title: "Rút đơn",
+      workflowId: r.id,
+      version: r.version,
+    });
+  if (
+    requester &&
+    r.status === "APPROVED" &&
+    can("leave.cancel_request") &&
+    !data.steps.length
+  )
+    actions.push({
+      operation: "REQUEST_CANCEL",
+      title: "Đề nghị hủy",
+      workflowId: r.id,
+      version: r.version,
+    });
   for (const s of data.steps) {
-    if (!ctx.management || !other || s.mine || s.code === "CANCELLATION")
+    if (s.code === "CANCELLATION") {
+      const cancel = data.cancellations.find((c) => c.id === s.workflowId);
+      if (
+        cancel &&
+        ctx.management &&
+        other &&
+        !s.mine &&
+        grant("cancel_approve") &&
+        (!s.assigned || s.assigned === account?.accountId)
+      ) {
+        const target = { workflowId: cancel.id, version: cancel.version };
+        if (!s.blocked)
+          actions.push({ ...target, operation: "APPROVE", title: "Duyệt hủy" });
+        if (grant("reject"))
+          actions.push({
+            ...target,
+            operation: "REJECT",
+            title: "Từ chối hủy",
+          });
+      }
       continue;
+    }
+    if (!ctx.management || !other || s.mine) continue;
     const add = (operation: string, title: string) =>
       actions.push({
         operation,
@@ -105,7 +141,7 @@ export function Action({
           },
         );
         return (
-          (operations[operation] ?? title) +
+          title +
           " · #" +
           v.workflowId +
           " · " +
@@ -117,6 +153,9 @@ export function Action({
         Nhân viên #{ctx.employee} · {types[data.request.leaveType]} ·{" "}
         {data.request.requestedDays} ngày
       </p>
+      {operation === "REQUEST_CANCEL" && (
+        <p>Đơn đã duyệt còn hiệu lực cho tới khi yêu cầu hủy được duyệt.</p>
+      )}
       {operation === "REROUTE" && (
         <>
           <p>

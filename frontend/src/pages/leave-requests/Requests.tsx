@@ -190,12 +190,20 @@ export function Detail(ctx: Context & { id: number; close: () => void }) {
               · {data.request.requestedDays} ngày
             </h3>
             <p>{data.reason}</p>
+            {data.cancellations.map((c) => (
+              <p key={c.id}>
+                Yêu cầu hủy #{c.id} · {statuses[c.status] ?? c.status}
+              </p>
+            ))}
             {data.steps.map((s) => (
               <p key={s.workflowId}>
-                #{s.workflowId} · {s.code} ·{" "}
+                #{s.workflowId} ·{" "}
+                {s.code === "CANCELLATION" ? "Hủy · " + s.reason : s.code} ·{" "}
                 {s.assigned
                   ? "Giao tài khoản #" + s.assigned
-                  : "Chưa phân công"}{" "}
+                  : s.code === "CANCELLATION"
+                    ? "Theo quyền duyệt hủy"
+                    : "Chưa phân công"}{" "}
                 {s.blocked && "· Bị chặn"}
               </p>
             ))}

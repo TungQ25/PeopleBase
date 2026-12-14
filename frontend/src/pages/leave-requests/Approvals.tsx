@@ -40,18 +40,20 @@ function Workspace() {
         description="Kiểm tra ca nghỉ, bước xử lý và người được phân công."
       />
       <nav>
-        {[...(review ? ["Chờ duyệt"] : []), "Tra cứu"].map((t) => (
-          <button
-            key={t}
-            aria-current={t === tab ? "page" : undefined}
-            onClick={() => {
-              show("");
-              set(t);
-            }}
-          >
-            {t}
-          </button>
-        ))}
+        {[...(review ? ["Chờ duyệt", "Yêu cầu hủy"] : []), "Tra cứu"].map(
+          (t) => (
+            <button
+              key={t}
+              aria-current={t === tab ? "page" : undefined}
+              onClick={() => {
+                show("");
+                set(t);
+              }}
+            >
+              {t}
+            </button>
+          ),
+        )}
       </nav>
       {notice && (
         <Alert type="info" onClose={() => show("")}>
@@ -70,15 +72,22 @@ function Workspace() {
           )}
         </EmployeePicker>
       ) : (
-        <Queue key={tab + revision} revision={revision} done={done} />
+        <Queue
+          cancellations={tab === "Yêu cầu hủy"}
+          key={tab + revision}
+          revision={revision}
+          done={done}
+        />
       )}
     </div>
   );
 }
 function Queue({
+  cancellations,
   revision,
   done,
 }: {
+  cancellations: boolean;
   revision: number;
   done: (v: string) => void;
 }) {
@@ -91,14 +100,17 @@ function Queue({
     items: Item[];
     nextBeforeId: number | null;
   }>(
-    "/api/leave/approval-queue?" + (cursor ? "beforeId=" + cursor : ""),
+    "/api/leave/approval-queue?cancellations=" +
+      cancellations +
+      "&" +
+      (cursor ? "beforeId=" + cursor : ""),
     revision,
   );
   const visible = data?.items.filter((i) =>
     mode === "mine"
       ? i.step.assigned === account?.accountId
       : mode === "blocked"
-        ? i.step.blocked || !i.step.assigned
+        ? i.step.blocked || (!cancellations && !i.step.assigned)
         : true,
   );
   return (
@@ -139,7 +151,12 @@ function Queue({
               : step.code === "CANCELLATION"
                 ? "Duyệt hủy"
                 : "Quản lý"}{" "}
-            · {step.assigned ? "Tài khoản #" + step.assigned : "Chưa phân công"}{" "}
+            ·{" "}
+            {step.assigned
+              ? "Tài khoản #" + step.assigned
+              : cancellations
+                ? "Theo quyền duyệt hủy"
+                : "Chưa phân công"}{" "}
             {step.blocked && "· Bị chặn"}
           </span>
           <button className="text-button" onClick={() => select(visible[i])}>
