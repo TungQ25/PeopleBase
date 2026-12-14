@@ -78,7 +78,7 @@ export const navigationCatalog: readonly NavigationSection[] = [
       pending("kpi-bonus", null, "KPI Bonus Management", "/kpi-bonus", "wallet", "kpiBonus", "PREVIEW"),
     ] },
     { id: "payroll", label: "Payroll", icon: "briefcase", children: [
-      pending("payroll-policies", "UI-31", "Compensation & Payroll Policies", "/payroll-policies", "wallet", "payroll", "PREVIEW"),
+      ready("payroll-policies", "UI-31", "Lương và chính sách", "/payroll-policies", "wallet", "payrollPolicies"),
       pending("payroll-management", "UI-32", "Payroll Management", "/payroll", "document", "payroll"),
     ] },
   ] },

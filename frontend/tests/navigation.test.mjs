@@ -7,7 +7,7 @@ const grant = (permission, scope = "SELF") => ({ permission, scope });
 
 test("design IDs do not promote preview routes to live pages", () => {
   const grants = [grant("payroll.view", "ORGANIZATION")];
-  for (const [id, uiId] of [["payroll-policies", "UI-31"], ["reports", "UI-33"]]) {
+  for (const [id, uiId] of [["reports", "UI-33"]]) {
     const entry = item(id);
     assert.equal(entry.uiId, uiId);
     assert.equal(navigationState(grants, entry, undefined, null, false), "hidden");
