@@ -1,3 +1,4 @@
+import { Exceptions } from "./Exceptions";
 import { Devices } from "./Devices";
 import { useAuth } from "../../context/AuthContext";
 import { nonSelfScopes } from "../../routes/permissions";
@@ -204,7 +205,7 @@ function Workspace({ id }: { id: number }) {
         </Alert>
       )}
       <div className="ws-tools">
-        {["Tra cứu công", "Đơn quên công"].map((t) => (
+        {["Tra cứu công", "Đơn quên công", "Ngoại lệ"].map((t) => (
           <button
             key={t}
             className={
@@ -217,7 +218,13 @@ function Workspace({ id }: { id: number }) {
         ))}
       </div>
       <section key={period + revision}>
-        {tab === "Đơn quên công" ? <Missing {...ctx} /> : <Overview {...ctx} />}
+        {tab === "Ngoại lệ" ? (
+          <Exceptions {...ctx} />
+        ) : tab === "Đơn quên công" ? (
+          <Missing {...ctx} />
+        ) : (
+          <Overview {...ctx} />
+        )}
       </section>
     </>
   );
