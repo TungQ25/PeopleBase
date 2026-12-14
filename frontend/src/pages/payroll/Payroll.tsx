@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useAuth } from "../../context/AuthContext";
 import { PageHeader, Alert } from "../../components/Common";
 import { Import } from "./Import";
+import { Snapshots } from "./Snapshots";
 import { Sources } from "./Sources";
 import { Inputs } from "./Inputs";
 import { nonSelfScopes, organizationScope } from "../../routes/permissions";
@@ -155,6 +156,7 @@ function Detail({ ctx }: { ctx: Context }) {
   const tabs = [
     "Thông tin",
     "Nguồn dữ liệu",
+    "Bản chụp",
     ...(r.status === "OPEN" && can("payroll.import_input", nonSelfScopes)
       ? ["Nhập Excel"]
       : []),
@@ -203,6 +205,7 @@ function Detail({ ctx }: { ctx: Context }) {
       {tab === "Thông tin" && <Overview ctx={ctx} />}
       {tab === "Nhập Excel" && <Import ctx={ctx} />}
       {tab === "Nguồn dữ liệu" && <Sources ctx={ctx} />}
+      {tab === "Bản chụp" && <Snapshots ctx={ctx} />}
       {tab === "Đầu vào" && <Inputs ctx={ctx} />}
     </section>
   );
