@@ -309,6 +309,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired ObjectMapper json;
     @Autowired Flyway flyway;
     @Autowired MutableClock clock;
+    @Autowired com.peoplebase.api.attendance.service.AttendanceAutomationQueue automationQueue;
     @Autowired com.peoplebase.api.auth.security.JwtTokenService deviceJwt;
     @Autowired com.peoplebase.api.auth.repository.UserAccountRepository deviceAccounts;
     long ownerId, settingsId, departmentId, teamId, positionId;
@@ -5414,6 +5415,36 @@ class ManualAttendanceIntegrationTests {
         assertThat(count("select count(*) from approval_decisions where request_id=?",draft.id())).isOne();
     }
 
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"NORMAL","ROLLBACK","RACE"})
+    void automationQueueIsScopedDurableAndFenced(String mode) throws Exception {
+        var f=fixture(true,true,false);String actor=member();UUID key=UUID.randomUUID();
+        assertThatThrownBy(()->automationQueue.enqueue(f.employee(),DAY,DAY.plusDays(1),key,"Reconcile",actor)).isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
+        grant(actor,"SELF","attendance.calculate");assertThat(automationQueue.claim(1,actor)).isEmpty();
+        grant(actor,"ORGANIZATION","attendance.calculate");
+        if(mode.equals("ROLLBACK")) {
+            jdbc.execute("create function fail_automation_commit() returns trigger language plpgsql as $$ begin if NEW.action='ATTENDANCE_AUTOMATION_ENQUEUED' then raise exception 'queue commit rollback'; end if; return null; end $$");
+            jdbc.execute("create constraint trigger fail_automation_commit after insert on audit_logs deferrable initially deferred for each row execute function fail_automation_commit()");
+            assertThatThrownBy(()->automationQueue.enqueue(f.employee(),DAY,DAY.plusDays(1),key,"Reconcile",actor)).hasStackTraceContaining("queue commit rollback");
+            assertThat(count("select count(*) from attendance_automation_tasks")).isZero();assertThat(count("select count(*) from attendance_automation_commands")).isZero();
+            jdbc.execute("drop trigger fail_automation_commit on audit_logs");jdbc.execute("drop function fail_automation_commit()");
+        }
+        if(mode.equals("RACE"))try(var pool=Executors.newFixedThreadPool(2)) {
+            var gate=new CyclicBarrier(2);Callable<List<Long>> enqueue=()->{gate.await(10,TimeUnit.SECONDS);return automationQueue.enqueue(f.employee(),DAY,DAY.plusDays(1),key,"Reconcile",actor);};
+            var first=pool.submit(enqueue);var second=pool.submit(enqueue);assertThat(first.get(30,TimeUnit.SECONDS)).isEqualTo(second.get(30,TimeUnit.SECONDS));
+        }
+        var tasks=automationQueue.enqueue(f.employee(),DAY,DAY.plusDays(1),key,"Reconcile",actor);
+        assertThat(automationQueue.enqueue(f.employee(),DAY,DAY.plusDays(1),key,"Reconcile",actor)).isEqualTo(tasks);
+        assertThat(count("select count(*) from attendance_automation_tasks")).isOne();
+        assertThatThrownBy(()->automationQueue.enqueue(f.employee(),DAY,DAY.plusDays(1),key,"Other reason",actor)).isInstanceOf(ConflictException.class);
+        var first=automationQueue.claim(1,actor).getFirst();assertThat(automationQueue.claim(1,actor)).isEmpty();
+        clock.time.set(clock.instant().plusSeconds(121));var recovered=automationQueue.claim(1,actor).getFirst();assertThat(recovered.token()).isNotEqualTo(first.token());
+        automationQueue.failed(first,"STALE_WORKER",actor);assertThat(count("select count(*) from attendance_automation_attempts")).isZero();
+        automationQueue.failed(recovered,"SOURCE_NOT_READY",actor);assertThat(count("select count(*) from attendance_automation_attempts where outcome='FAILED'")).isOne();
+        assertThat(automationQueue.claim(1,actor)).isEmpty();clock.time.set(clock.instant().plusSeconds(31));assertThat(automationQueue.claim(1,actor)).hasSize(1);
+        assertThatThrownBy(()->jdbc.update("update attendance_automation_attempts set code='rewrite'")).isInstanceOf(org.springframework.dao.DataAccessException.class);
+    }
+
     @Test
     void selfCheckinFoundationPreservesLegacyDeviceNetworkAndGrantsOnUpgrade() {
         Flyway.configure().dataSource(jdbc.getDataSource()).cleanDisabled(false).load().clean();
@@ -5437,7 +5468,7 @@ class ManualAttendanceIntegrationTests {
                 """,employee,employee);
         var rawLogs=jdbc.queryForList("select * from attendance_logs");var audit=jdbc.queryForList("select * from audit_logs");
         var grants=jdbc.queryForList("select * from role_permissions"); var levels=jdbc.queryForList("select * from management_level_permissions");
-        assertThat(flyway.migrate().migrationsExecuted).isOne(); flyway.validate(); assertThat(flyway.migrate().migrationsExecuted).isZero();
+        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(MigrationBaseline.COUNT-47); flyway.validate(); assertThat(flyway.migrate().migrationsExecuted).isZero();
         assertThat(jdbc.queryForList("select id,employee_id,device_key_hash,status,activated_at,revoked_at,created_by_id,created_at from registered_devices")).isEqualTo(devices);
         assertThat(jdbc.queryForList("select * from allowed_company_networks")).isEqualTo(networks);
         assertThat(jdbc.queryForList("select * from attendance_logs")).isEqualTo(rawLogs);

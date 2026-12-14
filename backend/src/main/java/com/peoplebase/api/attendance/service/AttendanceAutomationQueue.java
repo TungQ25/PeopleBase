@@ -1,0 +1,88 @@
+package com.peoplebase.api.attendance.service;
+
+import com.peoplebase.api.auth.service.AuthorizationService;
+import com.peoplebase.api.common.exception.*;
+import java.sql.Timestamp;
+import java.time.*;
+import java.util.*;
+import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.*;
+import tools.jackson.databind.ObjectMapper;
+
+@Service
+@RequiredArgsConstructor
+@Transactional(isolation=Isolation.READ_COMMITTED)
+public class AttendanceAutomationQueue {
+    private final AttendanceDeviceFoundation access;
+    private final JdbcTemplate jdbc;
+    private final ObjectMapper json;
+    private final Clock clock;
+    public record Claim(long id,long employee,LocalDate date,long sequence,UUID token,String reason) {}
+
+    public List<Long> enqueue(long employee,LocalDate from,LocalDate to,UUID requestKey,String reason,String username) {
+        if(employee<1 || from==null || to==null || requestKey==null || reason==null || reason.isBlank() || reason.length()>2000
+                || from.getYear()<1 || to.getYear()>9999 || !to.isAfter(from) || from.plusDays(366).isBefore(to))
+            throw new BusinessRuleException("Phạm vi yêu cầu tính lại không hợp lệ (1–366 ngày).");
+        var actor=access.lock(username);access.lockEmployee(employee);var time=access.time();
+        if(to.minusDays(1).isAfter(time.date()))throw new BusinessRuleException("Không xếp tính công cho ngày tương lai.");
+        for(var date=from;date.isBefore(to);date=date.plusDays(1))
+            access.staff(actor,employee,date,AttendanceCalculationService.CALCULATE,AttendanceCalculationService.PROTECTED);
+        var payload=json.writeValueAsString(Map.of("from",from,"to",to,"reason",reason.strip()));
+        var old=jdbc.queryForList("select actor_id,employee_id,payload=?::jsonb equal,task_ids from attendance_automation_commands where request_key=?",payload,requestKey);
+        if(!old.isEmpty()) {
+            var row=old.getFirst();
+            if(((Number)row.get("actor_id")).longValue()!=actor.accountId() || ((Number)row.get("employee_id")).longValue()!=employee || !Boolean.TRUE.equals(row.get("equal")))throw new ConflictException("Mã yêu cầu đã dùng.");
+            return jdbc.queryForList("select unnest(task_ids) from attendance_automation_commands where request_key=?",Long.class,requestKey);
+        }
+        var ids=new ArrayList<Long>();
+        for(var date=from;date.isBefore(to);date=date.plusDays(1))ids.add(jdbc.queryForObject("""
+            insert into attendance_automation_tasks(employee_id,work_date,available_at,requested_by_id,reason)
+            values (?,?,?,?,?) on conflict(employee_id,work_date) do update set requested_seq=attendance_automation_tasks.requested_seq+1,
+            state=case when attendance_automation_tasks.state='RUNNING' then 'RUNNING' else 'READY' end,
+            available_at=excluded.available_at,requested_by_id=excluded.requested_by_id,reason=excluded.reason returning id
+            """,Long.class,employee,date,Timestamp.from(clock.instant()),actor.accountId(),reason.strip()));
+        jdbc.update("insert into attendance_automation_commands(request_key,actor_id,employee_id,payload,task_ids) values (?,?,?,?::jsonb,?::bigint[])",
+                requestKey,actor.accountId(),employee,payload,ids.toString().replace('[','{').replace(']','}'));
+        access.audit(actor,"ATTENDANCE_AUTOMATION_ENQUEUED","Employee",employee,reason.strip(),Map.of("from",from.toString(),"to",to.toString(),"tasks",Integer.toString(ids.size())));
+        return List.copyOf(ids);
+    }
+
+    public List<Claim> claim(int limit,String username) {
+        if(limit<1 || limit>100)throw new BusinessRuleException("Giới hạn xử lý từ 1 đến 100.");
+        var actor=access.lock(username);var now=clock.instant();var claims=new ArrayList<Claim>();
+        var candidates=jdbc.query("""
+            select id,employee_id,work_date,requested_seq,reason from attendance_automation_tasks
+            where (state in ('READY','WAITING') and available_at<=?) or (state='RUNNING' and lease_until<=?) order by id
+            """,(r,n)->new Claim(r.getLong(1),r.getLong(2),r.getObject(3,LocalDate.class),r.getLong(4),UUID.randomUUID(),r.getString(5)),Timestamp.from(now),Timestamp.from(now));
+        for(var row:candidates) {
+            if(!access.canStaff(actor,row.employee(),row.date(),AttendanceCalculationService.CALCULATE,AttendanceCalculationService.PROTECTED))continue;
+            int changed=jdbc.update("""
+                update attendance_automation_tasks set state='RUNNING',claim_token=?,lease_until=? where id=?
+                and ((state in ('READY','WAITING') and available_at<=?) or (state='RUNNING' and lease_until<=?))
+                """,row.token(),Timestamp.from(now.plusSeconds(120)),row.id(),Timestamp.from(now),Timestamp.from(now));
+            if(changed==1)claims.add(row);
+            if(claims.size()==limit)break;
+        }
+        return List.copyOf(claims);
+    }
+
+    @Transactional(propagation=Propagation.REQUIRES_NEW,isolation=Isolation.READ_COMMITTED)
+    public void failed(Claim claim,String code,String username) {
+        var actor=access.lock(username);access.staff(actor,claim.employee(),claim.date(),AttendanceCalculationService.CALCULATE,AttendanceCalculationService.PROTECTED);
+        int changed=jdbc.update("update attendance_automation_tasks set state='WAITING',claim_token=null,lease_until=null,available_at=? where id=? and claim_token=?",
+                Timestamp.from(clock.instant().plusSeconds(30)),claim.id(),claim.token());
+        if(changed==0)return; // A newer fenced claim owns recovery.
+        jdbc.update("insert into attendance_automation_attempts(task_id,sequence_no,claim_token,actor_id,outcome,code,attempted_at) values (?,?,?,?,'FAILED',?,?)",
+                claim.id(),claim.sequence(),claim.token(),actor.accountId(),code,Timestamp.from(clock.instant()));
+    }
+
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    public List<Map<String,Object>> status(long employee,LocalDate from,LocalDate to,String username) {
+        if(from==null || to==null || !to.isAfter(from) || from.plusDays(366).isBefore(to))throw new BusinessRuleException("Khoảng ngày không hợp lệ.");
+        var actor=access.actor(username);
+        for(var date=from;date.isBefore(to);date=date.plusDays(1))access.staff(actor,employee,date,AttendanceReadService.VIEW,AttendanceReadService.PROTECTED);
+        return jdbc.queryForList("select id,employee_id,work_date,requested_seq,completed_seq,state,available_at from attendance_automation_tasks where employee_id=? and work_date>=? and work_date<? order by work_date",employee,from,to);
+    }
+}
