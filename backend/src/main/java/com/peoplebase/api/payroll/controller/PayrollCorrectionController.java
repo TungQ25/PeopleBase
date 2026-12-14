@@ -13,6 +13,10 @@ import org.springframework.web.bind.annotation.*;
 public class PayrollCorrectionController {
     private final PayrollSourceChangeService sources;
     private final com.peoplebase.api.payroll.service.PayrollCorrectionWorkflowService corrections;
+    private final com.peoplebase.api.payroll.service.PayrollApprovedReconciliationService approved;
+    @PostMapping("/approved") public Reconciliation reconcile(@PathVariable long period,@Valid @RequestBody Reconcile input,Authentication actor) {
+        return approved.reconcile(period,input,actor.getName());
+    }
     @PostMapping("/openings") public Opening open(@PathVariable long period,@Valid @RequestBody Open input,Authentication actor) {
         return corrections.open(period,input,actor.getName());
     }

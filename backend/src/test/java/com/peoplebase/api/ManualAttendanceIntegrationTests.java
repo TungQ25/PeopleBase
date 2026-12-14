@@ -317,6 +317,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired ScheduleSourceReconciliationService reconciliations;
     @Autowired com.peoplebase.api.payroll.service.PayrollSourceChangeService sourceChanges;
     @Autowired com.peoplebase.api.payroll.service.PayrollCorrectionWorkflowService correctionWorkflow;
+    @Autowired com.peoplebase.api.payroll.service.PayrollApprovedReconciliationService approvedReconciliation;
     @Autowired com.peoplebase.api.employee.service.EmployeeIdentityService automationCalendar;
     @Autowired org.springframework.context.ApplicationContext automationContext;
     @Autowired com.peoplebase.api.auth.security.JwtTokenService deviceJwt;
@@ -4676,6 +4677,11 @@ class ManualAttendanceIntegrationTests {
     void payrollSourceCorrectionDetachesSnapshotAndRecalculatesWithoutLosingHistory() throws Exception {
         verifyWorkCreditCalculation("M02_CORRECTION");
     }
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"UP","DOWN","SAME"})
+    void approvedPayrollReconciliationPreservesOriginalAndCalculatesSignedDifference(String mode) throws Exception {
+        verifyWorkCreditCalculation("M02_APPROVE_RECONCILE_"+mode);
+    }
 
     private void exerciseManagedRun(String mode,long period,long snapshot,long employee,long pit,String approver) throws Exception {
         var command=new com.peoplebase.api.payroll.dto.PayrollRunDtos.Execute(UUID.randomUUID(),0L,1,"M02 calculation");
@@ -4954,6 +4960,23 @@ class ManualAttendanceIntegrationTests {
             assertThat(count("select count(*) from payroll_issues where code='NO_ELIGIBLE_APPROVER' and state='OPEN'")).isZero();
             assertThatThrownBy(()->runCommands.recalculate(period,new com.peoplebase.api.payroll.dto.PayrollRunDtos.Change(UUID.randomUUID(),3L,1,1,"Cannot reopen approved",null),OWNER)).isInstanceOf(ConflictException.class);
             assertThatThrownBy(()->jdbc.update("update payroll_items set amount=amount+1 where run_id=?",result.runId())).isInstanceOf(org.springframework.dao.DataAccessException.class);
+            if(mode.startsWith("M02_APPROVE_RECONCILE")) {
+                long target=salaryPeriods.create(new Create("MAR","2031-03",id("select policy_id from payroll_periods where id=?",period),LocalDate.of(2031,4,1),"Correction settlement target"),OWNER).id();
+                long rate=id("select id from compensation_assignments where employee_id=? and component_code='BASE_SALARY' order by effective_from limit 1",employee);
+                var value=mode.endsWith("UP")?new BigDecimal("11520000"):mode.endsWith("DOWN")?BigDecimal.ZERO:new BigDecimal("5760000");
+                var patch=new com.peoplebase.api.payroll.dto.PayrollCorrectionDtos.RateChange(rate,LocalDate.of(2031,2,1),LocalDate.of(2031,2,2),value);
+                var input=new com.peoplebase.api.payroll.dto.PayrollCorrectionDtos.Reconcile(UUID.randomUUID(),employee,1,target,0,List.of(patch),payrollDecision(ownerId),"Reconcile approved salary decision");
+                assertThatThrownBy(()->approvedReconciliation.reconcile(period,input,member())).isInstanceOf(AccessDeniedException.class);
+                var originals=jdbc.queryForList("select * from payroll_items where run_id=? order by id",result.runId());
+                var candidate=approvedReconciliation.reconcile(period,input,OWNER);
+                assertThat(approvedReconciliation.reconcile(period,input,OWNER)).isEqualTo(candidate);
+                assertThat(candidate.signedNetDelta()).isEqualByComparingTo(mode.endsWith("UP")?"239000":mode.endsWith("DOWN")?"-239000":"0");
+                assertThat(candidate.items()).allSatisfy(d->assertThat(d.correctedAmount().subtract(d.originalAmount())).isEqualByComparingTo(d.signedDelta()));
+                assertThat(jdbc.queryForList("select * from payroll_items where run_id=? order by id",result.runId())).isEqualTo(originals);
+                assertThat(count("select count(*) from payroll_adjustments")).isZero();
+                assertThat(count("select count(*) from payroll_payment_records")).isZero();
+                assertThat(count("select count(*) from payroll_source_reconciliations")).isOne();
+            }
             return;
         }
         if(Set.of("M02_REVIEW","M02_REJECT","M02_REVIEW_SOURCE").contains(mode)) {

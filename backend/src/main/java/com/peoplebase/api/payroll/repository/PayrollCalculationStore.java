@@ -29,6 +29,17 @@ public class PayrollCalculationStore {
         return load(period,snapshot,true);
     }
 
+    public Captured loadApproved(long period,long run) {
+        return jdbc.query("""
+                select s.id,m.source_bytes,m.fingerprint from payroll_runs r join payroll_periods p on p.id=r.period_id
+                join payroll_source_snapshots s on s.id=r.snapshot_id join payroll_snapshot_manifests m on m.snapshot_id=s.id
+                join payroll_calculation_receipts c on c.run_id=r.id
+                where r.id=? and p.id=? and p.selected_run_id=r.id and r.status='APPROVED' and r.workflow_version=1
+                  and s.sealed and not p.input_lock_history_unknown
+                """,(r,n)->new Captured(r.getLong(1),r.getBytes(3),decode(r.getBytes(2),r.getBytes(3))),run,period)
+                .stream().findFirst().orElseThrow(()->new ConflictException("Cần selected APPROVED Run có nguồn và receipt đầy đủ."));
+    }
+
     private Captured load(long period,long snapshot,boolean allowCalculated) {
         return jdbc.query("""
                 select m.source_bytes,m.fingerprint,m.format_version,s.policy_id,s.work_credit_policy_id,
