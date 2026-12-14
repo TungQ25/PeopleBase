@@ -110,6 +110,18 @@ public class AttendanceDeviceChangeService {
   else foundation.staff(actor,result.employeeId(),resourceDate(id),APPROVE,"attendance.approve_device_change_protected");return result;
  }
  @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+ public ChangeReview review(@Positive long id, String username) {
+  var actor = foundation.actor(username);
+  var request = read(id);
+  foundation.staff(actor, request.employeeId(), resourceDate(id), APPROVE, "attendance.approve_device_change_protected");
+  return jdbc.queryForObject("""
+      select w.reason, coalesce(w.cancellation_reason,
+        (select d.reason from approval_decisions d where d.request_id=w.id order by d.id desc limit 1)),
+        exists(select from attendance_device_change_applications a where a.request_id=w.id)
+      from workflow_requests w where w.id=?
+      """, (rs,n) -> new ChangeReview(request, rs.getString(1), rs.getString(2), rs.getBoolean(3)), id);
+ }
+ @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
  public List<Change> list(boolean own,Long before,int limit,String username) {
   if(limit<1 || limit>100 || before!=null && before<1)throw new BusinessRuleException("Con trỏ/giới hạn không hợp lệ.");
   var actor=foundation.actor(username);if(own)foundation.self(actor,CREATE);

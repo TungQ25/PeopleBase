@@ -102,4 +102,15 @@ class MyAttendanceIntegrationTests {
         mvc.perform(get(path+"device-change-requests/3").with(user("fe03staff")))
                 .andExpect(jsonPath("$.decision.reason").isNotEmpty()).andExpect(jsonPath("$.events").isNotEmpty());
     }
+
+    @Test void deviceReviewRequiresApprovalScopeAndReturnsNoDeviceSecrets() throws Exception {
+        String path = "/api/attendance/device-change-requests/3/review";
+        mvc.perform(get(path).with(user("fe03staff"))).andExpect(status().isForbidden());
+        var response = mvc.perform(get(path).with(user("fe01owner")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.request.status").value("REJECTED"))
+                .andExpect(jsonPath("$.decisionReason").isNotEmpty())
+                .andExpect(jsonPath("$.applied").value(false)).andReturn();
+        assertThat(response.getResponse().getContentAsString()).doesNotContain("deviceKey","tokenHash","peer","fingerprint");
+    }
 }

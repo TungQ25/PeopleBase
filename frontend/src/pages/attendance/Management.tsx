@@ -1,3 +1,6 @@
+import { Devices } from "./Devices";
+import { useAuth } from "../../context/AuthContext";
+import { nonSelfScopes } from "../../routes/permissions";
 import { Missing } from "./Missing";
 import { Manual } from "./Manual";
 import { useState } from "react";
@@ -17,13 +20,40 @@ import { timestamp } from "../../utils/localDateTime";
 import "./management.css";
 
 export function Management() {
+  const { can } = useAuth();
+  const [devices, set] = useState(false);
+  const approve = can("attendance.approve_device_change", nonSelfScopes);
   return (
     <div className="am">
       <PageHeader
         title="Quản lý chấm công"
         description="Chọn nhân viên để đối chiếu kết quả theo ca với dữ liệu chấm công."
       />
-      <EmployeePicker>{(id) => <Workspace id={id} />}</EmployeePicker>
+      {approve && (
+        <div className="ws-tools">
+          <button
+            className={
+              "button " + (devices ? "button-secondary" : "button-primary")
+            }
+            onClick={() => set(false)}
+          >
+            Công nhân viên
+          </button>
+          <button
+            className={
+              "button " + (devices ? "button-primary" : "button-secondary")
+            }
+            onClick={() => set(true)}
+          >
+            Đổi thiết bị
+          </button>
+        </div>
+      )}
+      {approve && devices ? (
+        <Devices />
+      ) : (
+        <EmployeePicker>{(id) => <Workspace id={id} />}</EmployeePicker>
+      )}
     </div>
   );
 }
