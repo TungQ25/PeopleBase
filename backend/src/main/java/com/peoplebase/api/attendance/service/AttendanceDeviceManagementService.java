@@ -62,6 +62,20 @@ public class AttendanceDeviceManagementService {
  }
  @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
  public List<Device> devices(Long employee,Long before,int limit,String username) {
+  return devicesFiltered(employee,before,limit,null,username);
+ }
+ @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+ public List<Device> ownDevices(Long before,int limit,String status,String username) {
+  return devicesFiltered(null,before,limit,status,username);
+ }
+ @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+ public Device ownDevice(long id,String username) {
+  if(id<1) throw new BusinessRuleException("ID thiết bị phải lớn hơn 0.");
+  return devicesFiltered(null,id==Long.MAX_VALUE?null:id+1,1,null,username).stream().filter(d->d.id()==id)
+    .findFirst().orElseThrow(()->new ResourceNotFoundException("Không tìm thấy thiết bị của bạn."));
+ }
+ private List<Device> devicesFiltered(Long employee,Long before,int limit,String status,String username) {
+  if(status!=null && !Set.of("PENDING","ACTIVE","REVOKED").contains(status)) throw new BusinessRuleException("Trạng thái thiết bị không hợp lệ.");
   if(limit<1 || limit>100 || before!=null && before<1) throw new BusinessRuleException("Con trỏ/giới hạn không hợp lệ.");
   var actor=foundation.actor(username); long target=employee==null?Objects.requireNonNullElse(actor.employeeId(),0L):employee;
   if(target<1) throw AuthorizationService.denied();
@@ -69,7 +83,7 @@ public class AttendanceDeviceManagementService {
   foundation.staff(actor,target,actor.date(),"attendance.view_device","attendance.view_device_protected");
   for(var date:jdbc.queryForList("select distinct business_date from attendance_device_events e join registered_devices d on d.id=e.device_id where d.employee_id=?",java.time.LocalDate.class,target))
    foundation.staff(actor,target,date,"attendance.view_device","attendance.view_device_protected");
-  return store.devices(target,before,limit);
+  return store.devices(target,before,limit,status);
  }
  public AllowedNetwork network(@NotNull @Valid Network input,String username) {
   var actor=foundation.lock(username);var proof=foundation.organization(actor,"attendance.manage_network");var time=foundation.time();

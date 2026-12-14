@@ -26,12 +26,15 @@ public class AttendanceDeviceStore {
    key,actor,operation,JSON.writeValueAsString(payload),JSON.writeValueAsString(result));
  }
  public List<Device> devices(long employee,Long before,int limit) {
+  return devices(employee,before,limit,null);
+ }
+ public List<Device> devices(long employee,Long before,int limit,String status) {
   return jdbc.query("""
    select d.id,d.employee_id,d.label,d.status,d.created_at,d.activated_at,d.revoked_at,c.device_id is not null
    from registered_devices d left join attendance_device_credentials c on c.device_id=d.id
-   where d.employee_id=? and (?::bigint is null or d.id<?) order by d.id desc limit ?
+   where d.employee_id=? and (?::bigint is null or d.id<?) and (?::text is null or d.status=?) order by d.id desc limit ?
    """,(rs,n)->new Device(rs.getLong(1),rs.getLong(2),rs.getString(3),rs.getString(4),rs.getTimestamp(5).toInstant(),
-    rs.getTimestamp(6)==null?null:rs.getTimestamp(6).toInstant(),rs.getTimestamp(7)==null?null:rs.getTimestamp(7).toInstant(),rs.getBoolean(8)),employee,before,before,limit);
+    rs.getTimestamp(6)==null?null:rs.getTimestamp(6).toInstant(),rs.getTimestamp(7)==null?null:rs.getTimestamp(7).toInstant(),rs.getBoolean(8)),employee,before,before,status,status,limit);
  }
  public Device device(long employee,long device) {
   return devices(employee,device==Long.MAX_VALUE?null:device+1,1).stream().filter(d->d.id()==device).findFirst().orElseThrow(()->new ResourceNotFoundException("Không tìm thấy thiết bị."));

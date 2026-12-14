@@ -67,4 +67,13 @@ class MyAttendanceIntegrationTests {
             mvc.perform(get("/api/me/attendance/missing-options").with(user(actor)).param("workDate","2026-12-12"))
                     .andExpect(status().isForbidden());
     }
+    @Test void ownDeviceFilterIsValidatedAndDoesNotRevealCredentials() throws Exception {
+        var response=mvc.perform(get("/api/me/attendance/devices").with(user("fe03staff"))
+                .param("status","ACTIVE").param("limit","1")).andExpect(status().isOk()).andReturn();
+        assertThat(response.getResponse().getContentAsString()).doesNotContain("deviceKey","tokenHash","peer","fingerprint");
+        mvc.perform(get("/api/me/attendance/devices").with(user("fe03staff")).param("status","INVALID"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get("/api/me/attendance/devices/9223372036854775807").with(user("fe03staff")))
+                .andExpect(status().isNotFound());
+    }
 }

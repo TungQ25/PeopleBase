@@ -9,6 +9,7 @@ import type { Overview, Readiness } from "./types";
 import { History } from "./History";
 import type { HistoryRow } from "./History";
 import { MissingRequest } from "./MissingRequest";
+import { Devices } from "./Devices";
 import "./attendance.css";
 
 export function AttendancePage() {
@@ -60,20 +61,22 @@ function Attendance() {
         })}
         {data.today.contexts.length > 0 && <p>{data.today.contexts.map(label).join(" · ")}</p>}
         {data.today.diagnostics.length > 0 && <Alert type="warning">{data.today.diagnostics.map(label).join(" · ")}</Alert>}
-        {can("attendance.self_checkin", ["SELF"]) ? <SelfCheckin revision={revision} saved={() => refresh(n => n + 1)} /> : <Alert type="info">Bạn chưa có quyền tự chấm công.</Alert>}
+        {can("attendance.self_checkin", ["SELF"]) ? <SelfCheckin revision={revision} saved={text => {setNotice(text);refresh(n => n + 1);}} /> : <Alert type="info">Bạn chưa có quyền tự chấm công.</Alert>}
       </section><section className="panel ma-panel"><h2>Lịch làm việc của tôi</h2>
         <dl><dt>Lịch được gán</dt><dd>{data.today.scheduleName ?? "Chưa được gán"}</dd><dt>Hiệu lực từ</dt><dd>{date(data.today.assignedFrom)}</dd></dl>
         <p>Lịch chỉ đọc. Liên hệ người có thẩm quyền khi cần điều chỉnh.</p>
-      </section></aside></div>
+      </section>{can("attendance.view_device",["SELF"]) && <Devices revision={revision} saved={text=>{setNotice(text);refresh(n=>n+1);}}/>}</aside></div>
       {missing && <MissingRequest initialDate={missing===true ? data.businessDate : missing.day.workDate} initialShiftId={missing===true ? undefined : missing.shift.scheduledShiftId} close={()=>setMissing(null)} saved={text=>{setNotice(text);refresh(n=>n+1);}}/>}
     </>)}
   </div>;
 }
-function SelfCheckin({ revision, saved }: { revision: number; saved: () => void }) {
+function SelfCheckin({ revision, saved }: { revision: number; saved: (message: string) => void }) {
   const { account } = useAuth();
-  const credential = readCredential(account!.accountId, account!.employeeId!);
+  const identity = useData<Readiness>(root + "checkin-readiness", revision);
+  const credential = readCredential(account!.accountId, account!.employeeId!, identity.data?.activeDeviceId);
   const headers = credential ? { "X-Attendance-Device-Key": credential.key } : undefined;
-  const readiness = useData<Readiness>(root + "checkin-readiness" + (credential ? `?deviceId=${credential.deviceId}` : ""), revision, headers);
+  const proof = useData<Readiness>(identity.data && credential ? root + `checkin-readiness?deviceId=${credential.deviceId}` : null, revision, headers);
+  const readiness = credential ? proof : identity;
   const [busy, setBusy] = useState(false), [notice, setNotice] = useState<{ error: boolean; text: string }>();
   const pending = useRef<{ event: string; key: string } | null>(null), lock = useRef(false);
   async function record(eventType: string) {
@@ -83,12 +86,12 @@ function SelfCheckin({ revision, saved }: { revision: number; saved: () => void 
     try {
       const receipt = await post<{ status: string; eventAt: string }>(root + "self-logs", { requestKey: pending.current.key, eventType, deviceId: credential.deviceId }, headers);
       pending.current = null;
-      setNotice({ error: false, text: `Đã ghi ${label(eventType).toLowerCase()} lúc ${eventTime(receipt.eventAt)}. ${label(receipt.status)}.` }); saved();
+      saved(`Đã ghi ${label(eventType).toLowerCase()} lúc ${eventTime(receipt.eventAt)}. ${label(receipt.status)}.`);
     } catch (error) { setNotice({ error: true, text: message(error) }); }
     finally { lock.current = false; setBusy(false); }
   }
   return <div className="ma-checkin">
-    {readiness.state}
+    {identity.state ?? readiness.state}
     {readiness.data?.blockers.map(code => <p className="ma-blocker" key={code}>{label(code)}</p>)}
     <div className="ma-toolbar"><button className="button button-primary" disabled={busy || !readiness.data?.ready} onClick={() => void record("CHECK_IN")}>{busy ? "Đang ghi…" : "Chấm giờ vào"}</button>
       <button className="button button-secondary" disabled={busy || !readiness.data?.ready} onClick={() => void record("CHECK_OUT")}>Chấm giờ ra</button></div>
