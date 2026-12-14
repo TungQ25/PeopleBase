@@ -50,14 +50,14 @@ public class AttendanceSelfCheckinService {
    select exists(select from registered_devices d join attendance_device_credentials c on c.device_id=d.id and c.employee_id=d.employee_id
      where d.id=? and d.employee_id=? and d.status='ACTIVE' and d.active_period @> ?::timestamptz and c.protocol='M04/1' and c.token_hash=?)
    """,Boolean.class,input.deviceId(),employee,Timestamp.from(time.at()),hash));
-  if(!device)throw AuthorizationService.denied();
+  if(!device)throw new AttendanceCheckinDeniedException("Thiết bị chưa được kích hoạt, đã bị thu hồi hoặc thông tin xác thực không hợp lệ.");
   var networks=jdbc.queryForList("""
    select n.id from allowed_company_networks n join attendance_network_decisions d on d.network_id=n.id
     join document_assets a on a.id=d.decision_asset_id and a.classification='ATTENDANCE_EVIDENCE' and a.byte_size>0
      and a.uploaded_by_id=d.actor_id and a.uploaded_at<=d.approved_at
    where n.effective_period @> ?::timestamptz and ?::inet <<= n.network order by n.id for share of n
    """,Long.class,Timestamp.from(time.at()),peer);
-  if(networks.isEmpty())throw AuthorizationService.denied();
+  if(networks.isEmpty())throw new AttendanceCheckinDeniedException("Kết nối hiện tại không thuộc mạng công ty được phép chấm công.");
   if(networks.size()!=1)throw new ConflictException("Có nhiều cấu hình mạng cùng khớp; cần đối soát cấu hình.");
   var payload=Map.of("employeeId",employee,"deviceId",input.deviceId(),"eventType",input.eventType(),"credentialHash",hash,"peerFingerprint",fingerprint);
   var old=journal.replay(input.requestKey(),actor.accountId(),"SELF_CHECKIN",payload,SelfLog.class);

@@ -204,6 +204,12 @@ public class AttendanceReadService {
     }
 
     public CurrentResults current(Long employee, LocalDate from, LocalDate to, String username) {
+        return currentInSnapshot(employee, from, to, username);
+    }
+
+    /** Compose a SELF projection in the caller's consistent read snapshot; never a writer. */
+    @Transactional(readOnly = true, propagation = Propagation.MANDATORY)
+    public CurrentResults currentInSnapshot(Long employee, LocalDate from, LocalDate to, String username) {
         var ctx = context(employee, username);
         var params = range(ctx, from, to, 0, 1, true);
         var open = exceptions.openIssues(params);

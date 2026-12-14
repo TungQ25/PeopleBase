@@ -39,7 +39,7 @@ export const navigationCatalog: readonly NavigationSection[] = [
   ] },
   { id: "personal", label: "Personal", items: [
     ready("profile", "UI-04", "My Profile", "/profile", "profile", "profile"),
-    pending("my-attendance", "UI-05", "My Attendance", "/my-attendance", "clock", "myAttendance", "VERIFIED", "linkedEmployee"),
+    { ...ready("my-attendance", "UI-05", "Chấm công của tôi", "/my-attendance", "clock", "myAttendance"), eligibility: "linkedEmployee" },
     pending("my-leave", "UI-06", "My Leave", "/my-leave", "calendar", "myLeave", "PREVIEW", "personalWorkflowsSupported"),
     pending("my-overtime", "UI-07", "My Overtime", "/my-overtime", "calendar", "myOvertime", "PREVIEW", "personalWorkflowsSupported"),
     pending("my-contracts", "UI-08", "My Contracts", "/my-contracts", "document", "myContracts", "VERIFIED", "linkedEmployee"),
