@@ -1,3 +1,5 @@
+import { Draft, Submit } from "./Draft";
+import { useAuth } from "../../context/AuthContext";
 import { useState } from "react";
 import { Alert, Modal } from "../../components/Common";
 import { DateTimeField } from "../../components/DateTimeField";
@@ -14,7 +16,9 @@ import {
   type Summary,
   type Context,
 } from "./data";
-export function Requests(ctx: Context) {
+export function Requests(ctx: Context & { available: string[] }) {
+  const [creating, open] = useState(false);
+  const { can } = useAuth();
   const [query, set] = useState(""),
     [pages, turn] = useState<number[]>([]),
     [id, select] = useState(0),
@@ -32,6 +36,12 @@ export function Requests(ctx: Context) {
   );
   return (
     <div className="panel ws-panel">
+      {can("leave.create", ["SELF"]) && (
+        <button className="button button-primary" onClick={() => open(true)}>
+          Tạo đơn nghỉ
+        </button>
+      )}
+      {creating && <Draft {...ctx} close={() => open(false)} />}
       <form
         className="ws-tools"
         onSubmit={(e) => {
@@ -121,10 +131,28 @@ export function Requests(ctx: Context) {
   );
 }
 export function Detail(ctx: Context & { id: number; close: () => void }) {
+  const { can } = useAuth();
+  const [mode, choose] = useState<"edit" | "submit">();
   const { data, state } = useData<Details>(
     path(ctx.employee) + "/" + ctx.id,
     ctx.revision,
   );
+  const editable =
+    data?.request.status === "DRAFT" && can("leave.create", ["SELF"]);
+  if (data && editable && mode) {
+    const Comp = mode === "edit" ? Draft : Submit;
+    return (
+      <Comp
+        {...ctx}
+        close={() => choose(undefined)}
+        done={(s) => {
+          ctx.close();
+          ctx.done(s);
+        }}
+        detail={data}
+      />
+    );
+  }
   return (
     <Modal title={"Đơn nghỉ #" + ctx.id} onClose={ctx.close}>
       <div className="am-detail">
@@ -136,6 +164,22 @@ export function Detail(ctx: Context & { id: number; close: () => void }) {
               · {data.request.requestedDays} ngày
             </h3>
             <p>{data.reason}</p>
+            {editable && (
+              <div className="ws-tools">
+                <button
+                  className="button button-secondary"
+                  onClick={() => choose("edit")}
+                >
+                  Sửa nháp
+                </button>
+                <button
+                  className="button button-primary"
+                  onClick={() => choose("submit")}
+                >
+                  Gửi duyệt
+                </button>
+              </div>
+            )}
             <h3>Ca đăng ký</h3>
             {data.shifts.map((s) => (
               <p key={s.scheduledShiftId}>

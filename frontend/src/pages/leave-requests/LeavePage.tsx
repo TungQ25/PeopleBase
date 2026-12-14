@@ -146,7 +146,9 @@ function Personal({ employee }: { employee: number }) {
               shifts={data.calendar}
             />
           )}
-          {tab === "Đơn của tôi" && <Requests {...ctx} />}
+          {tab === "Đơn của tôi" && (
+            <Requests {...ctx} available={data.types} />
+          )}
         </>
       )}
     </div>
