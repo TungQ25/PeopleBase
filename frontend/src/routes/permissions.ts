@@ -41,6 +41,10 @@ const routePermissions = {
   leaveBalances: [{ permission: "leave.view", scopes: nonSelfScopes }],
   overtime: [{ permission: "overtime.view", scopes: nonSelfScopes }, { permission: "overtime.approve", scopes: nonSelfScopes }],
   personnel: [{ permission: "lifecycle.view", scopes: nonSelfScopes }],
+  personnelChanges: [
+    { permission: "lifecycle.view", scopes: nonSelfScopes },
+    { permission: "employee.view", scopes: nonSelfScopes },
+  ],
   kpi: [{ permission: "kpi.view", scopes: nonSelfScopes }],
   kpiBonus: [{ permission: "kpi.approve", scopes: nonSelfScopes }, { permission: "payroll.run", scopes: nonSelfScopes }],
   payroll: [{ permission: "payroll.view", scopes: nonSelfScopes }],
@@ -57,5 +61,6 @@ export function canOpenRoute(grants: readonly EffectiveGrant[] | undefined, rout
   if (!grants) return false;
   if (route === "overview") return true;
   const requirements: readonly RequiredGrant[] = routePermissions[route];
+  if (route === "personnelChanges") return requirements.every(({permission, scopes}) => hasGrant(grants, permission, scopes));
   return requirements?.some(({ permission, scopes }) => hasGrant(grants, permission, scopes)) ?? false;
 }

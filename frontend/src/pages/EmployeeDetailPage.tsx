@@ -120,6 +120,8 @@ function EmployeeDetail({ employeeId }: { employeeId: number }) {
           )
         }
       />
+      {employee && canOpenRoute(account?.grants, "personnelChanges") &&
+        <Link className="back-link" to={`/personnel-changes/history/${employee.id}`}>Lịch sử phân công</Link>}
       {deliveryWarning && <Alert type="warning">{deliveryWarning}</Alert>}
       {notice && <Alert type="success">{notice}</Alert>}
       {error && <Alert>{error}</Alert>}

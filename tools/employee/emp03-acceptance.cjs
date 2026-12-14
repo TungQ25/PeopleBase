@@ -269,7 +269,9 @@ function policy() {
   check(expected.length===41 && expected.sort().join()===actual.sort().join(),'matrix 41');
   const defaults=sql("select code,active,default_scope from roles where code<>'LAB_READ'").split('\n');
   check(init.roles.map(r=>[r.code,r.active?'t':'f',r.scope].join('|')).sort().join()===defaults.sort().join(),'four roles');
-  check(sql("select count(*) from permissions where active")==='140','leadership catalog');
+  const migration=sql('select version from flyway_schema_history where success order by installed_rank desc limit 1');
+  const expectedSize={'37.1':'140','37.2':'142'}[migration];
+  check(expectedSize && sql("select count(*) from permissions where active")===expectedSize,'leadership catalog');
 }
 async function commands(owner) {
   const member=await login(3), hr=await login(5);
@@ -481,7 +483,7 @@ async function main() {
   if (process.argv.includes('--commands')) {
     await commands(owner);
     policy();
-    console.log('PASS exact 41 links, 4 role defaults, 140 active permissions');
+    console.log('PASS exact 41 links, 4 role defaults, version-specific catalog');
     return;
   }
   await initial(owner);
@@ -489,6 +491,6 @@ async function main() {
   await policyChecks(owner);
   await constraints(owner);
   policy();
-  console.log('PASS exact 41 links, 4 role defaults, 140 active permissions');
+  console.log('PASS exact 41 links, 4 role defaults, version-specific catalog');
 }
 main().catch(error=>{console.error(error.message);process.exitCode=1;});

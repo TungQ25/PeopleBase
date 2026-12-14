@@ -10,6 +10,7 @@ import { DashboardPage } from "./pages/DashboardPage";
 import { OrganizationPage } from "./pages/OrganizationPage";
 import { OrganizationDetailPage } from "./pages/OrganizationDetailPage";
 import { EmployeesPage } from "./pages/EmployeesPage";
+import { PersonnelChangesPage } from "./pages/PersonnelChangesPage";
 import { EmployeeFormPage } from "./pages/EmployeeFormPage";
 import { EmployeeDetailPage } from "./pages/EmployeeDetailPage";
 import { AccountsPage } from "./pages/AccountsPage";
@@ -99,6 +100,8 @@ function App() {
               }
             />
             <Route path="accounts/:id" element={<NavigationRoute id="accounts"><AccountDetailPage /></NavigationRoute>} />
+            {["personnel-changes", "personnel-changes/:id", "personnel-changes/history/:employeeId"].map(path =>
+              <Route key={path} path={path} element={<NavigationRoute id="personnel-changes"><PersonnelChangesPage /></NavigationRoute>} />)}
             {navigationItems.filter((item) => item.availability !== "implemented").map((item) =>
               <Route key={item.id} path={item.to.slice(1)} element={<NavigationRoute id={item.id}><UnderDevelopmentPage id={item.id} /></NavigationRoute>} />)}
             <Route path="*" element={<NotFoundPage />} />

@@ -91,7 +91,7 @@ async function apiTests() {
   const [team,dept,writer,closer,reader,hr]=await Promise.all([1,2,3,4,5,6].map(login));
   const before=snapshot(),baseline=policy();
   const migration=sql('select version from flyway_schema_history where success order by installed_rank desc limit 1');
-  const catalogSize={'37':136,'37.1':140}[migration];
+  const catalogSize={'37':136,'37.1':140,'37.2':142}[migration];
   check(catalogSize && baseline.startsWith(catalogSize+'|12|29|'),'policy baseline for Flyway '+migration);
   for(const key of Object.keys(input())) await create(owner,input({[key]:null}),400);
   for(const invalid of [{teamId:804},{teamId:803},{departmentId:803,teamId:805},{positionId:802},

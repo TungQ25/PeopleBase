@@ -95,6 +95,8 @@ const permissions = new Map(Object.entries({
   "leave.view_compensatory": "Xem nghỉ bù",
   "lifecycle.apply": "Áp dụng biến động nhân sự",
   "lifecycle.view": "Xem biến động nhân sự",
+  "personnel_change.create": "Tạo bản nháp biến động nhân sự",
+  "personnel_change.update_draft": "Sửa bản nháp biến động nhân sự do mình tạo",
   "management_level.configure": "Cấu hình cấp quản lý",
   "manager_assignment.appoint": "Bổ nhiệm quản lý",
   "manager_assignment.terminate": "Kết thúc nhiệm kỳ quản lý",
