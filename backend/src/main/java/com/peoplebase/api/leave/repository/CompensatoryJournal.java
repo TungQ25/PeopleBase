@@ -144,8 +144,11 @@ public class CompensatoryJournal {
                 select coalesce(sum(l.delta_seconds),0),
                     coalesce(-sum(l.delta_seconds) filter(where l.entry_kind='RESERVE' and w.status='PENDING'),0),
                     coalesce(-sum(l.delta_seconds) filter(where l.entry_kind='RESERVE' and w.status='APPROVED'),0)
+                    +coalesce((select sum(c.new_seconds-c.old_seconds) from leave_compensatory_corrections c
+                        join leave_shift_corrections v using(request_key) join workflow_requests h on h.id=v.request_id
+                        where c.employee_id=? and h.status='APPROVED'),0)
                 from compensatory_leave_ledger l left join workflow_requests w on w.id=l.leave_request_id
                 where l.employee_id=?
-                """,(rs,n) -> new Balance(employee,rs.getBigDecimal(1),rs.getBigDecimal(2),rs.getBigDecimal(3)),employee);
+                """,(rs,n) -> new Balance(employee,rs.getBigDecimal(1),rs.getBigDecimal(2),rs.getBigDecimal(3)),employee,employee);
     }
 }

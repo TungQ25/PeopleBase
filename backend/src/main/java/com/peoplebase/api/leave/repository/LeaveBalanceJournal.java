@@ -53,11 +53,6 @@ public class LeaveBalanceJournal {
                 "select exists(select from leave_year_transfers where source_id=?)", Boolean.class, id));
     }
 
-    public boolean correctionEntry(long year, long entry) {
-        return Boolean.TRUE.equals(jdbc.queryForObject("select correction_key is not null from leave_balance_transactions where entitlement_id=? and entry_no=?",
-                Boolean.class,year,entry));
-    }
-
     public java.math.BigDecimal correctedUsage(long year) {
         return jdbc.queryForObject("""
                 select coalesce(sum(case when target_id=? then 0.5 else 0 end

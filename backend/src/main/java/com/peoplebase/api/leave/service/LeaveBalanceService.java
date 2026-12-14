@@ -65,7 +65,7 @@ public class LeaveBalanceService {
                 case ACCRUAL -> earned = earned.add(row.getDays());
                 case CARRY_FORWARD, PRIOR_YEAR_RELEASE -> carried = carried.add(row.getDays());
                 case ADJUSTMENT -> {
-                    if (!journal.correctionEntry(account.id(),row.getId().getEntryNo())) adjusted = adjusted.add(row.getDays());
+                    if (row.getCorrectionKey()==null) adjusted = adjusted.add(row.getDays());
                 }
                 case RESERVE -> {
                     String outcome = outcomes.get(row.getId().getEntryNo());
@@ -224,7 +224,7 @@ public class LeaveBalanceService {
         var rows = post.account().rows();
         var original = rows.stream().filter(x -> x.getId().getEntryNo().equals(input.entryNo())).findFirst()
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy giao dịch gốc."));
-        if (journal.correctionEntry(post.account().id(),input.entryNo()))
+        if (original.getCorrectionKey()!=null)
             throw new ConflictException("Giao dịch hiệu chỉnh phải được đảo bằng phiên bản hiệu chỉnh đơn nghỉ.");
         requireBasis(post, original.getBusinessDate());
         if ((original.getTransactionKind()!=ACCRUAL && original.getTransactionKind()!=ADJUSTMENT)

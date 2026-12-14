@@ -1,4 +1,67 @@
 -- Effective rights may move; approved requests, ledger entries and rollover caps never change.
+CREATE TABLE leave_compensatory_corrections (
+    request_key UUID PRIMARY KEY REFERENCES leave_shift_corrections(request_key) DEFERRABLE INITIALLY DEFERRED,
+    employee_id BIGINT NOT NULL REFERENCES compensatory_leave_accounts(employee_id),
+    old_seconds NUMERIC NOT NULL CHECK(old_seconds>0),
+    new_seconds NUMERIC NOT NULL CHECK(new_seconds>0),
+    entry_no BIGINT,
+    CHECK((old_seconds=new_seconds)=(entry_no IS NULL)),
+    FOREIGN KEY(employee_id,entry_no) REFERENCES compensatory_leave_ledger(employee_id,entry_no)
+);
+CREATE TRIGGER comp_leave_correction_immutable BEFORE UPDATE OR DELETE ON leave_compensatory_corrections
+    FOR EACH ROW EXECUTE FUNCTION employee_history_immutable();
+CREATE TRIGGER comp_leave_correction_no_truncate BEFORE TRUNCATE ON leave_compensatory_corrections
+    FOR EACH STATEMENT EXECUTE FUNCTION employee_history_immutable();
+CREATE FUNCTION check_comp_leave_correction() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+DECLARE c leave_shift_corrections%ROWTYPE; f leave_compensatory_corrections%ROWTYPE;
+BEGIN
+    SELECT * INTO STRICT c FROM leave_shift_corrections WHERE request_key=NEW.request_key;
+    IF NOT EXISTS(SELECT FROM leave_requests WHERE request_id=c.request_id AND leave_type_code='COMPENSATORY_LEAVE') THEN
+        IF EXISTS(SELECT FROM leave_compensatory_corrections WHERE request_key=c.request_key) THEN
+            RAISE EXCEPTION 'Unexpected compensatory correction' USING ERRCODE='23514';
+        END IF;
+        RETURN NULL;
+    END IF;
+    SELECT * INTO STRICT f FROM leave_compensatory_corrections WHERE request_key=c.request_key;
+    IF NOT EXISTS(SELECT FROM scheduled_shifts b JOIN shift_revisions br ON br.id=b.shift_revision_id
+        JOIN scheduled_shifts a ON a.id=c.after_shift_id JOIN shift_revisions ar ON ar.id=a.shift_revision_id
+        WHERE b.id=c.before_shift_id AND b.employee_id=f.employee_id AND a.employee_id=f.employee_id
+          AND f.old_seconds=extract(epoch FROM (br.end_time-br.start_time))
+          AND f.new_seconds=extract(epoch FROM (ar.end_time-ar.start_time)))
+      OR (f.entry_no IS NOT NULL AND NOT EXISTS(SELECT FROM compensatory_leave_ledger l WHERE l.employee_id=f.employee_id
+        AND l.entry_no=f.entry_no AND l.entry_kind='ADJUSTMENT' AND l.adjustment_source_no IS NULL
+        AND l.leave_request_id IS NULL AND l.delta_seconds=f.old_seconds-f.new_seconds AND l.actor_id=c.actor_id
+        AND l.reason=c.reason AND l.evidence_asset_id=c.evidence_asset_id
+        AND l.idempotency_key='leave:comp:correction:'||c.request_key::text)) THEN
+        RAISE EXCEPTION 'Unfunded compensatory Leave correction' USING ERRCODE='23514';
+    END IF;
+    RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER comp_leave_correction_valid AFTER INSERT ON leave_compensatory_corrections
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_comp_leave_correction();
+CREATE CONSTRAINT TRIGGER leave_comp_correction_funded AFTER INSERT ON leave_shift_corrections
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_comp_leave_correction();
+CREATE FUNCTION check_comp_correction_ledger() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+    IF NOT EXISTS(SELECT FROM leave_compensatory_corrections WHERE employee_id=NEW.employee_id AND entry_no=NEW.entry_no
+        AND NEW.idempotency_key='leave:comp:correction:'||request_key::text) THEN
+        RAISE EXCEPTION 'Unlinked compensatory correction entry' USING ERRCODE='23514';
+    END IF;
+    RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER comp_correction_ledger_linked AFTER INSERT ON compensatory_leave_ledger
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN(NEW.idempotency_key LIKE 'leave:comp:correction:%')
+    EXECUTE FUNCTION check_comp_correction_ledger();
+CREATE FUNCTION guard_comp_correction_reversal() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+    IF EXISTS(SELECT FROM leave_compensatory_corrections WHERE employee_id=NEW.employee_id AND entry_no=NEW.reverses_entry_no) THEN
+        RAISE EXCEPTION 'Reverse the compensatory Leave correction, not its ledger entry' USING ERRCODE='23514';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER comp_correction_reversal_guard BEFORE INSERT ON compensatory_leave_ledger
+    FOR EACH ROW WHEN(NEW.entry_kind='REVERSAL') EXECUTE FUNCTION guard_comp_correction_reversal();
+
 ALTER TABLE leave_balance_transactions ADD COLUMN correction_key UUID
     REFERENCES leave_shift_corrections(request_key) DEFERRABLE INITIALLY DEFERRED;
 CREATE TABLE leave_correction_funding (
@@ -103,6 +166,17 @@ CREATE CONSTRAINT TRIGGER leave_correction_entry_valid AFTER INSERT ON leave_bal
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN(NEW.correction_key IS NOT NULL)
     EXECUTE FUNCTION check_leave_correction_entry();
 
+CREATE FUNCTION guard_leave_correction_reversal() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+    IF EXISTS(SELECT FROM leave_balance_transactions WHERE entitlement_id=NEW.entitlement_id
+        AND entry_no=NEW.reverses_entry_no AND correction_key IS NOT NULL) THEN
+        RAISE EXCEPTION 'Reverse the Leave correction, not its funding entry' USING ERRCODE='23514';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER leave_correction_reversal_guard BEFORE INSERT ON leave_balance_transactions
+    FOR EACH ROW WHEN(NEW.transaction_kind='REVERSAL') EXECUTE FUNCTION guard_leave_correction_reversal();
+
 CREATE VIEW compensatory_reconciliation_sources AS
 SELECT b.employee_id,b.detail_id,b.confirmation_id,b.work_date,
     CASE WHEN v.outcome_status='CONFIRMED_NO_OVERTIME' OR b.compensation_outcome='PAID' THEN 0
@@ -147,8 +221,14 @@ BEGIN
           WHERE l.employee_id=NEW.employee_id AND l.entry_no=NEW.entry_no AND l.actor_id=NEW.actor_id
             AND l.entry_kind IN ('ADJUSTMENT','CREDIT') AND l.delta_seconds=NEW.delta_seconds
             AND l.reason=NEW.reason AND l.evidence_asset_id=NEW.evidence_asset_id
+            AND ((l.entry_kind='CREDIT' AND l.confirmation_id=NEW.confirmation_id)
+              OR (l.entry_kind='ADJUSTMENT' AND EXISTS(SELECT FROM compensatory_leave_ledger root
+                  JOIN overtime_postings p ON p.id=root.posting_id AND p.detail_id=NEW.detail_id
+                  WHERE root.employee_id=l.employee_id AND root.entry_no=l.adjustment_source_no AND root.entry_kind='CREDIT')))
             AND l.available_after::numeric*60+l.remainder_after=NEW.available_after
             AND l.idempotency_key='leave:comp:reconcile:'||NEW.request_key::text))
+      OR (NEW.entry_no IS NULL AND NEW.available_after<>coalesce((SELECT available_after::numeric*60+remainder_after
+          FROM compensatory_leave_ledger WHERE employee_id=NEW.employee_id ORDER BY entry_no DESC LIMIT 1),0))
     THEN RAISE EXCEPTION 'Invalid authoritative compensatory reconciliation' USING ERRCODE='23514'; END IF;
     RETURN NULL;
 END $$;
@@ -192,7 +272,6 @@ BEGIN
         WHERE a.id=NEW.after_shift_id AND a.employee_id=target AND b.employee_id=target
           AND (a.work_date+ar.start_time) AT TIME ZONE a.business_timezone<=NEW.recorded_at
           AND (b.work_date+br.start_time) AT TIME ZONE b.business_timezone<=NEW.recorded_at
-          AND (l.leave_type_code<>'COMPENSATORY_LEAVE' OR ar.end_time-ar.start_time=br.end_time-br.start_time)
     ) THEN RAISE EXCEPTION 'Leave correction cannot change funded units' USING ERRCODE='23514'; END IF;
     UPDATE leave_current_days d SET scheduled_shift_id=s.id,work_date=s.work_date,slot=s.slot
     FROM scheduled_shifts s WHERE s.id=NEW.after_shift_id AND s.employee_id=target

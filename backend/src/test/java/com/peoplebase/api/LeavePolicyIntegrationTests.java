@@ -41,6 +41,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @Import(LeavePolicyIntegrationTests.TestTime.class)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class LeavePolicyIntegrationTests {
     private static final String OWNER = "leave.owner@peoplebase.test";
     private static final LocalDate TODAY = LocalDate.of(2030, 1, 2);
@@ -60,6 +61,7 @@ class LeavePolicyIntegrationTests {
     @Autowired LeaveWorkflowService workflow;
     @Autowired CompensatoryLeaveService comp;
     @Autowired CompensatoryReconciliationService compReconciliation;
+    @Autowired com.peoplebase.api.overtime.service.OvertimeConfirmationService otConfirmations;
     @Autowired com.peoplebase.api.overtime.repository.CompensatoryLeaveRepository compLedger;
     @Autowired LeaveAssignmentService assignments;
     @Autowired TestClock clock;
@@ -229,10 +231,14 @@ class LeavePolicyIntegrationTests {
 
     private static final LocalDate YEAR = TODAY.withDayOfYear(1);
     private long evidence() {
+        return evidence(ownerId);
+    }
+
+    private long evidence(long uploader) {
         return id("""
                 insert into document_assets(storage_key,sha256,content_type,byte_size,classification,uploaded_by_id,uploaded_at)
                 values (?,repeat('a',64),'application/pdf',12,'LEAVE',?,CURRENT_TIMESTAMP) returning id
-                """, code(), ownerId);
+                """, code(), uploader);
     }
 
     private Decision recordBalance(long employee, Command request) {
@@ -1221,12 +1227,13 @@ class LeavePolicyIntegrationTests {
     @Autowired LeaveCorrectionService corrections;
 
     @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings={"0", "0.5", "1"})
-    void crossYearCorrectionUsesFrozenCapAndAtomicFunding(String capText) {
+    @org.junit.jupiter.params.provider.ValueSource(strings={"0", "0.5", "1", "CHAIN"})
+    void crossYearCorrectionUsesFrozenCapAndAtomicFunding(String capText) throws Exception {
         long employee = newFund();
-        var next = YEAR.plusYears(1);
+        var next = YEAR.plusYears(capText.equals("CHAIN")?2:1);
         shifts(employee,false,TODAY,next.plusDays(1));
-        var policy = policies.create(new PolicyCreate(code(),"reconcile",TODAY,BigDecimal.ONE,new BigDecimal(capText),"cap"),OWNER);
+        var policy = policies.create(new PolicyCreate(code(),"reconcile",TODAY,BigDecimal.ONE,
+                capText.equals("CHAIN")?BigDecimal.ONE:new BigDecimal(capText),"cap"),OWNER);
         assignments.assign(employee,new Assign(policy.id(),null,TODAY,"annual"),OWNER);
         recordBalance(employee,new Adjust(UUID.randomUUID(),TODAY,BigDecimal.ONE,evidence(),"fund"));
         var pending=submit(requests.save(employee,null,draft(Type.ANNUAL_LEAVE,new Detail(TODAY,Unit.MORNING_SHIFT)),OWNER));
@@ -1235,6 +1242,10 @@ class LeavePolicyIntegrationTests {
         workflow.act(employee,pending.id(),action(ready.version(),Operation.APPROVE),reviewer);
         long original=id("select scheduled_shift_id from leave_request_days where request_id=?",pending.id());
         clock.day=next.plusDays(2);
+        if(capText.equals("CHAIN")) {
+            balances.execute(employee,YEAR.plusYears(1),new Open(UUID.randomUUID(),"intermediate year"),OWNER);
+            balances.execute(employee,YEAR.plusYears(1),new Carry(UUID.randomUUID(),"first rollover"),OWNER);
+        }
         balances.execute(employee,next,new Open(UUID.randomUUID(),"next"),OWNER);
         balances.execute(employee,next,new Carry(UUID.randomUUID(),"frozen rollover"),OWNER);
         var input=new Correction(UUID.randomUUID(),0L,original,new Detail(next.plusDays(1),Unit.MORNING_SHIFT),evidence(),"move across year");
@@ -1244,14 +1255,32 @@ class LeavePolicyIntegrationTests {
             assertThat(id("select scheduled_shift_id from leave_current_days where request_id=?",pending.id())).isEqualTo(original);
             return;
         }
+        if(capText.equals("1")) {
+            jdbc.execute("create function fail_cross_year_correction() returns trigger language plpgsql as $$ begin if NEW.action='LEAVE_SHIFT_CORRECTION' then raise exception 'CROSS_YEAR_ROLLBACK'; end if; return null; end $$");
+            jdbc.execute("create constraint trigger fail_cross_year_correction after insert on audit_logs deferrable initially deferred for each row execute function fail_cross_year_correction()");
+            try {
+                assertThatThrownBy(()->corrections.correct(employee,pending.id(),input,OWNER)).hasStackTraceContaining("CROSS_YEAR_ROLLBACK");
+                assertThat(id("select count(*) from leave_correction_funding where request_key=?",input.requestKey())).isZero();
+                assertThat(balances.balance(employee,next,OWNER).available()).isEqualByComparingTo("0.5");
+            } finally {
+                jdbc.execute("drop trigger fail_cross_year_correction on audit_logs");
+                jdbc.execute("drop function fail_cross_year_correction()");
+            }
+            try(var pool=Executors.newFixedThreadPool(2)) {
+                var gate=new CyclicBarrier(2);
+                Callable<Revision> act=()->{gate.await(10,TimeUnit.SECONDS);return corrections.correct(employee,pending.id(),input,OWNER);};
+                var a=pool.submit(act);var b=pool.submit(act);
+                assertThat(a.get(20,TimeUnit.SECONDS)).isEqualTo(b.get(20,TimeUnit.SECONDS));
+            }
+        }
         var result=corrections.correct(employee,pending.id(),input,OWNER);
         assertThat(corrections.correct(employee,pending.id(),input,OWNER)).isEqualTo(result);
         assertThat(id("select count(*) from leave_request_days where request_id=? and scheduled_shift_id=?",pending.id(),original)).isOne();
         assertThat(balances.balance(employee,YEAR,OWNER).used()).isEqualByComparingTo("0");
         assertThat(balances.balance(employee,next,OWNER).used()).isEqualByComparingTo("0.5");
-        assertThat(balances.balance(employee,next,OWNER).available()).isEqualByComparingTo(capText.equals("1")?"0.5":"0");
+        assertThat(balances.balance(employee,next,OWNER).available()).isEqualByComparingTo(capText.equals("0.5")?"0":"0.5");
         assertThat(jdbc.queryForObject("select credited from leave_correction_funding where request_key=?",BigDecimal.class,input.requestKey()))
-                .isEqualByComparingTo(capText.equals("1")?"0.5":"0");
+                .isEqualByComparingTo(capText.equals("0.5")?"0":"0.5");
     }
 
     @Test void historicalCorrectionKeepsOriginalAndMovesOnlyEffectiveSlot() throws Exception {
@@ -1333,12 +1362,167 @@ class LeavePolicyIntegrationTests {
         var source=credit(employee,1,new BigDecimal("1.5"));
         var command=new com.peoplebase.api.leave.dto.CompensatoryLeaveDtos.Reconcile(UUID.randomUUID(),source.confirmationId(),
                 BigDecimal.ZERO,new BigDecimal("1.5"),evidence(),"first source credit");
+        String path="/api/leave/employees/"+employee+"/compensatory-balance/reconciliations";
+        String body="""
+                {"requestKey":"%s","confirmationId":%d,"expectedNetSeconds":0,"deltaSeconds":1.5,
+                "evidenceAssetId":%d,"reason":"first source credit"}
+                """.formatted(command.requestKey(),command.confirmationId(),command.evidenceAssetId());
+        mvc.perform(post(path).contentType("application/json").content(body)).andExpect(status().isUnauthorized());
+        mvc.perform(post(path).with(user(member())).contentType("application/json").content(body)).andExpect(status().isForbidden());
+        mvc.perform(post(path).with(user(OWNER)).contentType("application/json").content(body.replace("}",",\"actorId\":1}")))
+                .andExpect(status().isBadRequest());
+        jdbc.update("update employees set employee_type_id=(select id from employee_types where code='CONTRACTOR') where id=?",employee);
+        assertThatThrownBy(()->compReconciliation.reconcile(employee,command,OWNER)).isInstanceOf(ConflictException.class);
+        assertThat(id("select count(*) from overtime_postings where confirmation_id=?",source.confirmationId())).isZero();
+        jdbc.update("update employees set employee_type_id=(select id from employee_types where code='REGULAR') where id=?",employee);
         var result=compReconciliation.reconcile(employee,command,OWNER);
         assertThat(result.availableSeconds()).isEqualByComparingTo("1.5");
         assertThat(id("select count(*) from overtime_postings where confirmation_id=?",source.confirmationId())).isOne();
+        mvc.perform(post(path).with(user(OWNER)).contentType("application/json").content(body))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.entryNo").value(result.entryNo()));
         mvc.perform(get("/api/leave/employees/{id}/compensatory-balance/reconciliation-source",employee)
                 .param("confirmationId",source.confirmationId().toString()).with(user(OWNER)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.deltaSeconds").value(0));
+    }
+
+    @Test @Order(Integer.MAX_VALUE)
+    void reconciliationRequiresCurrentAndHistoricalProtectedScope() {
+        // Reuse the established HR Head after the shared-fixture workflow scenarios have finished.
+        long employee=hrHead;
+        if(id("select count(*) from employee_schedule_assignments where employee_id=?",employee)==0)
+            shifts(employee,true,YEAR,TODAY);
+        var input=credit(employee,1,new BigDecimal("1.5"));
+        comp.credit(employee,input,OWNER);
+        var reviewer=authorized("leave.view_compensatory","leave.adjust_compensatory");
+        assertThatThrownBy(()->compReconciliation.source(employee,input.confirmationId(),reviewer)).isInstanceOf(AccessDeniedException.class);
+        long reviewerId=id("select id from user_accounts where username=?",reviewer);
+        long proof=evidence(reviewerId);
+        var command=new com.peoplebase.api.leave.dto.CompensatoryLeaveDtos.Reconcile(UUID.randomUUID(),input.confirmationId(),
+                new BigDecimal("1.5"),BigDecimal.ZERO,proof,"zero reconciliation after promotion");
+        assertThatThrownBy(()->compReconciliation.reconcile(employee,command,reviewer)).isInstanceOf(AccessDeniedException.class);
+        grant(reviewer,"ORGANIZATION","leave.balance_protected");
+        assertThat(compReconciliation.source(employee,input.confirmationId(),reviewer).deltaSeconds()).isZero();
+        assertThat(compReconciliation.reconcile(employee,command,reviewer).entryNo()).isNull();
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"ROLLBACK","RACE"})
+    void compensatoryReconciliationIsAtomicAndIdempotent(String mode) throws Exception {
+        long employee=compEmployee();
+        var input=credit(employee,1,new BigDecimal("1.5"));
+        var first=comp.credit(employee,input,OWNER);
+        comp.adjust(employee,new com.peoplebase.api.leave.dto.CompensatoryLeaveDtos.Adjustment(UUID.randomUUID(),
+                first.entryNo(),new BigDecimal("-0.75"),evidence(),"prior reduction"),OWNER);
+        var command=new com.peoplebase.api.leave.dto.CompensatoryLeaveDtos.Reconcile(UUID.randomUUID(),input.confirmationId(),
+                new BigDecimal("0.75"),new BigDecimal("0.75"),evidence(),"atomic reconcile");
+        if(mode.equals("ROLLBACK")) {
+            jdbc.execute("create function fail_comp_reconciliation() returns trigger language plpgsql as $$ begin if NEW.action='LEAVE_COMPENSATORY_RECONCILE' then raise exception 'RECONCILIATION_ROLLBACK'; end if; return null; end $$");
+            jdbc.execute("create constraint trigger fail_comp_reconciliation after insert on audit_logs deferrable initially deferred for each row execute function fail_comp_reconciliation()");
+            try {
+                assertThatThrownBy(()->compReconciliation.reconcile(employee,command,OWNER)).hasStackTraceContaining("RECONCILIATION_ROLLBACK");
+                assertThat(comp.balance(employee,OWNER).availableSeconds()).isEqualByComparingTo("0.75");
+                assertThat(id("select count(*) from compensatory_reconciliations where request_key=?",command.requestKey())).isZero();
+            } finally {
+                jdbc.execute("drop trigger fail_comp_reconciliation on audit_logs");
+                jdbc.execute("drop function fail_comp_reconciliation()");
+            }
+        } else try(var pool=Executors.newFixedThreadPool(2)) {
+            var gate=new CyclicBarrier(2);
+            Callable<com.peoplebase.api.leave.dto.CompensatoryLeaveDtos.Reconciliation> act=()->{
+                gate.await(10,TimeUnit.SECONDS); return compReconciliation.reconcile(employee,command,OWNER);
+            };
+            var a=pool.submit(act); var b=pool.submit(act);
+            assertThat(a.get(20,TimeUnit.SECONDS)).isEqualTo(b.get(20,TimeUnit.SECONDS));
+        }
+        assertThat(compReconciliation.reconcile(employee,command,OWNER).availableSeconds()).isEqualByComparingTo("1.5");
+        assertThat(id("select count(*) from compensatory_reconciliations where request_key=?",command.requestKey())).isOne();
+        assertThat(id("select count(*) from compensatory_leave_ledger where employee_id=?",employee)).isEqualTo(3);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+    void usedCompensatoryRightsMustBeReleasedBeforeAuthoritativeReduction(boolean approvedLeave) {
+        long employee=compEmployee();
+        var input=credit(employee,9600,new BigDecimal("1.5"));
+        comp.credit(employee,input,OWNER);
+        var pending=submit(requests.save(employee,null,draft(Type.COMPENSATORY_LEAVE,
+                new Detail(TODAY.plusDays(1),Unit.MORNING_SHIFT)),OWNER));
+        Long approvedVersion=null;
+        if(approvedLeave) {
+            var reviewer=authorized("leave.approve_hr");
+            var ready=route(pending,reviewer);
+            approvedVersion=workflow.act(employee,pending.id(),action(ready.version(),Operation.APPROVE),reviewer).version();
+            assertThat(comp.balance(employee,OWNER).usedSeconds()).isEqualByComparingTo("14400");
+        }
+        long detail=id("select detail_id from overtime_confirmation_versions where id=?",input.confirmationId());
+        long request=id("select request_id from overtime_request_details where id=?",detail);
+        long calculation=id("select calculation_id from overtime_confirmation_versions where id=?",input.confirmationId());
+        otConfirmations.act(employee,request,detail,new com.peoplebase.api.overtime.dto.OvertimeConfirmationDtos.Command(UUID.randomUUID(),
+                com.peoplebase.api.overtime.dto.OvertimeConfirmationDtos.Operation.UNCONFIRM,1,calculation,null,null,null,"revisit source"),OWNER);
+        assertThatThrownBy(()->compReconciliation.source(employee,input.confirmationId(),OWNER)).isInstanceOf(ConflictException.class);
+        otConfirmations.act(employee,request,detail,new com.peoplebase.api.overtime.dto.OvertimeConfirmationDtos.Command(UUID.randomUUID(),
+                com.peoplebase.api.overtime.dto.OvertimeConfirmationDtos.Operation.CONFIRM_NO_OVERTIME,1,calculation,null,null,null,"authoritative zero"),OWNER);
+        long confirmation=id("select id from overtime_confirmation_versions where detail_id=? and version_no=2",detail);
+        var source=compReconciliation.source(employee,confirmation,OWNER);
+        assertThat(source.deltaSeconds()).isEqualByComparingTo("-14400");
+        var command=new com.peoplebase.api.leave.dto.CompensatoryLeaveDtos.Reconcile(UUID.randomUUID(),confirmation,
+                source.netSeconds(),source.deltaSeconds(),evidence(),"reduce after review");
+        assertThatThrownBy(()->compReconciliation.reconcile(employee,command,OWNER)).isInstanceOf(ConflictException.class);
+        assertThat(id("select count(*) from compensatory_reconciliations where request_key=?",command.requestKey())).isZero();
+        assertThat(comp.balance(employee,OWNER).availableSeconds()).isZero();
+        if(approvedLeave) {
+            var cancel=workflow.act(employee,pending.id(),action(approvedVersion,Operation.REQUEST_CANCEL),OWNER);
+            workflow.act(employee,cancel.workflowId(),action(cancel.version(),Operation.APPROVE),authorized("leave.cancel_approve"));
+        } else workflow.act(employee,pending.id(),action(pending.version(),Operation.WITHDRAW),OWNER);
+        assertThat(compReconciliation.reconcile(employee,command,OWNER).availableSeconds()).isZero();
+        assertThat(compReconciliation.source(employee,confirmation,OWNER).netSeconds()).isZero();
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(ints={3,5})
+    void historicalCompensatoryCorrectionFundsExactDuration(int hours) {
+        long employee=compEmployee();
+        var input=credit(employee,9600,new BigDecimal("1.5"));
+        comp.credit(employee,input,OWNER);
+        var pending=submit(requests.save(employee,null,draft(Type.COMPENSATORY_LEAVE,new Detail(TODAY,Unit.MORNING_SHIFT)),OWNER));
+        var reviewer=authorized("leave.approve_hr");var ready=route(pending,reviewer);
+        workflow.act(employee,pending.id(),action(ready.version(),Operation.APPROVE),reviewer);
+        long before=id("select scheduled_shift_id from leave_request_days where request_id=?",pending.id());
+        long afternoon=id("select id from scheduled_shifts where employee_id=? and work_date=? and slot='AFTERNOON_SHIFT'",employee,TODAY);
+        long revision=id("select shift_revision_id from scheduled_shifts where id=?",afternoon);
+        var date=TODAY.plusDays(2);
+        jdbc.update("update shift_revisions set effective_to=? where id=?",date,revision);
+        long replacement=id("""
+                insert into shift_revisions(shift_id,revision_no,effective_from,start_time,end_time,checkin_from,checkin_to,
+                  checkout_from,checkout_to,late_grace_minutes,early_grace_minutes,created_by_id)
+                select shift_id,2,?,start_time,start_time+?*interval '1 hour',checkin_from,checkin_to,
+                  start_time+?*interval '1 hour'-interval '30 minutes',start_time+?*interval '1 hour'+interval '30 minutes',0,0,?
+                from shift_revisions where id=? returning id
+                """,date,hours,hours,hours,ownerId,revision);
+        jdbc.update("""
+                insert into scheduled_shifts(employee_id,work_date,slot,revision_no,schedule_assignment_id,schedule_id,
+                  shift_id,shift_revision_id,organization_settings_id,business_timezone,created_by_id)
+                select employee_id,?,slot,1,schedule_assignment_id,schedule_id,shift_id,?,organization_settings_id,business_timezone,?
+                from scheduled_shifts where id=?
+                """,date,replacement,ownerId,afternoon);
+        clock.day=date.plusDays(1);
+        var correction=new Correction(UUID.randomUUID(),0L,before,new Detail(date,Unit.AFTERNOON_SHIFT),evidence(),"correct consumed duration");
+        if(hours==5) {
+            assertThatThrownBy(()->corrections.correct(employee,pending.id(),correction,OWNER)).isInstanceOf(ConflictException.class);
+            assertThat(id("select count(*) from leave_compensatory_corrections where request_key=?",correction.requestKey())).isZero();
+            assertThat(comp.balance(employee,OWNER).usedSeconds()).isEqualByComparingTo("14400");
+            return;
+        }
+        var moved=corrections.correct(employee,pending.id(),correction,OWNER);
+        assertThat(corrections.correct(employee,pending.id(),correction,OWNER)).isEqualTo(moved);
+        assertThat(comp.balance(employee,OWNER).availableSeconds()).isEqualByComparingTo("3600");
+        assertThat(comp.balance(employee,OWNER).usedSeconds()).isEqualByComparingTo("10800");
+        long detail=id("select detail_id from overtime_confirmation_versions where id=?",input.confirmationId());
+        assertThat(jdbc.queryForObject("select overtime_credit_net(?)",BigDecimal.class,detail)).isEqualByComparingTo("14400");
+        corrections.correct(employee,pending.id(),new Correction(UUID.randomUUID(),1L,moved.afterShiftId(),moved.before(),evidence(),"restore original duration"),OWNER);
+        assertThat(comp.balance(employee,OWNER).availableSeconds()).isZero();
+        assertThat(comp.balance(employee,OWNER).usedSeconds()).isEqualByComparingTo("14400");
+        assertThat(id("select scheduled_shift_id from leave_request_days where request_id=?",pending.id())).isEqualTo(before);
     }
 
     @Test void competingAnnualCorrectionsKeepOneRevisionAndFundedAmount() throws Exception {

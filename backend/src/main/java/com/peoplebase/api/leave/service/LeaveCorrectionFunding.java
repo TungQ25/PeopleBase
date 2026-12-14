@@ -14,14 +14,37 @@ import org.springframework.stereotype.Component;
 class LeaveCorrectionFunding {
     private static final BigDecimal HALF = new BigDecimal("0.5");
     private final JdbcTemplate jdbc;
-    private record Year(long id, LocalDate start) {}
+    private final com.peoplebase.api.leave.repository.CompensatoryJournal compensatory;
+
+    void moveCompensatory(long employee,long actor,long before,long after,Correction input,java.time.Instant at) {
+        var amounts=jdbc.queryForMap("""
+                select extract(epoch from (br.end_time-br.start_time)) old_seconds,
+                    extract(epoch from (ar.end_time-ar.start_time)) new_seconds
+                from scheduled_shifts b join shift_revisions br on br.id=b.shift_revision_id
+                join scheduled_shifts a on a.id=? join shift_revisions ar on ar.id=a.shift_revision_id where b.id=?
+                """,after,before);
+        var oldSeconds=(BigDecimal)amounts.get("old_seconds");
+        var newSeconds=(BigDecimal)amounts.get("new_seconds");
+        var delta=oldSeconds.subtract(newSeconds);
+        var head=compensatory.lock(employee,null);
+        Long entry=null;
+        if(delta.signum()!=0) {
+            compensatory.append(head,new com.peoplebase.api.leave.repository.CompensatoryJournal.Entry(employee,actor,"ADJUSTMENT",
+                    delta,input.reason().trim(),at,"leave:comp:correction:"+input.requestKey(),null,null,input.evidenceAssetId(),null,null));
+            entry=head.number()+1;
+        }
+        jdbc.update("""
+                insert into leave_compensatory_corrections(request_key,employee_id,old_seconds,new_seconds,entry_no)
+                values (?,?,?,?,?)
+                """,input.requestKey(),employee,oldSeconds,newSeconds,entry);
+    }
 
     void move(long employee, long request, LocalDate before, LocalDate after, long actor, Correction input) {
-        var years = jdbc.query("""
-                select id,year_start from leave_entitlements where employee_id=?
+        jdbc.queryForList("""
+                select id from leave_entitlements where employee_id=?
                   and (leave_year @> cast(? as date) or leave_year @> cast(? as date))
                 order by year_start for update
-                """,(r,n)->new Year(r.getLong(1),r.getObject(2,LocalDate.class)),employee,before,after);
+                """,Long.class,employee,before,after);
         var source = covering(employee,before);
         var destination = covering(employee,after);
         if (source==destination) return;

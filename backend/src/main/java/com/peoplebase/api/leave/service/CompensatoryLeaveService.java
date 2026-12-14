@@ -117,14 +117,7 @@ public class CompensatoryLeaveService {
         String key = "leave:comp:credit:"+input.requestKey();
         var replay = journal.replay(employee,actorId,input,key);
         if (replay.isPresent()) return replay.get();
-        var target = em.find(Employee.class,employee);
-        em.refresh(target);
-        if (ctx.type().getStatus()!=LeaveType.Status.ACTIVE || target.getActualJoinDate()==null
-                || date.isBefore(target.getActualJoinDate())
-                || target.getTerminationDate()!=null && date.isAfter(target.getTerminationDate())
-                || "CONTRACTOR".equals(target.getEmployeeType().getCode())
-                || assignments.findEffective(employee,date).map(a -> a.getManagementLevel()==ManagementLevel.CEO).orElse(true))
-            throw new ConflictException("Không đủ căn cứ hưởng nghỉ bù tại ngày OT.");
+        requireEligible(employee,date,ctx);
         if (!evidence.evidence(input.evidenceAssetId(),actorId))
             throw new BusinessRuleException("Cần chứng từ xác nhận của người thực hiện.");
         var source = journal.lockSource(employee,input.confirmationId());
@@ -146,6 +139,17 @@ public class CompensatoryLeaveService {
                         "policyId",Long.toString(source.policy()),"rate",source.rate().toPlainString(),
                         "evidenceAssetId",input.evidenceAssetId().toString(),"requestKey",input.requestKey().toString()));
         return new Receipt(posting,source.confirmation(),head.number()+1,delta,after);
+    }
+
+    void requireEligible(long employee, java.time.LocalDate date, LeavePolicyGuard.Command ctx) {
+        var target = em.find(Employee.class,employee);
+        em.refresh(target);
+        if (ctx.type().getStatus()!=LeaveType.Status.ACTIVE || target.getActualJoinDate()==null
+                || date.isBefore(target.getActualJoinDate())
+                || target.getTerminationDate()!=null && date.isAfter(target.getTerminationDate())
+                || "CONTRACTOR".equals(target.getEmployeeType().getCode())
+                || assignments.findEffective(employee,date).map(a -> a.getManagementLevel()==ManagementLevel.CEO).orElse(true))
+            throw new ConflictException("Không đủ căn cứ hưởng nghỉ bù tại ngày OT.");
     }
 
     @Transactional(propagation=Propagation.MANDATORY)

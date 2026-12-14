@@ -85,16 +85,16 @@ public class LeaveCorrectionService {
                     and not exists(select from leave_current_days where request_id=? and scheduled_shift_id=s.id)
                     and not exists(select from attendance_results where scheduled_shift_id=s.id)
                     and not exists(select from payroll_work_credit_results where scheduled_shift_id=s.id)
-                    and (?<>'COMPENSATORY_LEAVE' or r.end_time-r.start_time=prior.end_time-prior.start_time)
                 from scheduled_shifts s join shift_revisions r on r.id=s.shift_revision_id
-                join scheduled_shifts b on b.id=? join shift_revisions prior on prior.id=b.shift_revision_id
                 where s.id=?
-                """,Boolean.class,Timestamp.from(ctx.time().checkedAt()),request,type,
-                input.sourceShiftId(),next.shiftId())))
+                """,Boolean.class,Timestamp.from(ctx.time().checkedAt()),request,
+                next.shiftId())))
             throw new ConflictException("Ca không hợp lệ, đã có kết quả hoặc thay đổi quỹ cần đối soát.");
         long number = input.expectedRevision()+1;
         if ("ANNUAL_LEAVE".equals(type))
             funding.move(employee,request,current.detail().date(),date,actorId,input);
+        if ("COMPENSATORY_LEAVE".equals(type))
+            funding.moveCompensatory(employee,actorId,input.sourceShiftId(),next.shiftId(),input,ctx.time().checkedAt());
         jdbc.update("""
                 insert into leave_shift_corrections(request_id,revision,request_key,original_shift_id,before_shift_id,
                     after_shift_id,actor_id,reason,evidence_asset_id,recorded_at) values (?,?,?,?,?,?,?,?,?,?)

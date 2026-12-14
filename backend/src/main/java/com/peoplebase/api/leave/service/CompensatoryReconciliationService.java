@@ -25,6 +25,7 @@ public class CompensatoryReconciliationService {
     private final AuthorizationService auth;
     private final LeaveBalanceJournal evidence;
     private final CompensatoryJournal journal;
+    private final CompensatoryLeaveService credits;
     private final JdbcTemplate jdbc;
     private final Clock clock;
 
@@ -32,7 +33,8 @@ public class CompensatoryReconciliationService {
     public ReconciliationSource source(long employee,long confirmation,String username) {
         var actor=guard.access(username,"leave.view_compensatory");
         var date=journal.workDate(employee,confirmation);
-        if(!auth.canEmployee(actor,"leave.view_compensatory",LeaveBalanceService.PROTECTED,employee,date))
+        if(!auth.canEmployee(actor,"leave.view_compensatory",LeaveBalanceService.PROTECTED,employee,date)
+                || !auth.canEmployee(actor,"leave.view_compensatory",LeaveBalanceService.PROTECTED,employee,actor.date()))
             throw AuthorizationService.denied();
         var balance=journal.balance(employee);
         return jdbc.query("select expected_seconds,net_seconds from compensatory_reconciliation_sources where confirmation_id=? and employee_id=?",
@@ -45,7 +47,9 @@ public class CompensatoryReconciliationService {
     public Reconciliation reconcile(long employee, @Valid @NotNull Reconcile input, String username) {
         String permission=input.deltaSeconds().signum()>0 ? "leave.credit_compensatory" : "leave.adjust_compensatory";
         var actor=guard.access(username,permission);
-        if (Objects.equals(actor.employeeId(),employee)) throw AuthorizationService.denied();
+        if (Objects.equals(actor.employeeId(),employee)
+                || !auth.canEmployee(actor,permission,LeaveBalanceService.PROTECTED,employee,actor.date()))
+            throw AuthorizationService.denied();
         var date=journal.workDate(employee,input.confirmationId());
         var ctx=guard.begin(username,"COMPENSATORY_LEAVE",employee,date,permission,LeaveBalanceService.PROTECTED,true);
         long user=ctx.actor().accountId();
@@ -71,6 +75,7 @@ public class CompensatoryReconciliationService {
         var expected=source.getFirst(); var net=source.getLast(); var delta=expected.subtract(net);
         if(net.compareTo(input.expectedNetSeconds())!=0 || delta.compareTo(input.deltaSeconds())!=0)
             throw new ConflictException("Chênh lệch nguồn đã thay đổi. Cần đọc và đối soát lại.");
+        if(delta.signum()>0) credits.requireEligible(employee,date,ctx);
         if (Boolean.TRUE.equals(jdbc.queryForObject("select confirmed_at>? from overtime_confirmation_versions where id=?",
                 Boolean.class,Timestamp.from(clock.instant()),input.confirmationId()))) throw new ConflictException("Chưa tới thời điểm xác nhận.");
         var head=journal.lock(employee,user);
@@ -102,6 +107,8 @@ public class CompensatoryReconciliationService {
                 Map.of("netSeconds",net.toPlainString(),"availableSeconds",head.seconds().toPlainString()),
                 Map.of("confirmationId",input.confirmationId().toString(),"expectedSeconds",expected.toPlainString(),
                         "deltaSeconds",delta.toPlainString(),"availableSeconds",available.toPlainString(),"requestKey",input.requestKey().toString()));
+        var fresh=guard.access(username,permission);
+        if(!auth.canEmployee(fresh,permission,LeaveBalanceService.PROTECTED,employee,fresh.date())) throw AuthorizationService.denied();
         return new Reconciliation(input.requestKey(),input.confirmationId(),entry,delta,available);
     }
 }

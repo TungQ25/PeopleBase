@@ -5697,12 +5697,41 @@ class ManualAttendanceIntegrationTests {
         var missingBefore=jdbc.queryForList("select to_jsonb(m)-'source_correction_id' snapshot from missing_attendance_requests m");
         var logs=jdbc.queryForList("select * from attendance_logs");var runs=jdbc.queryForList("select * from attendance_calculation_runs");var results=jdbc.queryForList("select * from attendance_calculation_results");
         var audit=jdbc.queryForList("select * from audit_logs");var roles=jdbc.queryForList("select * from role_permissions");var levels=jdbc.queryForList("select * from management_level_permissions");
-        assertThat(flyway.migrate().migrationsExecuted).isOne();flyway.validate();assertThat(flyway.migrate().migrationsExecuted).isZero();
+        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(MigrationBaseline.COUNT-48);flyway.validate();assertThat(flyway.migrate().migrationsExecuted).isZero();
         assertThat(jdbc.queryForList("select to_jsonb(m)-'source_correction_id' snapshot from missing_attendance_requests m")).isEqualTo(missingBefore);
         assertThat(jdbc.queryForList("select * from attendance_logs")).isEqualTo(logs);assertThat(jdbc.queryForList("select * from attendance_calculation_runs")).isEqualTo(runs);
         assertThat(jdbc.queryForList("select * from attendance_calculation_results")).isEqualTo(results);assertThat(jdbc.queryForList("select * from audit_logs")).isEqualTo(audit);
         assertThat(jdbc.queryForList("select * from role_permissions")).isEqualTo(roles);assertThat(jdbc.queryForList("select * from management_level_permissions")).isEqualTo(levels);
         assertThat(count("select count(*) from attendance_automation_tasks")).isZero();assertThat(count("select count(*) from missing_attendance_schedule_sources")).isZero();
+    }
+
+    @Test
+    void leaveOvertimeUpgradePreservesV49LedgerApprovalsAndSourceReviews() {
+        Flyway.configure().dataSource(jdbc.getDataSource()).cleanDisabled(false).load().clean();
+        Flyway.configure().dataSource(jdbc.getDataSource()).target("49").load().migrate();
+        seedOrganization();
+        var f=fixture(true,true,false);
+        long leave=approveMorningLeave(f);
+        var correction=readerCorrection(f);
+        long year=id("insert into leave_entitlements(employee_id,year_start,next_year_start,created_by_id) values (?,?,?,?) returning id",
+                f.employee(),DAY.withDayOfYear(1),DAY.withDayOfYear(1).plusYears(1),ownerId);
+        jdbc.update("""
+                insert into leave_balance_transactions(entitlement_id,entry_no,employee_id,transaction_kind,days,available_before,
+                  business_date,actor_id,reason,evidence_asset_id,idempotency_key)
+                values (?,1,?,'ADJUSTMENT',2,0,?,?,'Legacy verified balance',?,?)
+                """,year,f.employee(),DAY,ownerId,asset(ownerId),code());
+        var ledger=jdbc.queryForList("select to_jsonb(l) snapshot from leave_balance_transactions l order by entitlement_id,entry_no");
+        var tables=List.of("leave_request_days","leave_current_days","leave_approval_evidence","attendance_schedule_consumer_reviews",
+                "schedule_source_corrections","audit_logs","role_permissions","management_level_permissions");
+        var before=new LinkedHashMap<String,List<Map<String,Object>>>();
+        for(String table:tables) before.put(table,jdbc.queryForList("select * from "+table+" order by 1"));
+        assertThat(flyway.migrate().migrationsExecuted).isOne(); flyway.validate();
+        assertThat(flyway.migrate().migrationsExecuted).isZero();
+        assertThat(jdbc.queryForList("select to_jsonb(l)-'correction_key' snapshot from leave_balance_transactions l order by entitlement_id,entry_no")).isEqualTo(ledger);
+        for(String table:tables) assertThat(jdbc.queryForList("select * from "+table+" order by 1")).isEqualTo(before.get(table));
+        assertThat(count("select count(*) from leave_correction_funding")).isZero();
+        assertThat(count("select count(*) from compensatory_reconciliations")).isZero();
+        assertThat(count("select count(*) from attendance_schedule_consumer_reviews where correction_id=? and leave_request_id=?",correction.id(),leave)).isOne();
     }
 
     @Test
