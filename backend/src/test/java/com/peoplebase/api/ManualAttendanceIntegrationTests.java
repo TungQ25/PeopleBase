@@ -266,6 +266,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired com.peoplebase.api.payroll.service.PayrollEmployeePayslipService ownPayslips;
     @Autowired com.peoplebase.api.payroll.service.PayrollReportService payrollReports;
     @Autowired com.peoplebase.api.attendance.service.AttendanceDeviceManagementService deviceManagement;
+    @Autowired com.peoplebase.api.attendance.service.AttendanceDeviceChangeService deviceChanges;
     @Autowired com.peoplebase.api.overtime.service.OvertimePolicyService calculationOtPolicies;
     @Autowired com.peoplebase.api.overtime.service.OvertimeRequestService calculationOtRequests;
     @Autowired com.peoplebase.api.overtime.service.OvertimeWorkflowService calculationOtWorkflow;
@@ -5159,6 +5160,56 @@ class ManualAttendanceIntegrationTests {
         mvc.perform(get("/api/me/attendance/devices").with(user(person))).andExpect(status().isOk()).andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("token_hash"))));
         assertThatThrownBy(()->jdbc.update("update attendance_device_credentials set token_hash=repeat('a',64)")).isInstanceOf(org.springframework.dao.DataAccessException.class);
         assertThat(count("select count(*) from registered_devices where status='ACTIVE'")).isOne();
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"NORMAL","REJECT","CANCEL","STALE","ROLLBACK","RACE"})
+    void deviceChangeUsesOneIndependentApprovalAndAtomicSwap(String mode) throws Exception {
+        String person=member();long employee=id("select employee_id from user_accounts where username=?",person);
+        grant(person,"SELF","attendance.register_device");grant(person,"SELF","attendance.create_device_change");
+        var old=deviceManagement.register(new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Register(UUID.randomUUID(),"Old",deviceKey()),person);
+        deviceManagement.manage(employee,old.id(),new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Manage(UUID.randomUUID(),com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.DeviceAction.ACTIVATE,"First activation"),OWNER);
+        var next=deviceManagement.register(new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Register(UUID.randomUUID(),"New",deviceKey()),person);
+        clock.time.set(clock.instant().plusSeconds(1));
+        var draftInput=new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.ChangeDraft(UUID.randomUUID(),next.id(),"Replace device");
+        var draft=deviceChanges.draft(draftInput,person);assertThat(draft.status()).isEqualTo("DRAFT");assertThat(draft.oldDeviceId()).isEqualTo(old.id());
+        assertThat(deviceChanges.draft(draftInput,person)).isEqualTo(draft);
+        var submitted=deviceChanges.act(draft.id(),new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.ChangeCommand(UUID.randomUUID(),draft.version(),com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.ChangeAction.SUBMIT,"Send to authorized approver"),person);
+        assertThat(submitted.status()).isEqualTo("PENDING");
+        var approve=new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.ChangeCommand(UUID.randomUUID(),submitted.version(),com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.ChangeAction.APPROVE,"Approved replacement");
+        assertThatThrownBy(()->deviceChanges.act(draft.id(),approve,person)).isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
+        assertThat(count("select count(*) from registered_devices where id=? and status='ACTIVE'",old.id())).isOne();
+        if(mode.equals("CANCEL") || mode.equals("REJECT")) {
+            boolean cancel=mode.equals("CANCEL");
+            var decision=deviceChanges.act(draft.id(),new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.ChangeCommand(UUID.randomUUID(),submitted.version(),
+                    cancel?com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.ChangeAction.CANCEL:com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.ChangeAction.REJECT,"Reason for outcome"),cancel?person:OWNER);
+            assertThat(decision.status()).isEqualTo(cancel?"CANCELLED":"REJECTED");
+            assertThat(count("select count(*) from attendance_device_change_applications")).isZero();return;
+        }
+        if(mode.equals("STALE")) {
+            deviceManagement.manage(employee,old.id(),new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Manage(UUID.randomUUID(),com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.DeviceAction.REVOKE,"Compromised while pending"),OWNER);
+            assertThatThrownBy(()->deviceChanges.act(draft.id(),approve,OWNER)).isInstanceOf(ConflictException.class);
+            assertThat(deviceChanges.detail(draft.id(),person).status()).isEqualTo("PENDING");return;
+        }
+        if(mode.equals("ROLLBACK")) {
+            jdbc.execute("create function fail_device_swap_commit() returns trigger language plpgsql as $$ begin if NEW.action='DEVICE_CHANGE_APPROVE' then raise exception 'device swap rollback'; end if; return null; end $$");
+            jdbc.execute("create constraint trigger fail_device_swap_commit after insert on audit_logs deferrable initially deferred for each row execute function fail_device_swap_commit()");
+            assertThatThrownBy(()->deviceChanges.act(draft.id(),approve,OWNER)).hasStackTraceContaining("device swap rollback");
+            assertThat(count("select count(*) from registered_devices where id=? and status='ACTIVE'",old.id())).isOne();
+            assertThat(count("select count(*) from registered_devices where id=? and status='PENDING'",next.id())).isOne();
+            assertThat(count("select count(*) from approval_decisions where request_id=?",draft.id())).isZero();
+            jdbc.execute("drop trigger fail_device_swap_commit on audit_logs");jdbc.execute("drop function fail_device_swap_commit()");
+        }
+        if(mode.equals("RACE"))try(var pool=Executors.newFixedThreadPool(2)) {
+            var gate=new CyclicBarrier(2);Callable<com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Change> act=()->{gate.await(10,TimeUnit.SECONDS);return deviceChanges.act(draft.id(),approve,OWNER);};
+            var one=pool.submit(act);var two=pool.submit(act);assertThat(one.get(30,TimeUnit.SECONDS)).isEqualTo(two.get(30,TimeUnit.SECONDS));
+        }
+        var result=deviceChanges.act(draft.id(),approve,OWNER);assertThat(result.status()).isEqualTo("APPROVED");
+        assertThat(deviceChanges.act(draft.id(),approve,OWNER)).isEqualTo(result);
+        assertThat(count("select count(*) from registered_devices where employee_id=? and status='ACTIVE' and id=?",employee,next.id())).isOne();
+        assertThat(count("select count(*) from registered_devices where id=? and status='REVOKED'",old.id())).isOne();
+        assertThat(count("select count(*) from attendance_device_change_applications")).isOne();
+        assertThat(count("select count(*) from approval_decisions where request_id=?",draft.id())).isOne();
     }
 
     @Test

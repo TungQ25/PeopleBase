@@ -21,4 +21,10 @@ public final class AttendanceDeviceDtos {
  public record CloseNetwork(@NotNull UUID requestKey,@NotNull @Positive Integer expectedRevision,@NotNull Instant effectiveTo,
    @NotBlank @Size(max=2000) String reason) implements Input {}
  public record Readiness(boolean enabled,boolean auditKeyReady,String transport,String proofProtocol) {}
+ public record ChangeDraft(@NotNull UUID requestKey,@NotNull @Positive Long newDeviceId,@NotBlank @Size(max=2000) String reason) implements Input {}
+ public enum ChangeAction { SUBMIT,APPROVE,REJECT,CANCEL }
+ public record ChangeCommand(@NotNull UUID requestKey,@NotNull @PositiveOrZero Long expectedVersion,@NotNull ChangeAction action,
+   @NotBlank @Size(max=2000) String reason) implements Input {}
+ public record Change(long id,long employeeId,long requesterId,Long oldDeviceId,long newDeviceId,String status,long version,
+   Instant submittedAt,Instant decidedAt) {}
 }

@@ -63,6 +63,41 @@ BEGIN
 END $$;
 CREATE CONSTRAINT TRIGGER attendance_managed_device_complete AFTER INSERT OR UPDATE ON registered_devices
  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION require_managed_device_history();
+
+CREATE TABLE attendance_device_change_receipts (
+ request_id bigint PRIMARY KEY REFERENCES device_change_requests(request_id),
+ business_date date NOT NULL CHECK(isfinite(business_date)),
+ created_by_id bigint NOT NULL REFERENCES user_accounts(id)
+);
+CREATE TABLE attendance_device_change_applications (
+ request_id bigint PRIMARY KEY REFERENCES attendance_device_change_receipts(request_id),
+ decision_id bigint NOT NULL UNIQUE REFERENCES approval_decisions(id),
+ old_device_id bigint REFERENCES registered_devices(id),
+ new_device_id bigint NOT NULL REFERENCES registered_devices(id),
+ applied_at timestamptz NOT NULL CHECK(isfinite(applied_at))
+);
+DO $$ DECLARE t text; BEGIN
+ FOREACH t IN ARRAY ARRAY['attendance_device_change_receipts','attendance_device_change_applications'] LOOP
+  EXECUTE format('CREATE TRIGGER %I BEFORE UPDATE OR DELETE ON %I FOR EACH ROW EXECUTE FUNCTION employee_history_immutable()',t||'_history',t);
+  EXECUTE format('CREATE TRIGGER %I BEFORE TRUNCATE ON %I FOR EACH STATEMENT EXECUTE FUNCTION employee_history_immutable()',t||'_no_truncate',t);
+ END LOOP;
+END $$;
+CREATE FUNCTION require_managed_device_swap() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF EXISTS(SELECT FROM attendance_device_change_receipts WHERE request_id=NEW.id)
+   AND EXISTS(SELECT FROM workflow_requests WHERE id=NEW.id AND status IN ('APPROVED','COMPLETED'))
+   AND NOT EXISTS(SELECT FROM attendance_device_change_applications a JOIN device_change_requests r ON r.request_id=a.request_id
+    JOIN approval_decisions d ON d.id=a.decision_id AND d.request_id=r.request_id AND d.decision='APPROVE'
+    JOIN registered_devices n ON n.id=a.new_device_id AND n.employee_id=r.target_employee_id
+    LEFT JOIN registered_devices o ON o.id=a.old_device_id AND o.employee_id=r.target_employee_id
+    WHERE a.request_id=NEW.id AND a.old_device_id IS NOT DISTINCT FROM r.old_device_id AND a.new_device_id=r.new_device_id
+      AND n.activated_at=a.applied_at AND (a.old_device_id IS NULL OR o.revoked_at=a.applied_at) AND d.decided_at=a.applied_at) THEN
+  RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='Approved device change requires atomic exact revoke/activate application';
+ END IF;
+ RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER attendance_managed_device_swap AFTER INSERT OR UPDATE ON workflow_requests
+ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION require_managed_device_swap();
 CREATE TRIGGER attendance_device_credential_valid BEFORE INSERT ON attendance_device_credentials
  FOR EACH ROW EXECUTE FUNCTION check_attendance_device_credential();
 CREATE TABLE attendance_device_commands (

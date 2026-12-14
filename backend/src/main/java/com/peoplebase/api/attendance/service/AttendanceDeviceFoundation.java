@@ -53,6 +53,12 @@ public class AttendanceDeviceFoundation {
   return proof;
  }
  public Proof organization(Access actor,String permission){return grants.organizationRole(actor,permission);}
+ public Long protectedPermission(Access actor,long employee,LocalDate date,String permission) {
+  var checks=List.of(auth.employeeAccess(actor,employee,date),auth.employeeAccess(actor,employee,actor.date())).stream()
+    .filter(AuthorizationService.EmployeeAccess::protectedTarget).toList();
+  if(checks.isEmpty())return null;grants.proof(actor,permission,checks);
+  return ((Number)em.createNativeQuery("select id from permissions where code=:code and active",Long.class).setParameter("code",permission).getSingleResult()).longValue();
+ }
  public void audit(Access actor,String action,String entity,long id,String reason,Map<String,String> data) {
   var audit=new AuditLog(); audit.setActor(accounts.getReferenceById(actor.accountId())); audit.setActorUsername(accounts.getReferenceById(actor.accountId()).getUsername());
   audit.setAction(action); audit.setEntityType(entity); audit.setEntityId(id); audit.setReason(reason);
