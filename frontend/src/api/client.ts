@@ -43,8 +43,7 @@ export async function request<T>(path: string, options: RequestInit & { accessTo
 
 export async function downloadHtml(path: string, signal: AbortSignal): Promise<Blob> {
   const response = await send(path, { signal, cache: "no-store" });
-  if (response.headers.get("Content-Type")?.split(";")[0].trim() !== "text/html" ||
-      !response.headers.get("Content-Disposition")?.startsWith("attachment"))
+  if (response.headers.get("Content-Type")?.split(";")[0].trim() !== "text/html")
     throw new Error("Máy chủ không trả về tệp HTML hợp lệ.");
   return response.blob();
 }
