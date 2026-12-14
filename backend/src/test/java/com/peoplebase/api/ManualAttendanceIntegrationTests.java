@@ -316,6 +316,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired com.peoplebase.api.attendance.service.ScheduleConsumerReconciliationService consumerReconciliation;
     @Autowired ScheduleSourceReconciliationService reconciliations;
     @Autowired com.peoplebase.api.payroll.service.PayrollSourceChangeService sourceChanges;
+    @Autowired com.peoplebase.api.payroll.service.PayrollCorrectionWorkflowService correctionWorkflow;
     @Autowired com.peoplebase.api.employee.service.EmployeeIdentityService automationCalendar;
     @Autowired org.springframework.context.ApplicationContext automationContext;
     @Autowired com.peoplebase.api.auth.security.JwtTokenService deviceJwt;
@@ -4671,6 +4672,10 @@ class ManualAttendanceIntegrationTests {
     void payrollSourceObservationDetectsChangesAndKeepsPinnedRun() throws Exception {
         verifyWorkCreditCalculation("M02_DETECT");
     }
+    @Test
+    void payrollSourceCorrectionDetachesSnapshotAndRecalculatesWithoutLosingHistory() throws Exception {
+        verifyWorkCreditCalculation("M02_CORRECTION");
+    }
 
     private void exerciseManagedRun(String mode,long period,long snapshot,long employee,long pit,String approver) throws Exception {
         var command=new com.peoplebase.api.payroll.dto.PayrollRunDtos.Execute(UUID.randomUUID(),0L,1,"M02 calculation");
@@ -4735,6 +4740,32 @@ class ManualAttendanceIntegrationTests {
         assertThat(detail.run().net()).isEqualByComparingTo(BigDecimal.valueOf(719000-pit));
         assertThat(count("select count(*) from payroll_run_commands")).isOne();
         assertThat(count("select count(*) from audit_logs where action='PAYROLL_RUN_EXECUTE'")).isOne();
+        if(mode.equals("M02_CORRECTION")) {
+            var observed=sourceChanges.read(period,OWNER);
+            var open=new com.peoplebase.api.payroll.dto.PayrollCorrectionDtos.Open(UUID.randomUUID(),1L,1,1,observed.fingerprint(),"Correct inputs before approval");
+            var firstLock=jdbc.queryForObject("select first_input_locked_at from payroll_periods where id=?",Timestamp.class,period);
+            long attendancePeriod=id("select distinct v.period_id from payroll_snapshot_attendance_days d join attendance_period_versions v on v.id=d.period_version_id where d.snapshot_id=?",snapshot);
+            long attendanceVersion=count("select version from attendance_periods where id=?",attendancePeriod);
+            assertThatThrownBy(()->periodService.reopen(attendancePeriod,new ReopenRequest(attendanceVersion,"Must unlock Payroll first"),OWNER)).isInstanceOf(ConflictException.class);
+            var opened=correctionWorkflow.open(period,open,OWNER);
+            assertThat(correctionWorkflow.open(period,open,OWNER)).isEqualTo(opened);
+            assertThat(count("select count(*) from payroll_runs where id=? and status='SUPERSEDED'",result.runId())).isOne();
+            assertThat(jdbc.queryForObject("select payroll_snapshot_is_binding(?)",Boolean.class,snapshot)).isFalse();
+            var reopened=periodService.reopen(attendancePeriod,new ReopenRequest(attendanceVersion,"Correct sources after Payroll unlock"),OWNER);
+            periodService.review(attendancePeriod,new StartReview(reopened.version(),"Review replacement version"),OWNER);
+            periodService.finalizePeriod(attendancePeriod,new FinalizeRequest(count("select version from attendance_periods where id=?",attendancePeriod),"Publish replacement version"),OWNER);
+            var entered=payrollInputs.enterManual(period,new EnterManual(employee,"OTHER_EARNINGS",BigDecimal.ONE,"Verified correction",payrollDecision(ownerId),code()),OWNER);
+            inputConfirmations.manual(period,entered.id(),new ConfirmInput(employee,true,true),OWNER);
+            var sealed=inputLocks.change(period,com.peoplebase.api.payroll.service.PayrollInputLockFoundation.Action.LOCK,new PayrollInputLockDtos.Change(1,"Capture corrected sources"),OWNER);
+            assertThat(sealed.version()).isEqualTo(2);
+            var updated=runCommands.execute(period,new com.peoplebase.api.payroll.dto.PayrollRunDtos.Execute(UUID.randomUUID(),opened.revision(),2,"Run corrected inputs"),OWNER);
+            assertThat(updated.accepted()).isTrue();
+            assertThat(payrollRuns.detail(period,2,OWNER).run().net()).isEqualByComparingTo(detail.run().net().add(BigDecimal.ONE));
+            assertThat(jdbc.queryForObject("select first_input_locked_at from payroll_periods where id=?",Timestamp.class,period)).isEqualTo(firstLock);
+            assertThat(count("select count(*) from payroll_calculation_receipts")).isEqualTo(2);
+            assertThat(count("select count(*) from payroll_source_snapshots")).isEqualTo(2);
+            return;
+        }
         if(mode.equals("M02_DETECT")) {
             var input=new com.peoplebase.api.payroll.dto.PayrollCorrectionDtos.Detect(UUID.randomUUID(),1L,"Inspect sources");
             assertThatThrownBy(()->sourceChanges.detect(period,input,member())).isInstanceOf(AccessDeniedException.class);

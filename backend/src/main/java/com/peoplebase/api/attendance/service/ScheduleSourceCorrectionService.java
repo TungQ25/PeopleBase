@@ -604,7 +604,7 @@ select exists(select 1 from attendance_periods p where p.period_span @> cast(:da
             and p.state in ('REOPENED','REVIEWING') and r.period_id=p.id
             and r.version_no=v.version_no and r.reopened_at>=v.finalized_at))))
     or exists(select 1 from payroll_periods p where p.period_span @> cast(:date as date)
-        and (p.status<>'OPEN' or exists(select 1 from payroll_source_snapshots s where s.period_id=p.id and s.sealed)))
+        and (p.status<>'OPEN' or exists(select 1 from payroll_source_snapshots s where s.period_id=p.id and payroll_snapshot_is_binding(s.id))))
 """,
                                 Boolean.class)
                         .setParameter("date", date)

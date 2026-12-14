@@ -12,6 +12,10 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/payroll/periods/{period}/source-reconciliation")
 public class PayrollCorrectionController {
     private final PayrollSourceChangeService sources;
+    private final com.peoplebase.api.payroll.service.PayrollCorrectionWorkflowService corrections;
+    @PostMapping("/openings") public Opening open(@PathVariable long period,@Valid @RequestBody Open input,Authentication actor) {
+        return corrections.open(period,input,actor.getName());
+    }
     @GetMapping public Detection read(@PathVariable long period,Authentication actor) {
         return sources.read(period,actor.getName());
     }

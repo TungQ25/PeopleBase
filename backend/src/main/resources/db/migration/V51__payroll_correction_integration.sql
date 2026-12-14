@@ -74,3 +74,69 @@ CREATE TABLE payroll_source_observations (
 );
 CREATE TRIGGER immutable BEFORE UPDATE OR DELETE ON payroll_source_observations FOR EACH ROW EXECUTE FUNCTION employee_history_immutable();
 CREATE TRIGGER no_truncate BEFORE TRUNCATE ON payroll_source_observations FOR EACH STATEMENT EXECUTE FUNCTION employee_history_immutable();
+
+CREATE TABLE payroll_correction_openings (
+ request_key UUID PRIMARY KEY,period_id BIGINT NOT NULL REFERENCES payroll_periods(id),
+ old_snapshot_id BIGINT NOT NULL,old_run_id BIGINT,actor_id BIGINT NOT NULL REFERENCES user_accounts(id),
+ payload JSONB NOT NULL,result JSONB NOT NULL,opened_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+ FOREIGN KEY(old_snapshot_id,period_id) REFERENCES payroll_source_snapshots(id,period_id),
+ FOREIGN KEY(old_run_id,period_id) REFERENCES payroll_runs(id,period_id)
+);
+CREATE TRIGGER immutable BEFORE UPDATE OR DELETE ON payroll_correction_openings FOR EACH ROW EXECUTE FUNCTION employee_history_immutable();
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON payroll_correction_openings FOR EACH STATEMENT EXECUTE FUNCTION employee_history_immutable();
+CREATE FUNCTION payroll_snapshot_is_binding(target BIGINT) RETURNS BOOLEAN LANGUAGE sql STABLE AS $$
+ SELECT EXISTS(SELECT FROM payroll_source_snapshots s JOIN payroll_periods p ON p.id=s.period_id WHERE s.id=target AND s.sealed
+   AND (p.status<>'OPEN' OR p.input_snapshot_id IS NOT NULL OR p.selected_run_id IS NOT NULL
+     OR NOT EXISTS(SELECT FROM payroll_correction_openings c WHERE c.old_snapshot_id=s.id)
+     OR EXISTS(SELECT FROM payroll_runs r WHERE r.snapshot_id=s.id AND r.status<>'SUPERSEDED')))
+$$;
+CREATE FUNCTION check_payroll_correction_opening() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+ IF NOT EXISTS(SELECT FROM payroll_periods p JOIN audit_logs e ON e.entity_type='PayrollPeriod' AND e.entity_id=p.id
+     WHERE p.id=NEW.period_id AND p.status='OPEN' AND p.input_snapshot_id IS NULL AND p.selected_run_id IS NULL
+       AND e.action='PAYROLL_UNLOCK_INPUT' AND e.actor_id=NEW.actor_id
+       AND e.after_data->'values'->>'snapshotId'=NEW.old_snapshot_id::text)
+ THEN RAISE EXCEPTION 'Correction requires authorized input unlock' USING ERRCODE='23514'; END IF;
+ RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER opening_complete AFTER INSERT ON payroll_correction_openings
+ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_payroll_correction_opening();
+
+CREATE OR REPLACE FUNCTION verify_attendance_publication() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM attendance_finalized_days WHERE period_version_id=NEW.id)
+       AND NOT EXISTS (SELECT FROM audit_logs WHERE entity_type='AttendancePeriod' AND entity_id=NEW.period_id
+           AND action='ATTENDANCE_PERIOD_REVIEW_STARTED' AND after_data->'values'->>'periodVersionId'=NEW.id::text)
+    THEN RETURN NEW; END IF; -- pre-existing V7-only publications
+    IF NOT EXISTS (
+        SELECT FROM attendance_periods p JOIN audit_logs a ON a.entity_id=p.id AND a.entity_type='AttendancePeriod'
+        WHERE p.id=NEW.period_id AND p.state='FINALIZED' AND p.current_finalized_version_no=NEW.version_no
+          AND a.action='ATTENDANCE_PERIOD_FINALIZED' AND a.actor_id=NEW.finalized_by_id
+          AND a.after_data->'values'->>'periodVersionId'=NEW.id::text
+          AND a.after_data->'values'->>'employeeDayCount'=(SELECT count(*)::text FROM attendance_finalized_days
+              WHERE period_version_id=NEW.id) AND btrim(a.reason)<>'')
+       OR NOT EXISTS (SELECT FROM attendance_finalized_days WHERE period_version_id=NEW.id)
+       OR EXISTS (SELECT FROM attendance_version_results WHERE period_version_id=NEW.id)
+       OR EXISTS (SELECT FROM attendance_issues WHERE period_id=NEW.period_id AND state='OPEN' AND blocking)
+       OR EXISTS (SELECT FROM overtime_period_blockers WHERE period_id=NEW.period_id)
+       OR EXISTS (SELECT FROM payroll_periods w JOIN attendance_periods p ON w.period_span && p.period_span
+                  WHERE p.id=NEW.period_id AND (w.status<>'OPEN' OR EXISTS(
+                      SELECT FROM payroll_source_snapshots x WHERE x.period_id=w.id AND payroll_snapshot_is_binding(x.id))))
+    THEN RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Attendance publication requires current evidence and audit'; END IF;
+    IF EXISTS (
+        WITH stored AS (SELECT employee_id,work_date,schedule_id,inclusion_id,assignment_id,correction_id,
+                        settings_id,base_run_id,corrected_run_id FROM attendance_finalized_days WHERE period_version_id=NEW.id),
+        live AS (SELECT * FROM attendance_publication_sources(NEW.period_id))
+        (SELECT * FROM stored EXCEPT ALL SELECT * FROM live)
+        UNION ALL
+        (SELECT * FROM live EXCEPT ALL SELECT * FROM stored)
+    ) OR EXISTS (
+        SELECT FROM attendance_finalized_days d JOIN organization_settings o ON o.id=d.settings_id
+        WHERE d.period_version_id=NEW.id AND d.base_run_id IS NULL AND d.corrected_run_id IS NULL
+          AND (EXISTS(SELECT FROM work_schedule_days w WHERE w.schedule_id=d.schedule_id
+                      AND w.weekday=extract(isodow FROM d.work_date))
+            OR EXISTS(SELECT FROM scheduled_shifts s WHERE s.employee_id=d.employee_id AND s.work_date=d.work_date)
+            OR EXISTS(SELECT FROM attendance_day_inputs(d.employee_id,d.work_date,o.business_timezone)))
+    ) THEN RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Incomplete or stale attendance publication'; END IF;
+    RETURN NEW;
+END $$;
