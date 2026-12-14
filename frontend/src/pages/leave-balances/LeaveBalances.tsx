@@ -1,3 +1,5 @@
+import { EmployeePicker } from "../schedules/EmployeePicker";
+import { Assignments } from "./Assignments";
 import { Policies } from "./Policies";
 import { useState } from "react";
 import { Alert, PageHeader } from "../../components/Common";
@@ -20,8 +22,9 @@ type Type = {
 export default function LeaveBalances() {
   const { can, account } = useAuth();
   const tabs = [
-    { name: "Chính sách", permission: "manage_policy" },
     { name: "Loại nghỉ", permission: "manage_policy" },
+    { name: "Chính sách", permission: "manage_policy" },
+    { name: "Phân công", permission: "manage_assignment" },
   ].filter((t) => can("leave." + t.permission, ["ORGANIZATION"]));
   const [tab, set] = useState(""),
     [notice, show] = useState(""),
@@ -61,6 +64,11 @@ export default function LeaveBalances() {
       >
         {active === "Chính sách" && (
           <Policies revision={revision} done={done} />
+        )}
+        {active === "Phân công" && (
+          <EmployeePicker>
+            {(id) => <Assignments id={id} revision={revision} done={done} />}
+          </EmployeePicker>
         )}
         {active === "Loại nghỉ" && <Types revision={revision} done={done} />}
       </section>
