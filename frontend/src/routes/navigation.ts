@@ -83,7 +83,7 @@ export const navigationCatalog: readonly NavigationSection[] = [
     ] },
   ] },
   { id: "system", label: "System", items: [
-    ready("reports", "UI-33", "Báo cáo", "/reports", "chart", "reports"),
+    pending("reports", "UI-33", "Reports & Analytics", "/reports", "chart", "reports", "PREVIEW"),
     { id: "access-management", label: "Access Management", icon: "shield", children: [
       ready("accounts", "UI-34", "Accounts", "/accounts", "accounts", "accounts"),
       ready("management-levels", "UI-35", "Management Levels", "/management-levels", "positions", "access"),

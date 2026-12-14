@@ -48,13 +48,6 @@ export async function downloadHtml(path: string, signal: AbortSignal): Promise<B
   return response.blob();
 }
 
-export async function downloadWorkbook(path: string, signal: AbortSignal): Promise<Blob> {
-  const response = await send(path, { signal, cache: "no-store" });
-  if (response.headers.get("Content-Type")?.split(";")[0].trim() !== "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-    throw new Error("Máy chủ không trả về tệp Excel hợp lệ.");
-  return response.blob();
-}
-
 async function send(
   path: string,
   { accessToken = readSession()?.accessToken, ...options }: RequestInit & { accessToken?: string | null } = {},

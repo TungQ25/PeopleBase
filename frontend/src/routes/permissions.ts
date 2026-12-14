@@ -51,7 +51,7 @@ const routePermissions = {
   kpiBonus: [{ permission: "kpi.approve", scopes: nonSelfScopes }, { permission: "payroll.run", scopes: nonSelfScopes }],
   payrollPolicies: [{ permission: "payroll.view", scopes: organizationScope }, { permission: "payroll.view_plan_assignment", scopes: nonSelfScopes }, { permission: "payroll.view_compensation", scopes: nonSelfScopes }, { permission: "payroll.manage_pay_component", scopes: organizationScope }],
   payroll: [{ permission: "payroll.view", scopes: organizationScope }],
-  reports: ["attendance.view", "leave.view", "overtime.view"].map(permission => ({ permission, scopes: nonSelfScopes })),
+  reports: ["employee.view", "attendance.view", "leave.view", "kpi.view", "payroll.view"].map(permission => ({ permission, scopes: nonSelfScopes })),
 } satisfies Record<string, readonly RequiredGrant[]>;
 
 export type RouteWithPermission = keyof typeof routePermissions;
@@ -60,19 +60,10 @@ export function hasGrant(grants: readonly EffectiveGrant[] | undefined, permissi
   return grants?.some((grant) => grant.permission === permission && (!scopes || scopes.includes(grant.scope))) ?? false;
 }
 
-export function canReadPayrollReport(grants: readonly EffectiveGrant[] | undefined) {
-  return ["payroll.view", "payroll.view_report", "payroll.view_payslip"].every(p => hasGrant(grants, p, nonSelfScopes));
-}
-
-export function canExportPayrollReport(grants: readonly EffectiveGrant[] | undefined) {
-  return canReadPayrollReport(grants) && hasGrant(grants, "payroll.export", nonSelfScopes);
-}
-
 export function canOpenRoute(grants: readonly EffectiveGrant[] | undefined, route: RouteWithPermission) {
   if (!grants) return false;
   if (route === "schedules" && canViewPeriods(grants)) return true;
   if (route === "leaveApprovals" && !hasGrant(grants,"leave.view",nonSelfScopes)) return false;
-  if (route === "reports" && canReadPayrollReport(grants)) return true;
   if (route === "overview") return true;
   const requirements: readonly RequiredGrant[] = routePermissions[route];
   return requirements?.some(({ permission, scopes }) => hasGrant(grants, permission, scopes)) ?? false;
