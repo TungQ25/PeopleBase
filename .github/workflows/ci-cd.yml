@@ -103,16 +103,34 @@ jobs:
             -Der01.test.url=jdbc:postgresql://127.0.0.1:55463/peoplebase_er01_c1cde0000001 \
             -Ddeclarations.test.upgrade.url=jdbc:postgresql://127.0.0.1:55441/peoplebase_declarations_upgrade_ci \
             clean verify
-      - name: Check that both PostgreSQL suites ran
+      - name: Verify all four integration suites and reject skipped tests
         if: always() && steps.databases.outcome == 'success'
         working-directory: backend/target/surefire-reports
         run: |
           python3 - <<'PY'
+          from pathlib import Path
           from xml.etree import ElementTree
-          for name in ("FoundationPersistenceTests", "EntityDeclarationMigrationTests"):
-              suite = ElementTree.parse(f"TEST-com.peoplebase.api.{name}.xml").getroot()
-              if int(suite.attrib["tests"]) == 0 or int(suite.attrib["skipped"]) > 0:
-                  raise SystemExit(f"{name} did not run in full")
+
+          expected = {
+              "PeoplebaseApiApplicationTests": 1,
+              "EntityDeclarationsTests": 4,
+              "FoundationPersistenceTests": 8,
+              "EntityDeclarationMigrationTests": 1,
+          }
+          for report in Path(".").glob("TEST-*.xml"):
+              suite = ElementTree.parse(report).getroot()
+              name = suite.attrib["name"].removeprefix("com.peoplebase.api.")
+              if name not in expected:
+                  raise SystemExit(f"Unexpected integration suite: {name}")
+              minimum = expected.pop(name)
+              tests = int(suite.attrib["tests"])
+              print(f"{name}: {tests} tests")
+              if tests < minimum or tests != len(suite.findall("testcase")) or any(
+                  int(suite.attrib[key]) for key in ("failures", "errors", "skipped")
+              ):
+                  raise SystemExit(f"{name} did not pass in full (expected at least {minimum} tests)")
+          if expected:
+              raise SystemExit(f"Missing integration suites: {list(expected)}")
           PY
       - name: Upload Surefire reports
         if: always()
