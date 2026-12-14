@@ -10,12 +10,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /** Only an explicitly named disposable database on the dedicated test cluster is accepted. */
 @EnabledIfSystemProperty(named = "declarations.test.upgrade.url",
-        matches = "jdbc:postgresql://127\\.0\\.0\\.1:55441/peoplebase_declarations_upgrade_[a-z0-9_]+")
+        matches = "jdbc:postgresql://127\\.0\\.0\\.1:(?:55439|55441)/peoplebase_declarations_upgrade_[a-z0-9_]+")
+@EnabledIfSystemProperty(named = "declarations.test.legacy.location", matches = "filesystem:.+")
 class EntityDeclarationMigrationTests {
     @Test
     void v4ToV5PreservesLegacyIdentityAndMapsAll51Tables() throws Exception {
         String url = System.getProperty("declarations.test.upgrade.url");
-        Flyway.configure().dataSource(url, "entity_declarations", "").target("4").load().migrate();
+        String location = System.getProperty("declarations.test.legacy.location");
+        Flyway.configure().dataSource(url, "entity_declarations", "").locations(location).target("4").load().migrate();
         try (Connection c = DriverManager.getConnection(url, "entity_declarations", ""); Statement s = c.createStatement()) {
             s.execute("INSERT INTO departments(code,name) VALUES ('DECL','Declaration fixture')");
             s.execute("INSERT INTO positions(code,name) VALUES ('DECL','Declaration fixture')");
@@ -23,7 +25,7 @@ class EntityDeclarationMigrationTests {
             s.execute("INSERT INTO user_accounts(username,password_hash,role,status,employee_id) VALUES ('declaration-fixture','fixture-hash','HR','ACTIVE',1)");
             s.execute("INSERT INTO leave_requests(start_date,end_date,leave_type,reason,status,requester_id) SELECT DATE '2026-01-01',DATE '2026-01-02',code,'fixture','PENDING',1 FROM (VALUES ('ANNUAL'),('SICK'),('UNPAID'),('OTHER')) t(code)");
         }
-        assertThat(Flyway.configure().dataSource(url, "entity_declarations", "").target("5")
+        assertThat(Flyway.configure().dataSource(url, "entity_declarations", "").locations(location).target("5")
                 .load().migrate().migrationsExecuted).isEqualTo(1);
         try (Connection c = DriverManager.getConnection(url, "entity_declarations", ""); Statement s = c.createStatement()) {
             assertThat(count(s, "SELECT count(*) FROM account_roles WHERE account_id=1 AND role='HR'")).isEqualTo(1);
@@ -32,7 +34,7 @@ class EntityDeclarationMigrationTests {
             assertThat(count(s, "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE' AND table_name<>'flyway_schema_history'")).isEqualTo(51);
             assertThat(count(s, "SELECT count(*) FROM employee_assignments WHERE employee_id=1")).isEqualTo(1);
         }
-        assertThat(Flyway.configure().dataSource(url, "entity_declarations", "").target("5")
+        assertThat(Flyway.configure().dataSource(url, "entity_declarations", "").locations(location).target("5")
                 .load().validateWithResult().validationSuccessful).isTrue();
     }
 
