@@ -37,10 +37,22 @@ function defaultMessage(status: number) {
   return "The server could not complete the request.";
 }
 
-export async function request<T>(
+export async function request<T>(path: string, options: RequestInit & { accessToken?: string | null } = {}): Promise<T> {
+  return parseResponse<T>(await send(path, options));
+}
+
+export async function downloadHtml(path: string, signal: AbortSignal): Promise<Blob> {
+  const response = await send(path, { signal, cache: "no-store" });
+  if (response.headers.get("Content-Type")?.split(";")[0].trim() !== "text/html" ||
+      !response.headers.get("Content-Disposition")?.startsWith("attachment"))
+    throw new Error("Máy chủ không trả về tệp HTML hợp lệ.");
+  return response.blob();
+}
+
+async function send(
   path: string,
   { accessToken = readSession()?.accessToken, ...options }: RequestInit & { accessToken?: string | null } = {},
-): Promise<T> {
+): Promise<Response> {
   const headers = new Headers(options.headers);
   if (typeof options.body === "string" && !headers.has("Content-Type"))
     headers.set("Content-Type", "application/json");
@@ -69,7 +81,7 @@ export async function request<T>(
     throw new ApiRequestError(response.status, body, seconds !== undefined && Number.isSafeInteger(seconds) && seconds > 0 ? seconds : undefined);
   }
 
-  return parseResponse<T>(response);
+  return response;
 }
 
 async function parseResponse<T>(response: Response): Promise<T> {

@@ -1,4 +1,5 @@
 import { displayValue } from "../../utils/localDateTime";
+import { Publication } from "./Publication";
 import { useState } from "react";
 import { useData } from "../my-attendance/data";
 import { Alert } from "../../components/Common";
@@ -140,6 +141,11 @@ function View({
     return <Alert>Phiếu không khớp. Tra cứu lại.</Alert>;
   return (
     <>
+      {data.version.complete &&
+        data.version.selected &&
+        data.version.runStatus === "APPROVED" && (
+          <Publication path={path} purpose={purpose} v={data.version} />
+        )}
       <Slip
         data={data}
         source={(id) => <Source path={path + "/sources/" + id + purpose} />}
