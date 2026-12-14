@@ -4,6 +4,7 @@ import { useAuth } from "../../context/AuthContext";
 import { PageHeader, Alert } from "../../components/Common";
 import { root, useList } from "./common";
 import { Shifts, type Shift } from "./Shifts";
+import { Schedules, type Schedule } from "./Schedules";
 import "./schedule.css";
 
 export function SchedulePage() {
@@ -12,9 +13,10 @@ export function SchedulePage() {
   const [notice, set] = useState("");
   const [revision, refresh] = useState(0);
   const manage = can("attendance.manage_schedule", ["ORGANIZATION"]);
-  const tabs = [{ id: "shifts", label: "Ca làm việc", allowed: manage }].filter(
-    (t) => t.allowed,
-  );
+  const tabs = [
+    { id: "week", label: "Lịch tuần", allowed: manage },
+    { id: "shifts", label: "Ca làm việc", allowed: manage },
+  ].filter((t) => t.allowed);
   const active = tabs.find((t) => t.id === params.get("tab")) ?? tabs[0];
   function saved(message: string) {
     set(message);
@@ -54,13 +56,31 @@ export function SchedulePage() {
           revision,
         ])}
       >
-        {active.id === "shifts" && <Catalog saved={saved} />}
+        <Catalog saved={saved} week={active.id === "week"} />
       </section>
     </div>
   );
 }
-function Catalog({ saved }: { saved: (m: string) => void }) {
+function Catalog({
+  saved,
+  week,
+}: {
+  week: boolean;
+  saved: (m: string) => void;
+}) {
   const shifts = useList<Shift[]>(root + "shifts");
+  const schedules = useList<Schedule[]>(week ? root + "work-schedules" : null);
+  if (week)
+    return (
+      shifts.state ??
+      schedules.state ?? (
+        <Schedules
+          shifts={shifts.data ?? []}
+          items={schedules.data ?? []}
+          saved={saved}
+        />
+      )
+    );
   return (
     <div className="panel ws-panel">
       {shifts.state ?? <Shifts saved={saved} items={shifts.data ?? []} />}

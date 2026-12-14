@@ -163,3 +163,42 @@
     font-size: 13px;
   }
 }
+.ws-week {
+  display: grid;
+  grid-template-columns: 65px repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  align-items: center;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.ws-week select {
+  min-width: 0;
+  padding: 8px;
+}
+.ws-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(145px, 45%), 1fr));
+  gap: 12px;
+}
+.ws-stats div {
+  background: white;
+  padding: 16px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  font-size: var(--font-small);
+  color: var(--muted);
+}
+.ws-stats strong {
+  display: block;
+  font-size: 24px;
+  color: var(--text);
+  margin-top: 8px;
+}
+.ws-note {
+  font-size: var(--font-small);
+  background: var(--blue-soft);
+  padding: 14px;
+  border-radius: 9px;
+  line-height: 1.5;
+  color: #345183;
+}
