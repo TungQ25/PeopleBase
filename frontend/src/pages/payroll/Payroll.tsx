@@ -4,6 +4,7 @@ import { PageHeader, Alert } from "../../components/Common";
 import { Import } from "./Import";
 import { Snapshots } from "./Snapshots";
 import { Sources } from "./Sources";
+import { Payslips } from "./Payslips";
 import { Runs } from "./Runs";
 import { Inputs } from "./Inputs";
 import { nonSelfScopes, organizationScope } from "../../routes/permissions";
@@ -159,6 +160,7 @@ function Detail({ ctx }: { ctx: Context }) {
     "Nguồn dữ liệu",
     "Bản chụp",
     "Tính lương",
+    ...(can("payroll.view_payslip", nonSelfScopes) ? ["Phiếu lương"] : []),
     ...(r.status === "OPEN" && can("payroll.import_input", nonSelfScopes)
       ? ["Nhập Excel"]
       : []),
@@ -208,6 +210,9 @@ function Detail({ ctx }: { ctx: Context }) {
       {tab === "Nhập Excel" && <Import ctx={ctx} />}
       {tab === "Nguồn dữ liệu" && <Sources ctx={ctx} />}
       {tab === "Bản chụp" && <Snapshots ctx={ctx} />}
+      {tab === "Phiếu lương" && can("payroll.view_payslip", nonSelfScopes) && (
+        <Payslips ctx={ctx} />
+      )}
       {tab === "Tính lương" && <Runs ctx={ctx} />}
       {tab === "Đầu vào" && <Inputs ctx={ctx} />}
     </section>
