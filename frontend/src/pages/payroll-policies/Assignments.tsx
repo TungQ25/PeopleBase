@@ -9,6 +9,7 @@ import { useData, post } from "../my-attendance/data";
 import { root, names, readRate, unit, rateCodes } from "./model";
 import { Decision, Dates, Filter } from "./shared";
 import { range, span, type Period } from "./period";
+import { Changes } from "./Changes";
 const url = root + "compensation/";
 type Rate = Period & {
   id: number;
@@ -86,21 +87,41 @@ function Rates({ id }: { id: number }) {
             </div>
           )}
           {!data.length && <p>Chưa có mức hưởng trong phạm vi tra cứu.</p>}
-          {data.map((r) => (
-            <div key={r.id} className="pp-row">
-              <div>
-                <strong>{names[r.componentCode]}</strong>
-                <small>
-                  #{r.id} · Hợp đồng #{r.contractId}
-                </small>
+          <h2>Phân đoạn theo hiệu lực</h2>
+          <small>
+            Đây là mức áp dụng từng khoảng, chưa tính tiền thực nhận theo công.
+          </small>
+          {[...data]
+            .sort(
+              (a, b) =>
+                a.componentCode.localeCompare(b.componentCode) ||
+                a.effectiveFrom.localeCompare(b.effectiveFrom),
+            )
+            .map((r) => (
+              <div key={r.id} className="pp-row">
+                <div>
+                  <strong>{names[r.componentCode]}</strong>
+                  <small>
+                    #{r.id} · Hợp đồng #{r.contractId}
+                  </small>
+                </div>
+                <strong>
+                  {r.rate.toLocaleString("vi-VN")} ₫ / {unit(r.componentCode)}
+                </strong>
+                <span>{span(r)}</span>
+                <div className="ws-tools">
+                  <small>Quyết định #{r.decisionAssetId}</small>
+                  <Changes
+                    path={url + "assignments/" + r.id}
+                    row={r}
+                    employee={id}
+                    label={names[r.componentCode]}
+                    done={done}
+                    write={write}
+                  />
+                </div>
               </div>
-              <strong>
-                {r.rate.toLocaleString("vi-VN")} ₫ / {unit(r.componentCode)}
-              </strong>
-              <span>{span(r)}</span>
-              <small>Quyết định #{r.decisionAssetId}</small>
-            </div>
-          ))}
+            ))}
         </>
       )}
       {add && (
