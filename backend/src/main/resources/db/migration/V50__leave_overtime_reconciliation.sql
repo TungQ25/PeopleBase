@@ -155,6 +155,27 @@ END $$;
 CREATE CONSTRAINT TRIGGER comp_reconciliation_valid AFTER INSERT ON compensatory_reconciliations
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_comp_reconciliation();
 
+CREATE OR REPLACE FUNCTION guard_ot_benefit() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.posting_kind='GRANT' AND (NOT EXISTS (
+        SELECT FROM overtime_benefit_sources b WHERE b.confirmation_id=NEW.confirmation_id
+            AND NOT b.blocked AND overtime_live_calculation(b.calculation_id))
+        OR (NEW.compensation_type='PAID' AND overtime_credit_net(NEW.detail_id)<>0)
+        OR EXISTS(SELECT FROM overtime_postings prior WHERE prior.detail_id=NEW.detail_id
+            AND prior.compensation_type='PAID' AND prior.posting_kind='GRANT'
+            AND NOT EXISTS(SELECT FROM overtime_postings r WHERE r.reverses_posting_id=prior.id)))
+    THEN RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Stale, blocked or unreconciled OT benefit'; END IF;
+    IF NEW.posting_kind='REVERSAL' AND EXISTS (
+        SELECT FROM payroll_source_references WHERE ot_posting_id=NEW.reverses_posting_id
+    ) THEN RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='Reconcile payroll before reversal'; END IF;
+    RETURN NEW;
+END $$;
+CREATE OR REPLACE VIEW overtime_payroll_sources AS
+    SELECT b.*,'OVERTIME_PAY'::text AS component_code FROM overtime_benefit_sources b
+    WHERE compensation_outcome='PAID' AND confirmed_seconds>0 AND posting_id IS NOT NULL
+      AND reversal_id IS NULL AND NOT blocked AND overtime_live_calculation(calculation_id)
+      AND overtime_credit_net(detail_id)=0;
+
 CREATE OR REPLACE FUNCTION apply_leave_correction() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
     target bigint;
@@ -223,4 +244,29 @@ BEGIN
           AND l.actor_id=c.actor_id
     )) THEN RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Incorrect leave settlement amount'; END IF;
     RETURN NULL;
+END $$;
+
+CREATE OR REPLACE FUNCTION protect_ot_unconfirmation_source() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+DECLARE
+    source_period BIGINT;
+BEGIN
+    SELECT c.period_id INTO source_period FROM overtime_request_details d
+        JOIN overtime_confirmation_versions c ON c.detail_id = d.id AND c.version_no = d.current_confirmation_no
+    WHERE d.id = NEW.detail_id AND d.current_confirmation_no = NEW.confirmation_no AND c.confirmed_at <= NEW.occurred_at
+    FOR UPDATE OF d;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'UNCONFIRM must cite the current stable Overtime version';
+    END IF;
+    PERFORM FROM attendance_periods WHERE id = source_period AND state <> 'FINALIZED' FOR SHARE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'Reopen the Attendance period before UNCONFIRM';
+    END IF;
+    IF EXISTS (
+        SELECT FROM overtime_postings p JOIN overtime_confirmation_versions c ON c.id = p.confirmation_id
+        WHERE c.detail_id = NEW.detail_id AND c.version_no = NEW.confirmation_no AND p.posting_kind = 'GRANT' AND p.compensation_type='PAID'
+            AND NOT EXISTS (SELECT FROM overtime_postings r WHERE r.reverses_posting_id = p.id)
+    ) THEN
+        RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'Reverse or reconcile the original posting before UNCONFIRM';
+    END IF;
+    RETURN NEW;
 END $$;

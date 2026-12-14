@@ -115,7 +115,7 @@ public class OvertimeConfirmationService {
         if (!jdbc.queryForObject("""
                 select exists(select from overtime_confirmation_versions v
                 where v.detail_id=? and v.version_no=? and v.calculation_id=?
-                and not exists(select from overtime_postings p where p.confirmation_id=v.id and p.posting_kind='GRANT'
+                and not exists(select from overtime_postings p where p.confirmation_id=v.id and p.posting_kind='GRANT' and p.compensation_type='PAID'
                     and not exists(select from overtime_postings r where r.reverses_posting_id=p.id))
                 and not exists(select from payroll_source_references where ot_confirmation_id=v.id)
                 and not exists(select from kpi_evidence where overtime_confirmation_id=v.id))

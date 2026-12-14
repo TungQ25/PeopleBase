@@ -1132,6 +1132,7 @@ class OvertimePolicyIntegrationTests {
     }
 
     @Autowired com.peoplebase.api.overtime.service.OvertimeCompensationService compensation;
+    @Autowired com.peoplebase.api.leave.service.CompensatoryReconciliationService compReconciliation;
 
     @Autowired com.peoplebase.api.leave.service.CompensatoryLeaveService leaveCredit;
     @Autowired ManualAttendanceService manual;
@@ -1369,6 +1370,39 @@ class OvertimePolicyIntegrationTests {
         assertThat(leaveCredit.credit(t.id(),credit,OWNER).postingId()).isEqualTo(receipt.postingId());
         assertThat(compensation.read(t.id(),past.id(),OWNER).benefits().getFirst().creditDeltaSeconds()).isZero();
         assertThat(count("select count(*) from compensatory_leave_ledger where employee_id=?",t.id())).isOne();
+        // UNCONFIRM leaves the credit intact and does not produce an authoritative zero.
+        grant(actor,"ORGANIZATION","overtime.unconfirm");
+        long firstDetail=corrected.benefits().getFirst().detailId();
+        long firstCalc=count("select calculation_id from overtime_confirmation_versions where id=?",credit.confirmationId());
+        confirmations.act(t.id(),past.id(),firstDetail,new OvertimeConfirmationDtos.Command(UUID.randomUUID(),UNCONFIRM,2,
+                firstCalc,null,null,null,"revisit actual time"),actor);
+        assertThatThrownBy(()->compReconciliation.source(t.id(),credit.confirmationId(),OWNER)).isInstanceOf(ConflictException.class);
+        assertThat(leaveCredit.balance(t.id(),OWNER).availableSeconds()).isEqualByComparingTo("4768.5");
+        confirmations.act(t.id(),past.id(),firstDetail,new OvertimeConfirmationDtos.Command(UUID.randomUUID(),CONFIRM,2,
+                firstCalc,null,null,null,"reconfirm actual time"),actor);
+        // Preserve the credit until HR reconciles the new authoritative PAID source.
+        var compIds=compensation.read(t.id(),past.id(),OWNER).benefits().stream().map(OvertimeCompensationDtos.Benefit::confirmationId).toList();
+        var paidAgain=compensation.act(t.id(),past.id(),new OvertimeCompensationDtos.Command(UUID.randomUUID(),CORRECT_TYPE,
+                compIds,PAID,null,"return whole request to paid"),actor);
+        var paid=paidAgain.benefits().getFirst();
+        var paidCommand=new OvertimeCompensationDtos.Command(UUID.randomUUID(),POST_PAID,List.of(paid.confirmationId()),null,null,"pay corrected source");
+        assertThatThrownBy(()->compensation.act(t.id(),past.id(),paidCommand,actor)).isInstanceOf(ConflictException.class);
+        var source=compReconciliation.source(t.id(),paid.confirmationId(),OWNER);
+        assertThat(source.expectedSeconds()).isZero();
+        assertThat(source.deltaSeconds()).isEqualByComparingTo("-4768.5");
+        compReconciliation.reconcile(t.id(),new com.peoplebase.api.leave.dto.CompensatoryLeaveDtos.Reconcile(UUID.randomUUID(),
+                paid.confirmationId(),source.netSeconds(),source.deltaSeconds(),asset(),"HR signed reduction"),OWNER);
+        assertThat(compensation.act(t.id(),past.id(),paidCommand,actor).benefits().getFirst().postingId()).isNotNull();
+        assertThat(count("select count(*) from overtime_postings where confirmation_id=? and posting_kind='GRANT'",credit.confirmationId())).isOne();
+        assertThat(count("select count(*) from overtime_payroll_sources where confirmation_id=?",paid.confirmationId())).isOne();
+        compensation.act(t.id(),past.id(),new OvertimeCompensationDtos.Command(UUID.randomUUID(),REVERSE_PAID,
+                List.of(paid.confirmationId()),null,null,"reverse before no overtime"),actor);
+        confirmations.act(t.id(),past.id(),firstDetail,new OvertimeConfirmationDtos.Command(UUID.randomUUID(),UNCONFIRM,paid.version(),
+                firstCalc,null,null,null,"reopen after reversal"),actor);
+        confirmations.act(t.id(),past.id(),firstDetail,new OvertimeConfirmationDtos.Command(UUID.randomUUID(),CONFIRM_NO_OVERTIME,paid.version(),
+                firstCalc,null,null,asset(count("select id from user_accounts where username=?",actor)),"explicit no overtime"),actor);
+        long zero=compensation.read(t.id(),past.id(),OWNER).benefits().getFirst().confirmationId();
+        assertThat(compReconciliation.source(t.id(),zero,OWNER).deltaSeconds()).isZero();
     }
 
     @Autowired com.peoplebase.api.overtime.service.OvertimeQueryService queries;

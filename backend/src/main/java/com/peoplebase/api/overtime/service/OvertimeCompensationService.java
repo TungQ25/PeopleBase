@@ -57,8 +57,10 @@ public class OvertimeCompensationService {
     private Result result(long request) {
         return new Result(request,jdbc.query("""
                 select b.*,not overtime_live_calculation(b.calculation_id) as stale,
-                    b.credit_seconds-overtime_credit_net(b.detail_id) as delta
-                from overtime_benefit_sources b where b.request_id=? order by b.detail_id
+                    (case when v.outcome_status='CONFIRMED_NO_OVERTIME' or b.compensation_outcome='PAID'
+                      then 0 else b.credit_seconds end)-overtime_credit_net(b.detail_id) as delta
+                from overtime_benefit_sources b join overtime_confirmation_versions v on v.id=b.confirmation_id
+                where b.request_id=? order by b.detail_id
                 """,(r,n) -> new Benefit(r.getLong("detail_id"),r.getLong("confirmation_id"),r.getInt("version_no"),
                 OvertimeCompensationType.valueOf(r.getString("compensation_outcome")),r.getBigDecimal("confirmed_seconds"),
                 r.getLong("window_id"),r.getBigDecimal("paid_multiplier"),r.getObject("compensatory_policy_id",Long.class),
@@ -123,7 +125,8 @@ public class OvertimeCompensationService {
                     if (source.assignment()!=row.source().assignment() || source.schedule()!=row.source().schedule()
                             || source.settings()!=row.source().settings() || source.context()!=row.source().context()
                             || !Objects.equals(source.holiday(),row.source().holiday()) || b.type()==input.targetType()
-                            || b.blocked() || b.postingId()!=null && b.reversalId()==null) throw conflict();
+                            || b.blocked() || b.type()==com.peoplebase.api.overtime.enums.OvertimeCompensationType.PAID
+                                && b.postingId()!=null && b.reversalId()==null) throw conflict();
                     writable(b);
                     correct(b,input,user,source.window(),now.checkedAt());
                 }
@@ -166,6 +169,8 @@ public class OvertimeCompensationService {
 
     private void post(Benefit b,Command input,long user) {
         boolean reverse = input.operation()==REVERSE_PAID;
+        if (!reverse && jdbc.queryForObject("select overtime_credit_net(?)<>0",Boolean.class,b.detailId()))
+            throw new ConflictException("Cần HR đối soát hết quyền lợi nghỉ bù trước khi ghi OT trả tiền.");
         if (b.type()!=OvertimeCompensationType.PAID || b.confirmedSeconds().signum()<=0
                 || b.reversalId()!=null || reverse!=(b.postingId()!=null) || !reverse && b.blocked()) throw conflict();
         if (reverse && jdbc.queryForObject("select exists(select from payroll_source_references where ot_posting_id=?)",
@@ -183,8 +188,7 @@ public class OvertimeCompensationService {
         if (jdbc.queryForObject("""
                 select exists(select from payroll_source_references where ot_confirmation_id=?)
                     or exists(select from kpi_evidence where overtime_confirmation_id=?)
-                    or overtime_credit_net(?)<>0
-                """,Boolean.class,b.confirmationId(),b.confirmationId(),b.detailId())) throw conflict();
+                """,Boolean.class,b.confirmationId(),b.confirmationId())) throw conflict();
         var at = Timestamp.from(time);
         var reason = input.reason().trim();
         jdbc.update("""
