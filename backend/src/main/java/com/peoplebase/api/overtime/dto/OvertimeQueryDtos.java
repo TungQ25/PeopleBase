@@ -1,0 +1,42 @@
+package com.peoplebase.api.overtime.dto;
+
+import com.peoplebase.api.overtime.dto.OvertimeRequestDtos.RequestView;
+import java.math.BigDecimal;
+import java.time.*;
+import java.util.List;
+
+public final class OvertimeQueryDtos {
+    private OvertimeQueryDtos() {}
+
+    public enum Status { DRAFT, PENDING_APPROVAL, APPROVED, REJECTED, CANCELLED, COMPLETED }
+    public record Summary(long id, String requestCode, String status, long version, LocalDate firstDate,
+                          LocalDate lastDate, int details, int confirmed, int overdue, BigDecimal confirmedSeconds) {}
+    public record Page(List<Summary> items, Long nextBeforeId) {}
+    public record Detail(long id, int detailNo, LocalDate workDate, String timezone, long scheduleId,
+                         String dayContext, long windowId, LocalTime windowStart, LocalTime windowEnd,
+                         LocalTime requestedStart, LocalTime requestedEnd, LocalTime approvedStart, LocalTime approvedEnd,
+                         String confirmationStatus, Instant deadline, int lastVersion, Integer currentVersion,
+                         Long calculationId, Instant calculatedStart, Instant calculatedEnd, String calculationException,
+                         boolean stale, boolean resignationConflict, Long confirmationId, Instant confirmedStart, Instant confirmedEnd,
+                         BigDecimal confirmedSeconds, String effectiveType, Long effectiveWindowId) {}
+    public record Issue(String source, long id, Long detailId, String code, boolean blocking, String reason,
+                        Instant createdAt, Long resolvedBy, Instant resolvedAt, String resolutionReason) {}
+    public record Request(long id, long employeeId, String requestCode, long requesterId, String reason,
+                          String status, long version, Instant submittedAt, Long decisionId, Long decidedBy,
+                          Instant decidedAt, String decision, String decisionReason, long policyId, int policyVersion,
+                          String originalType, List<Detail> details, List<Issue> issues) {}
+    public record Event(String operation, long actorId, Instant at, Long detailId, String reason,
+                        String status, Long issueId, Long decisionId, RequestView snapshot) {}
+    public record Calculation(long id, long detailId, long attendanceRunId, Long inMatchId, Long outMatchId,
+                              Instant start, Instant end, String exceptionCode, Long issueId, long actorId, Instant at) {}
+    public record Confirmation(long id, long detailId, int version, Long calculationId, long periodId,
+                               String status, Instant calculatedStart, Instant calculatedEnd, Instant confirmedStart,
+                               Instant confirmedEnd, BigDecimal seconds, long actorId, Instant at, String reason,
+                               Long adjustmentAssetId, String type, long windowId, BigDecimal paidMultiplier,
+                               Long conversionPolicyId, BigDecimal conversionRate, Long reopenedBy,
+                               Instant reopenedAt, String reopenReason) {}
+    public record Posting(long id, long detailId, long confirmationId, String kind, Long reversesPostingId,
+                          String type, BigDecimal seconds, long actorId, Instant at, String reason) {}
+    public record History(long requestId, List<Event> events, List<Calculation> calculations,
+                          List<Confirmation> confirmations, List<Posting> postings, List<Issue> issues) {}
+}

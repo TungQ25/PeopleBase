@@ -1,125 +1,101 @@
-import { useState } from "react";
-import { NavLink, Outlet, useLocation } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { canOpenRoute } from "../routes/permissions";
-import type { RouteWithPermission } from "../routes/permissions";
+import { developmentNavigationPreview, navigationTitle, visibleNavigation } from "../routes/navigation";
+import type { NavigationGroup, NavigationItem } from "../routes/navigation";
 import { Icon } from "./Icon";
-import type { IconName } from "./Icon";
-import { initials, titleCase } from "../utils/format";
+import { initials } from "../utils/format";
+import "./AppLayout.css";
 
-
-interface NavItem {
-  to: string;
-  label: string;
-  icon: IconName;
-  route?: RouteWithPermission;
+function NavigationEntry({ item, close }: { item: NavigationItem; close: () => void }) {
+  return <NavLink to={item.to} onClick={close} className={({ isActive }) => isActive ? "active" : ""}>
+    <Icon name={item.icon} /><span>{item.label}</span>
+  </NavLink>;
 }
 
-const navigation: NavItem[] = [
-  { to: "/dashboard", label: "Overview", icon: "dashboard" },
-  {
-    to: "/employees",
-    label: "Employees",
-    icon: "employees",
-    route: "employees",
-  },
-  { to: "/departments", label: "Departments", icon: "departments", route: "departments" },
-  { to: "/positions", label: "Positions", icon: "positions", route: "positions" },
-  { to: "/accounts", label: "Accounts", icon: "accounts", route: "accounts" },
-  { to: "/access", label: "Roles & permissions", icon: "shield", route: "access" },
-  { to: "/profile", label: "My profile", icon: "profile" },
-];
+function NavigationBranch({ group, pathname, close }: { group: NavigationGroup; pathname: string; close: () => void }) {
+  const [expanded, setExpanded] = useState(group.children.some((child) =>
+    (pathname === child.to || pathname.startsWith(child.to + "/"))));
+  return <details className="nav-group" open={expanded} onToggle={(event) => setExpanded(event.currentTarget.open)}>
+    <summary><Icon name={group.icon} /><span>{group.label}</span><Icon className="nav-chevron" name="chevronRight" /></summary>
+    <div className="nav-children">{group.children.map((item) => <NavigationEntry key={item.id} item={item} close={close} />)}</div>
+  </details>;
+}
 
 export function AppLayout() {
   const { account, logout } = useAuth();
   const [signOutError, setSignOutError] = useState("");
+  const [signingOut, setSigningOut] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const location = useLocation();
-  const items = navigation.filter(
-    (item) => !item.route || canOpenRoute(account?.grants, item.route),
-  );
-  const pageTitle =
-    location.pathname === "/change-password" ? "Change Password" : [...navigation]
-      .sort((a, b) => b.to.length - a.to.length)
-      .find((item) => location.pathname.startsWith(item.to))?.label ??
-    "PeopleBase";
+  const sections = visibleNavigation(account?.grants, account?.navigationContext);
+  const close = () => setMenuOpen(false);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const first = document.querySelector<HTMLElement>(".sidebar a, .sidebar summary");
+    first?.focus();
+    return () => document.querySelector<HTMLButtonElement>(".mobile-menu")?.focus();
+  }, [menuOpen]);
+  useEffect(() => {
+    const desktop = window.matchMedia("(min-width: 821px)");
+    const resize = () => { if (desktop.matches) setMenuOpen(false); };
+    desktop.addEventListener("change", resize);
+    return () => desktop.removeEventListener("change", resize);
+  }, []);
+  function closeAccountMenu(element: HTMLElement) { element.closest("details")?.removeAttribute("open"); }
 
-  return (
-    <div className="app-shell">
-      <aside className={`sidebar ${menuOpen ? "sidebar-open" : ""}`}>
-        <div className="brand">
-          <span className="brand-mark">P</span>
-          <span>
-            People<span>Base</span>
-          </span>
+  async function signOut() {
+    setSigningOut(true);
+    setSignOutError("");
+    try { await logout(); } catch (error) {
+      setSignOutError(error instanceof Error ? error.message : "Sign out failed. Please try again.");
+    } finally { setSigningOut(false); }
+  }
+
+  return <div className="app-shell" onKeyDown={(event) => {
+    if (event.key === "Escape") close();
+    if (!menuOpen || event.key !== "Tab") return;
+    const controls = Array.from(document.querySelectorAll<HTMLElement>(".sidebar a, .sidebar summary, .sidebar-scrim"))
+      .filter((element) => element.getClientRects().length > 0);
+    const first = controls[0], last = controls.at(-1);
+    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+  }}>
+    <aside id="workspace-sidebar" className={"sidebar" + (menuOpen ? " sidebar-open" : "")} aria-label="Sidebar">
+      <div className="brand"><span className="brand-mark">P</span><span>People<span>Base</span></span></div>
+      <nav className="main-nav" aria-label="Workspace">
+        {sections.map((section) => <section className="nav-section" key={section.id} aria-labelledby={"nav-" + section.id}>
+          <h2 className="nav-label" id={"nav-" + section.id}>{section.label}</h2>
+          {section.items.map((item) => "children" in item
+            ? <NavigationBranch key={item.id + ":" + location.pathname} group={item} pathname={location.pathname} close={close} />
+            : <NavigationEntry key={item.id} item={item} close={close} />)}
+        </section>)}
+      </nav>
+    </aside>
+    {menuOpen && <button className="sidebar-scrim" onClick={close} aria-label="Close navigation" />}
+    <div className="app-main" inert={menuOpen || undefined}>
+      <header className="topbar">
+        <button className="icon-button mobile-menu" onClick={() => setMenuOpen(true)} aria-label="Open navigation"
+          aria-expanded={menuOpen} aria-controls="workspace-sidebar"><Icon name="menu" /></button>
+        <div className="topbar-title"><span className="topbar-kicker">People operations</span>
+          <strong>{navigationTitle(location.pathname, account?.grants, account?.navigationContext)}</strong></div>
+        <div className="topbar-right">
+          {developmentNavigationPreview && <span className="navigation-preview-label">Navigation preview</span>}
+          <details className="account-menu" onKeyDown={(event) => {
+            if (event.key === "Escape") { event.currentTarget.open = false; event.currentTarget.querySelector("summary")?.focus(); }
+          }}>
+            <summary aria-label="Account menu"><span className="avatar">{initials(account?.fullName || account?.username)}</span><Icon name="chevronRight" /></summary>
+            <div className="account-menu-panel">
+              <strong className="account-menu-identity">{account?.fullName || account?.username}</strong>
+              {canOpenRoute(account?.grants, "profile") && <Link to="/profile" onClick={(event) => closeAccountMenu(event.currentTarget)}>My Profile</Link>}
+              <Link to="/change-password" onClick={(event) => closeAccountMenu(event.currentTarget)}>Change Password</Link>
+              <button onClick={() => void signOut()} disabled={signingOut}><Icon name="logout" />{signingOut ? "Signing out…" : "Sign out"}</button>
+            </div>
+          </details>
         </div>
-        <p className="nav-label">Workspace</p>
-        <nav className="main-nav" aria-label="Workspace">
-          {items.map((item) => (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              onClick={() => setMenuOpen(false)}
-              className={({ isActive }) => (isActive ? "active" : "")}
-            >
-              <Icon name={item.icon} />
-              <span>{item.label}</span>
-            </NavLink>
-          ))}
-        </nav>
-        <div className="sidebar-spacer" />
-        <div className="sidebar-help">
-          <span className="sidebar-help-icon">
-            <Icon name="shield" />
-          </span>
-          <strong>Secure workspace</strong>
-          <p>Access is based on your effective permissions.</p>
-        </div>
-        <button className="sidebar-profile" onClick={() => void logout().catch(() => setSignOutError("Could not revoke your session. Please retry."))} title="Sign out">
-          <span className="avatar avatar-small">
-            {initials(account?.fullName || account?.username)}
-          </span>
-          <span className="sidebar-user">
-            <strong>{account?.fullName || account?.username}</strong>
-            <small>{account?.accountType && titleCase(account.accountType)}</small>
-          </span>
-          <Icon name="logout" />
-        </button>
-      </aside>
-      {menuOpen && (
-        <button
-          className="sidebar-scrim"
-          onClick={() => setMenuOpen(false)}
-          aria-label="Close navigation"
-        />
-      )}
-      <div className="app-main">
-        <header className="topbar">
-          <button
-            className="icon-button mobile-menu"
-            onClick={() => setMenuOpen(true)}
-            aria-label="Open navigation"
-          >
-            <Icon name="menu" />
-          </button>
-          <div className="topbar-title">
-            <span className="topbar-kicker">People operations</span>
-            <strong>{pageTitle}</strong>
-          </div>
-          <div className="topbar-right">
-            <span className="role-chip">
-              {account?.accountType && titleCase(account.accountType)}
-            </span>
-            <span className="avatar">
-              {initials(account?.fullName || account?.username)}
-            </span>
-          </div>
-        </header>
-        <main className="content">
-          {signOutError && <p role="alert">{signOutError}</p>}
-          <Outlet />
-        </main>
-      </div>
+      </header>
+      <main className="content">{signOutError && <p role="alert">{signOutError}</p>}<Outlet /></main>
     </div>
-  );
+  </div>;
 }

@@ -22,6 +22,10 @@ public class LeaveBalanceTransaction {
     @EmbeddedId
     private LeaveBalanceTransactionId id;
 
+    @Column(name="correction_key", insertable=false, updatable=false)
+    @Setter(AccessLevel.NONE)
+    private java.util.UUID correctionKey;
+
     @Column(name = "previous_entry_no", insertable = false, updatable = false)
     @Setter(AccessLevel.NONE)
     private Long previousEntryNo;
@@ -66,6 +70,9 @@ public class LeaveBalanceTransaction {
 
     @Column(name = "related_leave_request_id")
     private Long relatedLeaveRequestId;
+
+    @Column(name = "carry_source_id")
+    private Long carrySourceId;
 
     @Column(name = "reverses_entry_no")
     private Long reversesEntryNo;

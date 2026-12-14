@@ -1,6 +1,10 @@
 package com.peoplebase.api.auth.service;
 
 import com.peoplebase.api.auth.dto.AccountResponse;
+import com.peoplebase.api.auth.dto.AccountDirectoryResponse;
+import com.peoplebase.api.auth.dto.AccountDetailResponse;
+import com.peoplebase.api.organization.enums.ManagementLevel;
+import com.peoplebase.api.organization.repository.EmployeeAssignmentRepository;
 import com.peoplebase.api.auth.entity.AccountActionToken;
 import com.peoplebase.api.auth.entity.UserAccount;
 import com.peoplebase.api.auth.enums.AccountStatus;
@@ -11,6 +15,7 @@ import com.peoplebase.api.auth.service.AuthorizationService.Access;
 import com.peoplebase.api.auth.service.AuthorizationService.EmployeeAccess;
 import com.peoplebase.api.auth.service.AuthorizationService.Location;
 import com.peoplebase.api.common.exception.BusinessRuleException;
+import com.peoplebase.api.common.exception.ConflictException;
 import com.peoplebase.api.common.exception.ResourceNotFoundException;
 import com.peoplebase.api.common.exception.UnauthorizedException;
 import com.peoplebase.api.common.util.TextNormalizer;
@@ -23,6 +28,7 @@ import jakarta.persistence.EntityManager;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -49,6 +55,8 @@ public class AccountService implements EmployeeAccountProvisioning {
     private final PasswordEncoder passwords;
     private final EntityManager em;
     private final AuthAudit audit;
+    private final AccountDirectoryQuery directoryQuery;
+    private final EmployeeAssignmentRepository assignments;
 
     @Value("${app.auth.password-min-length:6}")
     private int minimumPasswordLength;
@@ -102,6 +110,58 @@ public class AccountService implements EmployeeAccountProvisioning {
                     var target = new EmployeeAccess(access, id, locations.getOrDefault(id, unscoped), protectedIds.contains(id));
                     return response(account, false, target);
                 }).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public AccountDirectoryResponse directory(String username, String search, AccountType type, AccountStatus status,
+            ManagementLevel level, String role, Long departmentId, int page, int size) {
+        Access access = authorization.access(username);
+        if (!access.has("account.view")) throw AuthorizationService.denied();
+        if (page < 0 || size < 1 || size > 100 || (long) page * size > Integer.MAX_VALUE
+                || departmentId != null && departmentId < 1 || search != null && search.length() > 200
+                || role != null && role.length() > 100) throw new BusinessRuleException("Tham số danh sách tài khoản không hợp lệ.");
+        var visible = authorization.visibleAccounts(access, authorization.protectedEmployees(access.date()));
+        var now = Instant.now();
+        var filtered = visible.and(directoryQuery.filters(search, type, status, level, role, departmentId, access.date(), now));
+        var result = accounts.findAll(filtered, PageRequest.of(page, size, Sort.by("username", "id")));
+        var items = result.getContent().stream().map(account -> directoryResponse(account, access)).toList();
+        return new AccountDirectoryResponse(items, result.getTotalElements(), page, size,
+                directoryQuery.summary(visible), directoryQuery.options(visible, access.date(), now));
+    }
+
+    @Transactional(readOnly = true)
+    public AccountDetailResponse getById(Long id, String username) {
+        Access access = authorization.access(username);
+        if (!access.has("account.view")) throw AuthorizationService.denied();
+        var visible = authorization.visibleAccounts(access, authorization.protectedEmployees(access.date()));
+        UserAccount account = accounts.findOne(visible.and((root, query, cb) -> cb.equal(root.get("id"), id)))
+                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy tài khoản."));
+        var employee = account.getEmployee();
+        var target = employee == null ? null : authorization.employeeAccess(access, employee.getId(), access.date());
+        var assignment = employee == null ? null : assignments.findEffective(employee.getId(), access.date()).orElse(null);
+        var department = assignment == null ? null : assignment.getDepartment();
+        var linked = employee == null ? null : new AccountDetailResponse.LinkedEmployee(employee.getId(), employee.getEmployeeCode(),
+                employee.getFullName(), employee.getStatus(), employee.getCompanyEmail(), department == null ? null
+                : new AccountDirectoryResponse.DepartmentOption(department.getId(), department.getName()),
+                assignment == null ? null : assignment.getManagementLevel());
+        List<AuthorizationService.Grant> effective = null;
+        if (access.hasOrganization("role.view")) {
+            effective = account.getStatus() == AccountStatus.ACTIVE && eligible(account)
+                    ? authorization.access(account.getUsername()).grants() : List.of();
+        }
+        return new AccountDetailResponse(directoryResponse(account, access), linked, effective,
+                target != null && target.allows("employee.view", "employee.view_protected"));
+    }
+
+    private AccountResponse directoryResponse(UserAccount account, Access access) {
+        var employee = account.getEmployee();
+        var target = employee == null ? null : authorization.employeeAccess(access, employee.getId(), access.date());
+        var original = response(account, false, target);
+        var level = employee == null ? null : assignments.findEffective(employee.getId(), access.date())
+                .map(a -> a.getManagementLevel()).orElse(null);
+        return new AccountResponse(original.accountId(), original.username(), original.accountType(), original.status(),
+                original.employeeId(), original.employeeCode(), original.fullName(), original.lastLoginAt(), level,
+                original.roles(), original.grants(), original.lifecycleActions(), original.canResendActivation(), original.navigationContext(), original.version(), original.canResetPassword());
     }
 
     @Transactional(readOnly = true)
@@ -181,6 +241,10 @@ public class AccountService implements EmployeeAccountProvisioning {
     }
 
     public AccountResponse lifecycle(Long id, LifecycleAction action, String reason, String username) {
+        return lifecycle(id, action, reason, null, username);
+    }
+
+    public AccountResponse lifecycle(Long id, LifecycleAction action, String reason, Long version, String username) {
         UserAccount target = lockAccount(id);
         Access actor = authorization.access(username);
         if (target.getAccountType() != AccountType.MEMBER || target.getEmployee() == null || actor.accountId().equals(id)) {
@@ -188,6 +252,14 @@ public class AccountService implements EmployeeAccountProvisioning {
         }
         EmployeeAccess targetAccess = authorization.employeeAccess(actor, target.getEmployee().getId(), actor.date());
         if (!targetAccess.allows(action.permission, "account.manage_protected")) throw AuthorizationService.denied();
+        // Optional for existing callers; versioned clients reject stale intent after the aggregate lock.
+        if (version != null && !version.equals(target.getVersion())) {
+            throw new ConflictException("Tài khoản đã được cập nhật. Vui lòng tải lại và thử lại.");
+        }
+        if (reason == null || reason.isBlank() || reason.length() > 2000) {
+            throw new BusinessRuleException("Lý do bắt buộc và không được vượt quá 2000 ký tự.");
+        }
+        reason = reason.strip();
         AccountStatus before = target.getStatus();
         switch (action) {
             case LOCK -> transition(target, AccountStatus.ACTIVE, AccountStatus.LOCKED);
@@ -204,6 +276,7 @@ public class AccountService implements EmployeeAccountProvisioning {
         if (action != LifecycleAction.UNLOCK) revokeTokens(target.getId(), Instant.now());
         audit.record(em.getReference(UserAccount.class, actor.accountId()), action.name(), "UserAccount", target.getId(),
                 Map.of("status", before.name()), Map.of("status", target.getStatus().name()), reason);
+        em.flush();
         return response(target, false, targetAccess);
     }
 
@@ -297,6 +370,10 @@ public class AccountService implements EmployeeAccountProvisioning {
     }
 
     private void checkPassword(String password) {
+        // Match the new-password form: Unicode White_Space plus the ECMAScript BOM whitespace.
+        if (password.matches("[\\p{IsWhite_Space}\\uFEFF]*")) {
+            throw new BusinessRuleException("Mật khẩu không được chỉ chứa khoảng trắng.");
+        }
         if (password.codePointCount(0, password.length()) < minimumPasswordLength
                 || password.getBytes(StandardCharsets.UTF_8).length > 72) {
             throw new BusinessRuleException("Mật khẩu cần tối thiểu " + minimumPasswordLength + " ký tự và tối đa 72 byte.");
@@ -312,7 +389,11 @@ public class AccountService implements EmployeeAccountProvisioning {
                 employee == null ? null : employee.getFullName(), account.getLastLoginAt(),
                 current ? access.level() : null, roleCodes, current ? access.grants() : List.of(),
                 lifecycleActions(account, target), target != null && activationPending(account)
-                        && target.allows("account.resend_activation", "account.manage_protected"));
+                        && target.allows("account.resend_activation", "account.manage_protected"),
+                !current ? null : new AccountResponse.NavigationContext(employee != null,
+                        employee != null && employee.canHaveAccount() && access.level() != null && access.level() != ManagementLevel.CEO), account.getVersion(),
+                target != null && account.getAccountType() == AccountType.MEMBER && account.getStatus() == AccountStatus.ACTIVE
+                        && eligible(account) && target.allows("account.reset_password", "account.manage_protected"));
     }
 
     private List<String> directoryRoles(UserAccount account, Employee employee, EmployeeAccess target) {

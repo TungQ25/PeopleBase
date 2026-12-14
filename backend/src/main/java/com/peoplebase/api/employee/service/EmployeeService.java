@@ -43,6 +43,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import java.util.Objects;
+import java.util.Map;
 import java.util.function.Consumer;
 
 @Service
@@ -151,6 +152,13 @@ public class EmployeeService {
         EmployeeAssignment assignment = assignments.effectiveAssignment(id, date);
         authorization.requireEmployee(authorization.access(actor.getName()), "employee.update", "employee.update_protected", employee);
         requireVersion(employee, request.version());
+        // Provisioning also locks Employee first. Check the link while this row lock is held,
+        // before applying any profile field or recording a successful update.
+        if (!Objects.equals(TextNormalizer.email(employee.getPersonalEmail()), TextNormalizer.email(request.personalEmail()))
+                && employeeAccounts.findForEmployee(id) != null) {
+            String message = "Personal Email không thể thay đổi qua hồ sơ nhân viên. Vui lòng tải lại hồ sơ.";
+            throw new BusinessRuleException(message, Map.of("personalEmail", message));
+        }
         List<String> changed = applyProfile(employee, request.firstName(), request.lastName(), request.dateOfBirth(),
                 request.gender(), request.phone(), request.personalEmail(), request.address(), request.cccdNumber());
         if (!changed.isEmpty()) {
@@ -267,7 +275,10 @@ public class EmployeeService {
         change(changed, "dateOfBirth", employee.getDateOfBirth(), dateOfBirth, employee::setDateOfBirth);
         change(changed, "gender", employee.getGender(), gender, employee::setGender);
         change(changed, "phone", employee.getPhone(), phone.strip(), employee::setPhone);
-        change(changed, "personalEmail", employee.getPersonalEmail(), TextNormalizer.email(personalEmail), employee::setPersonalEmail);
+        String normalizedEmail = TextNormalizer.email(personalEmail);
+        if (employee.getPersonalEmail() == null || !Objects.equals(TextNormalizer.email(employee.getPersonalEmail()), normalizedEmail)) {
+            change(changed, "personalEmail", employee.getPersonalEmail(), normalizedEmail, employee::setPersonalEmail);
+        }
         change(changed, "address", employee.getAddress(), address.strip(), employee::setAddress);
         if (cccd != null && identityProtection.replaceIfChanged(employee, cccd.strip())) {
             changed.add("cccdNumber");
@@ -341,6 +352,7 @@ public class EmployeeService {
                 employee.getCreatedAt(), employee.getUpdatedAt(), employee.getVersion(),
                 account == null ? null : account.accountId(), account == null ? null : account.status(),
                 account == null ? null : account.username(),
+                target != null && target.allows("employee.update", "employee.update_protected") && account == null,
                 target == null ? List.of() : availableActions(employee, account, target));
     }
 

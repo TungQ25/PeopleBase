@@ -1,6 +1,9 @@
 import { request } from "./client.ts";
 import type {
   Account,
+  AccountDetail,
+  AccountDirectory,
+  AccountDirectoryQuery,
   AccountLifecycleAction,
   ActivationDelivery,
   AccessCatalog,
@@ -138,10 +141,19 @@ export const employeeApi = {
 
 export const accountApi = {
   list: () => request<Account[]>("/api/accounts"),
-  lifecycle: (id: number, action: AccountLifecycleAction, reason: string) =>
-    request<Account>(`/api/accounts/${id}/lifecycle/${action}`, { method: "POST", body: JSON.stringify({ reason }) }),
-  resend: (id: number) =>
-    request<{ delivery: ActivationDelivery }>(`/api/accounts/${id}/resend-activation`, { method: "POST" }),
+  directory: (query: AccountDirectoryQuery) => {
+    const params = new URLSearchParams();
+    Object.entries(query).forEach(([key, value]) => { if (value !== undefined && value !== "") params.set(key, String(value)); });
+    return request<AccountDirectory>(`/api/accounts?${params}`);
+  },
+  detail: (id: number) => request<AccountDetail>(`/api/accounts/${id}`),
+  lifecycle: (id: number, action: AccountLifecycleAction, reason: string, version: number) =>
+    request<Account>(`/api/accounts/${id}/lifecycle/${action}`, { method: "POST", body: JSON.stringify({ reason, version }) }),
+  activationOptions: (id: number) => request<import("../types").ActivationOptions>(`/api/accounts/${id}/activation-options`),
+  passwordResetOptions: (id: number) => request<import("../types").ActivationOptions>(`/api/accounts/${id}/password-reset-options`),
+  resetPassword: (id: number, reason: string) => request<{delivery: ActivationDelivery}>(`/api/accounts/${id}/reset-password`, {method: "POST", body: JSON.stringify({reason})}),
+  resend: (id: number, reason?: string) =>
+    request<{ delivery: ActivationDelivery }>(`/api/accounts/${id}/resend-activation`, { method: "POST", body: JSON.stringify({ reason }) }),
 };
 
 export const accessApi = {

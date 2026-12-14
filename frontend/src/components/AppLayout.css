@@ -1,0 +1,31 @@
+.sidebar { overflow-y: auto; overscroll-behavior: contain; }
+.main-nav { gap: 24px; }
+.nav-section { display: grid; gap: 4px; min-width: 0; }
+.nav-section .nav-label { margin-bottom: 6px; font-size: .6875rem; line-height: 1.5; letter-spacing: .1em; }
+.nav-group summary { min-height: 43px; padding: 10px 12px; border-radius: 9px; display: flex; align-items: center; gap: 12px; color: #ccd5e2; font-size: var(--font-body); font-weight: 650; }
+.nav-group summary { list-style: none; cursor: pointer; font-size: var(--font-small); gap: 8px; }
+.nav-group summary::-webkit-details-marker { display: none; }
+.nav-group summary:hover { background: rgba(255, 255, 255, .055); color: #fff; }
+.nav-group summary > svg { width: 18px; height: 18px; flex: none; }
+.nav-group summary > span { min-width: 0; }
+.nav-group .nav-chevron { margin-left: auto; width: 14px; height: 14px; }
+.nav-group[open] > summary .nav-chevron { transform: rotate(90deg); }
+.nav-children { display: grid; gap: 4px; margin-left: 18px; padding-left: 8px; border-left: 1px solid #344057; }
+.nav-children a { min-height: 36px; font-size: var(--font-caption); padding: 8px; gap: 8px; }
+.nav-children a svg { width: 15px; height: 15px; flex: none; }
+.main-nav a:focus-visible, .nav-group summary:focus-visible { outline: 2px solid #8ab0ff; outline-offset: 2px; }
+.account-menu { position: relative; }
+.navigation-preview-label { color: var(--muted); font-size: var(--font-caption); }
+.topbar-title { min-width: 0; flex: 1; }
+.topbar-title strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.topbar-right, .mobile-menu { flex-shrink: 0; }
+@media (max-width: 560px) { .navigation-preview-label { max-width: 78px; font-size: .6875rem; line-height: 1.25; } }
+.account-menu > summary { list-style: none; display: flex; align-items: center; gap: 8px; cursor: pointer; border-radius: 8px; }
+.account-menu > summary::-webkit-details-marker { display: none; }
+.account-menu > summary > svg { width: 14px; transform: rotate(90deg); }
+.account-menu-panel { position: absolute; top: calc(100% + 12px); right: 0; z-index: 40; width: min(270px, calc(100vw - 28px)); padding: 8px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow); }
+.account-menu-identity { display: block; overflow-wrap: anywhere; padding: 8px 10px 12px; font-size: var(--font-small); }
+.account-menu-panel a, .account-menu-panel button { display: flex; align-items: center; gap: 8px; padding: 10px; border: 0; border-radius: 7px; width: 100%; background: transparent; text-decoration: none; text-align: left; color: var(--text); font-size: var(--font-small); }
+.account-menu-panel a:hover, .account-menu-panel button:hover { background: var(--blue-soft); }
+.account-menu-panel button:disabled { opacity: .58; cursor: wait; }
+.account-menu summary:focus-visible, .account-menu-panel a:focus-visible, .account-menu-panel button:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }

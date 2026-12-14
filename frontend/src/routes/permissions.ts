@@ -1,7 +1,7 @@
 import type { DataScope, EffectiveGrant } from "../types";
 
 export const organizationScope = ["ORGANIZATION"] as const;
-const nonSelfScopes = ["TEAM", "DEPARTMENT", "ORGANIZATION"] as const;
+export const nonSelfScopes = ["TEAM", "DEPARTMENT", "ORGANIZATION"] as const;
 
 interface RequiredGrant {
   permission: string;
@@ -9,6 +9,8 @@ interface RequiredGrant {
 }
 
 const routePermissions = {
+  overview: [],
+  profile: [{ permission: "employee.view_self", scopes: ["SELF"] }],
   departments: [
     { permission: "organization.view", scopes: nonSelfScopes },
     { permission: "employee.create", scopes: nonSelfScopes },
@@ -23,6 +25,33 @@ const routePermissions = {
   addEmployee: [{ permission: "employee.create", scopes: nonSelfScopes }],
   editEmployee: [{ permission: "employee.update" }],
   accounts: [{ permission: "account.view" }],
+  tasks: [{ permission: "workflow.view" }],
+  myAttendance: [{ permission: "attendance.view" }],
+  myLeave: [{ permission: "leave.view", scopes: ["SELF"] }],
+  myOvertime: [{ permission: "overtime.view", scopes: ["SELF"] }],
+  myContracts: [{ permission: "contract.view" }],
+  myPayslips: [{ permission: "payslip.view_self", scopes: ["SELF"] }],
+  myPerformance: [{ permission: "kpi.view" }],
+  myResignation: [{ permission: "lifecycle.view" }],
+  contracts: [{ permission: "contract.view", scopes: nonSelfScopes }],
+  attendance: [{ permission: "attendance.view", scopes: nonSelfScopes }],
+  schedules: [
+    { permission: "attendance.manage_cycle", scopes: organizationScope },
+    { permission: "attendance.manage_schedule", scopes: organizationScope },
+    { permission: "attendance.manage_assignment", scopes: organizationScope },
+    { permission: "attendance.manage_calendar", scopes: organizationScope },
+    { permission: "attendance.preview_schedule", scopes: organizationScope },
+    { permission: "attendance.view_schedule_source", scopes: nonSelfScopes },
+  ],
+  leaveApprovals: ["approve_hr","approve_manager","reroute","reject","cancel_approve","correct_request","create_for_others"].map(k=>({permission:"leave."+k,scopes:nonSelfScopes})),
+  leaveBalances: [{ permission: "leave.view_compensatory", scopes: organizationScope }, { permission: "leave.administer_balance", scopes: organizationScope }, { permission: "leave.manage_assignment", scopes: organizationScope }, { permission: "leave.manage_policy", scopes: organizationScope }],
+  overtime: [{ permission: "overtime.view", scopes: nonSelfScopes }],
+  personnel: [{ permission: "lifecycle.view", scopes: nonSelfScopes }],
+  kpi: [{ permission: "kpi.view", scopes: nonSelfScopes }],
+  kpiBonus: [{ permission: "kpi.approve", scopes: nonSelfScopes }, { permission: "payroll.run", scopes: nonSelfScopes }],
+  payrollPolicies: [{ permission: "payroll.view", scopes: organizationScope }, { permission: "payroll.view_plan_assignment", scopes: nonSelfScopes }, { permission: "payroll.view_compensation", scopes: nonSelfScopes }, { permission: "payroll.manage_pay_component", scopes: organizationScope }],
+  payroll: [{ permission: "payroll.view", scopes: organizationScope }],
+  reports: ["attendance.view", "leave.view", "overtime.view"].map(permission => ({ permission, scopes: nonSelfScopes })),
 } satisfies Record<string, readonly RequiredGrant[]>;
 
 export type RouteWithPermission = keyof typeof routePermissions;
@@ -31,23 +60,25 @@ export function hasGrant(grants: readonly EffectiveGrant[] | undefined, permissi
   return grants?.some((grant) => grant.permission === permission && (!scopes || scopes.includes(grant.scope))) ?? false;
 }
 
-export function canOpenRoute(grants: readonly EffectiveGrant[] | undefined, route: RouteWithPermission) {
-  const requirements: readonly RequiredGrant[] = routePermissions[route];
-  return requirements.some(({ permission, scopes }) => hasGrant(grants, permission, scopes));
+export function canReadPayrollReport(grants: readonly EffectiveGrant[] | undefined) {
+  return ["payroll.view", "payroll.view_report", "payroll.view_payslip"].every(p => hasGrant(grants, p, nonSelfScopes));
 }
 
-/** Only return implemented internal destinations the refreshed account may open. */
-export function postLoginPath(from: unknown, grants: readonly EffectiveGrant[] | undefined) {
-  if (typeof from !== "string" || !from.startsWith("/") || from.includes("\\") ||
-      [...from].some(character => character.charCodeAt(0) <= 32)) return "/dashboard";
-  const path = from.split(/[?#]/)[0];
-  if (["/dashboard", "/profile", "/change-password"].includes(path)) return from;
-  const route: RouteWithPermission | undefined = {
-    "/departments": "departments", "/positions": "positions", "/employees": "employees",
-    "/employees/new": "addEmployee", "/accounts": "accounts", "/access": "access",
-  }[path] as RouteWithPermission | undefined;
-  if (route && canOpenRoute(grants, route)) return from;
-  if (/^\/employees\/\d+(\/edit)?$/.test(path) && canOpenRoute(grants, "employees") &&
-      (!path.endsWith("/edit") || canOpenRoute(grants, "editEmployee"))) return from;
-  return "/dashboard";
+export function canExportPayrollReport(grants: readonly EffectiveGrant[] | undefined) {
+  return canReadPayrollReport(grants) && hasGrant(grants, "payroll.export", nonSelfScopes);
+}
+
+export function canOpenRoute(grants: readonly EffectiveGrant[] | undefined, route: RouteWithPermission) {
+  if (!grants) return false;
+  if (route === "schedules" && canViewPeriods(grants)) return true;
+  if (route === "leaveApprovals" && !hasGrant(grants,"leave.view",nonSelfScopes)) return false;
+  if (route === "reports" && canReadPayrollReport(grants)) return true;
+  if (route === "overview") return true;
+  const requirements: readonly RequiredGrant[] = routePermissions[route];
+  return requirements?.some(({ permission, scopes }) => hasGrant(grants, permission, scopes)) ?? false;
+}
+
+export function canViewPeriods(grants: readonly EffectiveGrant[] | undefined) {
+  return hasGrant(grants, "attendance.view", nonSelfScopes) &&
+    ["manage_period", "finalize_period", "reopen_period", "calculate", "manage_cycle"].some(p => hasGrant(grants, "attendance." + p, nonSelfScopes));
 }

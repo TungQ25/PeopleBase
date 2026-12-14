@@ -3,6 +3,7 @@ import { Navigate, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { canOpenRoute } from "./permissions";
 import type { RouteWithPermission } from "./permissions";
+import { navigationItems, navigationState } from "./navigation";
 
 import { Alert, LoadingState } from "../components/Common";
 
@@ -30,5 +31,13 @@ export function PermissionRoute({
 }: PropsWithChildren<{ route: RouteWithPermission }>) {
   const { account } = useAuth();
   if (!canOpenRoute(account?.grants, route)) return <Navigate to="/dashboard" replace />;
+  return children;
+}
+
+/** Module boundaries use the same availability and permission decision as the Sidebar. */
+export function NavigationRoute({ id, permission, children }: PropsWithChildren<{ id: string; permission?: RouteWithPermission }>) {
+  const { account } = useAuth();
+  const item = navigationItems.find((entry) => entry.id === id);
+  if (!item || navigationState(account?.grants, item, permission, account?.navigationContext) !== "enabled") return <Navigate to="/dashboard" replace />;
   return children;
 }

@@ -1,0 +1,15 @@
+.account-lifecycle-dialog .modal { width: min(680px, 100%); }
+.account-lifecycle-dialog .modal-header h2 { font-size: 20px; }
+.lifecycle-target strong { overflow-wrap: anywhere; }
+.lifecycle-target p { margin: 8px 0 0; color: var(--text-secondary); overflow-wrap: anywhere; }
+.account-lifecycle-dialog input[readonly] { background: var(--surface-subtle, #f3f5f8); }
+.account-lifecycle-dialog textarea { min-height: 86px; resize: vertical; }
+.lifecycle-impact { margin: 0; color: var(--text-secondary); line-height: 1.5; }
+.activation-result { display: block; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-subtle, #f3f5f8); line-height: 1.5; }
+.account-lifecycle-dialog .field-hint { margin: -8px 0 0; }
+.account-lifecycle-dialog .modal-footer { border-top: 1px solid var(--border); padding-top: 17px; }
+.button.lifecycle-danger { background: #b83243; border-color: #b83243; }
+@media (max-width: 560px) {
+  .account-lifecycle-dialog .modal-footer { flex-wrap: wrap; }
+  .account-lifecycle-dialog .modal-footer .button { flex: 1; }
+}

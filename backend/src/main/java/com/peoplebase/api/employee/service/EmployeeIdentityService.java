@@ -1,6 +1,7 @@
 package com.peoplebase.api.employee.service;
 
 import com.peoplebase.api.common.exception.BusinessRuleException;
+import com.peoplebase.api.common.exception.ConflictException;
 import com.peoplebase.api.employee.entity.Employee;
 import com.peoplebase.api.employee.repository.EmployeeRepository;
 import com.peoplebase.api.organization.entity.OrganizationSettings;
@@ -12,6 +13,7 @@ import org.springframework.stereotype.Service;
 
 import java.text.Normalizer;
 import java.time.Instant;
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
@@ -28,6 +30,57 @@ public class EmployeeIdentityService {
 
     public LocalDate businessDate(Instant time) {
         return dateAt(settingsAt(time), time);
+    }
+
+    /** Caller owns the command transaction; recheck the clock after waiting for the Settings lock. */
+    public BusinessDateContext lockBusinessDate(Clock clock) {
+        OrganizationSettings settings = settingsAt(clock.instant());
+        entityManager.refresh(settings, LockModeType.PESSIMISTIC_READ);
+        Instant checkedAt = clock.instant();
+        if (settings.getApprovedAt() == null || settings.getApprovedAt().isAfter(checkedAt) || !effectiveAt(settings, checkedAt)
+                || !settingsAt(checkedAt).getId().equals(settings.getId())) {
+            throw new ConflictException("Cấu hình tổ chức đã đổi hiệu lực. Vui lòng thực hiện lại.");
+        }
+        return new BusinessDateContext(settings.getId(), settings.getBusinessTimezone(), dateAt(settings, checkedAt), checkedAt);
+    }
+
+    public record BusinessDateContext(Long settingsId, String timezone, LocalDate date, Instant checkedAt) {}
+
+    /** Advisory read-only previews must not acquire row locks or confer command authority. */
+    public BusinessDateContext businessDateContext(Clock clock) {
+        Instant checkedAt = clock.instant();
+        OrganizationSettings settings = settingsAt(checkedAt);
+        return new BusinessDateContext(settings.getId(), settings.getBusinessTimezone(), dateAt(settings, checkedAt), checkedAt);
+    }
+
+    public SettingsDateContext settingsAtDate(LocalDate date, Clock clock) {
+        OrganizationSettings settings = settingsForDate(date, clock.instant());
+        return new SettingsDateContext(settings.getId(), settings.getBusinessTimezone());
+    }
+
+    /** Pin the approved revision for a source DATE, which may differ from today's revision. */
+    public SettingsDateContext lockSettingsAt(LocalDate date, Clock clock) {
+        OrganizationSettings settings = settingsForDate(date, clock.instant());
+        entityManager.refresh(settings, LockModeType.PESSIMISTIC_READ);
+        Instant checkedAt = clock.instant();
+        if (settings.getApprovedAt() == null || settings.getApprovedAt().isAfter(checkedAt)
+                || date.isBefore(settings.getEffectiveFrom())
+                || (settings.getEffectiveTo() != null && !date.isBefore(settings.getEffectiveTo()))
+                || !settingsForDate(date, checkedAt).getId().equals(settings.getId())) {
+            throw new ConflictException("Cấu hình cho ngày nguồn đã đổi hiệu lực. Vui lòng thực hiện lại.");
+        }
+        return new SettingsDateContext(settings.getId(), settings.getBusinessTimezone());
+    }
+
+    public record SettingsDateContext(Long settingsId, String timezone) {}
+
+    private OrganizationSettings settingsForDate(LocalDate date, Instant approvedBy) {
+        return entityManager.createQuery("""
+                select s from OrganizationSettings s where s.approvedAt <= :time
+                    and s.effectiveFrom <= :date and (s.effectiveTo is null or s.effectiveTo > :date)
+                """, OrganizationSettings.class).setParameter("time", approvedBy).setParameter("date", date)
+                .getResultList().stream().findFirst()
+                .orElseThrow(() -> new BusinessRuleException("Chưa có Settings được phê duyệt cho ngày nguồn."));
     }
 
     public LocalDate authorizationDate(Instant time) {

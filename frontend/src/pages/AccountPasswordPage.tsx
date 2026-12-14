@@ -108,6 +108,10 @@ function AccountPasswordForm({ mode, token }: { mode: Mode; token: string }) {
       setError("The passwords do not match.");
       return;
     }
+    if (mode !== "request" && /^[\p{White_Space}\uFEFF]*$/u.test(password)) {
+      setError("The new password must not contain only whitespace.");
+      return;
+    }
     if (mode !== "request" && Array.from(password).length < 6) {
       setError("The new password must contain at least 6 characters.");
       return;
@@ -190,7 +194,7 @@ function AccountPasswordForm({ mode, token }: { mode: Mode; token: string }) {
           </div>
           {mode === "request"
             ? <p id="reset-privacy" className="security-guidance">If an eligible account matches, reset instructions will be sent.</p>
-            : <p id={`${mode}-password-guidance`} className="security-guidance">Use a password that meets the current security requirements.</p>}
+            : <p id={`${mode}-password-guidance`} className="security-guidance">Use at least 6 characters and at most 72 UTF-8 bytes. A password cannot contain only whitespace.</p>}
           <div className={mode === "change" ? "security-actions" : undefined}>
             {mode === "change" && <button type="button" className="button button-secondary" disabled={saving}
               onClick={() => navigate("/profile")}>Cancel</button>}

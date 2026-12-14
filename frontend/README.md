@@ -2,18 +2,14 @@
 
 React + TypeScript + Vite client for the current PeopleBase foundation modules: authentication, organization, employees, and account access management.
 
-## Run locally
+## Local Development
 
-1. Start the backend on `http://localhost:8080`.
-2. Copy `.env.example` to `.env` only if you need to change the API URL.
-3. Install dependencies and start Vite:
-
-```bash
-npm install
-npm run dev
-```
-
-The backend allows `http://localhost:5173` by default. Set `CORS_ALLOWED_ORIGINS` on the backend when serving the frontend from another origin.
+Follow the [repository guide](../README.md) for local Development and Full Docker
+Production. Start PostgreSQL from the repository root with `docker compose up -d --wait`.
+Run the backend locally with the `local` profile. From `frontend/`, copy
+`.env.example` to `.env`, run `npm ci`, then `npm run dev` (PowerShell: `npm.cmd`).
+Use Node 24/npm 11. Vite reads development ports from the root `.env`; browser
+requests to `/api` are proxied to the local backend. Production uses Nginx.
 
 ## Commands
 
@@ -42,7 +38,7 @@ The workspace design reference is in `docs/design/DESIGN_SYSTEM.md`. The Decembe
 
 An integration must supply current backend-authorized results scoped to the session, with an independently authorized destination and operation. Each widget destination has its own reviewed permission and implemented route. Use the same result key for identical queries or actions in the same resolved scope. Supply separate results for separately authorized destinations. Discard results when the session, effective grants, scope or business eligibility changes. The frontend selector only composes the verified results and applies the presentation limits.
 
-Run the dashboard, permission and session tests with `node --test tests/dashboard.test.mjs tests/permissions.test.mjs tests/session.test.mjs` on Node 24.
+Run the frontend tests with `npm test` on Node 24.
 
 ## Employee and account lifecycle
 

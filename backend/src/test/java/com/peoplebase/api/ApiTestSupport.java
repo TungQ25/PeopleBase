@@ -43,6 +43,8 @@ abstract class ApiTestSupport {
         properties.add("app.auth.test-smtp-port", () -> 0);
         String jwt = key();
         String pii = key();
+        String limiter = key();
+        properties.add("app.auth.rate-limit.secret", () -> limiter);
         properties.add("app.security.jwt.secret", () -> jwt);
         properties.add("APP_EMPLOYEE_PII_KEY", () -> pii);
     }

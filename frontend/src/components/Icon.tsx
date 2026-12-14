@@ -25,8 +25,22 @@ export type IconName =
   | 'copy'
   | 'check'
   | 'close'
+  | 'tasks'
+  | 'clock'
+  | 'document'
+  | 'wallet'
+  | 'target'
+  | 'chart'
+  | 'transfer'
 
 const paths: Record<IconName, string[]> = {
+  tasks: ['m3 6 2 2 4-4', 'M13 6h8', 'm3 16 2 2 4-4', 'M13 16h8'],
+  clock: ['M12 8v4l3 2', 'M22 12a10 10 0 1 0-20 0 10 10 0 0 0 20 0'],
+  document: ['M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z', 'M14 2v6h6', 'M8 13h8', 'M8 17h6'],
+  wallet: ['M20 7V4H5a2 2 0 0 0 0 4h15v12H5a2 2 0 0 1-2-2V6', 'M16 12h6v4h-6z'],
+  target: ['M22 12a10 10 0 1 0-20 0 10 10 0 0 0 20 0', 'M18 12a6 6 0 1 0-12 0 6 6 0 0 0 12 0', 'M14 12a2 2 0 1 0-4 0 2 2 0 0 0 4 0'],
+  chart: ['M4 20v-6', 'M10 20V8', 'M16 20V4', 'M22 20V10'],
+  transfer: ['M3 7h17', 'm16 3 4 4-4 4', 'M21 17H4', 'm8 13-4 4 4 4'],
   dashboard: ['M3 3h7v7H3z', 'M14 3h7v4h-7z', 'M14 11h7v10h-7z', 'M3 14h7v7H3z'],
   employees: ['M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2', 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z', 'M22 21v-2a4 4 0 0 0-3-3.87', 'M16 3.13a4 4 0 0 1 0 7.75'],
   departments: ['M3 21h18', 'M6 21V7l6-4 6 4v14', 'M9 10h1', 'M14 10h1', 'M9 14h1', 'M14 14h1', 'M10 21v-3h4v3'],

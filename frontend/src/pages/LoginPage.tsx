@@ -6,7 +6,7 @@ import { Alert, LoadingState } from "../components/Common";
 import { AuthActionArrow, AuthLayout } from "../components/AuthLayout";
 import userInput from "../assets/login/user-input.svg";
 import shieldInput from "../assets/login/shield-input.svg";
-import { postLoginPath } from "../routes/permissions";
+import { postLoginPath } from "../routes/navigation";
 import "./LoginPage.css";
 import { useAuth } from "../context/AuthContext";
 
@@ -24,7 +24,7 @@ export function LoginPage() {
 
   const from = (location.state as { from?: unknown } | null)?.from;
   if (isLoading) return <div className="app-loading"><LoadingState label="Restoring your session…" /></div>;
-  if (isAuthenticated) return <Navigate to={passwordChanged ? "/dashboard" : postLoginPath(from, account?.grants)} replace />;
+  if (isAuthenticated) return <Navigate to={passwordChanged ? "/dashboard" : postLoginPath(from, account?.grants, account?.navigationContext)} replace />;
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
@@ -36,7 +36,7 @@ export function LoginPage() {
     setError("");
     try {
       const account = await login(username.trim(), password);
-      navigate(passwordChanged ? "/dashboard" : postLoginPath(from, account.grants), { replace: true });
+      navigate(passwordChanged ? "/dashboard" : postLoginPath(from, account.grants, account.navigationContext), { replace: true });
     } catch (requestError) {
       setError(requestError instanceof ApiRequestError && requestError.status === 0
         ? "Cannot connect. Check your connection and try again."

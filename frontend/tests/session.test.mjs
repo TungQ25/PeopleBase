@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import { ApiRequestError, request, setUnauthorizedHandler } from "../src/api/client.ts";
 import { authApi } from "../src/api/peoplebase.ts";
-import { readSession, removeSession, saveSession } from "../src/api/session.ts";
+import { readSession, removeSession, saveSession, SESSION_KEY } from "../src/api/session.ts";
+import { postLoginPath } from "../src/routes/navigation.ts";
 
 const now = Date.parse("2026-12-14T00:00:00Z");
 
@@ -106,4 +107,29 @@ test("change password preserves spaces and the current session on input error", 
   assert.equal(options.headers.get("Authorization"), "Bearer current");
   assert.deepEqual(JSON.parse(options.body), { currentPassword: " old password ", password: " new password " });
   assert.equal(readSession().accessToken, "current");
+});
+
+test("late rejection of the former token cannot log out a new session", () => {
+  saveSession(session("old"));
+  saveSession(session("current"));
+  assert.equal(removeSession("old"), false);
+  assert.equal(readSession().accessToken, "current");
+  assert.equal(removeSession("current"), true);
+  assert.equal(readSession(), null);
+});
+
+test("malformed and expired sessions are not restored", () => {
+  localStorage.setItem(SESSION_KEY, "{");
+  assert.equal(readSession(), null);
+  saveSession(session("old", new Date(0).toISOString()));
+  assert.equal(readSession(), null);
+});
+
+test("post-login redirects reject external, unknown and unauthorized destinations", () => {
+  const staff = [{ permission:"employee.view_self", scope:"SELF" }];
+  assert.equal(postLoginPath("/profile", staff), "/profile");
+  for (const path of ["/accounts", "/accounts/2", "//example.test", "/unknown", "/\\example.test"]) {
+    assert.equal(postLoginPath(path, staff), "/dashboard");
+  }
+  assert.equal(postLoginPath("/accounts/2", [{permission:"account.view",scope:"ORGANIZATION"}]), "/accounts/2");
 });

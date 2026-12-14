@@ -89,10 +89,6 @@ jobs:
           java-version: '21'
           cache: maven
           cache-dependency-path: backend/pom.xml
-      # Newer branches move the development database out of backend/.
-      - name: Use the backend Compose file when available
-        if: hashFiles('backend/compose.yaml') != ''
-        run: echo 'COMPOSE_FILE=backend/compose.yaml:compose.ci.yaml' >> "$GITHUB_ENV"
       - name: Start disposable PostgreSQL databases
         id: databases
         run: |
@@ -101,7 +97,7 @@ jobs:
       - name: Verify backend with H2, PostgreSQL and Flyway
         working-directory: backend
         run: |
-          sh ./mvnw -B -ntp -DexcludedGroups=unit -Dapi.test=true -DfailIfNoTests=true \
+          sh ./mvnw -B -ntp "-Dgroups=integration | api" -Dapi.test=true -DfailIfNoTests=true \
             -Der01.test.url=jdbc:postgresql://127.0.0.1:55463/peoplebase_er01_c1cde0000001 \
             -Ddeclarations.test.upgrade.url=jdbc:postgresql://127.0.0.1:55441/peoplebase_declarations_upgrade_ci \
             clean verify
@@ -193,7 +189,7 @@ jobs:
           if any(case.find(tag) is not None for case in cases for tag in ("failure", "error", "skipped")):
               raise SystemExit("Incomplete frontend unit run")
           counts = Counter(Path(case.attrib["file"]).name for case in cases)
-          required = {"dashboard.test.mjs": 6, "permissions.test.mjs": 11, "session.test.mjs": 6}
+          required = {"dashboard.test.mjs": 6, "permissions.test.mjs": 11, "session.test.mjs": 9}
           for name, minimum in required.items():
               if counts[name] < minimum:
                   raise SystemExit(f"{name}: expected at least {minimum} tests, got {counts[name]}")

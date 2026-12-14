@@ -1,4 +1,4 @@
-# Merge with backend/compose.yaml. Replace all developer ports and credentials.
+# Standalone CI services. Never inherit developer volumes or credentials.
 x-test-db: &test-db
   image: postgres:18.4
   tmpfs:

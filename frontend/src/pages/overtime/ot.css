@@ -1,0 +1,39 @@
+.ot,
+.ot-line,
+.ot-fields {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ot-line,
+.ot-row {
+  padding: 16px 0;
+  border-top: 1px solid var(--border, #dce3ef);
+}
+.ot-line {
+  gap: 8px;
+}
+.ot-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.ot-row p {
+  margin: 6px 0 0;
+  color: var(--muted, #526783);
+}
+.ot-fields {
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+.ot-fields label {
+  min-width: 0;
+  flex: 1 1 135px;
+}
+.ot-fields input {
+  max-width: 100%;
+}

@@ -1,0 +1,72 @@
+.pp nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 16px 0;
+}
+.pp .ws-tools {
+  align-items: end;
+}
+.pp .ws-tools > * {
+  max-width: 100%;
+}
+.pp-row {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr 1.5fr 1fr;
+  align-items: center;
+  gap: 12px;
+  border-top: 1px solid var(--border, #dce3ef);
+  padding: 14px 0;
+  overflow-wrap: anywhere;
+}
+.pp small,
+.am-detail .pp-note {
+  display: block;
+  color: #526783;
+  margin-top: 5px;
+}
+.pp h2 {
+  font-size: 18px;
+  margin: 0;
+}
+.pp .ws-panel {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 850px) {
+  .pp-row {
+    grid-template-columns: 1fr 1fr;
+  }
+  .pp .ws-tools label {
+    width: 100%;
+  }
+}
+@media (max-width: 520px) {
+  .pp-row {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+}
+.pp-box {
+  padding: 12px 16px;
+  background: #f3f6ff;
+  border-radius: 12px;
+}
+.am-detail label.pp-check {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+}
+.am-detail .pp-check input {
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  accent-color: #405ce4;
+}
+.pp-row .ws-tools {
+  gap: 8px;
+}
+.pp-row .text-button {
+  white-space: normal;
+}

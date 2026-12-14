@@ -21,6 +21,7 @@ import java.time.ZoneOffset;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.springframework.http.MediaType.TEXT_PLAIN;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -93,10 +94,12 @@ class PeopleBaseApiTests extends ApiTestSupport {
         for (String username : new String[]{"member114", "absent"}) {
             call(post("/api/auth/password/reset/request"), null, Map.of("username", username), 202);
         }
-        assertThat(jdbc.queryForObject("""
-                select count(*) from account_action_tokens
-                where account_id = 114 and purpose = 'PASSWORD_RESET' and revoked_at is not null
-                """, Integer.class)).isEqualTo(1);
+        // The dispatcher returns 202 before the mail worker commits its result.
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                assertThat(jdbc.queryForObject("""
+                        select count(*) from account_action_tokens
+                        where account_id = 114 and purpose = 'PASSWORD_RESET' and revoked_at is not null
+                        """, Integer.class)).isEqualTo(1));
         var invalid = Map.of("token", "x".repeat(43), "password", PASSWORD);
         call(post("/api/auth/password/reset"), null, invalid, 400);
         call(post("/api/auth/activate"), null, invalid, 400);

@@ -3,6 +3,7 @@ package com.peoplebase.api.config;
 import com.peoplebase.api.auth.config.AdminBootstrapProperties;
 import com.peoplebase.api.auth.security.JwtAuthenticationFilter;
 import com.peoplebase.api.auth.security.JwtProperties;
+import com.peoplebase.api.auth.security.AuthenticationRateFilter;
 import com.peoplebase.api.common.web.ApiError;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -33,6 +34,7 @@ public class SecurityConfig {
     public SecurityFilterChain securityFilterChain(
             HttpSecurity http,
             JwtAuthenticationFilter jwtAuthenticationFilter,
+            AuthenticationRateFilter authenticationRateFilter,
             ObjectMapper objectMapper
     ) throws Exception {
         return http
@@ -55,6 +57,7 @@ public class SecurityConfig {
                         .anyRequest().authenticated()
                 )
                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
+                .addFilterBefore(authenticationRateFilter, JwtAuthenticationFilter.class)
                 .build();
     }
 

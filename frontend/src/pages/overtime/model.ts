@@ -1,0 +1,108 @@
+export const states: Record<string, string> = {
+  DRAFT: "Nháp",
+  PENDING_APPROVAL: "Chờ duyệt",
+  APPROVED: "Đã duyệt",
+  REJECTED: "Từ chối",
+  CANCELLED: "Đã hủy",
+  COMPLETED: "Hoàn tất",
+};
+export const types: Record<string, string> = {
+  PAID: "Trả tiền",
+  COMPENSATORY_LEAVE: "Nghỉ bù",
+};
+export type Row = {
+  id: number;
+  firstDate: string;
+  lastDate: string;
+  status: string;
+  confirmed: number;
+  details: number;
+  overdue: number;
+  confirmedSeconds: number;
+};
+export type Line = {
+  id: number;
+  workDate: string;
+  timezone: string;
+  requestedStart: string;
+  requestedEnd: string;
+  approvedStart: string | null;
+  approvedEnd: string | null;
+  confirmedStart: string | null;
+  confirmedEnd: string | null;
+  confirmedSeconds: number | null;
+  calculatedStart: string | null;
+  calculatedEnd: string | null;
+  confirmationStatus: string;
+  deadline: string | null;
+  lastVersion: number;
+  confirmationId: number | null;
+  calculationId: number | null;
+  calculationException: string | null;
+  stale: boolean;
+  resignationConflict: boolean;
+  effectiveType: string | null;
+};
+export type Order = {
+  id: number;
+  requestCode: string;
+  requesterId: number;
+  employeeId: number;
+  reason: string;
+  status: string;
+  version: number;
+  originalType: string;
+  decisionReason: string | null;
+  details: Line[];
+  issues: {
+    id: number;
+    source: string;
+    code: string;
+    reason: string;
+    blocking: boolean;
+    resolvedAt: string | null;
+    detailId: number | null;
+  }[];
+};
+export type Context = {
+  employee: number;
+  url: string;
+  management: boolean;
+  done: (notice: string) => void;
+  close: () => void;
+};
+export function checkLines(
+  rows: { workDate: string; startTime: string; endTime: string }[],
+) {
+  for (const [i, r] of rows.entries()) {
+    if (!r.workDate || !r.startTime || !r.endTime)
+      throw Error("Nhập đầy đủ ngày và giờ ở dòng " + (i + 1));
+    if (r.startTime >= r.endTime)
+      throw Error(
+        "Giờ kết thúc phải sau giờ bắt đầu trong cùng ngày ở dòng " + (i + 1),
+      );
+    if (
+      rows
+        .slice(0, i)
+        .some(
+          (x) =>
+            x.workDate === r.workDate &&
+            x.startTime < r.endTime &&
+            x.endTime > r.startTime,
+        )
+    )
+      throw Error("Khoảng giờ trùng nhau ở dòng " + (i + 1));
+  }
+  return rows;
+}
+export function creditAction(
+  delta: number,
+  net: number,
+  blocked: boolean,
+  credit: boolean,
+  adjust: boolean,
+) {
+  if (!delta || blocked) return null;
+  if (delta < 0) return adjust ? "reconciliations" : null;
+  return credit ? (net === 0 ? "credits" : "reconciliations") : null;
+}
