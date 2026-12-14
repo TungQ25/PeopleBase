@@ -28,7 +28,7 @@ const routePermissions = {
   tasks: [{ permission: "workflow.view" }],
   myAttendance: [{ permission: "attendance.view" }],
   myLeave: [{ permission: "leave.view", scopes: ["SELF"] }],
-  myOvertime: [{ permission: "overtime.create", scopes: ["SELF"] }, { permission: "overtime.view", scopes: ["SELF"] }],
+  myOvertime: [{ permission: "overtime.view", scopes: ["SELF"] }],
   myContracts: [{ permission: "contract.view" }],
   myPayslips: [{ permission: "payslip.view_self", scopes: ["SELF"] }],
   myPerformance: [{ permission: "kpi.view" }],

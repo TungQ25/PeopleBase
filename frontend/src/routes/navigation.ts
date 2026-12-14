@@ -41,7 +41,7 @@ export const navigationCatalog: readonly NavigationSection[] = [
     ready("profile", "UI-04", "My Profile", "/profile", "profile", "profile"),
     { ...ready("my-attendance", "UI-05", "Chấm công của tôi", "/my-attendance", "clock", "myAttendance"), eligibility: "linkedEmployee" },
     { ...ready("my-leave", "UI-06", "Nghỉ phép của tôi", "/my-leave", "calendar", "myLeave"), eligibility: "personalWorkflowsSupported" },
-    pending("my-overtime", "UI-07", "My Overtime", "/my-overtime", "calendar", "myOvertime", "PREVIEW", "personalWorkflowsSupported"),
+    { ...ready("my-overtime", "UI-07", "Tăng ca của tôi", "/my-overtime", "calendar", "myOvertime"), eligibility: "personalWorkflowsSupported" },
     pending("my-contracts", "UI-08", "My Contracts", "/my-contracts", "document", "myContracts", "VERIFIED", "linkedEmployee"),
     pending("my-payslips", "UI-09", "My Payslips", "/my-payslips", "wallet", "myPayslips", "PREVIEW", "personalWorkflowsSupported"),
     pending("my-performance", "UI-10", "My Performance", "/my-performance", "target", "myPerformance", "PREVIEW", "personalWorkflowsSupported"),
