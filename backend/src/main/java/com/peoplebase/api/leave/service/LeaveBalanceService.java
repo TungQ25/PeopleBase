@@ -64,7 +64,9 @@ public class LeaveBalanceService {
             switch (row.getTransactionKind()) {
                 case ACCRUAL -> earned = earned.add(row.getDays());
                 case CARRY_FORWARD, PRIOR_YEAR_RELEASE -> carried = carried.add(row.getDays());
-                case ADJUSTMENT -> adjusted = adjusted.add(row.getDays());
+                case ADJUSTMENT -> {
+                    if (!journal.correctionEntry(account.id(),row.getId().getEntryNo())) adjusted = adjusted.add(row.getDays());
+                }
                 case RESERVE -> {
                     String outcome = outcomes.get(row.getId().getEntryNo());
                     if (outcome==null) pending = pending.subtract(row.getDays());
@@ -78,6 +80,7 @@ public class LeaveBalanceService {
                 default -> throw new ConflictException("Chưa hỗ trợ nguồn giao dịch này.");
             }
         }
+        used = used.add(journal.correctedUsage(account.id()));
         var issues = journal.unresolved(account.id());
         for (var issue : issues) {
             if (!auth.canEmployee(actor, ADMIN, PROTECTED, employee, issue.basisDate())) throw AuthorizationService.denied();
@@ -221,6 +224,8 @@ public class LeaveBalanceService {
         var rows = post.account().rows();
         var original = rows.stream().filter(x -> x.getId().getEntryNo().equals(input.entryNo())).findFirst()
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy giao dịch gốc."));
+        if (journal.correctionEntry(post.account().id(),input.entryNo()))
+            throw new ConflictException("Giao dịch hiệu chỉnh phải được đảo bằng phiên bản hiệu chỉnh đơn nghỉ.");
         requireBasis(post, original.getBusinessDate());
         if ((original.getTransactionKind()!=ACCRUAL && original.getTransactionKind()!=ADJUSTMENT)
                 || rows.stream().anyMatch(x -> input.entryNo().equals(x.getReversesEntryNo())))

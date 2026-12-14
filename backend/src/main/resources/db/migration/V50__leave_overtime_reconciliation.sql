@@ -1,0 +1,174 @@
+-- Effective rights may move; approved requests, ledger entries and rollover caps never change.
+ALTER TABLE leave_balance_transactions ADD COLUMN correction_key UUID
+    REFERENCES leave_shift_corrections(request_key) DEFERRABLE INITIALLY DEFERRED;
+CREATE TABLE leave_correction_funding (
+    sequence_no BIGINT GENERATED ALWAYS AS IDENTITY UNIQUE,
+    request_key UUID PRIMARY KEY REFERENCES leave_shift_corrections(request_key) DEFERRABLE INITIALLY DEFERRED,
+    source_id BIGINT NOT NULL REFERENCES leave_entitlements(id),
+    target_id BIGINT NOT NULL REFERENCES leave_entitlements(id),
+    credit_id BIGINT NOT NULL REFERENCES leave_entitlements(id),
+    credit_no BIGINT,
+    debit_no BIGINT NOT NULL,
+    credited NUMERIC NOT NULL CHECK(credited>=0 AND credited<=0.5),
+    CHECK(source_id<>target_id), CHECK((credited=0)=(credit_no IS NULL)),
+    FOREIGN KEY(credit_id,credit_no) REFERENCES leave_balance_transactions(entitlement_id,entry_no),
+    FOREIGN KEY(target_id,debit_no) REFERENCES leave_balance_transactions(entitlement_id,entry_no)
+);
+CREATE TABLE leave_correction_carry_routes (
+    request_key UUID NOT NULL REFERENCES leave_correction_funding(request_key) DEFERRABLE INITIALLY DEFERRED,
+    source_id BIGINT NOT NULL REFERENCES leave_year_transfers(source_id),
+    target_id BIGINT NOT NULL REFERENCES leave_entitlements(id),
+    days NUMERIC NOT NULL CHECK(days>=0 AND days<=0.5),
+    PRIMARY KEY(request_key,source_id)
+);
+CREATE TRIGGER correction_funding_immutable BEFORE UPDATE OR DELETE ON leave_correction_funding
+    FOR EACH ROW EXECUTE FUNCTION employee_history_immutable();
+CREATE TRIGGER correction_funding_no_truncate BEFORE TRUNCATE ON leave_correction_funding
+    FOR EACH STATEMENT EXECUTE FUNCTION employee_history_immutable();
+CREATE TRIGGER correction_route_immutable BEFORE UPDATE OR DELETE ON leave_correction_carry_routes
+    FOR EACH ROW EXECUTE FUNCTION employee_history_immutable();
+CREATE TRIGGER correction_route_no_truncate BEFORE TRUNCATE ON leave_correction_carry_routes
+    FOR EACH STATEMENT EXECUTE FUNCTION employee_history_immutable();
+
+CREATE FUNCTION check_leave_correction_funding() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+DECLARE c leave_shift_corrections%ROWTYPE; f leave_correction_funding%ROWTYPE;
+    source_year BIGINT; target_year BIGINT; destination BIGINT; amount NUMERIC:=0.5;
+    t leave_year_transfers%ROWTYPE; route leave_correction_carry_routes%ROWTYPE; hops INT:=0;
+BEGIN
+    SELECT * INTO STRICT c FROM leave_shift_corrections WHERE request_key=NEW.request_key;
+    IF NOT EXISTS(SELECT FROM leave_requests WHERE request_id=c.request_id AND leave_type_code='ANNUAL_LEAVE') THEN
+        IF EXISTS(SELECT FROM leave_correction_funding WHERE request_key=c.request_key) THEN
+            RAISE EXCEPTION 'Unexpected annual funding' USING ERRCODE='23514';
+        END IF;
+        RETURN NULL;
+    END IF;
+    SELECT e.id INTO STRICT source_year FROM leave_entitlements e JOIN scheduled_shifts s
+      ON s.employee_id=e.employee_id AND e.leave_year @> s.work_date WHERE s.id=c.before_shift_id;
+    SELECT e.id INTO STRICT target_year FROM leave_entitlements e JOIN scheduled_shifts s
+      ON s.employee_id=e.employee_id AND e.leave_year @> s.work_date WHERE s.id=c.after_shift_id;
+    IF source_year=target_year THEN
+        IF EXISTS(SELECT FROM leave_correction_funding WHERE request_key=c.request_key) THEN
+            RAISE EXCEPTION 'Unnecessary annual funding' USING ERRCODE='23514';
+        END IF;
+        RETURN NULL;
+    END IF;
+    SELECT * INTO STRICT f FROM leave_correction_funding WHERE request_key=c.request_key;
+    destination:=source_year;
+    LOOP
+        SELECT * INTO t FROM leave_year_transfers WHERE source_id=destination FOR UPDATE;
+        EXIT WHEN NOT FOUND;
+        hops:=hops+1;
+        amount:=least(amount,greatest(0,t.cap-t.transferred
+          -coalesce((SELECT sum(credited) FROM leave_reservation_settlements WHERE source_id=t.source_id),0)
+          -coalesce((SELECT sum(r.days) FROM leave_correction_carry_routes r
+              JOIN leave_correction_funding prior ON prior.request_key=r.request_key
+              WHERE r.source_id=t.source_id AND prior.sequence_no<f.sequence_no),0)));
+        SELECT * INTO STRICT route FROM leave_correction_carry_routes WHERE request_key=c.request_key AND source_id=destination;
+        IF route.target_id<>t.target_id OR route.days<>amount THEN
+            RAISE EXCEPTION 'Invalid frozen carry cap' USING ERRCODE='23514';
+        END IF;
+        destination:=t.target_id;
+    END LOOP;
+    IF (SELECT count(*) FROM leave_correction_carry_routes WHERE request_key=c.request_key)<>hops
+      OR f.source_id<>source_year OR f.target_id<>target_year OR f.credit_id<>destination OR f.credited<>amount
+      OR EXISTS(SELECT FROM leave_year_transfers WHERE source_id=target_year)
+      OR NOT EXISTS(SELECT FROM leave_balance_transactions l WHERE l.entitlement_id=target_year AND l.entry_no=f.debit_no
+          AND l.days=-0.5 AND l.correction_key=c.request_key AND l.transaction_kind='ADJUSTMENT'
+          AND l.related_leave_request_id=c.request_id AND l.actor_id=c.actor_id AND l.evidence_asset_id=c.evidence_asset_id)
+      OR (amount>0 AND NOT EXISTS(SELECT FROM leave_balance_transactions l WHERE l.entitlement_id=destination AND l.entry_no=f.credit_no
+          AND l.days=amount AND l.correction_key=c.request_key AND l.transaction_kind='ADJUSTMENT'
+          AND l.related_leave_request_id=c.request_id AND l.actor_id=c.actor_id AND l.evidence_asset_id=c.evidence_asset_id))
+    THEN RAISE EXCEPTION 'Incomplete cross-year Leave correction' USING ERRCODE='23514'; END IF;
+    RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER leave_correction_funded AFTER INSERT ON leave_shift_corrections
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_leave_correction_funding();
+CREATE CONSTRAINT TRIGGER leave_correction_funding_valid AFTER INSERT ON leave_correction_funding
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_leave_correction_funding();
+CREATE CONSTRAINT TRIGGER leave_correction_route_valid AFTER INSERT ON leave_correction_carry_routes
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_leave_correction_funding();
+
+CREATE FUNCTION check_leave_correction_entry() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+    IF NOT EXISTS(SELECT FROM leave_correction_funding f JOIN leave_shift_corrections c USING(request_key)
+        WHERE f.request_key=NEW.correction_key AND c.actor_id=NEW.actor_id AND c.reason=NEW.reason
+          AND c.evidence_asset_id=NEW.evidence_asset_id AND c.request_id=NEW.related_leave_request_id
+          AND NEW.transaction_kind='ADJUSTMENT' AND ((f.credit_id=NEW.entitlement_id AND f.credit_no=NEW.entry_no AND NEW.days=f.credited)
+            OR (f.target_id=NEW.entitlement_id AND f.debit_no=NEW.entry_no AND NEW.days=-0.5))) THEN
+        RAISE EXCEPTION 'Unlinked correction ledger entry' USING ERRCODE='23514';
+    END IF;
+    RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER leave_correction_entry_valid AFTER INSERT ON leave_balance_transactions
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN(NEW.correction_key IS NOT NULL)
+    EXECUTE FUNCTION check_leave_correction_entry();
+
+CREATE OR REPLACE FUNCTION apply_leave_correction() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    target bigint;
+BEGIN
+    SELECT target_employee_id INTO STRICT target FROM workflow_requests
+        WHERE id=NEW.request_id AND status='APPROVED' AND request_type='LEAVE' FOR UPDATE;
+    IF NEW.revision<>(SELECT coalesce(max(revision),0)+1 FROM leave_shift_corrections WHERE request_id=NEW.request_id) THEN
+        RAISE EXCEPTION 'Stale Leave revision' USING ERRCODE='23514';
+    END IF;
+    IF NOT EXISTS (
+        SELECT FROM scheduled_shifts a JOIN shift_revisions ar ON ar.id=a.shift_revision_id
+        JOIN scheduled_shifts b ON b.id=NEW.before_shift_id JOIN shift_revisions br ON br.id=b.shift_revision_id
+        JOIN leave_requests l ON l.request_id=NEW.request_id
+        WHERE a.id=NEW.after_shift_id AND a.employee_id=target AND b.employee_id=target
+          AND (a.work_date+ar.start_time) AT TIME ZONE a.business_timezone<=NEW.recorded_at
+          AND (b.work_date+br.start_time) AT TIME ZONE b.business_timezone<=NEW.recorded_at
+          AND (l.leave_type_code<>'COMPENSATORY_LEAVE' OR ar.end_time-ar.start_time=br.end_time-br.start_time)
+    ) THEN RAISE EXCEPTION 'Leave correction cannot change funded units' USING ERRCODE='23514'; END IF;
+    UPDATE leave_current_days d SET scheduled_shift_id=s.id,work_date=s.work_date,slot=s.slot
+    FROM scheduled_shifts s WHERE s.id=NEW.after_shift_id AND s.employee_id=target
+        AND d.request_id=NEW.request_id AND d.original_shift_id=NEW.original_shift_id
+        AND d.scheduled_shift_id=NEW.before_shift_id;
+    IF NOT FOUND THEN RAISE EXCEPTION 'Stale Leave shift' USING ERRCODE='23514'; END IF;
+    RETURN NEW;
+END $$;
+CREATE OR REPLACE FUNCTION validate_leave_settlement() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+DECLARE
+    original leave_balance_transactions%ROWTYPE;
+    transfer leave_year_transfers%ROWTYPE;
+    due NUMERIC;
+    destination BIGINT;
+    expected_kind TEXT;
+    final_state TEXT;
+BEGIN
+    SELECT * INTO STRICT original FROM leave_balance_transactions
+        WHERE entitlement_id=NEW.source_id AND entry_no=NEW.reserve_no;
+    SELECT status INTO final_state FROM workflow_requests WHERE id=NEW.request_id;
+    IF original.transaction_kind<>'RESERVE' OR original.related_leave_request_id IS DISTINCT FROM NEW.request_id
+        OR (NEW.kind='CONSUME' AND final_state<>'APPROVED')
+        OR (NEW.kind='RELEASE' AND final_state NOT IN ('REJECTED','CANCELLED'))
+        OR (NEW.kind='REFUND' AND (final_state<>'CANCELLED' OR NOT EXISTS (
+            SELECT FROM leave_reservation_settlements WHERE source_id=NEW.source_id AND reserve_no=NEW.reserve_no AND kind='CONSUME')))
+        OR NOT EXISTS (
+            SELECT FROM leave_workflow_commands cmd WHERE cmd.request_key=NEW.request_key AND
+            ((NEW.kind='CONSUME' AND cmd.workflow_id=NEW.request_id AND cmd.operation='APPROVE')
+             OR (NEW.kind='RELEASE' AND cmd.workflow_id=NEW.request_id AND cmd.operation IN ('REJECT','WITHDRAW'))
+             OR (NEW.kind='REFUND' AND cmd.operation='APPROVE' AND EXISTS (
+                SELECT FROM leave_approval_evidence e WHERE e.request_id=cmd.workflow_id AND e.original_leave_request_id=NEW.request_id))))
+    THEN RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Invalid leave settlement origin'; END IF;
+
+    due:=CASE WHEN NEW.kind='CONSUME' THEN 0 ELSE -original.days END;
+    destination:=NEW.source_id;
+    expected_kind:=CASE WHEN NEW.kind='REFUND' THEN 'CANCELLATION_REFUND' ELSE 'RELEASE' END;
+    SELECT * INTO transfer FROM leave_year_transfers WHERE source_id=NEW.source_id FOR UPDATE;
+    IF FOUND AND NEW.kind<>'CONSUME' THEN
+        destination:=transfer.target_id;
+        expected_kind:='PRIOR_YEAR_RELEASE';
+        due:=least(due,transfer.cap-transfer.transferred-coalesce((SELECT sum(days) FROM leave_correction_carry_routes WHERE source_id=NEW.source_id),0)-coalesce((
+            SELECT sum(credited) FROM leave_reservation_settlements
+            WHERE source_id=NEW.source_id AND credit_id=destination AND request_key<>NEW.request_key),0));
+    END IF;
+    IF NEW.credited<>due OR (due>0 AND NOT EXISTS (
+        SELECT FROM leave_balance_transactions l JOIN leave_workflow_commands c ON c.request_key=NEW.request_key
+        WHERE l.entitlement_id=destination AND NEW.credit_id=destination AND l.entry_no=NEW.credit_no
+          AND l.days=due AND l.related_leave_request_id=NEW.request_id AND l.transaction_kind=expected_kind
+          AND l.actor_id=c.actor_id
+    )) THEN RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Incorrect leave settlement amount'; END IF;
+    RETURN NULL;
+END $$;

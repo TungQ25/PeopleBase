@@ -1219,6 +1219,40 @@ class LeavePolicyIntegrationTests {
 
     @Autowired LeaveCorrectionService corrections;
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"0", "0.5", "1"})
+    void crossYearCorrectionUsesFrozenCapAndAtomicFunding(String capText) {
+        long employee = newFund();
+        var next = YEAR.plusYears(1);
+        shifts(employee,false,TODAY,next.plusDays(1));
+        var policy = policies.create(new PolicyCreate(code(),"reconcile",TODAY,BigDecimal.ONE,new BigDecimal(capText),"cap"),OWNER);
+        assignments.assign(employee,new Assign(policy.id(),null,TODAY,"annual"),OWNER);
+        recordBalance(employee,new Adjust(UUID.randomUUID(),TODAY,BigDecimal.ONE,evidence(),"fund"));
+        var pending=submit(requests.save(employee,null,draft(Type.ANNUAL_LEAVE,new Detail(TODAY,Unit.MORNING_SHIFT)),OWNER));
+        var reviewer=authorized("leave.approve_hr");
+        var ready=route(pending,reviewer);
+        workflow.act(employee,pending.id(),action(ready.version(),Operation.APPROVE),reviewer);
+        long original=id("select scheduled_shift_id from leave_request_days where request_id=?",pending.id());
+        clock.day=next.plusDays(2);
+        balances.execute(employee,next,new Open(UUID.randomUUID(),"next"),OWNER);
+        balances.execute(employee,next,new Carry(UUID.randomUUID(),"frozen rollover"),OWNER);
+        var input=new Correction(UUID.randomUUID(),0L,original,new Detail(next.plusDays(1),Unit.MORNING_SHIFT),evidence(),"move across year");
+        if (capText.equals("0")) {
+            assertThatThrownBy(()->corrections.correct(employee,pending.id(),input,OWNER)).isInstanceOf(ConflictException.class);
+            assertThat(id("select count(*) from leave_correction_funding where request_key=?",input.requestKey())).isZero();
+            assertThat(id("select scheduled_shift_id from leave_current_days where request_id=?",pending.id())).isEqualTo(original);
+            return;
+        }
+        var result=corrections.correct(employee,pending.id(),input,OWNER);
+        assertThat(corrections.correct(employee,pending.id(),input,OWNER)).isEqualTo(result);
+        assertThat(id("select count(*) from leave_request_days where request_id=? and scheduled_shift_id=?",pending.id(),original)).isOne();
+        assertThat(balances.balance(employee,YEAR,OWNER).used()).isEqualByComparingTo("0");
+        assertThat(balances.balance(employee,next,OWNER).used()).isEqualByComparingTo("0.5");
+        assertThat(balances.balance(employee,next,OWNER).available()).isEqualByComparingTo(capText.equals("1")?"0.5":"0");
+        assertThat(jdbc.queryForObject("select credited from leave_correction_funding where request_key=?",BigDecimal.class,input.requestKey()))
+                .isEqualByComparingTo(capText.equals("1")?"0.5":"0");
+    }
+
     @Test void historicalCorrectionKeepsOriginalAndMovesOnlyEffectiveSlot() throws Exception {
         long employee = employee(true);
         shifts(employee,true,TODAY,TODAY.plusDays(1));
