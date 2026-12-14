@@ -55,8 +55,9 @@ CREATE FUNCTION attendance_automation_source_key(target bigint,day date,at_time 
   'ended',NOT EXISTS(SELECT FROM scheduled_shifts s JOIN shift_revisions r ON r.id=s.shift_revision_id WHERE s.employee_id=target AND s.work_date=day
       AND (day+r.end_time) AT TIME ZONE s.business_timezone>at_time),
   'leave',(SELECT coalesce(jsonb_agg(to_jsonb(l) ORDER BY l.request_id,l.slot),'[]') FROM leave_effective_slots l WHERE l.employee_id=target AND l.work_date=day),
-  'ot',(SELECT coalesce(jsonb_agg(jsonb_build_array(d.id,w.status,d.confirmation_status,d.current_confirmation_no) ORDER BY d.id),'[]')
-      FROM overtime_request_details d JOIN workflow_requests w ON w.id=d.request_id WHERE d.employee_id=target AND d.work_date=day)
+  'ot',(SELECT coalesce(jsonb_agg(jsonb_build_array(d.id,w.status,d.confirmation_status,d.current_confirmation_no,
+          upper(d.approved_span)<=at_time,upper(d.approved_span)+make_interval(mins=>p.confirmation_deadline_minutes)<=at_time) ORDER BY d.id),'[]')
+      FROM overtime_request_details d JOIN workflow_requests w ON w.id=d.request_id JOIN overtime_policies p ON p.id=d.policy_id WHERE d.employee_id=target AND d.work_date=day)
  )::text)
 $$;
 
@@ -71,3 +72,29 @@ BEGIN
 END $$;
 CREATE CONSTRAINT TRIGGER automation_attempt_source AFTER INSERT ON attendance_automation_attempts
  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION require_automation_attempt_source();
+
+CREATE TABLE overtime_deadline_events (
+ detail_id bigint NOT NULL REFERENCES overtime_request_details(id),
+ confirmation_no integer NOT NULL CHECK(confirmation_no>=0),
+ deadline timestamptz NOT NULL,
+ issue_id bigint NOT NULL REFERENCES overtime_issues(id),
+ actor_id bigint NOT NULL REFERENCES user_accounts(id),
+ observed_at timestamptz NOT NULL CHECK(observed_at>=deadline),
+ PRIMARY KEY(detail_id,confirmation_no)
+);
+CREATE TRIGGER immutable BEFORE UPDATE OR DELETE ON overtime_deadline_events FOR EACH ROW EXECUTE FUNCTION employee_history_immutable();
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON overtime_deadline_events FOR EACH STATEMENT EXECUTE FUNCTION employee_history_immutable();
+CREATE FUNCTION require_overtime_deadline_event() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF NOT EXISTS(SELECT FROM overtime_request_details d JOIN overtime_confirmation_deadlines v ON v.detail_id=d.id
+   JOIN overtime_issues i ON i.id=NEW.issue_id AND i.detail_id=d.id AND i.code='OVERDUE_CONFIRMATION' AND i.blocking
+   WHERE d.id=NEW.detail_id AND d.last_confirmation_no=NEW.confirmation_no AND d.current_confirmation_no IS NULL
+     AND v.deadline=NEW.deadline AND i.resolved_at IS NULL AND i.created_by_id=NEW.actor_id
+     AND EXISTS(SELECT FROM audit_logs a WHERE a.entity_type='OvertimeDetail' AND a.entity_id=d.id AND a.actor_id=NEW.actor_id
+       AND a.action='OVERTIME_CONFIRMATION_OVERDUE')) THEN
+  RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='Deadline event requires overdue detail, blocking issue and atomic audit';
+ END IF;
+ RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER overtime_deadline_event_complete AFTER INSERT ON overtime_deadline_events
+ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION require_overtime_deadline_event();

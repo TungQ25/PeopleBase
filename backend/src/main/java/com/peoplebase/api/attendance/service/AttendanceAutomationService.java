@@ -13,15 +13,18 @@ import org.springframework.stereotype.Service;
 public class AttendanceAutomationService {
     private final AttendanceAutomationQueue queue;
     private final AttendanceAutomationProcessor processor;
+    private final com.peoplebase.api.overtime.service.OvertimeAutomationService overtime;
     public record Batch(int claimed,int calculated,int waiting,int failed) {}
     public Batch drain(int limit,String username) {
         var claims=queue.claim(limit,username);int calculated=0,waiting=0,failed=0;
         for(var claim:claims)try {
             if("CALCULATED".equals(processor.process(claim,username)))calculated++;else waiting++;
+            if(overtime.processDay(claim.employee(),claim.date(),username).failed()>0)queue.retryOvertime(claim,username);
         }catch(RuntimeException error) {
             failed++;
             String code=error instanceof AttendanceCalculationNotReadyException notReady?notReady.code():"COMMAND_REJECTED";
             try{queue.failed(claim,code,username);}catch(RuntimeException lostAuthority){log.warn("Automation claim {} remains fenced until recovery",claim.id());}
+            overtime.processDay(claim.employee(),claim.date(),username);
         }
         return new Batch(claims.size(),calculated,waiting,failed);
     }

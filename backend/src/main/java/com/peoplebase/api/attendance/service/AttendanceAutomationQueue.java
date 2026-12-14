@@ -97,6 +97,14 @@ public class AttendanceAutomationQueue {
                 claim.id(),claim.sequence(),claim.token(),actor.accountId(),code,Timestamp.from(clock.instant()));
     }
 
+    @Transactional(propagation=Propagation.REQUIRES_NEW,isolation=Isolation.READ_COMMITTED)
+    public void retryOvertime(Claim claim,String username) {
+        var actor=access.lock(username);access.staff(actor,claim.employee(),claim.date(),AttendanceCalculationService.CALCULATE,AttendanceCalculationService.PROTECTED);
+        int changed=jdbc.update("update attendance_automation_tasks set state='WAITING',available_at=?,finished_key=null where id=? and requested_seq=? and state='DONE'",
+                Timestamp.from(clock.instant().plusSeconds(30)),claim.id(),claim.sequence());
+        if(changed==1)access.audit(actor,"ATTENDANCE_AUTOMATION_OT_RETRY","AttendanceAutomationTask",claim.id(),"OT source requires retry/reconciliation",Map.of("sequence",Long.toString(claim.sequence())));
+    }
+
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
     public List<Map<String,Object>> status(long employee,LocalDate from,LocalDate to,String username) {
         if(from==null || to==null || !to.isAfter(from) || from.plusDays(366).isBefore(to))throw new BusinessRuleException("Khoảng ngày không hợp lệ.");

@@ -312,6 +312,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired com.peoplebase.api.attendance.service.AttendanceAutomationQueue automationQueue;
     @Autowired com.peoplebase.api.attendance.service.AttendanceAutomationService automation;
     @Autowired com.peoplebase.api.attendance.service.AttendanceAutomationProcessor automationProcessor;
+    @Autowired com.peoplebase.api.overtime.service.OvertimeAutomationService overtimeAutomation;
     @Autowired com.peoplebase.api.auth.security.JwtTokenService deviceJwt;
     @Autowired com.peoplebase.api.auth.repository.UserAccountRepository deviceAccounts;
     long ownerId, settingsId, departmentId, teamId, positionId;
@@ -5475,6 +5476,44 @@ class ManualAttendanceIntegrationTests {
         if(mode.equals("REPLAY")) {
             long before=count("select count(*) from attendance_calculation_runs");automationQueue.enqueue(f.employee(),DAY,DAY.plusDays(1),UUID.randomUUID(),"Explicit replay",OWNER);
             assertThat(automation.drain(10,OWNER).calculated()).isOne();assertThat(count("select count(*) from attendance_calculation_runs")).isEqualTo(before);
+        }
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"CALCULATE","MISSING","OVERDUE","ROLLBACK"})
+    void automationCalculatesOvertimeAndKeepsSoftDeadline(String mode) {
+        var date=LocalDate.now(ZoneId.of("Asia/Ho_Chi_Minh")).with(java.time.temporal.TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).minusWeeks(1);
+        clock.time.set(at(date.minusDays(1),9,0,0));var f=fixture(true,true,false,date);clock.time.set(at(date,8,0,0));
+        long contract=id("insert into contracts(contract_code,employee_id,contract_type,start_date,signed_date,updated_by_id) values (?,?,'INDEFINITE_TERM',?,?,?) returning id",code(),f.employee(),date,date,ownerId);
+        jdbc.update("update contracts set status='ACTIVE',finalized_by_id=?,finalized_at=?,version=version+1 where id=?",ownerId,Timestamp.from(clock.instant()),contract);
+        String reviewer=member();long request=calculationPaidOtRequest(f.employee(),f.schedule(),date,reviewer);
+        long detail=id("select id from overtime_request_details where request_id=?",request);
+        id("insert into attendance_periods(cycle_id,start_date,end_date,created_by_id) select cycle_id,?,?,? from attendance_cycle_schedules where schedule_id=? returning id",date,date,ownerId,f.schedule());
+        clock.time.set(at(date,19,0,0));
+        for(var event:List.of(new CreateManualLogRequest(date,CHECK_IN,at(date,8,0,0),"Normal in",code(),null),new CreateManualLogRequest(date,CHECK_OUT,at(date,12,0,0),"Normal out",code(),null),new CreateManualLogRequest(date,CHECK_IN,at(date,18,0,0),"OT in",code(),null)))manual.create(f.employee(),event,OWNER);
+        if(!mode.equals("MISSING"))manual.create(f.employee(),new CreateManualLogRequest(date,CHECK_OUT,clock.instant(),"OT out",code(),null),OWNER);
+        if(mode.equals("OVERDUE"))clock.time.set(at(date,20,31,0));
+        if(mode.equals("ROLLBACK")) {
+            jdbc.execute("create function fail_auto_ot() returns trigger language plpgsql as $$ begin if NEW.action='OVERTIME_CALCULATE' then raise exception 'OT commit rollback'; end if; return null; end $$");
+            jdbc.execute("create constraint trigger fail_auto_ot after insert on audit_logs deferrable initially deferred for each row execute function fail_auto_ot()");
+        }
+        automationQueue.enqueue(f.employee(),date,date.plusDays(1),UUID.randomUUID(),"Automatic OT source",OWNER);automation.drain(10,OWNER);
+        if(mode.equals("ROLLBACK")) {
+            assertThat(count("select count(*) from overtime_calculations")).isZero();assertThat(count("select count(*) from current_attendance_calculations")).isOne();
+            assertThat(automationQueue.status(f.employee(),date,date.plusDays(1),OWNER).getFirst().get("state")).isEqualTo("WAITING");
+            jdbc.execute("drop trigger fail_auto_ot on audit_logs");jdbc.execute("drop function fail_auto_ot()");clock.time.set(clock.instant().plusSeconds(31));automation.drain(10,OWNER);
+        }
+        assertThat(count("select count(*) from overtime_confirmation_versions")).isZero();assertThat(count("select count(*) from overtime_postings")).isZero();
+        long calculated=id("select id from overtime_calculations where detail_id=?",detail);
+        if(mode.equals("MISSING")) {
+            assertThat(jdbc.queryForObject("select exception_code from overtime_calculations where id=?",String.class,calculated)).isEqualTo("MISSING_OR_OUTSIDE");
+            assertThat(count("select count(*) from overtime_calculations where calculated_span is null")).isOne();
+        }else assertThat(jdbc.queryForObject("select extract(epoch from upper(calculated_span)-lower(calculated_span)) from overtime_calculations where id=?",BigDecimal.class,calculated)).isEqualByComparingTo("3600");
+        if(mode.equals("OVERDUE")) {
+            assertThat(count("select count(*) from overtime_deadline_events where detail_id=?",detail)).isOne();
+            overtimeAutomation.processDay(f.employee(),date,OWNER);assertThat(count("select count(*) from overtime_deadline_events where detail_id=?",detail)).isOne();
+            var confirmed=calculationOtConfirm.act(f.employee(),request,detail,new com.peoplebase.api.overtime.dto.OvertimeConfirmationDtos.Command(UUID.randomUUID(),com.peoplebase.api.overtime.dto.OvertimeConfirmationDtos.Operation.CONFIRM,0,calculated,null,null,null,"Late confirmation reviewed"),reviewer);
+            assertThat(confirmed.overdue()).isTrue();assertThat(count("select count(*) from overtime_issues where detail_id=? and code='OVERDUE_CONFIRMATION' and resolved_at is null",detail)).isZero();
         }
     }
 
