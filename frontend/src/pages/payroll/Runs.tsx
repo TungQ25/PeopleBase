@@ -1,3 +1,4 @@
+import { Breakdown, RunDetail } from "./Breakdown";
 import { useState } from "react";
 import { useAuth } from "../../context/AuthContext";
 import { Alert } from "../../components/Common";
@@ -51,6 +52,7 @@ export function Runs({ ctx }: { ctx: Context }) {
             chụp v{r.snapshotVersion}
           </p>
           <Amounts data={r} />
+          <RunDetail ctx={ctx} row={r} />
         </div>
       ))}
       <div className="ws-tools">
@@ -123,6 +125,7 @@ function Calculation({ ctx, h }: { ctx: Context; h: Header }) {
               {data.snapshotId} · {data.engineVersion}
             </p>
             <Amounts data={data.result} />
+            <Breakdown employees={data.result.employees} />
             <div>
               <button
                 className="button button-primary"
