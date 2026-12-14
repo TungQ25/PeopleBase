@@ -21,6 +21,9 @@ export type IconName =
   | 'mail'
   | 'phone'
   | 'calendar'
+  | 'calendarDays'
+  | 'clipboardCheck'
+  | 'receipt'
   | 'location'
   | 'copy'
   | 'check'
@@ -61,6 +64,9 @@ const paths: Record<IconName, string[]> = {
   mail: ['M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z', 'm22 6-10 7L2 6'],
   phone: ['M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6A19.79 19.79 0 0 1 2.12 4.2 2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.8a2 2 0 0 1-.45 2.11L8.09 8.91a16 16 0 0 0 6 6l1.28-1.28a2 2 0 0 1 2.11-.45c.9.34 1.84.57 2.8.7A2 2 0 0 1 22 16.92Z'],
   calendar: ['M3 5h18v16H3z', 'M16 3v4', 'M8 3v4', 'M3 10h18'],
+  calendarDays: ['M5 5h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V7q0-2 2-2Z', 'M16 3v4M8 3v4M3 10h18', 'M8 14h.01M12 14h.01M16 14h.01M8 17h.01M12 17h.01M16 17h.01'],
+  clipboardCheck: ['M9 5H6q-2 0-2 2v13q0 2 2 2h12q2 0 2-2V7q0-2-2-2h-3', 'M9 2h6v5H9Z', 'm8 14 3 3 5-6'],
+  receipt: ['M5 22V3l3 2 4-2 4 2 3-2v19l-3-2-4 2-4-2Z', 'M9 10h6M9 14h6'],
   location: ['M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z', 'M12 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z'],
   copy: ['M8 8h12v12H8z', 'M4 16H3V3h13v1'],
   check: ['m5 12 4 4L19 6'],
