@@ -36,7 +36,7 @@ export const developmentNavigationPreview = import.meta.env?.DEV === true && imp
 export const navigationCatalog: readonly NavigationSection[] = [
   { id: "workspace", label: "Không gian làm việc", items: [
     ready("overview", "UI-02", vi.navigation.overview, "/dashboard", "dashboard", "overview"),
-    pending("my-tasks", "UI-03", "Công việc của tôi", "/my-tasks", "tasks", "tasks", "PREVIEW"),
+    ready("my-tasks", "UI-03", "Công việc của tôi", "/my-tasks", "tasks", "tasks"),
   ] },
   { id: "personal", label: "Cá nhân", items: [
     ready("profile", "UI-04", vi.access.myProfile, "/profile", "profile", "profile"),

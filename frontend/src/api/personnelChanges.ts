@@ -28,7 +28,7 @@ export interface Detail {
   entry: Change; version: number; requesterId: number; createdAt: string; updatedAt: string; reason: string | null;
   source: Assignment; current: Assignment | null; proposed: Omit<Assignment, "id" | "from" | "to">;
   actions: Action[]; canEdit: boolean;
-  steps: { number: number; code: string; status: string; decision: string | null; actorId: number | null; decidedAt: string | null }[];
+  steps: { number: number; code: string; status: string; decision: string | null; actorId: number | null; decidedAt: string | null; reason: string | null }[];
   issues: { code: string; state: string; blocking: boolean; createdAt: string; resolvedAt: string | null }[];
 }
 interface History {
@@ -40,8 +40,28 @@ export interface Options {
   destinations: { departmentId: number; department: string; teamId: number; team: string }[];
 }
 
+export type WorkflowAction = "submit" | "approve" | "reject" | "cancel";
+export interface Commands {
+  version: number; canSubmit: boolean; canCancel: boolean; canDecide: boolean;
+  route: string | null; taskId: number | null; step: number | null; taskVersion: number | null;
+  stepCode: string | null; unavailable: string | null; cancellationReason: string | null;
+}
+export interface InboxItem {
+  entry: Change; version: number; taskId: number; taskVersion: number; step: number; stepCode: string;
+}
+interface Inbox { items: InboxItem[]; total: number; page: number; size: number }
+
 const base = "/api/personnel-changes";
 export const personnelApi = {
+  inbox: (filters: string) => request<Inbox>(base + "/my-tasks?" + filters),
+  commands: (id: number, version: number) => request<Commands>(base + "/" + id + "/workflow?version=" + version),
+  command: (id: number, action: WorkflowAction, current: Commands, reason: string) => {
+    const { version, step, taskId, taskVersion } = current;
+    const body = action === "submit" ? { version } : action === "cancel" ? { version, reason } :
+      { version, step, taskId, taskVersion, reason: reason || undefined };
+    return request<{status: ChangeStatus; version: number}>(base + "/" + id + "/" + action,
+      { method: "POST", body: JSON.stringify(body) });
+  },
   directory: (filters: string) => request<Directory>(base + "?" + filters),
   detail: (id: string) => request<Detail>(base + "/" + encodeURIComponent(id)),
   history: (employeeId: string) => request<History>("/api/employees/" + encodeURIComponent(employeeId) + "/assignment-history"),

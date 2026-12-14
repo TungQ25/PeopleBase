@@ -1,5 +1,13 @@
 import { vi } from "./vi.ts";
 
+const steps: Record<string, string> = {
+  MINOR_HR: "Chuyên viên nhân sự hoặc Trưởng phòng Nhân sự",
+  MAJOR_HR: "Trưởng phòng Nhân sự",
+  MAJOR_CEO: "Tổng giám đốc",
+  CEO_ESCALATION: "Tổng giám đốc (thay bước nhân sự)",
+};
+export const approvalStep = (code: string) => steps[code] ?? code;
+
 export const levels = {
   EMPLOYEE: vi.people.employees,
   TEAM_MANAGER: vi.access.teamManager,

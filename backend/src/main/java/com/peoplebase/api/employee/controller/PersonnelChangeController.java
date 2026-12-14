@@ -3,6 +3,8 @@ package com.peoplebase.api.employee.controller;
 import com.peoplebase.api.employee.dto.PersonnelChange.*;
 import com.peoplebase.api.employee.service.PersonnelChangeDrafts;
 import com.peoplebase.api.employee.service.PersonnelChangeQuery;
+import com.peoplebase.api.employee.service.PersonnelChangeWorkflow;
+import com.peoplebase.api.common.exception.ConflictException;
 import com.peoplebase.api.workflow.enums.WorkflowRequestStatus;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -18,6 +20,44 @@ import java.time.LocalDate;
 public class PersonnelChangeController {
     private final PersonnelChangeQuery query;
     private final PersonnelChangeDrafts drafts;
+    private final PersonnelChangeWorkflow workflow;
+
+    @GetMapping("/personnel-changes/my-tasks")
+    public Inbox inbox(Authentication actor, @RequestParam(required = false) String search,
+                       @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "20") int size) {
+        return workflow.inbox(actor.getName(),search,page,size);
+    }
+
+    @GetMapping("/personnel-changes/{id}/workflow")
+    public Commands commands(Authentication actor, @PathVariable long id, @RequestParam long version) {
+        return workflow.commands(actor.getName(),id,version);
+    }
+
+    @PostMapping("/personnel-changes/{id}/submit")
+    public Outcome submit(Authentication actor, @PathVariable long id, @Valid @RequestBody Submit input) {
+        return workflow.submit(actor.getName(),id,input);
+    }
+
+    @PostMapping("/personnel-changes/{id}/cancel")
+    public Outcome cancel(Authentication actor, @PathVariable long id, @Valid @RequestBody Cancel input) {
+        return workflow.cancel(actor.getName(),id,input);
+    }
+
+    @PostMapping("/personnel-changes/{id}/approve")
+    public Outcome approve(Authentication actor, @PathVariable long id, @Valid @RequestBody Decision input) {
+        return checked(workflow.decide(actor.getName(),id,input,true));
+    }
+
+    @PostMapping("/personnel-changes/{id}/reject")
+    public Outcome reject(Authentication actor, @PathVariable long id, @Valid @RequestBody Decision input) {
+        return checked(workflow.decide(actor.getName(),id,input,false));
+    }
+
+    private Outcome checked(Outcome outcome) {
+        if ("ACCESS_REVOKED".equals(outcome.blocked())) throw com.peoplebase.api.auth.service.AuthorizationService.denied();
+        if (outcome.blocked()!=null) throw new ConflictException(outcome.blocked());
+        return outcome;
+    }
 
     @GetMapping("/personnel-changes")
     public Directory directory(Authentication actor, @RequestParam(required = false) String search,

@@ -1,10 +1,12 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { ChangeWorkflow } from "../components/ChangeWorkflow";
+import type { InboxItem } from "../api/personnelChanges";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ApiRequestError, errorMessage } from "../api/client";
 import { personnelApi, type Detail, type Kind, type ChangeStatus } from "../api/personnelChanges";
 import { Alert, EmptyState, LoadingState, PageHeader } from "../components/Common";
 import { ChangeDraft } from "../components/ChangeDraft";
-import { levels } from "../locale/labels";
+import { approvalStep, levels } from "../locale/labels";
 import { vi } from "../locale/vi";
 import { formatDate, formatDateTime, formatNumber } from "../utils/format";
 import "./PersonnelChanges.css";
@@ -19,6 +21,11 @@ const statuses: Record<ChangeStatus,string> = {
   CANCELLED: "Đã hủy", REJECTED: "Từ chối",
 };
 const steps: Record<string,string> = { ...statuses, WAITING: "Chưa đến bước", APPROVE: "Đồng ý", REJECT: "Từ chối" };
+const issues: Record<string,string> = {
+  SOURCE_CHANGED: "Phân công nguồn đã thay đổi", DATE_PASSED: "Ngày đề xuất đã qua",
+  AUTHORITY_CHANGED: "Người duyệt không còn đủ thẩm quyền", ROUTE_CHANGED: "Tuyến duyệt đã thay đổi",
+  INVALID_PLAN: "Kế hoạch không còn hợp lệ",
+};
 const label = vi.navigation.personnelChanges;
 const back = <Link className="text-button" to={base}>← Danh sách đề xuất</Link>;
 
@@ -32,7 +39,7 @@ function useResource<T>(load: (key: string) => Promise<T>, key: string) {
     return () => { active = false; };
   }, [attempt, key, load]);
   const current = result?.key === key && result.attempt === attempt ? result : undefined;
-  const retry = () => setAttempt(value => value + 1);
+  const retry = useCallback(() => setAttempt(value => value + 1), []);
   const error = current?.error;
   const state = !current ? <LoadingState /> : error ? <Alert>
     {error instanceof ApiRequestError && error.status === 403 ? "Bạn không có quyền xem dữ liệu này." : errorMessage(error)}
@@ -119,17 +126,19 @@ function ChangeDetail({id}: {id:string}) {
       <span>Tạo bởi tài khoản #{data.requesterId} · {formatDateTime(data.createdAt)}</span>
       <p>Lý do · {data.reason || "Chưa cung cấp"}</p>
     </section>
-    {entry.blocked && <Alert type="warning">Có vấn đề đang chặn áp dụng. Phân công chưa được thay đổi bởi đề xuất này.</Alert>}
+    {entry.blocked && <Alert type="warning">Có vấn đề đang chặn xử lý. Phân công chưa được thay đổi bởi đề xuất này.</Alert>}
     <Comparison value={data} />
     <section className="panel"><h2>Phê duyệt và quyết định</h2>
+      <ChangeWorkflow key={data.version} detail={data} reload={retry} />
       <p>{data.actions.map(a => kinds[a.type]).join(" + ")}{entry.currentStep && " · Bước hiện tại " + entry.currentStep}</p>
       {!data.steps.length && <p>Chưa có bước phê duyệt được ghi nhận.</p>}
-      {data.steps.map(s => <p key={s.number}>Bước {s.number} · {s.code} · {steps[s.decision ?? s.status] ?? s.status}
-        {s.actorId && " · Tài khoản #"+s.actorId} {s.decidedAt && formatDateTime(s.decidedAt)}</p>)}
+      {data.steps.map(s => <p key={s.number}>Bước {s.number} · {approvalStep(s.code)} · {steps[s.decision ?? s.status] ?? s.status}
+        {s.actorId && " · Tài khoản #"+s.actorId} {s.decidedAt && formatDateTime(s.decidedAt)}
+        {s.reason && <small>Lý do · {s.reason}</small>}</p>)}
     </section>
-    <section className="panel"><h2>Vấn đề khi áp dụng</h2>
+    <section className="panel"><h2>Vấn đề cần xử lý</h2>
       {!data.issues.length && <p>Chưa ghi nhận vấn đề.</p>}
-      {data.issues.map((issue,i) => <p key={i}>{issue.code} · {issue.state === "OPEN" ?
+      {data.issues.map((issue,i) => <p key={i}>{issues[issue.code] ? issues[issue.code]+" ("+issue.code+")" : issue.code} · {issue.state === "OPEN" ?
         issue.blocking ? "Đang chặn" : "Đang mở" : "Đã xử lý"} · {formatDateTime(issue.createdAt)}</p>)}
     </section>
     {editing && data.canEdit && <ChangeDraft detail={data} close={() => setEditing(false)}
@@ -156,6 +165,72 @@ function AssignmentHistory({employeeId}: {employeeId:string}) {
       {!data.appointments.length && <p>Không có nhiệm kỳ trong phạm vi được xem.</p>}
       {data.appointments.map((a,i) => <p key={i}>{a.department} {a.team && " / "+a.team} · {period(a.from,a.to)}</p>)}
     </section></>;
+}
+
+export function MyTasksPage() {
+  const [params,setParams] = useSearchParams();
+  const [selected,setSelected] = useState<string>();
+  const {data,state,retry} = useResource(personnelApi.inbox,params.toString());
+  useEffect(() => {
+    // Discard the previous projection when returning to the tab or after a capability change.
+    const refresh = () => { if (!document.hidden) retry(); };
+    window.addEventListener("focus",refresh);
+    document.addEventListener("visibilitychange",refresh);
+    const interval = window.setInterval(refresh,30000);
+    return () => {
+      window.removeEventListener("focus",refresh);
+      document.removeEventListener("visibilitychange",refresh);
+      window.clearInterval(interval);
+    };
+  }, [retry]);
+  const key = (row: InboxItem) => [row.entry.id,row.step,row.taskId,row.taskVersion,row.version].join("-");
+  const preview = data?.items.find(row => key(row) === selected) ?? data?.items[0];
+  function page(index: number) {
+    const next = new URLSearchParams(params);
+    next.set("page",String(index));
+    setParams(next);
+  }
+  return <div className="page personnel-changes">
+    <PageHeader title="Công việc của tôi" description="Đề xuất biến động nhân sự đang chờ bạn quyết định."
+      action={<button className="button button-secondary" onClick={retry}>Làm mới</button>} />
+    <div className="pc-inbox">
+      <section className="panel">
+        <h2>Chờ tôi duyệt{data && " · "+formatNumber(data.total)}</h2>
+        <form className="pc-task-search" key={params.toString()} onSubmit={e => {
+          e.preventDefault();
+          const search = String(new FormData(e.currentTarget).get("search")).trim();
+          setParams(search ? {search} : {});
+        }}>
+          <input name="search" aria-label="Tìm công việc" type="search" maxLength={150}
+            placeholder="Mã đề xuất, mã hoặc tên nhân viên" defaultValue={params.get("search") ?? ""}/>
+          <button className="button button-secondary">Tìm</button>
+        </form>
+        {state}
+        {data && !data.items.length && <EmptyState title="Không có công việc phù hợp"
+          description="Chỉ hiển thị bước duyệt bạn có thể thực hiện ở thời điểm hiện tại." />}
+        {data?.items.map(row => <button type="button" key={key(row)} className="pc-task"
+          onClick={() => setSelected(key(row))} aria-pressed={row === preview}>
+          <strong>{row.entry.employee.fullName} · {kinds[row.entry.kind]}</strong>
+          <small>{row.entry.code}</small>
+          <span>Bước {row.step} · {approvalStep(row.stepCode)}</span>
+        </button>)}
+        {data && <div className="pc-pagination">
+          <span>Trang {data.page+1}</span>
+          <button className="button button-secondary" disabled={data.page===0} onClick={() => page(data.page-1)}>Trước</button>
+          <button className="button button-secondary" disabled={(data.page+1)*data.size>=data.total} onClick={() => page(data.page+1)}>Sau</button>
+        </div>}
+      </section>
+      {preview && <section className="panel pc-task-preview">
+        <h2>Chi tiết công việc</h2><span className="pc-status">Chờ duyệt</span>
+        <p>{preview.entry.code}</p>
+        <strong>{kinds[preview.entry.kind]}</strong>
+        <p>{preview.entry.employee.fullName} · {preview.entry.employee.employeeCode}</p>
+        <p>Ngày đề xuất hiệu lực · {formatDate(preview.entry.proposedEffectiveDate)}</p>
+        <p>Bước {preview.step} · {approvalStep(preview.stepCode)}</p>
+        <Link className="button button-primary" to={base+"/"+preview.entry.id}>Mở đề xuất</Link>
+      </section>}
+    </div>
+  </div>;
 }
 
 export function PersonnelChangesPage() {

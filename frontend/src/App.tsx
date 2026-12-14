@@ -10,7 +10,8 @@ import { DashboardPage } from "./pages/DashboardPage";
 import { OrganizationPage } from "./pages/OrganizationPage";
 import { OrganizationDetailPage } from "./pages/OrganizationDetailPage";
 import { EmployeesPage } from "./pages/EmployeesPage";
-import { PersonnelChangesPage } from "./pages/PersonnelChangesPage";
+import { lazy, Suspense } from "react";
+import { LoadingState } from "./components/Common";
 import { EmployeeFormPage } from "./pages/EmployeeFormPage";
 import { EmployeeDetailPage } from "./pages/EmployeeDetailPage";
 import { AccountsPage } from "./pages/AccountsPage";
@@ -20,6 +21,9 @@ import { AccountPasswordPage } from "./pages/AccountPasswordPage";
 import { AccessPage } from "./pages/AccessPage";
 import { ManagementLevelsPage } from "./pages/ManagementLevelsPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
+
+const MyTasksPage = lazy(() => import("./pages/PersonnelChangesPage").then(m => ({ default: m.MyTasksPage })));
+const PersonnelChangesPage = lazy(() => import("./pages/PersonnelChangesPage").then(m => ({ default: m.PersonnelChangesPage })));
 
 function App() {
   return (
@@ -100,8 +104,13 @@ function App() {
               }
             />
             <Route path="accounts/:id" element={<NavigationRoute id="accounts"><AccountDetailPage /></NavigationRoute>} />
+            <Route path="my-tasks" element={<NavigationRoute id="my-tasks">
+              <Suspense fallback={<LoadingState />}><MyTasksPage /></Suspense>
+            </NavigationRoute>} />
             {["personnel-changes", "personnel-changes/:id", "personnel-changes/history/:employeeId"].map(path =>
-              <Route key={path} path={path} element={<NavigationRoute id="personnel-changes"><PersonnelChangesPage /></NavigationRoute>} />)}
+              <Route key={path} path={path} element={<NavigationRoute id="personnel-changes">
+                <Suspense fallback={<LoadingState />}><PersonnelChangesPage /></Suspense>
+              </NavigationRoute>} />)}
             {navigationItems.filter((item) => item.availability !== "implemented").map((item) =>
               <Route key={item.id} path={item.to.slice(1)} element={<NavigationRoute id={item.id}><UnderDevelopmentPage id={item.id} /></NavigationRoute>} />)}
             <Route path="*" element={<NotFoundPage />} />

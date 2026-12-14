@@ -14,7 +14,7 @@ async function until(fn, label) {
   const end = Date.now() + 14000;
   while (!await fn()) { check(Date.now() < end, 'Timeout: ' + label); await sleep(80); }
 }
-async function browserTests() {
+async function browserTests(workflow) {
   const dir = lab + '/chrome-' + Date.now();
   fs.mkdirSync(dir);
   console.log('Chrome evidence '+dir);
@@ -108,7 +108,9 @@ async function browserTests() {
         const draft = u.origin===api && ((r.method==='POST' && u.pathname==='/api/personnel-changes') ||
           (r.method==='PATCH' && /^\/api\/personnel-changes\/\d+$/.test(u.pathname)));
         if (draft) sent.push(JSON.parse(r.postData));
-        const allowed = draft || ([api,ui].includes(u.origin) && (['OPTIONS','GET','HEAD'].includes(r.method)
+        const decision = workflow && u.origin===api && r.method==='POST' &&
+          /^\/api\/personnel-changes\/\d+\/(submit|approve|reject|cancel)$/.test(u.pathname);
+        const allowed = decision || draft || ([api,ui].includes(u.origin) && (['OPTIONS','GET','HEAD'].includes(r.method)
           || (u.origin===api && r.method==='POST' && u.pathname==='/api/auth/login')));
         if (!allowed) errors++;
         void (allowed ? call('Fetch.continueRequest',{requestId}) : call('Fetch.failRequest',{requestId,errorReason:'BlockedByClient'}))
@@ -118,6 +120,12 @@ async function browserTests() {
     await new Promise(resolve=>{ ws.onopen=resolve; });
     for (const domain of ['Page','Network','Runtime','Fetch']) await call(domain+'.enable');
     await resize(1440,960);
+
+    if (workflow) {
+      await workflow({signIn,resize,go,click,fill,exists,has,wait,shot,evaluate,network});
+      check(!errors && !network.some(([,s])=>s>=500),'workflow runtime errors');
+      return;
+    }
 
     await signIn(0);
     {
@@ -216,4 +224,5 @@ async function browserTests() {
   }
 }
 
-browserTests().catch(e=>{console.error(e.message);process.exitCode=1})
+module.exports=browserTests;
+if(require.main===module)browserTests().catch(e=>{console.error(e.message);process.exitCode=1})

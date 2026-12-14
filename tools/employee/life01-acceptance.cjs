@@ -54,7 +54,8 @@ async function main(){
  actions:[{type:'TEAM_TRANSFER',departmentId:801,teamId:802}]};
  await request(team,base,403,draft);
  await request(owner,base,400,{...draft,status:'APPLIED'});
- await request(owner,base+'/59003/submit',[401,404,405],{});
+ const workflow=sql("select exists(select from flyway_schema_history where version='37.3' and success)")==='t';
+ await request(owner,base+'/59003/submit',workflow?400:[401,404,405],{});
  assert.equal(sql("select count(*) from approval_tasks where request_id=59003"),'0');
  assert.equal(sql("select status from workflow_requests where id=59003"),'DRAFT');
  const rejected=await request(owner,base+'/59008');

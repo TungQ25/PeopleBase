@@ -1,3 +1,12 @@
+.pc-inbox { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 20px; align-items: start; }
+.pc-task-search { display: flex; gap: 8px; margin-bottom: 14px; }
+.pc-task-search input { flex: 1; min-width: 0; }
+.pc-task { display: grid; gap: 6px; text-align: left; background: transparent; padding: 14px; border: 1px solid var(--border); border-radius: 10px; margin-bottom: 8px; color: inherit; width: 100%; overflow-wrap: anywhere; cursor: pointer; }
+.pc-task[aria-pressed=true] { background: var(--blue-soft); color: var(--blue-dark); border-color: currentColor; }
+.pc-task span { font-size: var(--font-small); }
+.pc-workflow .row-actions { margin: 14px 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.pc-confirm { overflow-wrap: anywhere; }
+@media (max-width: 840px) { .pc-inbox { grid-template-columns: minmax(0,1fr); } }
 .personnel-changes { display: grid; gap: 20px; grid-template-columns: minmax(0, 1fr); }
 .personnel-changes .panel { padding: 20px; min-width: 0; overflow-wrap: anywhere; }
 .personnel-changes h2 { font-size: 1.125rem; margin: 0 0 14px; }

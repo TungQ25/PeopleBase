@@ -3,6 +3,7 @@ package com.peoplebase.api.employee.service;
 import com.peoplebase.api.auth.enums.DataScopeType;
 import com.peoplebase.api.auth.service.AuthorizationService;
 import com.peoplebase.api.auth.service.AuthorizationService.Access;
+import com.peoplebase.api.auth.service.AuthorizationService.Grant;
 import com.peoplebase.api.auth.service.AuthorizationService.Location;
 import com.peoplebase.api.employee.dto.PersonnelChange.Assignment;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
@@ -69,12 +70,16 @@ final class PersonnelChangeAccess {
 
     // A single grant must cover both ends of a move, including a combined plan.
     static boolean coversMove(Access actor, String permission, Assignment source, long department, long team) {
-        return actor.grants().stream().anyMatch(g -> g.permission().equals(permission) && switch (g.scope()) {
+        return moveGrant(actor,permission,source,department,team) != null;
+    }
+
+    static Grant moveGrant(Access actor, String permission, Assignment source, long department, long team) {
+        return actor.grants().stream().filter(g -> g.permission().equals(permission) && switch (g.scope()) {
             case ORGANIZATION -> true;
             case DEPARTMENT -> source.departmentId() != null && source.departmentId().equals(actor.departmentId())
                     && source.departmentId() == department;
             case TEAM -> source.teamId() != null && source.teamId().equals(actor.teamId()) && source.teamId() == team;
             case SELF -> false;
-        });
+        }).findFirst().orElse(null);
     }
 }

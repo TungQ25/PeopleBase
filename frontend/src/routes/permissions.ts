@@ -26,7 +26,11 @@ const routePermissions = {
   addEmployee: [{ permission: "employee.create", scopes: nonSelfScopes }],
   editEmployee: [{ permission: "employee.update" }],
   accounts: [{ permission: "account.view" }],
-  tasks: [{ permission: "workflow.view" }],
+  tasks: [
+    { permission: "personnel_change.decide_minor", scopes: nonSelfScopes },
+    { permission: "personnel_change.decide_major_hr", scopes: nonSelfScopes },
+    { permission: "personnel_change.decide_major_ceo", scopes: nonSelfScopes },
+  ],
   myAttendance: [{ permission: "attendance.view" }],
   myLeave: [{ permission: "leave.create", scopes: ["SELF"] }, { permission: "leave.view", scopes: ["SELF"] }],
   myOvertime: [{ permission: "overtime.create", scopes: ["SELF"] }, { permission: "overtime.view", scopes: ["SELF"] }],
@@ -61,6 +65,7 @@ export function canOpenRoute(grants: readonly EffectiveGrant[] | undefined, rout
   if (!grants) return false;
   if (route === "overview") return true;
   const requirements: readonly RequiredGrant[] = routePermissions[route];
+  if (route === "tasks" && !canOpenRoute(grants, "personnelChanges")) return false;
   if (route === "personnelChanges") return requirements.every(({permission, scopes}) => hasGrant(grants, permission, scopes));
   return requirements?.some(({ permission, scopes }) => hasGrant(grants, permission, scopes)) ?? false;
 }

@@ -126,6 +126,12 @@ public class PersonnelChangeQuery {
         return detail(reader(authorization.access(username)), id);
     }
 
+    boolean canRead(Access actor, long employee) {
+        return has(actor, VIEW) && has(actor, PROFILE) && Boolean.TRUE.equals(db.queryForObject(
+                "select exists(" + PEOPLE + visible(actor) + " and e.id=:employee)",
+                parameters(actor).addValue("employee",employee),Boolean.class));
+    }
+
     Detail detail(Access actor, long id) {
         var params = parameters(actor).addValue("id", id);
         Header h = db.query(changes(actor) + "select * from changes where id=:id", params,
@@ -148,11 +154,11 @@ public class PersonnelChangeQuery {
                 r.getObject(2,Long.class),r.getObject(3,Long.class),
                 r.getString(4) == null ? null : ManagementLevel.valueOf(r.getString(4))));
         var steps = db.query("""
-                select t.step_no,t.step_code,t.status,d.decision,d.actor_id,d.decided_at
+                select t.step_no,t.step_code,t.status,d.decision,d.actor_id,d.decided_at,d.reason
                 from approval_tasks t left join approval_decisions d on d.task_id=t.id and d.request_id=t.request_id
                 where t.request_id=:id order by t.step_no,t.id
                 """,params,(r,n) -> new Step(r.getInt(1),r.getString(2),r.getString(3),r.getString(4),
-                r.getObject(5,Long.class),instant(r,"decided_at")));
+                r.getObject(5,Long.class),instant(r,"decided_at"),r.getString(7)));
         var issues = db.query("""
                 select code,state,blocking,created_at,resolved_at from workflow_issues
                 where request_id=:id order by created_at,id

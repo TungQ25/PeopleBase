@@ -49,7 +49,18 @@ public final class PersonnelChange {
                         Instant appliedAt, boolean blocked) {}
     public record Directory(List<Entry> items, Summary counts, int page, int size, LocalDate businessDate,
                             boolean canCreate) {}
-    public record Step(int number, String code, String status, String decision, Long actorId, Instant decidedAt) {}
+    public record Step(int number, String code, String status, String decision, Long actorId, Instant decidedAt, String reason) {}
+    public record Submit(@NotNull @PositiveOrZero Long version) implements StrictInput {}
+    public record Cancel(@NotNull @PositiveOrZero Long version, @NotBlank @Size(max=2000) String reason) implements StrictInput {}
+    public record Decision(@NotNull @PositiveOrZero Long version, @NotNull @Positive Long taskId,
+                           @NotNull @Positive Integer step, @NotNull @PositiveOrZero Long taskVersion,
+                           @Size(max=2000) String reason) implements StrictInput {}
+    public record Commands(long version, boolean canSubmit, boolean canCancel, boolean canDecide,
+                           String route, Long taskId, Integer step, Long taskVersion, String stepCode,
+                           String unavailable, String cancellationReason) {}
+    public record InboxItem(Entry entry, long version, long taskId, long taskVersion, int step, String stepCode) {}
+    public record Inbox(List<InboxItem> items, int total, int page, int size) {}
+    public record Outcome(long id, long version, String status, String blocked) {}
     public record Issue(String code, String state, boolean blocking, Instant createdAt, Instant resolvedAt) {}
     public record Proposal(Long departmentId, String department, Long teamId, String team,
                            String position, ManagementLevel level) {}
