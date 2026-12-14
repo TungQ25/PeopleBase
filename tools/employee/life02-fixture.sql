@@ -51,4 +51,16 @@ WHERE o.account_type='SYSTEM_OWNER' AND (
   OR a.employee_id=9005 AND r.code='LAB_WF_MINOR'
   OR a.employee_id=9012 AND r.code='LAB_WF_CEO'
 );
+-- Independent subjects for successful final decisions. One unapplied approval reserves each subject.
+INSERT INTO employees(id,employee_code,company_email,first_name,last_name,date_of_birth,gender,personal_email,phone,address,
+    cccd_ciphertext,cccd_fingerprint,employee_type_id,hire_date,actual_join_date,status)
+SELECT 9000+i,'ACTOR-'||i,'subject'||i||'@example.test','Synthetic','Subject'||i,
+    date '1990-01-01','OTHER','contact'||i||'@example.test','123','Lab',decode(repeat('ab',29),'hex'),
+    lpad(i::text,64,'0'),employee_type_id,hire_date,actual_join_date,status
+FROM employees CROSS JOIN generate_series(101,110) i WHERE id=9003;
+INSERT INTO employee_assignments(employee_id,department_id,team_id,position_id,effective_from,management_level,reason,provenance)
+SELECT id,801,801,801,hire_date,'EMPLOYEE','Synthetic regression','LIFE02'
+FROM employees WHERE id BETWEEN 9101 AND 9110;
+INSERT INTO employee_status_periods(employee_id,status,effective_from,actor_username)
+SELECT id,'ACTIVE',hire_date,'lifefixture' FROM employees WHERE id BETWEEN 9101 AND 9110;
 COMMIT;

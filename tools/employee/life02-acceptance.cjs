@@ -39,11 +39,11 @@ const inbox=(n,search='',expected=200)=>http(n,'/my-tasks?size=1&search='+encode
 const submit=(d,n=7,status)=>cmd(n,d.entry.id,'submit',{version:d.version},status);
 const cancel=(id,version,n=7,status)=>cmd(n,id,'cancel',{version,reason:'Synthetic cancellation'},status);
 const num=(id,table)=>{assert(Number.isSafeInteger(id));return Number(sql('select count(*) from '+table+' where request_id='+id))};
-async function draft(list=[team],employee=9003,n=7) {
+async function draft(list=[team],employee=9003,n=7,date) {
  const options=await http(n,'/options?search=ACTOR-'+(employee-9000));
  const source=options.candidates.find(c=>c.employee.employeeId===employee).source;
  return http(n,'',{employeeId:employee,fromAssignmentId:source.id,actions:list,
-   proposedEffectiveDate:options.businessDate,reason:'Synthetic workflow test'},201);
+   proposedEffectiveDate:date??options.businessDate,reason:'Synthetic workflow test'},201);
 }
 function snapshot(){
  const tables=['employees','employee_assignments','manager_assignments','employee_status_periods','user_accounts',
@@ -55,7 +55,7 @@ async function main(){
  sql("select 1");
  for(const n of [0,2,3,4,5,7,12])tokens.set(n,await login(n));
  const original=snapshot();
- const d=await draft(),id=d.entry.id;
+ const d=await draft([team],9101),id=d.entry.id;
  await submit(d,0,403);
  for(const extra of [{approverId:1},{classification:'MINOR'}])await cmd(7,id,'submit',{version:d.version,...extra},400);
  await cmd(7,id,'submit',{version:d.version+1},409);
@@ -64,7 +64,7 @@ async function main(){
  assert.equal((await actions(7,id)).canSubmit,true);
  const first=await submit(d);
  assert.equal(first.status,'PENDING');await submit(d,7,409);
- await http(7,'/'+id,{employeeId:9003,fromAssignmentId:d.source.id,actions:[team],reason:'Synthetic',
+ await http(7,'/'+id,{employeeId:9101,fromAssignmentId:d.source.id,actions:[team],reason:'Synthetic',
     proposedEffectiveDate:d.entry.proposedEffectiveDate,version:first.version},409,'PATCH');
  const t=await actions(5,id);
  assert(t.canDecide && t.step===1 && t.route==='MINOR');
@@ -87,7 +87,7 @@ async function main(){
  await cmd(4,id,'approve',decision(t),409);await cancel(id,(await get(id)).version,7,409);
  assert.equal((await inbox(5,d.entry.code)).total,0);
  console.log('PASS minor, own submit, frozen plan, stale step/version, queue, concurrent candidates and replay');
- for(const [list,target] of [[[move],9003],[[move,promote],9003],[[high],9001]]){
+ for(const [list,target] of [[[move],9102],[[move,promote],9103],[[high],9001]]){
   const r=await draft(list,target),key=r.entry.id;
   await submit(r);
   const hr=await actions(4,key);assert.equal(hr.stepCode,'MAJOR_HR');assert(hr.canDecide);
@@ -108,7 +108,7 @@ async function main(){
   assert.equal(sql("select count(*) from approval_decisions where request_id="+key+" and authority_source='ROLE' and role_grant_id is not null and authorization_snapshot->'authority'->>'permission' is not null"),'2');
  }
  console.log('PASS Major transfer, combined, level change, no CEO or HR Specialist shortcut');
- for(const [list,employee,creator] of [[[move],9003,4],[[team],9003,4],[[{type:'DEPARTMENT_TRANSFER',departmentId:801,teamId:801}],9004,0]]){
+ for(const [list,employee,creator] of [[[move],9104,4],[[team],9105,4],[[{type:'DEPARTMENT_TRANSFER',departmentId:801,teamId:801}],9004,0]]){
   const r=await draft(list,employee,creator),key=r.entry.id;
   await submit(r,creator);
   const t=await actions(12,key);assert(t.canDecide && t.stepCode==='CEO_ESCALATION');
@@ -118,7 +118,7 @@ async function main(){
   assert.equal(sql("select routing_snapshot->>'reason' from workflow_requests where id="+key),'HR_HEAD_REQUESTER_OR_TARGET');
   if(employee===9004)assert.equal(sql("select count(*) from approval_decisions where request_id="+key+" and protected_permission_id is not null"),'1');
  }
- for(const [employee,creator] of [[9005,7],[9003,5]]){
+ for(const [employee,creator] of [[9005,7],[9106,5]]){
   const r=await draft([team],employee,creator),key=r.entry.id;
   await submit(r,creator);
   const hr=await actions(4,key);
@@ -152,7 +152,7 @@ async function main(){
   assert.equal(num(key,'approval_decisions'),at===2?1:0);
   assert.equal((await inbox(12,r.entry.code)).total,0);
  }
- const mixed=await draft([promote]),key=mixed.entry.id;
+ const mixed=await draft([promote],9107),key=mixed.entry.id;
  await submit(mixed);
  const pending=await actions(5,key);
  const both=await Promise.all([cancel(key,pending.version,7,null),cmd(5,key,'approve',decision(pending),null)]);
@@ -290,5 +290,5 @@ async function main(){
  assert.equal(snapshot(),original);
  console.log('PASS revoked read and decision rights, issue without target disclosure, protected write required');
 }
-module.exports={sql,login,tokens,draft,cmd,actions,decision,submit,move,team,get};
+module.exports={sql,login,tokens,draft,cmd,actions,decision,submit,move,team,get,http,request,promote};
 if(require.main===module)main().catch(e=>{console.error(e.stack);process.exitCode=1});
