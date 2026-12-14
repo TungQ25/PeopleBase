@@ -1,3 +1,4 @@
+import { Manual } from "./Manual";
 import { useState } from "react";
 import { Alert, Modal, PageHeader } from "../../components/Common";
 import { DateTimeField } from "../../components/DateTimeField";
@@ -39,7 +40,9 @@ type Shift = {
   lateViolation: boolean;
   earlyLeaveViolation: boolean;
 };
-function outcome(s: Shift) { return [...new Set([label(s.completion), label(s.presence)])].join(" · ") }
+function outcome(s: Shift) {
+  return [...new Set([label(s.completion), label(s.presence)])].join(" · ");
+}
 type Day = {
   workDate: string;
   status: string;
@@ -304,9 +307,7 @@ function Overview(ctx: Context) {
                       </td>
                       <td>{duration(s?.normalWorkingSeconds)}</td>
                       <td>
-                        {s
-                          ? outcome(s)
-                          : label(d.status)}
+                        {s ? outcome(s) : label(d.status)}
                         {d.openBlockingIssues.length > 0 && (
                           <strong> · Ngày bị chặn</strong>
                         )}
@@ -352,9 +353,7 @@ function Overview(ctx: Context) {
                         <h3>
                           {label(s.slot)} · {label(s.requirement)}
                         </h3>
-                        <p>
-                          {outcome(s)}
-                        </p>
+                        <p>{outcome(s)}</p>
                         <p>
                           {eventTime(s.effectiveCheckIn)} –{" "}
                           {eventTime(s.effectiveCheckOut)} ·{" "}
@@ -389,7 +388,8 @@ function Overview(ctx: Context) {
     </>
   );
 }
-function Logs({ base, period }: Context) {
+function Logs(ctx: Context) {
+  const { base, period } = ctx;
   const [page, turn] = useState(0),
     [log, open] = useState<Log>(),
     [rev, set] = useState(0);
@@ -402,6 +402,7 @@ function Logs({ base, period }: Context) {
   return (
     <>
       <h3>Dữ liệu chấm công</h3>
+      <Manual ctx={ctx} />
       {list.state}
       {list.data && (
         <>
@@ -422,6 +423,7 @@ function Logs({ base, period }: Context) {
               >
                 Lịch sử
               </button>
+              <Manual ctx={ctx} log={l} />
             </div>
           ))}
           <Pager data={list.data.logs} page={page} change={turn} />
