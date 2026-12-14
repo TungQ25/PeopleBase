@@ -58,7 +58,7 @@ export const navigationCatalog: readonly NavigationSection[] = [
   { id: "hr", label: "HR Operations", items: [
     { id: "attendance", label: "Attendance", icon: "calendar", children: [
       pending("attendance-management", "UI-20", "Attendance Management", "/attendance", "calendar", "attendance"),
-      pending("work-schedules", "UI-21", "Work Schedule & Closing", "/work-schedules", "clock", "schedules", "PREVIEW"),
+      ready("work-schedules", "UI-21", "Lịch làm việc", "/work-schedules", "clock", "schedules"),
     ] },
     { id: "leave-management", label: "Leave Management", icon: "calendar", children: [
       pending("leave-approvals", "UI-22", "Leave Approvals", "/leave-approvals", "positions", "leaveApprovals", "PREVIEW"),
