@@ -5,16 +5,13 @@ import { navigationItems, navigationState, postLoginPath, visibleNavigation } fr
 const item = id => navigationItems.find(entry => entry.id === id);
 const grant = (permission, scope = "SELF") => ({ permission, scope });
 
-test("design IDs do not promote preview routes to live pages", () => {
-  const grants = [grant("payroll.view", "ORGANIZATION")];
-  for (const [id, uiId] of [["reports", "UI-33"]]) {
-    const entry = item(id);
-    assert.equal(entry.uiId, uiId);
-    assert.equal(navigationState(grants, entry, undefined, null, false), "hidden");
-    assert.equal(navigationState(grants, entry, undefined, null, true), "enabled");
-    assert.equal(navigationState(grants, {...entry, availability:"implemented"}, undefined, null, true), "hidden");
-    assert.equal(postLoginPath(entry.to, grants, null, false), "/dashboard");
+test("reports use source permissions with management scope", () => {
+  assert.equal(item("reports").uiId, "UI-33");
+  for (const source of ["attendance", "leave", "overtime"]) {
+    assert.equal(postLoginPath("/reports", [grant(source + ".view","TEAM")], null, false), "/reports");
+    assert.equal(postLoginPath("/reports", [grant(source + ".view","SELF")], null, false), "/dashboard");
   }
+  assert.equal(postLoginPath("/reports", [grant("payroll.view","ORGANIZATION")], null, false), "/dashboard");
 });
 
 test("self visibility requires linked employee, management needs scope on the same grant", () => {
