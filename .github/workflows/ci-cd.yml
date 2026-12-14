@@ -1,0 +1,122 @@
+name: PeopleBase CI/CD
+
+on:
+  push:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Backend CI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      COMPOSE_PROJECT_NAME: peoplebase-ci-${{ github.run_id }}-${{ github.run_attempt }}
+      COMPOSE_FILE: compose.ci.yaml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+      # Newer branches move the development database out of backend/.
+      - name: Use the backend Compose file when available
+        if: hashFiles('backend/compose.yaml') != ''
+        run: echo 'COMPOSE_FILE=backend/compose.yaml:compose.ci.yaml' >> "$GITHUB_ENV"
+      - name: Start disposable PostgreSQL databases
+        id: databases
+        run: docker compose up -d --wait --wait-timeout 120 postgres upgrade
+      - name: Verify backend with H2, PostgreSQL and Flyway
+        working-directory: backend
+        run: |
+          sh ./mvnw -B -ntp -DfailIfNoTests=true \
+            -Der01.test.url=jdbc:postgresql://127.0.0.1:55463/peoplebase_er01_c1cde0000001 \
+            -Ddeclarations.test.upgrade.url=jdbc:postgresql://127.0.0.1:55441/peoplebase_declarations_upgrade_ci \
+            clean verify
+      - name: Check that both PostgreSQL suites ran
+        if: always() && steps.databases.outcome == 'success'
+        working-directory: backend/target/surefire-reports
+        run: |
+          python3 - <<'PY'
+          from xml.etree import ElementTree
+          for name in ("FoundationPersistenceTests", "EntityDeclarationMigrationTests"):
+              suite = ElementTree.parse(f"TEST-com.peoplebase.api.{name}.xml").getroot()
+              if int(suite.attrib["tests"]) == 0 or int(suite.attrib["skipped"]) > 0:
+                  raise SystemExit(f"{name} did not run in full")
+          PY
+      - name: Upload Surefire reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: surefire-${{ github.run_attempt }}
+          path: |
+            backend/target/surefire-reports/TEST-*.xml
+            backend/target/surefire-reports/*.txt
+          if-no-files-found: error
+          retention-days: 14
+      - name: Remove test databases
+        if: always() && steps.databases.outcome != 'skipped'
+        run: docker compose down -v
+
+  frontend:
+    name: Frontend CI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - name: Run frontend tests when present
+        run: |
+          has_test=$(node -p 'Boolean(require("./package.json").scripts.test)')
+          if [[ "$has_test" == true ]]; then
+            npm test | tee "$RUNNER_TEMP/frontend-tests.log"
+          elif compgen -G 'tests/*.test.mjs' > /dev/null; then
+            node --test tests/*.test.mjs | tee "$RUNNER_TEMP/frontend-tests.log"
+          else
+            echo 'No test script or tests/*.test.mjs in this checkout.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Type-check and build with Vite
+        run: npm run build
+      - name: Upload frontend test output
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: frontend-tests-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/frontend-tests.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+  images:
+    name: Docker images
+    needs: [backend, frontend]
+    if: success() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build SHA-tagged images locally on the runner
+        run: |
+          docker build --tag "peoplebase-backend:$GITHUB_SHA" ./backend
+          docker build --tag "peoplebase-frontend:$GITHUB_SHA" ./frontend
