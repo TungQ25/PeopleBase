@@ -35,7 +35,7 @@ const routePermissions = {
   myResignation: [{ permission: "lifecycle.view" }],
   contracts: [{ permission: "contract.view", scopes: nonSelfScopes }],
   attendance: [{ permission: "attendance.view", scopes: nonSelfScopes }],
-  schedules: [{ permission: "attendance.manage_assignment", scopes: organizationScope }, { permission: "attendance.manage_schedule", scopes: organizationScope }],
+  schedules: [{ permission: "attendance.manage_calendar", scopes: organizationScope }, { permission: "attendance.manage_assignment", scopes: organizationScope }, { permission: "attendance.manage_schedule", scopes: organizationScope }],
   leaveApprovals: [{ permission: "leave.approve", scopes: nonSelfScopes }, { permission: "leave.reject", scopes: nonSelfScopes }],
   leaveBalances: [{ permission: "leave.view", scopes: nonSelfScopes }],
   overtime: [{ permission: "overtime.view", scopes: nonSelfScopes }, { permission: "overtime.approve", scopes: nonSelfScopes }],

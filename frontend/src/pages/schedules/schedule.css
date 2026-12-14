@@ -202,3 +202,52 @@
   line-height: 1.5;
   color: #345183;
 }
+.ws-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+  margin: 20px 0;
+}
+.ws-grid strong {
+  text-align: center;
+  font-size: 13px;
+  color: var(--muted);
+  padding: 6px;
+}
+.ws-grid button {
+  background: #f7f9fc;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  min-height: 64px;
+  text-align: left;
+  padding: 9px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  overflow-wrap: anywhere;
+}
+.ws-grid button:hover {
+  border-color: var(--blue);
+}
+.ws-grid .special {
+  background: var(--blue-soft);
+  color: var(--blue-dark);
+  font-weight: 700;
+}
+.ws-grid .special small {
+  color: inherit;
+  max-width: 100%;
+}
+@media (max-width: 660px) {
+  .ws-grid button {
+    min-height: 36px;
+    padding: 6px;
+    align-items: center;
+  }
+  .ws-grid small {
+    display: none;
+  }
+  .ws-grid .special {
+    outline: 1px solid var(--blue);
+  }
+}

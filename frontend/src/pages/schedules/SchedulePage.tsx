@@ -1,3 +1,4 @@
+import { Calendar } from "./Calendar";
 import { Assignments } from "./Assignments";
 import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
@@ -21,6 +22,11 @@ export function SchedulePage() {
       id: "assign",
       label: "Phân công",
       allowed: can("attendance.manage_assignment", ["ORGANIZATION"]),
+    },
+    {
+      id: "calendar",
+      label: "Ngày nghỉ",
+      allowed: can("attendance.manage_calendar", ["ORGANIZATION"]),
     },
   ].filter((t) => t.allowed);
   const active = tabs.find((t) => t.id === params.get("tab")) ?? tabs[0];
@@ -66,6 +72,7 @@ export function SchedulePage() {
           <Catalog saved={saved} week={active.id === "week"} />
         )}
         {active.id === "assign" && <Assignments />}{" "}
+        {active.id === "calendar" && <Calendar />}{" "}
       </section>
     </div>
   );
