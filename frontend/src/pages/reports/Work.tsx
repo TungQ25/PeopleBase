@@ -1,6 +1,7 @@
 import { useData } from "../my-attendance/data";
 import { date, time, label, duration, nextDate } from "../my-attendance/format";
 import { timestamp } from "../../utils/localDateTime";
+import { statuses, units, types as leaveTypes } from "../leave-requests/data";
 import { states, types } from "../overtime/model";
 import type { Kind } from "./Reports";
 type Day = {
@@ -39,7 +40,7 @@ type Ot = {
       requestedEnd: string;
       approvedStart: string | null;
       approvedEnd: string | null;
-      status: string;
+      status: string | null;
       confirmationVersion: number | null;
       confirmedSeconds: number | null;
       outcome: string | null;
@@ -160,7 +161,9 @@ function Absence({ path, revision }: Props) {
   const { state, data } = useData<Leave>(path, revision);
   if (!data) return state;
   const slots = (rows: Slot[]) =>
-    rows.map((x) => date(x.date) + " " + label(x.unit)).join(", ") || "—";
+    rows
+      .map((x) => date(x.date) + " " + (units[x.unit] ?? x.unit))
+      .join(", ") || "—";
   return (
     <>
       <p>
@@ -170,8 +173,8 @@ function Absence({ path, revision }: Props) {
       {data.requests.map((r) => (
         <div key={r.code} className="pr-box">
           <strong>
-            {r.code} · v{r.version} · {r.type} ·{" "}
-            {states[r.status] ?? label(r.status)}
+            {r.code} · v{r.version} · {leaveTypes[r.type] ?? r.type} ·{" "}
+            {statuses[r.status] ?? label(r.status)}
           </strong>
           <p>Đề nghị · {slots(r.requested)}</p>
           <p>Có hiệu lực · {slots(r.effective)}</p>
@@ -199,14 +202,21 @@ function Overtime({ path, revision }: Props) {
             <div key={i}>
               <p>
                 {date(d.date)} · Đề nghị {time(d.requestedStart)} –{" "}
-                {time(d.requestedEnd)} · Duyệt {time(d.approvedStart)} –{" "}
-                {time(d.approvedEnd)}
+                {time(d.requestedEnd)} ·{" "}
+                {d.approvedStart && d.approvedEnd
+                  ? "Đã duyệt " +
+                    time(d.approvedStart) +
+                    " – " +
+                    time(d.approvedEnd)
+                  : "Chưa có giờ duyệt"}
               </p>
               <p>
-                {d.status} ·{" "}
-                {d.needsReview ? "Cần đối soát" : duration(d.confirmedSeconds)}{" "}
-                {d.confirmationVersion && "· v" + d.confirmationVersion}{" "}
-                {d.outcome && (types[d.outcome] ?? d.outcome)}
+                {d.status && d.status + " · "}
+                {d.needsReview
+                  ? "Cần đối soát"
+                  : duration(d.confirmedSeconds)}{" "}
+                {d.confirmationVersion != null && "· v" + d.confirmationVersion}{" "}
+                {d.outcome && " · Hình thức " + (types[d.outcome] ?? d.outcome)}
               </p>
             </div>
           ))}

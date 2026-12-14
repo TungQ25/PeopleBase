@@ -1,7 +1,10 @@
 import { useState } from "react";
 import { useAuth } from "../../context/AuthContext";
 import { Alert } from "../../components/Common";
-import { nonSelfScopes, organizationScope } from "../../routes/permissions";
+import {
+  canExportPayrollReport,
+  organizationScope,
+} from "../../routes/permissions";
 import { displayValue } from "../../utils/localDateTime";
 import { useData } from "../my-attendance/data";
 import { url, labels, money, type Period } from "../payroll/model";
@@ -110,7 +113,7 @@ export function PayrollReport() {
   );
 }
 function Results({ q }: { q: Criteria }) {
-  const { can } = useAuth();
+  const { account } = useAuth();
   const [pages, page] = useState<number[]>([]);
   const path = url + "/" + q.period + "/report";
   const params =
@@ -144,7 +147,7 @@ function Results({ q }: { q: Criteria }) {
         <>
           <Amounts t={t} />
           <Lines rows={data.componentTotals} />
-          {can("payroll.export", nonSelfScopes) && (
+          {canExportPayrollReport(account?.grants) && (
             <div>
               <Download
                 workbook

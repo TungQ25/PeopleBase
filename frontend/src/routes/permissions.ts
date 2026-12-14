@@ -64,6 +64,10 @@ export function canReadPayrollReport(grants: readonly EffectiveGrant[] | undefin
   return ["payroll.view", "payroll.view_report", "payroll.view_payslip"].every(p => hasGrant(grants, p, nonSelfScopes));
 }
 
+export function canExportPayrollReport(grants: readonly EffectiveGrant[] | undefined) {
+  return canReadPayrollReport(grants) && hasGrant(grants, "payroll.export", nonSelfScopes);
+}
+
 export function canOpenRoute(grants: readonly EffectiveGrant[] | undefined, route: RouteWithPermission) {
   if (!grants) return false;
   if (route === "schedules" && canViewPeriods(grants)) return true;
