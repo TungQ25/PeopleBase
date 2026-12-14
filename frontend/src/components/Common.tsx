@@ -1,3 +1,5 @@
+import { useEffect, useId, useRef } from "react";
+import { createPortal } from "react-dom";
 import type { PropsWithChildren, ReactNode } from "react";
 import { Icon } from "./Icon";
 import type { IconName } from "./Icon";
@@ -67,8 +69,8 @@ export function StatusBadge({ value }: { value: string }) {
 
 export function LoadingState({ label = "Loading data…" }: { label?: string }) {
   return (
-    <div className="loading-state">
-      <span className="spinner" />
+    <div className="loading-state" role="status">
+      <span className="spinner" aria-hidden="true" />
       {label}
     </div>
   );
@@ -97,36 +99,69 @@ export function EmptyState({
 export function Modal({
   title,
   description,
+  containerClassName,
   onClose,
   children,
 }: PropsWithChildren<{
   title: string;
   description?: string;
+  containerClassName?: string;
   onClose: () => void;
 }>) {
-  return (
-    <div
-      className="modal-backdrop"
-      role="presentation"
-      onMouseDown={(event) => event.target === event.currentTarget && onClose()}
-    >
-      <section
-        className="modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="modal-title"
+  const titleId = useId();
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    const app = document.getElementById("root"), wasInert = app?.inert ?? false;
+    if (app) app.inert = true;
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const dialog = root.current?.querySelector<HTMLElement>("[role=dialog]");
+    const initial = dialog && dialog.scrollHeight > dialog.clientHeight
+      ? root.current?.querySelector<HTMLElement>("button[aria-label=Close]")
+      : root.current?.querySelector<HTMLElement>("[data-cancel]");
+    (initial ?? root.current?.querySelector<HTMLElement>("button"))?.focus({preventScroll: true});
+    if (dialog) dialog.scrollTop = 0;
+    return () => {
+      if (app) app.inert = wasInert;
+      document.body.style.overflow = overflow;
+      if (previous?.isConnected) previous.focus();
+      else document.querySelector<HTMLElement>(".page-header a, .page-header button")?.focus();
+    };
+  }, []);
+  return createPortal(
+    <div className={containerClassName} ref={root} onKeyDown={event => {
+        if (event.key === "Escape") { event.stopPropagation(); onClose(); }
+        if (event.key !== "Tab") return;
+        const controls = [...(root.current?.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href]") ?? [])].filter(node => node.offsetParent !== null);
+        const first = controls[0], last = controls.at(-1);
+        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+  }}>
+      <div
+        className="modal-backdrop"
+        role="presentation"
+        onMouseDown={(event) => event.target === event.currentTarget && onClose()}
       >
-        <div className="modal-header">
-          <div>
-            <h2 id="modal-title">{title}</h2>
-            {description && <p>{description}</p>}
+        <section
+          className="modal"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={titleId}
+        >
+          <div className="modal-header">
+            <div>
+              <h2 id={titleId}>{title}</h2>
+              {description && <p>{description}</p>}
+            </div>
+            <button type="button" className="icon-button" onClick={onClose} aria-label="Close">
+              <Icon name="close" />
+            </button>
           </div>
-          <button className="icon-button" onClick={onClose} aria-label="Close">
-            <Icon name="close" />
-          </button>
-        </div>
-        {children}
-      </section>
-    </div>
+          {children}
+        </section>
+      </div>
+    </div>,
+    document.body,
   );
 }

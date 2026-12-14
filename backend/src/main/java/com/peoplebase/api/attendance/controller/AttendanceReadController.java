@@ -1,6 +1,9 @@
 package com.peoplebase.api.attendance.controller;
 
 import com.peoplebase.api.attendance.dto.AttendanceReadDtos.*;
+import com.peoplebase.api.attendance.dto.AttendanceExceptionDtos.*;
+import com.peoplebase.api.attendance.entity.AttendanceIssue.Code;
+import com.peoplebase.api.attendance.entity.AttendanceIssue.State;
 import com.peoplebase.api.attendance.service.AttendanceReadService;
 
 import lombok.RequiredArgsConstructor;
@@ -15,6 +18,27 @@ import java.time.LocalDate;
 @RequiredArgsConstructor
 public class AttendanceReadController {
     private final AttendanceReadService reader;
+
+    @GetMapping("/exceptions")
+    public ExceptionSearch exceptions(@PathVariable Long employeeId,
+            @RequestParam LocalDate from, @RequestParam LocalDate to,
+            @RequestParam(required = false) Code code, @RequestParam(required = false) State state,
+            @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "50") int size,
+            Authentication actor) {
+        return reader.exceptions(employeeId, from, to, code, state, page, size, actor.getName());
+    }
+
+    @GetMapping("/exceptions/{issueId}/history")
+    public ExceptionHistory exceptionHistory(@PathVariable Long employeeId, @PathVariable long issueId,
+            @RequestParam(required = false) LocalDate workDate, Authentication actor) {
+        return reader.exceptionHistory(employeeId, issueId, workDate, actor.getName());
+    }
+
+    @GetMapping("/periods/{periodId}/finalization-readiness")
+    public FinalizationReadiness readiness(@PathVariable Long employeeId, @PathVariable long periodId,
+            Authentication actor) {
+        return reader.readiness(employeeId, periodId, actor.getName());
+    }
 
     @GetMapping("/logs")
     public LogSearch logs(

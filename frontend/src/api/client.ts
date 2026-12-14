@@ -37,19 +37,38 @@ function defaultMessage(status: number) {
   return "The server could not complete the request.";
 }
 
-export async function request<T>(
+export async function request<T>(path: string, options: RequestInit & { accessToken?: string | null } = {}): Promise<T> {
+  return parseResponse<T>(await send(path, options));
+}
+
+export async function downloadHtml(path: string, signal: AbortSignal): Promise<Blob> {
+  const response = await send(path, { signal, cache: "no-store" });
+  if (response.headers.get("Content-Type")?.split(";")[0].trim() !== "text/html")
+    throw new Error("Máy chủ không trả về tệp HTML hợp lệ.");
+  return response.blob();
+}
+
+export async function downloadWorkbook(path: string, signal: AbortSignal): Promise<Blob> {
+  const response = await send(path, { signal, cache: "no-store" });
+  if (response.headers.get("Content-Type")?.split(";")[0].trim() !== "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    throw new Error("Máy chủ không trả về tệp Excel hợp lệ.");
+  return response.blob();
+}
+
+async function send(
   path: string,
   { accessToken = readSession()?.accessToken, ...options }: RequestInit & { accessToken?: string | null } = {},
-): Promise<T> {
+): Promise<Response> {
   const headers = new Headers(options.headers);
-  if (options.body && !headers.has("Content-Type"))
+  if (typeof options.body === "string" && !headers.has("Content-Type"))
     headers.set("Content-Type", "application/json");
   if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
 
   let response: Response;
   try {
     response = await fetch(`${API_BASE_URL}${path}`, { ...options, headers });
-  } catch {
+  } catch (error) {
+    if (options.signal?.aborted) throw error;
     throw new ApiRequestError(0, {
       message: `Cannot connect to the PeopleBase API at ${API_BASE_URL}.`,
     });
@@ -68,8 +87,18 @@ export async function request<T>(
     throw new ApiRequestError(response.status, body, seconds !== undefined && Number.isSafeInteger(seconds) && seconds > 0 ? seconds : undefined);
   }
 
-  if (response.status === 204 || response.status === 202) return undefined as T;
-  return response.json() as Promise<T>;
+  return response;
+}
+
+async function parseResponse<T>(response: Response): Promise<T> {
+  if (response.status === 204 || response.status === 205) return undefined as T;
+  const text = await response.text();
+  if (!text && response.status === 202) return undefined as T;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new ApiRequestError(response.status, { message: "Phản hồi từ máy chủ không đúng định dạng." });
+  }
 }
 
 export function errorMessage(error: unknown) {

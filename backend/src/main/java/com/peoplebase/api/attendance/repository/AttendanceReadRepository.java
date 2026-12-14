@@ -32,13 +32,14 @@ inputs as (select d.work_date,s.id settings_id,s.business_timezone,i.* from days
 select i.*,l.source,coalesce(v.revision_no,0) revision_no,coalesce(v.actor_id,l.actor_id) actor_id,
     coalesce(v.recorded_at,l.recorded_at) recorded_at,case when v.id is null then l.reason else v.reason end reason,
     case when v.id is null then l.evidence_asset_id else v.evidence_asset_id end evidence_asset_id,
-    coalesce(c.work_date,case when v.id is null then receipt.work_date end) pin_date,
-    coalesce(pd.organization_settings_id,case when v.id is null then receipt.organization_settings_id end) pin_settings_id,
-    coalesce(pd.business_timezone,case when v.id is null then receipt.business_timezone end) pin_timezone
+    coalesce(c.work_date,case when v.id is null then coalesce(receipt.work_date,self.work_date) end) pin_date,
+    coalesce(pd.organization_settings_id,case when v.id is null then coalesce(receipt.organization_settings_id,self.organization_settings_id) end) pin_settings_id,
+    coalesce(pd.business_timezone,case when v.id is null then coalesce(receipt.business_timezone,self.business_timezone) end) pin_timezone
 from inputs i join attendance_logs l on l.id=i.log_id left join attendance_log_revisions v on v.id=i.log_revision_id
     left join attendance_manual_revision_commands c on c.revision_id=v.id
     left join attendance_manual_revision_days pd on pd.revision_id=c.revision_id and pd.work_date=c.work_date
     left join attendance_manual_log_receipts receipt on receipt.log_id=l.id
+    left join attendance_self_log_receipts self on self.log_id=l.id
 """;
 
     public List<Map<String, Object>> settings(LocalDate date, Instant now) {
@@ -86,9 +87,10 @@ union select c.work_date from inputs i join attendance_manual_revision_commands 
                 sql.queryForList(
                         """
 select l.id,l.employee_id,l.source,l.event_type,l.event_at,l.actor_id,l.recorded_at,l.reason,l.evidence_asset_id,l.missing_request_id,
-    r.work_date pin_date,r.organization_settings_id pin_settings_id,r.business_timezone pin_timezone,
+    coalesce(r.work_date,s.work_date) pin_date,coalesce(r.organization_settings_id,s.organization_settings_id) pin_settings_id,coalesce(r.business_timezone,s.business_timezone) pin_timezone,
     exists(select 1 from attendance_issues i where i.log_id=l.id and i.state='RESOLVED' and i.resolution='ATTENDANCE_CORRECTION') excluded
-from attendance_logs l left join attendance_manual_log_receipts r on r.log_id=l.id where l.id=:log and l.employee_id=:employee
+from attendance_logs l left join attendance_manual_log_receipts r on r.log_id=l.id
+ left join attendance_self_log_receipts s on s.log_id=l.id where l.id=:log and l.employee_id=:employee
 """,
                         Map.of("employee", employee, "log", log));
         return rows.isEmpty() ? null : rows.getFirst();
@@ -209,24 +211,6 @@ where r.employee_id=:employee and r.id=:id
                 Long.class);
     }
 
-    public List<Map<String, Object>> openIssues(Long employee, LocalDate date, String timezone) {
-        return sql.queryForList(
-                """
-select i.id,i.code,i.blocking,i.state,i.log_id,i.details from attendance_issues i where i.employee_id=:employee and i.state='OPEN' and i.blocking and (
-    exists(select 1 from attendance_calculation_runs r where r.id=i.calculation_run_id and r.work_date=:date)
-    or exists(select 1 from schedule_source_reconciliations r where r.id=i.source_reconciliation_run_id and r.work_date=:date)
-    or exists(select 1 from scheduled_shifts s where s.id=i.scheduled_shift_id and s.work_date=:date)
-    or exists(select 1 from attendance_results r where r.id=i.result_id and r.work_date=:date)
-    or exists(select 1 from attendance_day_inputs(:employee,cast(:date as date),:zone) l where l.log_id=i.log_id)
-    or exists(select 1 from schedule_source_invalidations v where v.issue_id=i.id and v.work_date=:date)
-    or exists(select 1 from employee_schedule_assignments a where a.id=i.schedule_assignment_id and a.effective_period @> cast(:date as date))
-    or exists(select 1 from attendance_periods p where p.id=i.period_id and p.period_span @> cast(:date as date))
-    or exists(select 1 from missing_attendance_requests m join scheduled_shifts s on s.id=m.scheduled_shift_id where m.request_id=i.missing_request_id and s.work_date=:date)
-    or manual_pending_issue_for_day(i.id,:employee,cast(:date as date))) order by i.id
-""",
-                Map.of("employee", employee, "date", date, "zone", timezone));
-    }
-
     public Map<String, Object> lastAttempt(Long employee, LocalDate date) {
         var rows =
                 sql.queryForList(
@@ -236,6 +220,8 @@ select * from (
         where r.employee_id=:employee and r.work_date=:date
     union all select v.log_id,v.id revision_id,d.status,d.pending_code,v.recorded_at from attendance_manual_revision_days d
         join attendance_log_revisions v on v.id=d.revision_id where d.employee_id=:employee and d.work_date=:date
+    union all select r.log_id,null::bigint,r.status,r.pending_code,l.recorded_at from attendance_self_calculation_receipts r
+        join attendance_logs l on l.id=r.log_id where r.employee_id=:employee and r.work_date=:date
 ) attempts order by recorded_at desc,revision_id desc nulls last,log_id desc limit 1
 """,
                         Map.of("employee", employee, "date", date));

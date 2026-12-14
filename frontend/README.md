@@ -38,7 +38,7 @@ The workspace design reference is in `docs/design/DESIGN_SYSTEM.md`. The Decembe
 
 An integration must supply current backend-authorized results scoped to the session, with an independently authorized destination and operation. Each widget destination has its own reviewed permission and implemented route. Use the same result key for identical queries or actions in the same resolved scope. Supply separate results for separately authorized destinations. Discard results when the session, effective grants, scope or business eligibility changes. The frontend selector only composes the verified results and applies the presentation limits.
 
-Run the dashboard, permission and session tests with `node --test tests/dashboard.test.mjs tests/permissions.test.mjs tests/session.test.mjs` on Node 24.
+Run the frontend tests with `npm test` on Node 24.
 
 ## Employee and account lifecycle
 

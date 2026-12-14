@@ -1,5 +1,7 @@
 package com.peoplebase.api.leave.service;
 
+import com.peoplebase.api.leave.dto.BalanceEntry;
+
 import com.peoplebase.api.attendance.repository.AssignmentSourceRepository;
 import com.peoplebase.api.auth.service.AuthorizationService;
 import com.peoplebase.api.common.exception.*;
@@ -56,15 +58,29 @@ public class LeaveBalanceService {
     public Balance balance(Long employee, LocalDate start, String username) {
         var actor = guard.access(username, ADMIN);
         if (!auth.canEmployee(actor, ADMIN, PROTECTED, employee, start)) throw AuthorizationService.denied();
+        return summarize(employee, start, actor, ADMIN, PROTECTED);
+    }
+
+    Balance personal(AuthorizationService.Access actor) {
+        Long employee = actor.employeeId();
+        if (employee == null || !auth.canSelf(actor, "leave.view", employee)) throw AuthorizationService.denied();
+        return years.findCoveringDate(employee, actor.date()).map(y ->
+                summarize(employee, y.getYearStart(), actor, "leave.view", "leave.view_protected")).orElse(null);
+    }
+
+    private Balance summarize(Long employee, LocalDate start, AuthorizationService.Access actor,
+                              String permission, String protectedPermission) {
         var account = load(employee, start, false);
         BigDecimal earned = ZERO, carried = ZERO, adjusted = ZERO, pending = ZERO, used = ZERO;
         var outcomes = journal.outcomes(account.id());
         for (var row : account.rows()) {
-            if (!auth.canEmployee(actor, ADMIN, PROTECTED, employee, row.getBusinessDate())) throw AuthorizationService.denied();
+            if (!auth.canEmployee(actor, permission, protectedPermission, employee, row.getBusinessDate())) throw AuthorizationService.denied();
             switch (row.getTransactionKind()) {
                 case ACCRUAL -> earned = earned.add(row.getDays());
                 case CARRY_FORWARD, PRIOR_YEAR_RELEASE -> carried = carried.add(row.getDays());
-                case ADJUSTMENT -> adjusted = adjusted.add(row.getDays());
+                case ADJUSTMENT -> {
+                    if (row.getCorrectionKey()==null) adjusted = adjusted.add(row.getDays());
+                }
                 case RESERVE -> {
                     String outcome = outcomes.get(row.getId().getEntryNo());
                     if (outcome==null) pending = pending.subtract(row.getDays());
@@ -78,9 +94,10 @@ public class LeaveBalanceService {
                 default -> throw new ConflictException("Chưa hỗ trợ nguồn giao dịch này.");
             }
         }
+        used = used.add(journal.correctedUsage(account.id()));
         var issues = journal.unresolved(account.id());
         for (var issue : issues) {
-            if (!auth.canEmployee(actor, ADMIN, PROTECTED, employee, issue.basisDate())) throw AuthorizationService.denied();
+            if (!auth.canEmployee(actor, permission, protectedPermission, employee, issue.basisDate())) throw AuthorizationService.denied();
         }
         boolean closed = journal.closed(account.id());
         return new Balance(account.id(), start, account.year().getNextYearStart(), earned, carried, adjusted,
@@ -221,6 +238,8 @@ public class LeaveBalanceService {
         var rows = post.account().rows();
         var original = rows.stream().filter(x -> x.getId().getEntryNo().equals(input.entryNo())).findFirst()
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy giao dịch gốc."));
+        if (original.getCorrectionKey()!=null)
+            throw new ConflictException("Giao dịch hiệu chỉnh phải được đảo bằng phiên bản hiệu chỉnh đơn nghỉ.");
         requireBasis(post, original.getBusinessDate());
         if ((original.getTransactionKind()!=ACCRUAL && original.getTransactionKind()!=ADJUSTMENT)
                 || rows.stream().anyMatch(x -> input.entryNo().equals(x.getReversesEntryNo())))
@@ -328,5 +347,22 @@ public class LeaveBalanceService {
         guard.audit(ctx,"LEAVE_BALANCE_"+post.operation(),"LeaveEntitlement",account.id(),input.reason(),
                 Map.of("available",before.toString()),data);
         return result;
+    }
+
+    @Transactional(readOnly=true, isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public List<BalanceEntry> history(Long employee, LocalDate start, String username) {
+        var actor = guard.access(username, ADMIN);
+        guardHistoryDate(actor, employee, start);
+        var rows = load(employee, start, false).rows();
+        return rows.reversed().stream().map(row -> {
+            guardHistoryDate(actor, employee, row.getBusinessDate());
+            return new BalanceEntry(row.getId().getEntryNo(), row.getTransactionKind().name(),
+                    row.getBusinessDate(), row.getPostedAt(), row.getDays(), row.getAvailableAfter(),
+                    null, row.getReversesEntryNo(), row.getCorrectionKey() != null, row.getReason());
+        }).toList();
+    }
+
+    private void guardHistoryDate(AuthorizationService.Access actor, Long employee, LocalDate day) {
+        if (!auth.canEmployee(actor, ADMIN, PROTECTED, employee, day)) throw AuthorizationService.denied();
     }
 }
