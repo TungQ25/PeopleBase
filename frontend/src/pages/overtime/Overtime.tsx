@@ -6,6 +6,7 @@ import { date } from "../my-attendance/format";
 import { timestamp } from "../../utils/localDateTime";
 import { seconds } from "../leave-balances/units";
 import { states, types, type Order, type Row, type Context } from "./model";
+import { Benefits } from "./Benefits";
 import { History } from "./History";
 import { Actual } from "./Actual";
 import { Actions } from "./Actions";
@@ -214,6 +215,9 @@ function Detail({
           </strong>
           <p>{r.reason}</p>
           {r.decisionReason && <p>Quyết định · {r.decisionReason}</p>}
+          {r.details.some((d) => d.confirmationId) && (
+            <Benefits ctx={ctx} r={r} />
+          )}
           <History ctx={ctx} r={r} />
           <Actions ctx={ctx} r={r} />
           {r.details.map((d) => (
