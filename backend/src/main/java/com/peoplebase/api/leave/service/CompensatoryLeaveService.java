@@ -1,5 +1,7 @@
 package com.peoplebase.api.leave.service;
 
+import com.peoplebase.api.leave.dto.BalanceEntry;
+
 import com.peoplebase.api.auth.service.AuthorizationService;
 import com.peoplebase.api.common.exception.*;
 import com.peoplebase.api.employee.entity.Employee;
@@ -168,5 +170,17 @@ public class CompensatoryLeaveService {
         var amount = kind==LeaveSettlementService.Kind.CONSUME ? BigDecimal.ZERO : reservation.get();
         journal.append(head,new Entry(employee,actor,kind.name(),amount,command.reason().trim(),clock.instant(),
                 "leave:comp:"+command.requestKey(),request,command.requestKey(),null,null,null));
+    }
+
+    @Transactional(readOnly=true, isolation=Isolation.REPEATABLE_READ)
+    public java.util.List<BalanceEntry> history(Long employee, String username) {
+        var actor = guard.access(username, VIEW);
+        if (!auth.canEmployee(actor, VIEW, LeaveBalanceService.PROTECTED, employee, actor.date()))
+            throw AuthorizationService.denied();
+        var rows = journal.history(employee);
+        for (var date : rows.stream().map(BalanceEntry::businessDate).distinct().toList())
+            if (date == null || !auth.canEmployee(actor, VIEW, LeaveBalanceService.PROTECTED, employee, date))
+                throw AuthorizationService.denied();
+        return rows;
     }
 }

@@ -1,5 +1,7 @@
 package com.peoplebase.api.leave.controller;
 
+import com.peoplebase.api.leave.dto.BalanceEntry;
+
 import com.peoplebase.api.leave.dto.LeaveBalanceDtos.*;
 import com.peoplebase.api.leave.service.LeaveBalanceService;
 import jakarta.validation.Valid;
@@ -47,5 +49,11 @@ public class LeaveBalanceController {
     public Decision carry(@PathVariable Long employeeId, @PathVariable LocalDate yearStart,
                            @Valid @RequestBody Carry request, Authentication actor) {
         return balances.execute(employeeId, yearStart, request, actor.getName());
+    }
+
+    @GetMapping("/history")
+    public java.util.List<BalanceEntry> history(@PathVariable Long employeeId, @PathVariable LocalDate yearStart,
+                                                Authentication actor) {
+        return balances.history(employeeId, yearStart, actor.getName());
     }
 }

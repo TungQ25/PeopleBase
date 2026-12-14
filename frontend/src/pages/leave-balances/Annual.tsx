@@ -1,3 +1,4 @@
+import { Ledger } from "./Ledger";
 import { useEffect, useState } from "react";
 import { useAuth } from "../../context/AuthContext";
 import { request, ApiRequestError } from "../../api/client";
@@ -64,7 +65,12 @@ export function Annual(props: EmployeeProps) {
     </>
   );
 }
-function Account({ id, done, start }: EmployeeProps & { start: string }) {
+function Account({
+  id,
+  done,
+  start,
+  revision,
+}: EmployeeProps & { start: string }) {
   const url = "/api/leave/employees/" + id + "/annual-balances/" + start;
   const { account } = useAuth();
   const [balance, set] = useState<Balance | null>(),
@@ -120,6 +126,15 @@ function Account({ id, done, start }: EmployeeProps & { start: string }) {
               {date(i.basisDate)} · {labels[i.code] ?? i.code} · {i.operation}
             </Alert>
           ))}
+          <Ledger
+            key={revision}
+            id={id}
+            revision={revision}
+            done={done}
+            url={url}
+            annual
+            closed={balance.closed}
+          />
           {balance.closed ? (
             <p>Đã chốt chuyển phép.</p>
           ) : (

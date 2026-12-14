@@ -1,5 +1,7 @@
 package com.peoplebase.api.leave.service;
 
+import com.peoplebase.api.leave.dto.BalanceEntry;
+
 import com.peoplebase.api.attendance.repository.AssignmentSourceRepository;
 import com.peoplebase.api.auth.service.AuthorizationService;
 import com.peoplebase.api.common.exception.*;
@@ -333,5 +335,22 @@ public class LeaveBalanceService {
         guard.audit(ctx,"LEAVE_BALANCE_"+post.operation(),"LeaveEntitlement",account.id(),input.reason(),
                 Map.of("available",before.toString()),data);
         return result;
+    }
+
+    @Transactional(readOnly=true, isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public List<BalanceEntry> history(Long employee, LocalDate start, String username) {
+        var actor = guard.access(username, ADMIN);
+        guardHistoryDate(actor, employee, start);
+        var rows = load(employee, start, false).rows();
+        return rows.reversed().stream().map(row -> {
+            guardHistoryDate(actor, employee, row.getBusinessDate());
+            return new BalanceEntry(row.getId().getEntryNo(), row.getTransactionKind().name(),
+                    row.getBusinessDate(), row.getPostedAt(), row.getDays(), row.getAvailableAfter(),
+                    null, row.getReversesEntryNo(), row.getCorrectionKey() != null, row.getReason());
+        }).toList();
+    }
+
+    private void guardHistoryDate(AuthorizationService.Access actor, Long employee, LocalDate day) {
+        if (!auth.canEmployee(actor, ADMIN, PROTECTED, employee, day)) throw AuthorizationService.denied();
     }
 }

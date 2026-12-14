@@ -1,5 +1,7 @@
 package com.peoplebase.api.leave.controller;
 
+import com.peoplebase.api.leave.dto.BalanceEntry;
+
 import com.peoplebase.api.leave.dto.CompensatoryLeaveDtos.*;
 import com.peoplebase.api.leave.service.CompensatoryLeaveService;
 import jakarta.validation.Valid;
@@ -38,5 +40,10 @@ public class CompensatoryLeaveController {
     @PostMapping("/credits")
     public Receipt credit(@PathVariable Long employeeId, @Valid @RequestBody Credit input, Authentication actor) {
         return service.credit(employeeId,input,actor.getName());
+    }
+
+    @GetMapping("/history")
+    public java.util.List<BalanceEntry> history(@PathVariable Long employeeId, Authentication actor) {
+        return service.history(employeeId, actor.getName());
     }
 }

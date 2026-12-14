@@ -1,5 +1,7 @@
 package com.peoplebase.api.leave.repository;
 
+import com.peoplebase.api.leave.dto.BalanceEntry;
+
 import com.peoplebase.api.common.exception.*;
 import com.peoplebase.api.leave.dto.CompensatoryLeaveDtos.*;
 import java.math.BigDecimal;
@@ -150,5 +152,28 @@ public class CompensatoryJournal {
                 from compensatory_leave_ledger l left join workflow_requests w on w.id=l.leave_request_id
                 where l.employee_id=?
                 """,(rs,n) -> new Balance(employee,rs.getBigDecimal(1),rs.getBigDecimal(2),rs.getBigDecimal(3)),employee,employee);
+    }
+
+    public List<BalanceEntry> history(long employee) {
+        return jdbc.query("""
+                select l.entry_no,l.entry_kind,l.recorded_at,l.delta_seconds,
+                    l.available_after::numeric*60+l.remainder_after as available_seconds,
+                    l.adjustment_source_no,l.reverses_entry_no,l.reason,
+                    coalesce(o.work_date,(select (l.recorded_at at time zone s.business_timezone)::date
+                        from organization_settings s where s.approved_at is not null
+                        and s.effective_period @> (l.recorded_at at time zone s.business_timezone)::date)) as basis_date
+                from compensatory_leave_ledger l
+                left join compensatory_leave_ledger parent on parent.employee_id=l.employee_id
+                    and parent.entry_no=l.adjustment_source_no
+                left join compensatory_leave_ledger original on original.employee_id=parent.employee_id
+                    and original.entry_no=parent.adjustment_source_no
+                left join overtime_confirmation_versions o on o.employee_id=l.employee_id
+                    and o.id=coalesce(l.confirmation_id,parent.confirmation_id,original.confirmation_id)
+                where l.employee_id=? order by l.entry_no desc
+                """, (rs,n) -> new BalanceEntry(rs.getLong("entry_no"),rs.getString("entry_kind"),
+                rs.getObject("basis_date",LocalDate.class),rs.getTimestamp("recorded_at").toInstant(),
+                rs.getBigDecimal("delta_seconds"),rs.getBigDecimal("available_seconds"),
+                rs.getObject("adjustment_source_no",Long.class),rs.getObject("reverses_entry_no",Long.class),
+                false,rs.getString("reason")), employee);
     }
 }

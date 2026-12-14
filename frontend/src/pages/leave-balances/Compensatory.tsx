@@ -1,3 +1,4 @@
+import { Ledger } from "./Ledger";
 import { useState } from "react";
 import { useAuth } from "../../context/AuthContext";
 import { Command } from "../attendance/Command";
@@ -99,6 +100,13 @@ export function Compensatory({ id, revision, done }: EmployeeProps) {
               Ghi nhận nghỉ bù
             </button>
           )}
+          <Ledger
+            key={revision}
+            id={id}
+            revision={revision}
+            done={done}
+            url={url}
+          />
           {action && (
             <Command
               title={
