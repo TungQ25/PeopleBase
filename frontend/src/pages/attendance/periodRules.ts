@@ -61,3 +61,25 @@ export function reconcileDates(
   end.setUTCDate(end.getUTCDate() + 1);
   return { from, to: end.toISOString().slice(0, 10) };
 }
+
+export function canPublish(
+  p: Period,
+  check: {
+    periodId: number;
+    state: string;
+    version: number;
+    ready: boolean;
+    reasons: string[];
+    blockedEmployees: unknown[];
+  },
+) {
+  return (
+    p.state === "REVIEWING" &&
+    check.periodId === p.id &&
+    check.state === p.state &&
+    check.version === p.version &&
+    check.ready &&
+    !check.reasons.length &&
+    !check.blockedEmployees.length
+  );
+}

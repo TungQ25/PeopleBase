@@ -1,3 +1,4 @@
+import { Closing } from "./Closing";
 import { useState } from "react";
 import { Alert } from "../../components/Common";
 import { DateTimeField } from "../../components/DateTimeField";
@@ -49,6 +50,7 @@ export function Periods() {
   );
   const cycle = cycles.data?.find((c) => c.id === query?.cycleId);
   function done(text: string) {
+    filter("");
     show(text);
     refresh((n) => n + 1);
   }
@@ -226,6 +228,7 @@ function PeriodCard({ p, done }: PeriodProps) {
             </button>
           )}
       </div>
+      {p.state !== "FINALIZED" && <Closing p={p} done={done} />}
       {recalc && (
         <Command
           title={"Tính lại kỳ #" + p.id}

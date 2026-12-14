@@ -23,3 +23,12 @@ test("period navigation needs non-self view and operational authority",()=>{
  assert.equal(postLoginPath(path,[...grants,{permission:"attendance.view",scope:"SELF"}]),"/dashboard");
  assert.equal(postLoginPath(path,[...grants,{permission:"attendance.view",scope:"TEAM"}]),path);
 });
+
+import {canPublish} from "../src/pages/attendance/periodRules.ts";
+test("publication needs a matching ready review without day blockers",()=>{
+ const p={id:3,version:2,state:"REVIEWING"};
+ const check={periodId:3,version:2,state:"REVIEWING",ready:true,reasons:[],blockedEmployees:[]};
+ assert.ok(canPublish(p,check));
+ for(const patch of [{periodId:4},{state:"OPEN"},{version:1},{ready:false},{reasons:["OPEN_ISSUES"]},{blockedEmployees:[{}]}])
+ assert.equal(canPublish(p,{...check,...patch}),false);
+});
