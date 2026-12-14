@@ -78,7 +78,7 @@ public class PayrollFinanceHandoverService {
         long slip=jdbc.queryForObject("select id from payroll_payslips where run_id=? and employee_id=?",Long.class,c.originRunId(),c.employeeId());
         long snapshot=jdbc.queryForObject("select snapshot_id from payroll_runs where id=?",Long.class,c.originRunId());
         var packet=new Packet(id,c.id(),c.revision(),period,c.originRunId(),snapshot,slip,c.employeeId(),c.targetPeriodId(),"VND",c.sourceFingerprint(),
-                c.originalNet(),c.correctedNet(),remainingNet,List.copyOf(lines),c.blockers());
+                c.originalNet(),c.correctedNet(),remainingNet,List.copyOf(lines),c.basis(),c.blockers());
         jdbc.update("insert into payroll_finance_handovers(id,request_key,period_id,reconciliation_id,actor_id,payload,packet) values (?,?,?,?,?,cast(? as jsonb),cast(? as jsonb))",
                 id,input.requestKey(),period,c.id(),actor,json.writeValueAsString(input),json.writeValueAsString(packet));
         audit.recordAudit(actor,"PAYROLL_FINANCE_HANDOVER_PREPARED","PayrollPeriod",period,input.reason(),Map.of(),Map.of("handoverId",Long.toString(id),"reconciliationId",Long.toString(c.id()),"sourceFingerprint",c.sourceFingerprint()));

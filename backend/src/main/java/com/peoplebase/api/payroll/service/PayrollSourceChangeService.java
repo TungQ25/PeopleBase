@@ -30,7 +30,9 @@ public class PayrollSourceChangeService {
     public Detection read(@Positive long period,String username) {
         access.begin(username,Action.VIEW,false);
         var header=runs.period(period,false);access.authorize(username,header,Action.VIEW);
-        return inspect(null,header);
+        var result=inspect(null,header);
+        access.authorize(username,header,Action.VIEW,employees(result));
+        return result;
     }
 
     @Transactional(isolation=Isolation.SERIALIZABLE)
@@ -45,9 +47,13 @@ public class PayrollSourceChangeService {
             if(!r.getBoolean(2)) throw new ConflictException("Mã lệnh đã được sử dụng.");
             return json.readValue(r.getString(1),Detection.class);
         },period,actor,payload,input.requestKey());
-        if(!previous.isEmpty()) return previous.getFirst();
+        if(!previous.isEmpty()) {
+            access.authorize(username,header,Action.RECONCILE,employees(previous.getFirst()));
+            return previous.getFirst();
+        }
         if(header.revision()!=input.expectedRevision()) throw new ConflictException("Phiên bản kỳ lương đã đổi.");
         var result=inspect(input.requestKey(),header);
+        authority=access.authorize(username,header,Action.RECONCILE,employees(result));
         if(!result.changes().isEmpty() && header.snapshotId()!=null && !result.stage().equals("AFTER_APPROVAL"))
             issues.system(period,header.currentRunId(),null,com.peoplebase.api.payroll.dto.PayrollIssueDtos.Code.SOURCE_STALE,
                     "Source observation "+input.requestKey()+" detected authoritative source changes",actor,input.reason());
@@ -55,7 +61,7 @@ public class PayrollSourceChangeService {
                 insert into payroll_source_observations(request_key,period_id,snapshot_id,run_id,actor_id,payload,result,fingerprint)
                 values (?,?,?,?,?,cast(? as jsonb),cast(? as jsonb),?)
                 """,input.requestKey(),period,header.snapshotId(),result.runId(),actor,payload,json.writeValueAsString(result),result.fingerprint());
-        if(!authority.equals(access.authorize(username,runs.period(period,false),Action.RECONCILE))) throw AuthorizationService.denied();
+        if(!authority.equals(access.authorize(username,runs.period(period,false),Action.RECONCILE,employees(result)))) throw AuthorizationService.denied();
         audit.recordAudit(actor,"PAYROLL_SOURCE_CHANGE_DETECTED","PayrollPeriod",period,input.reason(),Map.of(),
                 Map.of("requestKey",input.requestKey().toString(),"stage",result.stage(),"changes",Integer.toString(result.changes().size()),"fingerprint",result.fingerprint()));
         return result;
@@ -68,5 +74,8 @@ public class PayrollSourceChangeService {
         String fingerprint=jdbc.queryForObject("select payroll_source_observation_key(?)",String.class,header.periodId());
         return new Detection(key,header.periodId(),header.revision(),header.snapshotId(),
                 header.selectedRunId()!=null?header.selectedRunId():header.currentRunId(),stage,fingerprint,changes);
+    }
+    private List<Long> employees(Detection result) {
+        return result.changes().stream().map(SourceChange::employeeId).filter(Objects::nonNull).distinct().toList();
     }
 }

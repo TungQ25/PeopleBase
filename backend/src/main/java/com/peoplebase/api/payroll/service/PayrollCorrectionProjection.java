@@ -19,7 +19,8 @@ class PayrollCorrectionProjection {
     private final PayrollOvertimeSourceStore overtime;
     private final PayrollKpiBonusSourceStore bonuses;
 
-    record Computed(PayrollCalculationSnapshot candidate,PayrollNetCalculator.Employee original,PayrollNetCalculator.Employee corrected) {}
+    record Computed(PayrollCalculationSnapshot candidate,PayrollNetCalculator.Employee original,PayrollNetCalculator.Employee corrected,
+                    CorrectionBasis basis) {}
     Computed compute(PayrollCalculationSnapshot original,Reconcile input,long actor,java.time.Instant at) {
         long employee=input.employeeId();
         var frozen=subset(original,employee);
@@ -43,6 +44,7 @@ class PayrollCorrectionProjection {
                 frozen.work(),frozen.inputs(),frozen.overtime(),frozen.bonuses(),frozen.mealSchedules());
         var credits=work.calculate(changed);var calculatedSalary=salary.calculate(changed,credits);
         var paid=new ArrayList<PayrollInputSnapshotService.Overtime>();
+        var versions=new ArrayList<SourceVersion>();
         var live=overtime.read(employee,original.start(),original.end().plusDays(1));
         for(var group:frozen.overtime()) {
             var selected=new ArrayList<PayrollInputSnapshotService.PaidDetail>();
@@ -50,6 +52,9 @@ class PayrollCorrectionProjection {
                 var detail=live.stream().filter(d->d.detailId()==source.detail().detailId()).findFirst().orElseThrow(()->stale("Thiếu nguồn OT hiện hành."));
                 var c=detail.current();
                 if(c==null || c.blocked() || c.stale()) throw stale("OT chưa có xác nhận hiện hành ổn định.");
+                var previous=source.detail().current();
+                versions.add(new SourceVersion("PAID_OT",detail.detailId(),previous.id(),previous.version(),c.id(),c.version(),
+                        previous.grantId(),c.grantId(),c.status()+"/"+c.outcome()));
                 if("CONFIRMED_NO_OVERTIME".equals(c.status()) || "COMPENSATORY_LEAVE".equals(c.outcome())) continue;
                 if(!c.livePaidGrant() || c.reversalId()!=null || !"PAID".equals(c.outcome())) throw stale("Thiếu PAID GRANT hợp lệ.");
                 selected.add(new PayrollInputSnapshotService.PaidDetail(detail,source.planAssignmentId(),source.contractId(),detail.paidMultiplier()));
@@ -69,10 +74,12 @@ class PayrollCorrectionProjection {
             var amount=bonuses.amount(employee,original.periodCode(),source).orElseThrow(()->stale("Thiếu căn cứ số tiền KPI."));
             if(!amount.componentValid() || !amount.traceValid() || !"VND".equals(amount.currency()) || amount.approved()==null
                     || amount.approved().compareTo(amount.proposed())!=0) throw stale("Nguồn thưởng KPI chưa đủ căn cứ.");
+            versions.add(new SourceVersion("KPI_BONUS",source.awardId(),b.source().proposalId(),b.source().proposalVersion(),
+                    source.proposalId(),source.proposalVersion(),b.source().approvalDecisionId(),source.approvalDecisionId(),"APPROVED"));
             revised.add(new PayrollInputSnapshotService.Bonus(employee,source,amount.approved(),amount.approved().setScale(0,RoundingMode.HALF_UP)));
         }
         var candidate=new PayrollCalculationSnapshot(changed.format(),changed.periodCode(),changed.start(),changed.end(),changed.policy(),changed.employees(),changed.work(),changed.inputs(),paid,revised,changed.mealSchedules());
-        return new Computed(candidate,old,calculate(candidate));
+        return new Computed(candidate,old,calculate(candidate),new CorrectionBasis(input.evidenceAssetId(),List.copyOf(input.rates()),List.copyOf(versions)));
     }
 
     private PayrollNetCalculator.Employee calculate(PayrollCalculationSnapshot snapshot) {

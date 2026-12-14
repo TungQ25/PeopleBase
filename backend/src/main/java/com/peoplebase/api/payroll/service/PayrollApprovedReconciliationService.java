@@ -39,13 +39,14 @@ public class PayrollApprovedReconciliationService {
         var input=json.readValue(row.get("payload").toString(),Reconcile.class);
         var captured=snapshots.loadApproved(((Number)row.get("period_id")).longValue(),((Number)row.get("origin_run_id")).longValue());
         var computed=projection.compute(captured.source(),input,0,clock.instant());
-        if(!fingerprint(captured,input,computed.candidate()).equals(row.get("source_fingerprint")))
+        if(!fingerprint(captured,input,computed).equals(row.get("source_fingerprint")))
             throw new ConflictException("Nguồn đối soát đã thay đổi, cần phiên bản đối soát mới.");
     }
 
-    private String fingerprint(PayrollCalculationStore.Captured captured,Reconcile input,PayrollCalculationSnapshot candidate) {
+    private String fingerprint(PayrollCalculationStore.Captured captured,Reconcile input,PayrollCorrectionProjection.Computed computed) {
+        var candidate=computed.candidate();
         String basis=json.writeValueAsString(Map.of("origin",HexFormat.of().formatHex(captured.fingerprint()),"employee",input.employeeId(),
-                "rates",input.rates(),"evidence",input.evidenceAssetId(),"ot",candidate.overtime(),"kpi",candidate.bonuses()));
+                "basis",computed.basis(),"ot",candidate.overtime(),"kpi",candidate.bonuses()));
         return jdbc.queryForObject("select encode(sha256(convert_to(cast(? as jsonb)::text,'UTF8')),'hex')",String.class,basis);
     }
 
@@ -92,7 +93,7 @@ public class PayrollApprovedReconciliationService {
             var corrected=computed.corrected().items().stream().filter(i->i.component().equals(parts[0]) && i.direction().equals(parts[1])).map(PayrollCalculationLine::amount).reduce(BigDecimal.ZERO,BigDecimal::add);
             deltas.add(new Delta(deltas.size()+1,parts[0],parts[1],originals.stream().map(Item::id).toList(),amount,corrected,corrected.subtract(amount)));
         }
-        String fingerprint=fingerprint(captured,input,computed.candidate());
+        String fingerprint=fingerprint(captured,input,computed);
         if(Boolean.TRUE.equals(jdbc.queryForObject("select exists(select from payroll_source_reconciliations where origin_run_id=? and employee_id=? and source_fingerprint=?)",Boolean.class,run.id(),input.employeeId(),fingerprint)))
             throw new ConflictException("Phiên bản nguồn đã có đối soát, không lập lại ở kỳ khác.");
         var blockers=new ArrayList<String>();blockers.add("FINANCE_APPROVAL_AND_POSTING_REQUIRED");
@@ -100,7 +101,7 @@ public class PayrollApprovedReconciliationService {
         blockers.addAll(computed.corrected().reviewIssues());
         long id=jdbc.queryForObject("select nextval(pg_get_serial_sequence('payroll_source_reconciliations','id'))",Long.class);
         var result=new Reconciliation(id,period,run.id(),input.employeeId(),input.targetPeriodId(),previous+1,"VND",fingerprint,originalNet,
-                computed.corrected().net(),computed.corrected().net().subtract(originalNet),List.copyOf(deltas),List.copyOf(blockers));
+                computed.corrected().net(),computed.corrected().net().subtract(originalNet),List.copyOf(deltas),computed.basis(),List.copyOf(blockers));
         jdbc.update("""
                 insert into payroll_source_reconciliations(id,request_key,period_id,origin_run_id,origin_snapshot_id,employee_id,target_period_id,
                     revision_no,actor_id,evidence_asset_id,payload,source_fingerprint,candidate_bytes,original_net,corrected_net,reason,result)

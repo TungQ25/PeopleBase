@@ -116,7 +116,9 @@ public class AttendancePeriodCoverageRepository {
     }
 
     public boolean reopenBlocked(long period, long version) {
-        return Boolean.TRUE.equals(jdbc.queryForObject("""
+        // Migration fixtures may run legacy schema writers before applying V51; keep their conservative gate.
+        boolean protocol=Boolean.TRUE.equals(jdbc.queryForObject("select to_regprocedure('payroll_snapshot_is_binding(bigint)') is not null",Boolean.class));
+        String sql="""
                 select not exists(select from attendance_finalized_days where period_version_id=?)
                     or exists(select from payroll_source_references where attendance_version_id=? and payroll_snapshot_is_binding(snapshot_id))
                     or exists(select from kpi_evidence where attendance_version_id=?)
@@ -125,7 +127,9 @@ public class AttendancePeriodCoverageRepository {
                     or exists(select from payroll_periods w join attendance_periods p on w.period_span && p.period_span
                               where p.id=? and (w.status<>'OPEN' or exists(
                                   select from payroll_source_snapshots s where s.period_id=w.id and payroll_snapshot_is_binding(s.id))))
-                """, Boolean.class, version, version, version, period, period));
+                """;
+        if(!protocol) sql=sql.replace(" and payroll_snapshot_is_binding(snapshot_id)","").replace("payroll_snapshot_is_binding(s.id)","s.sealed");
+        return Boolean.TRUE.equals(jdbc.queryForObject(sql,Boolean.class,version,version,version,period,period));
     }
 
     public void recordReopen(long period, int number, long actor, Instant at, String reason) {

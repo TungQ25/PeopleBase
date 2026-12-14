@@ -88,6 +88,7 @@ BEGIN
    OR (NEW.packet->>'employeeId')::bigint<>c.employee_id OR (NEW.packet->>'originSnapshotId')::bigint<>c.origin_snapshot_id
    OR (NEW.packet->>'targetPeriodId')::bigint<>c.target_period_id OR NEW.packet->>'sourceFingerprint'<>c.source_fingerprint
    OR (NEW.packet->>'originalNet')::numeric<>c.original_net OR (NEW.packet->>'correctedNet')::numeric<>c.corrected_net
+   OR NEW.packet->'basis' IS DISTINCT FROM c.result->'basis'
    OR NEW.packet->>'currency'<>'VND' OR NOT EXISTS(SELECT FROM payroll_payslips s
      WHERE s.id=(NEW.packet->>'payslipId')::bigint AND s.run_id=c.origin_run_id AND s.employee_id=c.employee_id)
  THEN RAISE EXCEPTION 'Finance packet source mismatch' USING ERRCODE='23514'; END IF;
@@ -96,11 +97,15 @@ BEGIN
      OR NOT EXISTS(SELECT FROM payroll_source_reconciliation_items i WHERE i.reconciliation_id=c.id
        AND i.line_no=(line->>'number')::int AND i.component=line->>'component' AND i.direction=line->>'direction'
        AND i.signed_delta=(line->>'cumulativeDelta')::numeric)
+     OR (SELECT coalesce(jsonb_agg(value ORDER BY value),'[]') FROM jsonb_array_elements(line->'originalItemIds'))
+       IS DISTINCT FROM (SELECT coalesce(jsonb_agg(item_id ORDER BY item_id),'[]') FROM payroll_source_reconciliation_origins
+           WHERE reconciliation_id=c.id AND line_no=(line->>'number')::int)
    THEN RAISE EXCEPTION 'Finance packet item mismatch' USING ERRCODE='23514'; END IF;
    total:=total+CASE line->>'direction' WHEN 'EARNING' THEN (line->>'remainingDelta')::numeric ELSE -(line->>'remainingDelta')::numeric END;
  END LOOP;
  IF total<>(NEW.packet->>'remainingNetDelta')::numeric
    OR jsonb_array_length(NEW.packet->'items')<>(SELECT count(*) FROM payroll_source_reconciliation_items WHERE reconciliation_id=c.id)
+   OR jsonb_array_length(NEW.packet->'items')<>(SELECT count(DISTINCT value->>'number') FROM jsonb_array_elements(NEW.packet->'items'))
  THEN RAISE EXCEPTION 'Finance packet total mismatch' USING ERRCODE='23514'; END IF;
  RETURN NULL;
 END $$;
@@ -186,6 +191,18 @@ RETURNS TABLE(kind TEXT,employee_id BIGINT,reference_id BIGINT,code TEXT) LANGUA
  WHERE m.snapshot_id=target AND NOT EXISTS(SELECT FROM compensation_assignments c
    WHERE c.id=(captured_rate.value->>'id')::bigint AND c.employee_id=(d->>'employeeId')::bigint
      AND c.rate=(captured_rate.value->>'amount')::numeric AND c.effective_period @> (d->>'date')::date)
+ UNION ALL SELECT DISTINCT 'CONTRACT',(d->>'employeeId')::bigint,NULL::bigint,'CONTRACT_CONTEXT_CHANGED'
+ FROM payroll_snapshot_manifests m CROSS JOIN LATERAL jsonb_array_elements(convert_from(m.source_bytes,'UTF8')::jsonb->'employees') d
+ WHERE m.snapshot_id=target AND NOT EXISTS(SELECT FROM contracts c WHERE c.id=(d->'contract'->>'id')::bigint
+   AND c.employee_id=(d->>'employeeId')::bigint AND c.finalized_at IS NOT NULL AND c.effective_period @> (d->>'date')::date)
+ UNION ALL SELECT DISTINCT 'COMPENSATION',(d->>'employeeId')::bigint,NULL::bigint,'NEW_COMPENSATION_SOURCE'
+ FROM payroll_snapshot_manifests m CROSS JOIN LATERAL jsonb_array_elements(convert_from(m.source_bytes,'UTF8')::jsonb->'employees') d
+ JOIN compensation_assignments c ON c.employee_id=(d->>'employeeId')::bigint AND c.effective_period @> (d->>'date')::date
+ WHERE m.snapshot_id=target AND NOT EXISTS(SELECT FROM jsonb_array_elements(d->'rates') r WHERE (r->>'id')::bigint=c.id)
+ UNION ALL SELECT 'SNAPSHOT',NULL::bigint,NULL::bigint,'SNAPSHOT_MANIFEST_UNVERIFIED'
+ FROM payroll_source_snapshots s WHERE s.id=target AND NOT EXISTS(SELECT FROM payroll_snapshot_manifests m WHERE m.snapshot_id=s.id)
+ UNION ALL SELECT DISTINCT 'COMPENSATION',employee_id,NULL::bigint,'COMPENSATION_CORRECTION_PROPOSED'
+ FROM payroll_source_reconciliations WHERE origin_snapshot_id=target AND jsonb_array_length(payload->'rates')>0
 $$;
 
 CREATE FUNCTION payroll_source_observation_key(target BIGINT) RETURNS TEXT LANGUAGE sql STABLE SET timezone='UTC' AS $$
@@ -198,7 +215,15 @@ CREATE FUNCTION payroll_source_observation_key(target BIGINT) RETURNS TEXT LANGU
       AND EXISTS(SELECT FROM payroll_plan_assignments a WHERE a.employee_id=o.employee_id AND a.plan_code=p.plan_code AND a.effective_period @> o.work_date)),
    'kpi',(SELECT coalesce(jsonb_agg(to_jsonb(b) ORDER BY b.proposal_id),'[]') FROM kpi_approved_bonus_sources b WHERE b.payout_period_code=p.code),
    'compensation',(SELECT coalesce(jsonb_agg(to_jsonb(c) ORDER BY c.id),'[]') FROM compensation_assignments c WHERE c.effective_period && p.period_span
-      AND EXISTS(SELECT FROM payroll_plan_assignments a WHERE a.employee_id=c.employee_id AND a.plan_code=p.plan_code AND a.effective_period && p.period_span)))::text,'UTF8')),'hex')
+      AND EXISTS(SELECT FROM payroll_plan_assignments a WHERE a.employee_id=c.employee_id AND a.plan_code=p.plan_code AND a.effective_period && p.period_span)),
+   'attendance',(SELECT coalesce(jsonb_agg(jsonb_build_array(d.employee_id,d.work_date,d.period_version_id,v.version_no,a.state,a.current_finalized_version_no)
+       ORDER BY d.employee_id,d.work_date),'[]') FROM payroll_snapshot_attendance_days d JOIN attendance_period_versions v ON v.id=d.period_version_id
+       JOIN attendance_periods a ON a.id=v.period_id WHERE d.snapshot_id=p.input_snapshot_id),
+   'leave',(SELECT coalesce(jsonb_agg(to_jsonb(l) ORDER BY l.request_id,l.original_shift_id),'[]') FROM leave_workflow_slots l
+       WHERE p.period_span @> l.work_date AND EXISTS(SELECT FROM payroll_plan_assignments a
+           WHERE a.employee_id=l.employee_id AND a.plan_code=p.plan_code AND a.effective_period @> l.work_date)),
+   'corrections',(SELECT coalesce(jsonb_agg(jsonb_build_array(c.id,c.employee_id,c.revision_no,c.source_fingerprint) ORDER BY c.id),'[]')
+       FROM payroll_source_reconciliations c WHERE c.period_id=p.id))::text,'UTF8')),'hex')
  FROM payroll_periods p WHERE p.id=target
 $$;
 CREATE TABLE payroll_source_observations (
@@ -234,6 +259,10 @@ BEGIN
        AND e.action='PAYROLL_UNLOCK_INPUT' AND e.actor_id=NEW.actor_id
        AND e.after_data->'values'->>'snapshotId'=NEW.old_snapshot_id::text)
  THEN RAISE EXCEPTION 'Correction requires authorized input unlock' USING ERRCODE='23514'; END IF;
+ IF NEW.old_run_id IS NOT NULL AND NOT EXISTS(SELECT FROM payroll_runs r JOIN payroll_run_commands c ON c.period_id=r.period_id
+      WHERE r.id=NEW.old_run_id AND r.snapshot_id=NEW.old_snapshot_id AND r.status='SUPERSEDED'
+        AND c.request_key=NEW.request_key AND c.actor_id=NEW.actor_id AND c.operation='RECALCULATE')
+ THEN RAISE EXCEPTION 'Correction must supersede its exact Run' USING ERRCODE='23514'; END IF;
  RETURN NULL;
 END $$;
 CREATE CONSTRAINT TRIGGER opening_complete AFTER INSERT ON payroll_correction_openings

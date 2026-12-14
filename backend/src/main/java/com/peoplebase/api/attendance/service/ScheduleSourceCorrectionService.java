@@ -585,6 +585,7 @@ select (not :proposal and exists(select 1 from leave_current_days l join workflo
     }
 
     boolean locked(LocalDate date, Long reopenedPeriod, Long employee) {
+        boolean correctionProtocol=(Boolean)em.createNativeQuery("select to_regprocedure('payroll_snapshot_is_binding(bigint)') is not null").getSingleResult();
         return (Boolean)
                 em.createNativeQuery(
                                 """
@@ -605,7 +606,7 @@ select exists(select 1 from attendance_periods p where p.period_span @> cast(:da
             and r.version_no=v.version_no and r.reopened_at>=v.finalized_at))))
     or exists(select 1 from payroll_periods p where p.period_span @> cast(:date as date)
         and (p.status<>'OPEN' or exists(select 1 from payroll_source_snapshots s where s.period_id=p.id and payroll_snapshot_is_binding(s.id))))
-""",
+""".replace("payroll_snapshot_is_binding(s.id)",correctionProtocol?"payroll_snapshot_is_binding(s.id)":"s.sealed"),
                                 Boolean.class)
                         .setParameter("date", date)
                         .setParameter("reopened", reopenedPeriod)

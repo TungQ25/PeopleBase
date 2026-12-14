@@ -26,9 +26,13 @@ public final class PayrollCorrectionDtos {
                             @Positive long evidenceAssetId,@NotBlank @Size(max=2000) String reason) implements PayrollRunDtos.Input {}
     public record Delta(int number,String component,String direction,List<Long> originalItemIds,
                         BigDecimal originalAmount,BigDecimal correctedAmount,BigDecimal signedDelta) {}
+    public record SourceVersion(String kind,long sourceId,long originalVersionId,int originalVersion,
+                                long correctedVersionId,int correctedVersion,Long originalPostingId,
+                                Long correctedPostingId,String outcome) {}
+    public record CorrectionBasis(long evidenceAssetId,List<RateChange> rates,List<SourceVersion> sources) {}
     public record Reconciliation(long id,long originPeriodId,long originRunId,long employeeId,long targetPeriodId,int revision,
                                  String currency,String sourceFingerprint,BigDecimal originalNet,BigDecimal correctedNet,
-                                 BigDecimal signedNetDelta,List<Delta> items,List<String> blockers) {}
+                                 BigDecimal signedNetDelta,List<Delta> items,CorrectionBasis basis,List<String> blockers) {}
     public record Handover(@NotNull UUID requestKey,@Positive long reconciliationId,
                            @NotBlank @Size(max=2000) String reason) implements PayrollRunDtos.Input {}
     public record HandoverLine(int number,String component,String direction,List<Long> originalItemIds,
@@ -36,7 +40,7 @@ public final class PayrollCorrectionDtos {
     public record Packet(long id,long reconciliationId,int revision,long originPeriodId,long originRunId,long originSnapshotId,
                          long payslipId,long employeeId,long targetPeriodId,String currency,String sourceFingerprint,
                          BigDecimal originalNet,BigDecimal correctedNet,BigDecimal remainingNetDelta,
-                         List<HandoverLine> items,List<String> requiredReviews) {}
+                         List<HandoverLine> items,CorrectionBasis basis,List<String> requiredReviews) {}
     public record FinanceReceipt(@NotNull UUID requestKey,@NotBlank @Pattern(regexp="[a-f0-9]{64}") String sourceFingerprint,
                                  @NotNull @Size(max=100) List<@NotNull @Positive Long> adjustmentIds,
                                  @NotBlank @Size(max=2000) String reason) implements PayrollRunDtos.Input {}

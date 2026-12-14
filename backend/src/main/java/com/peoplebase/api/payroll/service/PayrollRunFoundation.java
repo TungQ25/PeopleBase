@@ -37,8 +37,11 @@ public class PayrollRunFoundation {
         return actor.accountId();
     }
     public Authority authorize(String username,Period period,Action action) {
+        return authorize(username,period,action,List.of());
+    }
+    public Authority authorize(String username,Period period,Action action,Collection<Long> additional) {
         var actor=auth.access(username);
-        var ids=store.participants(period.periodId());
+        var ids=java.util.stream.Stream.concat(store.participants(period.periodId()).stream(),additional.stream()).distinct().sorted().toList();
         var dates=new ArrayList<PayrollFoundation.Target>();
         var range=compensationPeriod(period.periodId());
         for(long employee:ids) {

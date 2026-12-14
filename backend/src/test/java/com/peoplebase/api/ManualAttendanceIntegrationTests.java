@@ -4168,6 +4168,11 @@ class ManualAttendanceIntegrationTests {
         verifyRealPaidOt(managed,false);
     }
     @Test
+    void payrollCompensatoryLeaveReachesApprovedPayslipAndSignedFinancePacket() throws Exception {
+        verifyRealPaidOt(true,false,false,true);
+    }
+    @Autowired com.peoplebase.api.leave.service.CompensatoryLeaveService calculationCompensatory;
+    @Test
     void employeePayslipAccessRequiresOwnActivePublishedVersion() throws Exception {
         verifyRealPaidOt(true,true);
     }
@@ -4179,6 +4184,9 @@ class ManualAttendanceIntegrationTests {
         verifyRealPaidOt(managed,payslipAccess,false);
     }
     private void verifyRealPaidOt(boolean managed,boolean payslipAccess,boolean multiple) throws Exception {
+        verifyRealPaidOt(managed,payslipAccess,multiple,false);
+    }
+    private void verifyRealPaidOt(boolean managed,boolean payslipAccess,boolean multiple,boolean compLeave) throws Exception {
         var start=LocalDate.now(ZoneId.of("Asia/Ho_Chi_Minh")).withDayOfMonth(1).minusMonths(1);
         var end=start.plusMonths(1);
         var effective=start.minusMonths(1);
@@ -4233,13 +4241,35 @@ class ManualAttendanceIntegrationTests {
         generation.generate(employee,new GenerateRequest(start,end,"Month schedule"),OWNER);
         if(multiple) generation.generate(secondEmployee,new GenerateRequest(start,end,"Second month schedule"),OWNER);
         long attendance=periodService.create(new CreateRequest(cycle,start,"Month"),OWNER).id();
-        long request=calculationPaidOtRequest(employee,schedule,workDate,reviewer);
+        long request=calculationPaidOtRequest(employee,schedule,workDate,reviewer,compLeave,proof);
+        var alreadyCalculated=new HashSet<LocalDate>();
         Long leave=null;
         if(managed) {
             var leaveDate=workDate.plusDays(1).datesUntil(end).filter(d->d.getDayOfWeek()!=DayOfWeek.SUNDAY).findFirst().orElseThrow();
+            if(compLeave) {
+                var compDate=leaveDate;
+                leaveDate=compDate.plusDays(1).datesUntil(end).filter(d->d.getDayOfWeek()!=DayOfWeek.SUNDAY).findFirst().orElseThrow();
+                var compDraft=calculationOtRequests.save(employee,null,new com.peoplebase.api.overtime.dto.OvertimeRequestDtos.Draft(UUID.randomUUID(),null,
+                        com.peoplebase.api.overtime.enums.OvertimeCompensationType.COMPENSATORY_LEAVE,"Compensatory source",
+                        List.of(new com.peoplebase.api.overtime.dto.OvertimeRequestDtos.Detail(compDate,LocalTime.of(18,0),LocalTime.of(19,0)))),OWNER);
+                var sent=calculationOtRequests.submit(employee,compDraft.id(),new com.peoplebase.api.overtime.dto.OvertimeRequestDtos.Submit(UUID.randomUUID(),compDraft.version()),OWNER);
+                calculationOtWorkflow.act(employee,sent.id(),new com.peoplebase.api.overtime.dto.OvertimeWorkflowDtos.Command(UUID.randomUUID(),sent.version(),
+                        com.peoplebase.api.overtime.dto.OvertimeWorkflowDtos.Operation.APPROVE,"Independent comp approval"),reviewer);
+                clock.time.set(at(compDate.plusDays(1),0,0,0));
+                manual.create(employee,new CreateManualLogRequest(compDate,CHECK_IN,at(compDate,18,0,0),"Comp OT in",code(),null),OWNER);
+                manual.create(employee,new CreateManualLogRequest(compDate,CHECK_OUT,at(compDate,19,0,0),"Comp OT out",code(),null),OWNER);
+                long detail=id("select id from overtime_request_details where request_id=?",sent.id());
+                long calculated=calculationOt.calculate(employee,sent.id(),detail,OWNER).calculationId();
+                calculationOtConfirm.act(employee,sent.id(),detail,new com.peoplebase.api.overtime.dto.OvertimeConfirmationDtos.Command(UUID.randomUUID(),
+                        com.peoplebase.api.overtime.dto.OvertimeConfirmationDtos.Operation.CONFIRM,0,calculated,null,null,null,"Confirm exact comp OT"),reviewer);
+                long confirmation=id("select id from overtime_confirmation_versions where detail_id=?",detail);
+                var credited=calculationCompensatory.credit(employee,new com.peoplebase.api.leave.dto.CompensatoryLeaveDtos.Credit(UUID.randomUUID(),confirmation,proof,"Credit confirmed OT"),OWNER);
+                assertThat(credited.creditedSeconds()).isEqualByComparingTo("14400");
+                alreadyCalculated.add(compDate);
+            }
             clock.time.set(at(leaveDate.minusDays(1),9,0,0));
             var draft=leaveRequests.save(employee,null,new LeaveRequestDtos.Draft(UUID.randomUUID(),null,
-                    LeaveRequestDtos.Type.UNPAID_LEAVE,"Integrated unpaid leave",
+                    compLeave?LeaveRequestDtos.Type.COMPENSATORY_LEAVE:LeaveRequestDtos.Type.UNPAID_LEAVE,"Integrated leave",
                     List.of(new LeaveRequestDtos.Detail(leaveDate,LeaveRequestDtos.Unit.MORNING_SHIFT))),OWNER);
             var submitted=leaveRequests.submit(employee,draft.id(),new LeaveRequestDtos.Submit(UUID.randomUUID(),draft.version()),OWNER);
             grant(reviewer,"ORGANIZATION","leave.reroute"); grant(kpiApprover,"ORGANIZATION","leave.approve_hr");
@@ -4266,7 +4296,7 @@ class ManualAttendanceIntegrationTests {
                 Long.class,employee))
             reviews.review(employee,issue,new ReviewRequest(ReviewAction.MATCHED_TO_OVERTIME,
                     "Logs belong to the independently approved and confirmed paid OT window"),OWNER);
-        start.datesUntil(end).filter(d->d.getDayOfWeek()!=DayOfWeek.SUNDAY && !d.equals(workDate))
+        start.datesUntil(end).filter(d->d.getDayOfWeek()!=DayOfWeek.SUNDAY && !d.equals(workDate) && !alreadyCalculated.contains(d))
                 .forEach(d->calculations.calculate(employee,new CalculateRequest(d,"Month final source"),OWNER));
         if(multiple) start.datesUntil(end).filter(d->d.getDayOfWeek()!=DayOfWeek.SUNDAY && !d.equals(workDate))
                 .forEach(d->calculations.calculate(secondEmployee,new CalculateRequest(d,"Second month final source"),OWNER));
@@ -4290,7 +4320,7 @@ class ManualAttendanceIntegrationTests {
         var seal=inputLocks.change(salary,com.peoplebase.api.payroll.service.PayrollInputLockFoundation.Action.LOCK,
                 new PayrollInputLockDtos.Change(0,"Lock historical source"),OWNER);
         int standard=Math.toIntExact(start.datesUntil(end).filter(d->d.getDayOfWeek()!=DayOfWeek.SUNDAY).count()*240);
-        var expectedSalary=BigDecimal.valueOf(5760000L*240).divide(BigDecimal.valueOf(standard),0,java.math.RoundingMode.HALF_UP);
+        var expectedSalary=BigDecimal.valueOf(5760000L*(compLeave?480:240)).divide(BigDecimal.valueOf(standard),0,java.math.RoundingMode.HALF_UP);
         var expectedHourly=expectedSalary.divide(BigDecimal.valueOf(4),0,java.math.RoundingMode.HALF_UP);
         var expectedOt=expectedHourly.multiply(BigDecimal.valueOf(2));
         var preview=calculationEngine.preview(salary,1,OWNER);
@@ -4332,12 +4362,33 @@ class ManualAttendanceIntegrationTests {
             assertThat(count("select count(*) from payroll_earning_claims where bonus_award_id is not null")).isOne();
             assertThat(count("select count(*) from payroll_run_commands where operation='APPROVE'")).isOne();
             assertThat(count("select count(*) from payroll_source_references where leave_request_id=?",leave)).isOne();
-            assertThat(count("select payable_normal_minutes from payroll_run_work_credits where run_id=? and leave_reference_id is not null",execute.runId())).isZero();
+            assertThat(count("select payable_normal_minutes from payroll_run_work_credits where run_id=? and leave_reference_id is not null",execute.runId())).isEqualTo(compLeave?240:0);
+            if(compLeave) {
+                assertThat(calculationCompensatory.balance(employee,OWNER).usedSeconds()).isEqualByComparingTo("14400");
+                assertThat(count("select count(*) from payroll_earning_claims where ot_detail_id in (select id from overtime_request_details where compensation_type='COMPENSATORY_LEAVE')")).isZero();
+            }
             mvc.perform(post("/api/payroll/periods/"+salary+"/runs/approve").with(user(payrollApprover))
                     .contentType("application/json").content(json.writeValueAsString(approval))).andExpect(status().isOk())
                     .andExpect(jsonPath("$.status").value("APPROVED"));
             if(payslipAccess) exerciseEmployeePayslip(salary,employee,ownAccount,payrollApprover);
             if(multiple) exerciseMultiEmployeePayslip(salary,employee,secondEmployee,ownAccount,payrollApprover);
+            if(!payslipAccess && !multiple) {
+                long target=salaryPeriods.create(new Create("CORRECTION-TARGET",YearMonth.from(end).toString(),a,end.plusMonths(1),"Source correction target"),OWNER).id();
+                long rate=id("select id from compensation_assignments where employee_id=? and component_code='BASE_SALARY'",employee);
+                var patch=new com.peoplebase.api.payroll.dto.PayrollCorrectionDtos.RateChange(rate,start,end,new BigDecimal("11520000"));
+                var proposed=approvedReconciliation.reconcile(salary,new com.peoplebase.api.payroll.dto.PayrollCorrectionDtos.Reconcile(UUID.randomUUID(),employee,1,target,0,List.of(patch),proof,"Reconcile salary with real OT and approved KPI"),OWNER);
+                assertThat(proposed.signedNetDelta()).isEqualByComparingTo(expectedSalary.add(expectedOt));
+                assertThat(proposed.items()).filteredOn(i->i.component().equals("OVERTIME_PAY")).singleElement().satisfies(i->assertThat(i.signedDelta()).isEqualByComparingTo(expectedOt));
+                assertThat(proposed.items()).filteredOn(i->i.component().equals("KPI_BONUS")).singleElement().satisfies(i->assertThat(i.signedDelta()).isZero());
+                var handover=financeHandover.prepare(salary,new com.peoplebase.api.payroll.dto.PayrollCorrectionDtos.Handover(UUID.randomUUID(),proposed.id(),"Handover integrated sources"),OWNER);
+                assertThat(handover.packet().remainingNetDelta()).isEqualByComparingTo(proposed.signedNetDelta());
+                assertThat(handover.packet().basis()).isEqualTo(proposed.basis());
+                assertThat(handover.packet().basis().sources()).extracting(com.peoplebase.api.payroll.dto.PayrollCorrectionDtos.SourceVersion::kind)
+                        .containsExactly("PAID_OT","KPI_BONUS");
+                assertThat(count("select count(*) from payroll_earning_claims")).isEqualTo(2);
+                assertThat(count("select count(*) from payroll_adjustments")).isZero();
+                assertThat(count("select count(*) from payroll_payment_records")).isZero();
+            }
             return;
         }
         var serial=tx();
@@ -4679,9 +4730,27 @@ class ManualAttendanceIntegrationTests {
         verifyWorkCreditCalculation("M02_CORRECTION");
     }
     @ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings={"UP","DOWN","SAME"})
+    @org.junit.jupiter.params.provider.ValueSource(strings={"UP","DOWN","SAME","FAILURE","CONCURRENT"})
     void approvedPayrollReconciliationPreservesOriginalAndCalculatesSignedDifference(String mode) throws Exception {
         verifyWorkCreditCalculation("M02_APPROVE_RECONCILE_"+mode);
+    }
+
+    @Test
+    void payrollCorrectionUpgradePreservesV50ApprovedRunsItemsAndGrants() throws Exception {
+        Flyway.configure().dataSource(jdbc.getDataSource()).cleanDisabled(false).load().clean();
+        Flyway.configure().dataSource(jdbc.getDataSource()).target("50").load().migrate();
+        seedOrganization();
+        verifyWorkCreditCalculation("M03_DETAIL");
+        var tables=List.of("payroll_periods","payroll_source_snapshots","payroll_snapshot_manifests","payroll_source_references",
+                "payroll_runs","payroll_payslips","payroll_items","payroll_calculation_receipts","payroll_earning_claims","audit_logs","role_permissions","management_level_permissions");
+        var before=new LinkedHashMap<String,List<String>>();
+        for(String table:tables)before.put(table,jdbc.queryForList("select row_to_json(t)::text from (select * from "+table+" order by 1) t",String.class));
+        assertThat(flyway.migrate().migrationsExecuted).isOne();flyway.validate();assertThat(flyway.migrate().migrationsExecuted).isZero();
+        for(String table:tables)assertThat(jdbc.queryForList("select row_to_json(t)::text from (select * from "+table+" order by 1) t",String.class)).as(table).isEqualTo(before.get(table));
+        for(String table:List.of("payroll_source_observations","payroll_correction_openings","payroll_source_reconciliations","payroll_finance_handovers","payroll_finance_receipts"))
+            assertThat(count("select count(*) from "+table)).isZero();
+        assertThat(count("select count(*) from role_permissions r join permissions p on p.id=r.permission_id where p.code in ('payroll.reconcile_sources','payroll.handover_finance')")).isZero();
+        assertThat(count("select count(*) from management_level_permissions r join permissions p on p.id=r.permission_id where p.code in ('payroll.reconcile_sources','payroll.handover_finance')")).isZero();
     }
 
     private void exerciseManagedRun(String mode,long period,long snapshot,long employee,long pit,String approver) throws Exception {
@@ -4778,7 +4847,15 @@ class ManualAttendanceIntegrationTests {
             assertThatThrownBy(()->sourceChanges.detect(period,input,member())).isInstanceOf(AccessDeniedException.class);
             var clean=sourceChanges.detect(period,input,OWNER);
             assertThat(clean.stage()).isEqualTo("AFTER_RUN");assertThat(clean.changes()).isEmpty();
+            var shifted=tx().execute(s->{
+                jdbc.execute("set local timezone='Pacific/Honolulu'");
+                return jdbc.queryForObject("select payroll_source_observation_key(?)",String.class,period);
+            });
+            assertThat(shifted).isEqualTo(clean.fingerprint());
             assertThat(sourceChanges.detect(period,input,OWNER)).isEqualTo(clean);
+            String observations="/api/payroll/periods/"+period+"/source-reconciliation/observations";
+            mvc.perform(post(observations).contentType("application/json").content(json.writeValueAsString(input))).andExpect(status().isUnauthorized());
+            mvc.perform(post(observations).with(user(OWNER)).contentType("application/json").content(json.writeValueAsString(input).replace("}",",\"actorId\":1}"))).andExpect(status().isBadRequest());
             jdbc.update("""
                     insert into payroll_manual_inputs(period_id,employee_id,component_code,amount,source_note,entered_by_id,entered_at,idempotency_key)
                     values (?,?,'OTHER_EARNINGS',1,'New source',?,clock_timestamp(),?)
@@ -4964,14 +5041,35 @@ class ManualAttendanceIntegrationTests {
             if(mode.startsWith("M02_APPROVE_RECONCILE")) {
                 long target=salaryPeriods.create(new Create("MAR","2031-03",id("select policy_id from payroll_periods where id=?",period),LocalDate.of(2031,4,1),"Correction settlement target"),OWNER).id();
                 long rate=id("select id from compensation_assignments where employee_id=? and component_code='BASE_SALARY' order by effective_from limit 1",employee);
-                var value=mode.endsWith("UP")?new BigDecimal("11520000"):mode.endsWith("DOWN")?BigDecimal.ZERO:new BigDecimal("5760000");
+                boolean increase=mode.endsWith("UP") || mode.endsWith("FAILURE") || mode.endsWith("CONCURRENT");
+                var value=increase?new BigDecimal("11520000"):mode.endsWith("DOWN")?BigDecimal.ZERO:new BigDecimal("5760000");
                 var patch=new com.peoplebase.api.payroll.dto.PayrollCorrectionDtos.RateChange(rate,LocalDate.of(2031,2,1),LocalDate.of(2031,2,2),value);
                 var input=new com.peoplebase.api.payroll.dto.PayrollCorrectionDtos.Reconcile(UUID.randomUUID(),employee,1,target,0,List.of(patch),payrollDecision(ownerId),"Reconcile approved salary decision");
                 assertThatThrownBy(()->approvedReconciliation.reconcile(period,input,member())).isInstanceOf(AccessDeniedException.class);
                 var originals=jdbc.queryForList("select * from payroll_items where run_id=? order by id",result.runId());
+                if(mode.endsWith("FAILURE")) {
+                    jdbc.execute("create function fail_reconciliation_commit() returns trigger language plpgsql as $$ begin if NEW.action='PAYROLL_APPROVED_SOURCE_RECONCILED' then raise exception 'M07_RECONCILIATION_ROLLBACK'; end if; return null; end $$");
+                    jdbc.execute("create constraint trigger fail_reconciliation_commit after insert on audit_logs deferrable initially deferred for each row execute function fail_reconciliation_commit()");
+                    try {
+                        assertThatThrownBy(()->approvedReconciliation.reconcile(period,input,OWNER)).hasStackTraceContaining("M07_RECONCILIATION_ROLLBACK");
+                        assertThat(count("select count(*) from payroll_source_reconciliations")).isZero();
+                        assertThat(count("select count(*) from payroll_source_reconciliation_items")).isZero();
+                    } finally {
+                        jdbc.execute("drop trigger fail_reconciliation_commit on audit_logs");jdbc.execute("drop function fail_reconciliation_commit()");
+                    }
+                }
+                if(mode.endsWith("CONCURRENT")) try(var pool=Executors.newFixedThreadPool(2)) {
+                    var gate=new CyclicBarrier(2);Callable<com.peoplebase.api.payroll.dto.PayrollCorrectionDtos.Reconciliation> act=()->{
+                        gate.await(10,TimeUnit.SECONDS);
+                        try{return approvedReconciliation.reconcile(period,input,OWNER);}catch(ConflictException | org.springframework.dao.DataAccessException ex){return null;}
+                    };
+                    var one=pool.submit(act);var two=pool.submit(act);var a=one.get(30,TimeUnit.SECONDS);var b=two.get(30,TimeUnit.SECONDS);
+                    assertThat(a!=null || b!=null).isTrue();if(a!=null && b!=null)assertThat(a).isEqualTo(b);
+                }
                 var candidate=approvedReconciliation.reconcile(period,input,OWNER);
+                assertThat(sourceChanges.read(period,OWNER).stage()).isEqualTo("AFTER_APPROVAL");
                 assertThat(approvedReconciliation.reconcile(period,input,OWNER)).isEqualTo(candidate);
-                assertThat(candidate.signedNetDelta()).isEqualByComparingTo(mode.endsWith("UP")?"239000":mode.endsWith("DOWN")?"-239000":"0");
+                assertThat(candidate.signedNetDelta()).isEqualByComparingTo(increase?"239000":mode.endsWith("DOWN")?"-239000":"0");
                 assertThat(candidate.items()).allSatisfy(d->assertThat(d.correctedAmount().subtract(d.originalAmount())).isEqualByComparingTo(d.signedDelta()));
                 assertThat(jdbc.queryForList("select * from payroll_items where run_id=? order by id",result.runId())).isEqualTo(originals);
                 assertThat(count("select count(*) from payroll_adjustments")).isZero();
@@ -4979,6 +5077,16 @@ class ManualAttendanceIntegrationTests {
                 assertThat(count("select count(*) from payroll_source_reconciliations")).isOne();
                 var handover=new com.peoplebase.api.payroll.dto.PayrollCorrectionDtos.Handover(UUID.randomUUID(),candidate.id(),"Finance handover exact version");
                 assertThatThrownBy(()->financeHandover.prepare(period,handover,member())).isInstanceOf(AccessDeniedException.class);
+                if(mode.endsWith("FAILURE")) {
+                    jdbc.execute("create function fail_handover_commit() returns trigger language plpgsql as $$ begin if NEW.action='PAYROLL_FINANCE_HANDOVER_PREPARED' then raise exception 'M07_HANDOVER_ROLLBACK'; end if; return null; end $$");
+                    jdbc.execute("create constraint trigger fail_handover_commit after insert on audit_logs deferrable initially deferred for each row execute function fail_handover_commit()");
+                    try {
+                        assertThatThrownBy(()->financeHandover.prepare(period,handover,OWNER)).hasStackTraceContaining("M07_HANDOVER_ROLLBACK");
+                        assertThat(count("select count(*) from payroll_finance_handovers")).isZero();
+                    } finally {
+                        jdbc.execute("drop trigger fail_handover_commit on audit_logs");jdbc.execute("drop function fail_handover_commit()");
+                    }
+                }
                 var delivery=financeHandover.prepare(period,handover,OWNER);
                 assertThat(financeHandover.prepare(period,handover,OWNER).packet()).isEqualTo(delivery.packet());
                 assertThat(delivery.packet().remainingNetDelta()).isEqualByComparingTo(candidate.signedNetDelta());
@@ -4992,6 +5100,20 @@ class ManualAttendanceIntegrationTests {
                     assertThat(financeHandover.receive(period,delivery.packet().id(),receipt,OWNER).finance().status()).isEqualTo("RECEIVED_ZERO_DELTA");
                     assertThat(financeHandover.receive(period,delivery.packet().id(),receipt,OWNER).finance().received()).isTrue();
                 } else assertThatThrownBy(()->financeHandover.receive(period,delivery.packet().id(),receipt,OWNER)).isInstanceOf(ConflictException.class);
+                var repeated=new com.peoplebase.api.payroll.dto.PayrollCorrectionDtos.Reconcile(UUID.randomUUID(),employee,1,target,1,input.rates(),input.evidenceAssetId(),"Same source cannot repeat");
+                assertThatThrownBy(()->approvedReconciliation.reconcile(period,repeated,OWNER)).isInstanceOf(ConflictException.class);
+                if(mode.endsWith("UP") || mode.endsWith("SAME")) {
+                    var newerRate=new com.peoplebase.api.payroll.dto.PayrollCorrectionDtos.RateChange(rate,patch.from(),patch.toExclusive(),new BigDecimal("17280000"));
+                    var newer=approvedReconciliation.reconcile(period,new com.peoplebase.api.payroll.dto.PayrollCorrectionDtos.Reconcile(UUID.randomUUID(),employee,1,target,1,
+                            List.of(newerRate),input.evidenceAssetId(),"Revised correction basis"),OWNER);
+                    assertThat(newer.revision()).isEqualTo(2);
+                    assertThatThrownBy(()->financeHandover.prepare(period,new com.peoplebase.api.payroll.dto.PayrollCorrectionDtos.Handover(UUID.randomUUID(),candidate.id(),"Old revision"),OWNER))
+                            .isInstanceOf(ConflictException.class);
+                    var nextPacket=new com.peoplebase.api.payroll.dto.PayrollCorrectionDtos.Handover(UUID.randomUUID(),newer.id(),"Next residual");
+                    if(mode.endsWith("UP"))assertThatThrownBy(()->financeHandover.prepare(period,nextPacket,OWNER)).isInstanceOf(ConflictException.class);
+                    else assertThat(financeHandover.prepare(period,nextPacket,OWNER).packet().remainingNetDelta()).isEqualByComparingTo(newer.signedNetDelta());
+                    assertThat(jdbc.queryForList("select * from payroll_items where run_id=? order by id",result.runId())).isEqualTo(originals);
+                }
                 assertThat(count("select count(*) from payroll_adjustments")).isZero();
                 assertThat(count("select count(*) from payroll_payment_records")).isZero();
             }
@@ -5191,14 +5313,21 @@ class ManualAttendanceIntegrationTests {
     }
 
     private long calculationPaidOtRequest(long employee,long schedule,LocalDate date,String reviewer) {
+        return calculationPaidOtRequest(employee,schedule,date,reviewer,false,0);
+    }
+    private long calculationPaidOtRequest(long employee,long schedule,LocalDate date,String reviewer,boolean includeComp,long evidence) {
         var window=new com.peoplebase.api.overtime.dto.OvertimePolicyDtos.Window(schedule,
                 com.peoplebase.api.overtime.enums.OvertimeDayContext.NORMAL_WORKING_DAY,
                 com.peoplebase.api.overtime.enums.OvertimeCompensationType.PAID,LocalTime.of(18,0),LocalTime.of(19,0),
                 BigDecimal.valueOf(2));
+        var windows=new ArrayList<com.peoplebase.api.overtime.dto.OvertimePolicyDtos.Window>();windows.add(window);
+        if(includeComp)windows.add(new com.peoplebase.api.overtime.dto.OvertimePolicyDtos.Window(schedule,com.peoplebase.api.overtime.enums.OvertimeDayContext.NORMAL_WORKING_DAY,
+                com.peoplebase.api.overtime.enums.OvertimeCompensationType.COMPENSATORY_LEAVE,LocalTime.of(18,0),LocalTime.of(19,0),null));
         calculationOtPolicies.publish(new com.peoplebase.api.overtime.dto.OvertimePolicyDtos.Publish(UUID.randomUUID(),null,
                 code(),"Calculation OT",LocalDate.ofInstant(clock.instant(),ZoneId.of("Asia/Ho_Chi_Minh")),null,2,90,3,15,
                 new com.peoplebase.api.overtime.dto.OvertimePolicyDtos.Limits(240,480,480,600,1200,null,null,null),
-                List.of(window),List.of(),"Approved OT calculation fixture"),OWNER);
+                windows,includeComp?List.of(new com.peoplebase.api.overtime.dto.OvertimePolicyDtos.Conversion(
+                        com.peoplebase.api.overtime.enums.OvertimeDayContext.NORMAL_WORKING_DAY,new BigDecimal("4"),evidence)):List.of(),"Approved OT calculation fixture"),OWNER);
         var draft=calculationOtRequests.save(employee,null,new com.peoplebase.api.overtime.dto.OvertimeRequestDtos.Draft(
                 UUID.randomUUID(),null,com.peoplebase.api.overtime.enums.OvertimeCompensationType.PAID,"Paid OT fixture",
                 List.of(new com.peoplebase.api.overtime.dto.OvertimeRequestDtos.Detail(date,LocalTime.of(18,0),LocalTime.of(19,0)))),OWNER);
@@ -5821,7 +5950,7 @@ class ManualAttendanceIntegrationTests {
                 "schedule_source_corrections","audit_logs","role_permissions","management_level_permissions");
         var before=new LinkedHashMap<String,List<Map<String,Object>>>();
         for(String table:tables) before.put(table,jdbc.queryForList("select * from "+table+" order by 1"));
-        assertThat(flyway.migrate().migrationsExecuted).isOne(); flyway.validate();
+        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(MigrationBaseline.COUNT-49); flyway.validate();
         assertThat(flyway.migrate().migrationsExecuted).isZero();
         assertThat(jdbc.queryForList("select to_jsonb(l)-'correction_key' snapshot from leave_balance_transactions l order by entitlement_id,entry_no")).isEqualTo(ledger);
         for(String table:tables) assertThat(jdbc.queryForList("select * from "+table+" order by 1")).isEqualTo(before.get(table));
