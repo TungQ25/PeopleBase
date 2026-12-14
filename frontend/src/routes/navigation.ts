@@ -79,7 +79,7 @@ export const navigationCatalog: readonly NavigationSection[] = [
     ] },
     { id: "payroll", label: "Payroll", icon: "briefcase", children: [
       ready("payroll-policies", "UI-31", "Lương và chính sách", "/payroll-policies", "wallet", "payrollPolicies"),
-      pending("payroll-management", "UI-32", "Payroll Management", "/payroll", "document", "payroll"),
+      ready("payroll-management", "UI-32", "Quản lý kỳ lương", "/payroll", "document", "payroll"),
     ] },
   ] },
   { id: "system", label: "System", items: [

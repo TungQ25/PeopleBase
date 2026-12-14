@@ -1,0 +1,179 @@
+import { useState } from "react";
+import { useAuth } from "../../context/AuthContext";
+import { PageHeader, Alert } from "../../components/Common";
+import { organizationScope } from "../../routes/permissions";
+import { useData } from "../my-attendance/data";
+import { date } from "../my-attendance/format";
+import { url, labels, type Period, type Context } from "./model";
+import { Create, Overview } from "./Periods";
+import "../schedules/schedule.css";
+import "../attendance/management.css";
+import "./payroll.css";
+export default function Payroll() {
+  const { account } = useAuth();
+  return (
+    <List
+      key={JSON.stringify([
+        account?.accountId,
+        account?.grants,
+        account?.employeeId,
+      ])}
+    />
+  );
+}
+function List() {
+  const { can } = useAuth();
+  const [id, set] = useState(0),
+    [status, filter] = useState(""),
+    [search, find] = useState(""),
+    [rev, refresh] = useState(0),
+    [notice, show] = useState(""),
+    [create, open] = useState(false);
+  const { data, state } = useData<Period[]>(url, rev);
+  const rows = data?.filter(
+    (r) =>
+      (!status || r.status === status) &&
+      [r.code, r.displayName, r.planCode]
+        .join(" ")
+        .toLowerCase()
+        .includes(search.trim().toLowerCase()),
+  );
+  const period = data?.find((r) => r.id === id);
+  function done(s: string) {
+    show(s);
+    refresh((n) => n + 1);
+  }
+  return (
+    <div className="am pr">
+      <PageHeader
+        title="Quản lý kỳ lương"
+        description="Kiểm tra đầu vào, nguồn dữ liệu và phiên bản khóa theo kỳ."
+      />
+      <div className="ws-tools">
+        {id !== 0 ? (
+          <button
+            className="button button-secondary"
+            onClick={() => {
+              set(0);
+              show("");
+            }}
+          >
+            Danh sách kỳ
+          </button>
+        ) : (
+          <>
+            <label>
+              Tìm kỳ
+              <input
+                type="search"
+                value={search}
+                placeholder="Tên, mã kỳ hoặc kế hoạch"
+                onChange={(e) => find(e.target.value)}
+              />
+            </label>
+            <label>
+              Trạng thái
+              <select value={status} onChange={(e) => filter(e.target.value)}>
+                <option value="">Tất cả</option>
+                {Object.entries(labels).map(([k, v]) => (
+                  <option value={k} key={k}>
+                    {v}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {can("payroll.create_period", organizationScope) && (
+              <button
+                className="button button-primary"
+                onClick={() => open(true)}
+              >
+                Tạo kỳ lương
+              </button>
+            )}
+          </>
+        )}
+        <button className="button button-secondary" onClick={() => done("")}>
+          Tải lại
+        </button>
+      </div>
+      {notice && <Alert type="success">{notice}</Alert>}
+      {state}
+      {!id && rows && (
+        <section className="panel ws-panel">
+          {!rows.length && <p>Chưa có kỳ phù hợp.</p>}
+          {rows.map((r) => (
+            <div key={r.id} className="pr-row">
+              <div>
+                <strong>{r.displayName || r.code}</strong>
+                <small>
+                  {r.code} · {r.planCode}
+                </small>
+              </div>
+              <span>
+                {date(r.startDate)} – {date(r.endDate)}
+              </span>
+              <span>{labels[r.status]}</span>
+              <button
+                className="text-button"
+                onClick={() => {
+                  set(r.id);
+                  show("");
+                }}
+              >
+                Chi tiết
+              </button>
+            </div>
+          ))}
+        </section>
+      )}
+      {period && (
+        <Detail
+          key={period.id}
+          ctx={{ period, path: url + "/" + period.id, done }}
+        />
+      )}
+      {create && (
+        <Create
+          close={() => open(false)}
+          done={(s, n) => {
+            open(false);
+            set(n);
+            done(s);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+function Detail({ ctx }: { ctx: Context }) {
+  const r = ctx.period;
+  return (
+    <section className="panel ws-panel">
+      <h2>
+        {r.displayName || r.code} · {labels[r.status]}
+      </h2>
+      <div className="am-stats">
+        <div>
+          Kỳ #{r.id}
+          <strong>{r.code}</strong>
+        </div>
+        <div>
+          Kế hoạch
+          <strong>
+            {r.planCode} · v{r.policyVersionNo}
+          </strong>
+        </div>
+        <div>
+          Thời gian
+          <strong>
+            {date(r.startDate)} – {date(r.endDate)}
+          </strong>
+        </div>
+        <div>
+          Dự kiến trả<strong>{date(r.payoutTargetDate)}</strong>
+        </div>
+      </div>
+      <Overview ctx={ctx} />
+    </section>
+  );
+}
