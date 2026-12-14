@@ -1,0 +1,90 @@
+export type Header = {
+  periodId: number;
+  status: string;
+  revision: number;
+  currentRunId: number | null;
+  selectedRunId: number | null;
+  snapshotId: number | null;
+  snapshotVersion: number | null;
+  latestRunVersion: number | null;
+};
+export type Totals = { gross: number; deductions: number; net: number };
+export type Run = Totals & {
+  id: number;
+  version: number;
+  snapshotId: number;
+  snapshotVersion: number;
+  status: string;
+  workflowVersion: number;
+  engineVersion: string;
+  calculatedById: number;
+  calculatedAt: string;
+  reviewedById: number | null;
+  approvedById: number | null;
+  current: boolean;
+  selected: boolean;
+  complete: boolean;
+};
+export type History = {
+  period: Header;
+  items: Run[];
+  nextBeforeVersion: number | null;
+};
+export type Item = {
+  employeeId: number;
+  component: string;
+  direction: string;
+  amount: number;
+  quantity: number | null;
+  rate: number | null;
+  multiplier: number | null;
+  formula: string;
+  sourceKind?: string;
+  sourceReferenceId?: number;
+  source?: {
+    kind: string;
+    id: number;
+    from: string | null;
+    toExclusive: string | null;
+  };
+};
+export type Employee = Totals & {
+  employeeId: number;
+  reviewIssues?: string[];
+  items?: Item[];
+};
+export type Preview = {
+  periodId: number;
+  snapshotId: number;
+  snapshotVersion: number;
+  engineVersion: string;
+  currency: string;
+  result: Totals & { employees: Employee[] };
+};
+export type Receipt = {
+  periodId: number;
+  status: string;
+  revision: number;
+  runId: number | null;
+  runVersion: number | null;
+  snapshotVersion: number | null;
+  accepted: boolean;
+  blocker: string | null;
+};
+export function canExecute(h: Header) {
+  return (
+    h.status === "INPUT_LOCKED" &&
+    h.currentRunId === null &&
+    h.selectedRunId === null &&
+    !!h.snapshotId &&
+    !!h.snapshotVersion
+  );
+}
+export function matches(h: Header, x: Preview) {
+  return (
+    canExecute(h) &&
+    h.periodId === x.periodId &&
+    h.snapshotId === x.snapshotId &&
+    h.snapshotVersion === x.snapshotVersion
+  );
+}

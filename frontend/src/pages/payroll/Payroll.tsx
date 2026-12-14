@@ -4,6 +4,7 @@ import { PageHeader, Alert } from "../../components/Common";
 import { Import } from "./Import";
 import { Snapshots } from "./Snapshots";
 import { Sources } from "./Sources";
+import { Runs } from "./Runs";
 import { Inputs } from "./Inputs";
 import { nonSelfScopes, organizationScope } from "../../routes/permissions";
 import { useData } from "../my-attendance/data";
@@ -157,6 +158,7 @@ function Detail({ ctx }: { ctx: Context }) {
     "Thông tin",
     "Nguồn dữ liệu",
     "Bản chụp",
+    "Tính lương",
     ...(r.status === "OPEN" && can("payroll.import_input", nonSelfScopes)
       ? ["Nhập Excel"]
       : []),
@@ -206,6 +208,7 @@ function Detail({ ctx }: { ctx: Context }) {
       {tab === "Nhập Excel" && <Import ctx={ctx} />}
       {tab === "Nguồn dữ liệu" && <Sources ctx={ctx} />}
       {tab === "Bản chụp" && <Snapshots ctx={ctx} />}
+      {tab === "Tính lương" && <Runs ctx={ctx} />}
       {tab === "Đầu vào" && <Inputs ctx={ctx} />}
     </section>
   );
