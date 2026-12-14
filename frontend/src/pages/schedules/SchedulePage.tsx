@@ -1,3 +1,4 @@
+import { Assignments } from "./Assignments";
 import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
@@ -16,6 +17,11 @@ export function SchedulePage() {
   const tabs = [
     { id: "week", label: "Lịch tuần", allowed: manage },
     { id: "shifts", label: "Ca làm việc", allowed: manage },
+    {
+      id: "assign",
+      label: "Phân công",
+      allowed: can("attendance.manage_assignment", ["ORGANIZATION"]),
+    },
   ].filter((t) => t.allowed);
   const active = tabs.find((t) => t.id === params.get("tab")) ?? tabs[0];
   function saved(message: string) {
@@ -56,7 +62,10 @@ export function SchedulePage() {
           revision,
         ])}
       >
-        <Catalog saved={saved} week={active.id === "week"} />
+        {(active.id === "week" || active.id === "shifts") && (
+          <Catalog saved={saved} week={active.id === "week"} />
+        )}
+        {active.id === "assign" && <Assignments />}{" "}
       </section>
     </div>
   );

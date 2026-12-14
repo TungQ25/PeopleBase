@@ -12,9 +12,9 @@ export function date(value?: string | null) {
   return value ? value.split("-").reverse().join("/") : "Không giới hạn";
 }
 export const root = "/api/attendance/";
-export function useList<T>(path: string | null) {
+export function useList<T>(path: string | null, revision = 0) {
   const [attempt, retry] = useState(0);
-  const key = JSON.stringify([path, attempt]);
+  const key = JSON.stringify([path, attempt, revision]);
   const [result, set] = useState<{ key: string; data?: T; error?: string }>();
   useEffect(() => {
     if (!path) return;
