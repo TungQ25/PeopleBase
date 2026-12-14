@@ -8,7 +8,7 @@ import { active, type Header, type Run, type Receipt } from "./runModel";
 const actions = {
   reject: [
     "Từ chối",
-    "Giữ bản chụp đã khóa và lịch sử. Cần tính chính thức lại.",
+    "Giữ bản chụp đã khóa và lịch sử. Mở khóa rồi khóa lại trước khi tính phiên mới.",
   ],
   approve: [
     "Duyệt bảng lương",

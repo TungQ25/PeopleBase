@@ -39,7 +39,16 @@ export function Runs({ ctx }: { ctx: Context }) {
         <p>Kiểm tra nguồn và khóa đầu vào trước khi tính lương.</p>
       )}
       <Issues ctx={ctx} run={h.currentRunId} />
-      {canExecute(h) && <Calculation ctx={ctx} h={h} />}
+      {canExecute(h) &&
+        !pages.length &&
+        (data.items.some((i) => i.snapshotId === h.snapshotId) ? (
+          <Alert>
+            Bản chụp đã được dùng. Vào Bản chụp, mở khóa rồi khóa lại trước khi
+            tính phiên mới.
+          </Alert>
+        ) : (
+          <Calculation ctx={ctx} h={h} />
+        ))}
       <h3>Lịch sử tính chính thức</h3>
       {!data.items.length && <p>Chưa có lần tính chính thức.</p>}
       {data.items.map((r) => (
