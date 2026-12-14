@@ -5,15 +5,18 @@ import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
 import { PageHeader, Alert } from "../../components/Common";
-import { root, useList } from "./common";
+import { root, useList } from "./data";
+
 import { Shifts, type Shift } from "./Shifts";
+
 import { Schedules, type Schedule } from "./Schedules";
+
 import "./schedule.css";
 
 export function SchedulePage() {
   const { account, can } = useAuth();
   const [params, change] = useSearchParams();
-  const [notice, set] = useState("");
+  const [notice, set] = useState<{ tab: string; message: string }>();
   const [revision, refresh] = useState(0);
   const manage = can("attendance.manage_schedule", ["ORGANIZATION"]);
   const tabs = [
@@ -43,7 +46,7 @@ export function SchedulePage() {
   ].filter((t) => t.allowed);
   const active = tabs.find((t) => t.id === params.get("tab")) ?? tabs[0];
   function saved(message: string) {
-    set(message);
+    set({ tab: active.id, message });
     refresh((n) => n + 1);
   }
   if (!active) return null;
@@ -59,7 +62,7 @@ export function SchedulePage() {
             key={t.id}
             aria-current={active === t ? "page" : undefined}
             onClick={() => {
-              set("");
+              set(undefined);
               change({ tab: t.id });
             }}
           >
@@ -67,9 +70,9 @@ export function SchedulePage() {
           </button>
         ))}
       </nav>
-      {notice && (
-        <Alert type="success" onClose={() => set("")}>
-          {notice}
+      {notice?.tab === active.id && (
+        <Alert type="success" onClose={() => set(undefined)}>
+          {notice.message}
         </Alert>
       )}
       <section
@@ -83,9 +86,9 @@ export function SchedulePage() {
         {(active.id === "week" || active.id === "shifts") && (
           <Catalog saved={saved} week={active.id === "week"} />
         )}
-        {active.id === "assign" && <Assignments />}{" "}
-        {active.id === "calendar" && <Calendar />}{" "}
-        {active.id === "days" && <WorkDays />}{" "}
+        {active.id === "assign" && <Assignments />}
+        {active.id === "calendar" && <Calendar />}
+        {active.id === "days" && <WorkDays />}
       </section>
     </div>
   );

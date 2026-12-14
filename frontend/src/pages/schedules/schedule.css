@@ -251,3 +251,31 @@
     outline: 1px solid var(--blue);
   }
 }
+.ws .ws-note {
+  margin: 16px 0 0;
+}
+.ws details {
+  margin-top: 18px;
+}
+.ws summary {
+  cursor: pointer;
+  color: var(--blue-dark);
+  font-size: 14px;
+}
+.ws .ws-scroll td {
+  max-width: 380px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 108px;
+}
+.ws .ws-scroll td:last-child {
+  min-width: 160px;
+}
+.ws-dialog .alert,
+.ws-stack {
+  overflow-wrap: anywhere;
+}
+.ws-dialog label input,
+.ws-dialog label select {
+  min-width: 0;
+}

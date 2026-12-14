@@ -1,10 +1,12 @@
+import { Corrections } from "./Corrections";
 import { useState } from "react";
 import { request, errorMessage } from "../../api/client";
 import { useAuth } from "../../context/AuthContext";
 import { Alert, LoadingState } from "../../components/Common";
 import { EmployeePicker } from "./EmployeePicker";
-import { root, post, Table, date, Editor } from "./common";
-import { slots, type Slot } from "./Shifts";
+import { root, post, date, slots, type Slot } from "./data";
+import { Table, Editor } from "./common";
+
 import { rangeForApi, diagnostics } from "./dates";
 export type WorkDay = {
   workDate: string;
@@ -165,6 +167,7 @@ function Days({ id }: { id: number }) {
               "Ca theo nguồn",
               "Ca gốc đã lưu",
               "Cảnh báo",
+              ...(result.trial ? [] : ["Thao tác"]),
             ]}
             rows={days.map((d) => (
               <tr key={d.workDate}>
@@ -214,6 +217,18 @@ function Days({ id }: { id: number }) {
                   ))}
                   {!d.diagnostics.length && "—"}
                 </td>
+                {!result.trial && (
+                  <td>
+                    <Corrections
+                      path={path}
+                      day={d}
+                      done={async (msg) => {
+                        await load(false);
+                        message(msg);
+                      }}
+                    />
+                  </td>
+                )}
               </tr>
             ))}
           />

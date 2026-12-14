@@ -1,7 +1,8 @@
 import { useState, type ReactNode } from "react";
 import { useAuth } from "../../context/AuthContext";
 import type { Employee, PageResult } from "../../types";
-import { useList } from "./common";
+import { useList } from "./data";
+
 export function EmployeePicker({
   children,
 }: {

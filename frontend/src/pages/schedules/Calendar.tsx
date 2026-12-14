@@ -1,5 +1,8 @@
+import { useAuth } from "../../context/AuthContext";
 import { useState } from "react";
-import { root, post, useList, Table, Add, date, Editor } from "./common";
+import { root, post, useList, date } from "./data";
+import { Table, Add, Editor } from "./common";
+
 import { Alert } from "../../components/Common";
 const kinds = { PUBLIC_HOLIDAY: "Ngày lễ", COMPANY_DAY_OFF: "Công ty nghỉ" };
 type Holiday = {
@@ -11,6 +14,8 @@ type Holiday = {
   active: boolean;
 };
 export function Calendar() {
+  const { can } = useAuth();
+  const [lookup, find] = useState("");
   const [month, change] = useState(() =>
     new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Ho_Chi_Minh" })
       .format(new Date())
@@ -25,6 +30,10 @@ export function Calendar() {
     Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0),
   ).getUTCDate();
   const path = "calendar-days";
+  const found = useList<Holiday>(
+    lookup ? root + path + "/" + lookup : null,
+    revision,
+  );
   const days = useList<Holiday[]>(
     month
       ? root + path + "?from=" + start + "&to=" + month + "-" + length
@@ -92,7 +101,10 @@ export function Calendar() {
             rows={days.data.map((h) => (
               <tr key={h.id}>
                 <td>{date(h.date)}</td>
-                <td>{h.name}</td>
+                <td>
+                  {h.name}
+                  <small>ID {h.id}</small>
+                </td>
                 <td>{kinds[h.dayType]}</td>
                 <td>v{h.revisionNo}</td>
                 <td>
@@ -108,6 +120,35 @@ export function Calendar() {
           />
         </>
       )}
+      <details>
+        <summary>Tra cứu theo ID, kể cả ngày đã ngừng áp dụng</summary>
+        <form
+          className="ws-tools"
+          onSubmit={(e) => {
+            e.preventDefault();
+            find(String(new FormData(e.currentTarget).get("id")));
+          }}
+        >
+          <label>
+            ID ngày nghỉ
+            <input name="id" required type="number" min="1" />
+          </label>
+          <button className="button button-secondary">Tra cứu</button>
+        </form>
+        {found.state}
+        {found.data && (
+          <div className="ws-bar">
+            {date(found.data.date)} · {found.data.name} ·{" "}
+            {found.data.active ? "Đang áp dụng" : "Ngừng áp dụng"}
+            <button
+              className="text-button"
+              onClick={() => set({ item: found.data, day: found.data?.date })}
+            >
+              Điều chỉnh ngày này
+            </button>
+          </div>
+        )}
+      </details>
       {edit && (
         <Editor
           title={edit.item ? "Điều chỉnh ngày nghỉ" : "Thêm ngày nghỉ"}
@@ -115,6 +156,28 @@ export function Calendar() {
           save={async (v) => {
             const h = edit.item;
             const body = { name: v.name, dayType: v.dayType, reason: v.reason };
+            if (v.mode === "correct") {
+              const corrected = await post<{
+                calendarId: number;
+                corrections: unknown[];
+              }>(path + "/corrections", {
+                ...body,
+                workDate: v.date,
+                expectedRevisionNo: h?.revisionNo ?? -1,
+                active: h ? v.active === "true" : true,
+              });
+              change(v.date.slice(0, 7));
+              reload((n) => n + 1);
+              message(
+                "Đã hiệu chỉnh ngày #" +
+                  corrected.calendarId +
+                  " · " +
+                  corrected.corrections.length +
+                  " thay đổi nguồn lịch. Kiểm tra lịch sử từng nhân viên.",
+              );
+              set(undefined);
+              return;
+            }
             const result = await post<Holiday>(
               h ? path + "/" + h.id + "/adjustments" : path,
               h
@@ -131,7 +194,9 @@ export function Calendar() {
               (result.active ? "Đã lưu " : "Đã ngừng áp dụng ") +
                 result.name +
                 " · " +
-                date(result.date),
+                date(result.date) +
+                " · ID " +
+                result.id,
             );
             set(undefined);
           }}
@@ -168,9 +233,20 @@ export function Calendar() {
           {edit.item && (
             <label>
               Trạng thái
-              <select name="active">
+              <select name="active" defaultValue={String(edit.item.active)}>
                 <option value="true">Áp dụng</option>
                 <option value="false">Ngừng áp dụng</option>
+              </select>
+            </label>
+          )}
+          {can("attendance.correct_schedule_source", ["ORGANIZATION"]) && (
+            <label className="wide">
+              Cách ghi
+              <select name="mode">
+                <option value="normal">Cập nhật thông thường</option>
+                <option value="correct">
+                  Hiệu chỉnh nguồn đã sử dụng cho toàn công ty
+                </option>
               </select>
             </label>
           )}

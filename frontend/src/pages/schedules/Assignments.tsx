@@ -2,8 +2,11 @@ import { useState } from "react";
 import { useAuth } from "../../context/AuthContext";
 import { Alert } from "../../components/Common";
 import { EmployeePicker } from "./EmployeePicker";
-import { scheduleName, type Schedule } from "./Schedules";
-import { root, post, useList, Table, Add, date, Editor } from "./common";
+import { scheduleName, root, post, useList, date } from "./data";
+import { type Schedule } from "./Schedules";
+
+import { Table, Add, Editor } from "./common";
+
 type Assignment = {
   id: number;
   scheduleId: number;

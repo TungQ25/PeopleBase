@@ -1,7 +1,10 @@
+import { scheduleName, post, date, slots, type Slot } from "./data";
 import { useState } from "react";
 import { Modal } from "../../components/Common";
-import { Add, Table, Editor, post, date, type Saved } from "./common";
-import { slots, type Slot, type Shift } from "./Shifts";
+import { Add, Table, Editor, type Saved } from "./common";
+
+import { type Shift } from "./Shifts";
+
 type Day = { weekday: number; slot: Slot; shiftId: number };
 export type Schedule = {
   id: number;
@@ -13,8 +16,6 @@ export type Schedule = {
 };
 const week = [1, 2, 3, 4, 5, 6];
 const halves = Object.keys(slots) as Slot[];
-export const scheduleName = (s: Schedule) =>
-  s.name + " · " + s.code + " · v" + s.revisionNo;
 export function Schedules({
   items,
   shifts,

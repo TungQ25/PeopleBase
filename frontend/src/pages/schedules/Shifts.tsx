@@ -1,8 +1,8 @@
+import { slots, type Slot, date, post } from "./data";
 import { useState } from "react";
 import { Modal } from "../../components/Common";
-import { date, Table, Identity, Add, Editor, post, type Saved } from "./common";
-export const slots = { MORNING_SHIFT: "Sáng", AFTERNOON_SHIFT: "Chiều" };
-export type Slot = keyof typeof slots;
+import { Table, Identity, Add, Editor, type Saved } from "./common";
+
 const times = {
   startTime: "Bắt đầu ca",
   endTime: "Kết thúc ca",

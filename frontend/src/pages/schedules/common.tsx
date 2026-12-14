@@ -1,54 +1,8 @@
 import { useState, useEffect, useRef, type ReactNode } from "react";
-import { request, ApiRequestError, errorMessage } from "../../api/client";
-import {
-  Alert,
-  Modal,
-  LoadingState,
-  EmptyState,
-} from "../../components/Common";
+import { ApiRequestError, errorMessage } from "../../api/client";
+import { Alert, Modal, EmptyState } from "../../components/Common";
 import { Icon } from "../../components/Icon";
 export type Saved = (message: string) => void;
-export function date(value?: string | null) {
-  return value ? value.split("-").reverse().join("/") : "Không giới hạn";
-}
-export const root = "/api/attendance/";
-export function useList<T>(path: string | null, revision = 0) {
-  const [attempt, retry] = useState(0);
-  const key = JSON.stringify([path, attempt, revision]);
-  const [result, set] = useState<{ key: string; data?: T; error?: string }>();
-  useEffect(() => {
-    if (!path) return;
-    const controller = new AbortController();
-    request<T>(path, { signal: controller.signal })
-      .then((data) => {
-        if (!controller.signal.aborted) set({ key, data });
-      })
-      .catch((e) => {
-        if (!controller.signal.aborted) set({ key, error: errorMessage(e) });
-      });
-    return () => controller.abort();
-  }, [path, key]);
-  const current = result?.key === key ? result : undefined;
-  return {
-    data: current?.data,
-    state: !path ? null : current?.error ? (
-      <Alert>
-        {current.error}{" "}
-        <button className="text-button" onClick={() => retry((n) => n + 1)}>
-          Thử lại
-        </button>
-      </Alert>
-    ) : !current ? (
-      <LoadingState label="Đang tải dữ liệu…" />
-    ) : null,
-  };
-}
-export function post<T>(path: string, body: unknown) {
-  return request<T>(root + path, {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
-}
 export function Add({
   children,
   click,
@@ -81,6 +35,10 @@ export function Editor({
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   const lock = useRef(false);
+  const feedback = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (error) feedback.current?.focus();
+  }, [error, busy]);
   return (
     <Modal
       title={title}
@@ -134,7 +92,11 @@ export function Editor({
             />
           </label>
         </fieldset>
-        {error && <Alert>{error}</Alert>}
+        {error && (
+          <div ref={feedback} tabIndex={-1}>
+            <Alert>{error}</Alert>
+          </div>
+        )}
         <footer>
           <button
             type="button"
