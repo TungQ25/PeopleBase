@@ -1,3 +1,4 @@
+import { Action, Buttons, type Choice } from "./Actions";
 import { Draft, Submit } from "./Draft";
 import { useAuth } from "../../context/AuthContext";
 import { useState } from "react";
@@ -132,6 +133,7 @@ export function Requests(ctx: Context & { available?: string[] }) {
 }
 export function Detail(ctx: Context & { id: number; close: () => void }) {
   const { can } = useAuth();
+  const [choice, pick] = useState<Choice>();
   const [mode, choose] = useState<"edit" | "submit">();
   const { data, state } = useData<Details>(
     path(ctx.employee) + "/" + ctx.id,
@@ -141,6 +143,21 @@ export function Detail(ctx: Context & { id: number; close: () => void }) {
     data?.request.status === "DRAFT" &&
     !ctx.management &&
     can("leave.create", ["SELF"]);
+  if (data && choice)
+    return (
+      <Action
+        data={data}
+        ctx={{
+          ...ctx,
+          done: (s) => {
+            ctx.close();
+            ctx.done(s);
+          },
+        }}
+        choice={choice}
+        close={() => pick(undefined)}
+      />
+    );
   if (data && editable && mode) {
     const Comp = mode === "edit" ? Draft : Submit;
     return (
@@ -197,6 +214,7 @@ export function Detail(ctx: Context & { id: number; close: () => void }) {
                 </button>
               </div>
             )}
+            <Buttons ctx={ctx} data={data} pick={pick} />
             <h3>Ca đăng ký</h3>
             {data.shifts.map((s) => (
               <p key={s.scheduledShiftId}>
