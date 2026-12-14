@@ -1,3 +1,4 @@
+import { Compensatory } from "./Compensatory";
 import { Annual } from "./Annual";
 import { EmployeePicker } from "../schedules/EmployeePicker";
 import { Assignments } from "./Assignments";
@@ -27,6 +28,7 @@ export default function LeaveBalances() {
     { name: "Chính sách", permission: "manage_policy" },
     { name: "Phân công", permission: "manage_assignment" },
     { name: "Quỹ phép năm", permission: "administer_balance" },
+    { name: "Quỹ nghỉ bù", permission: "view_compensatory" },
   ].filter((t) => can("leave." + t.permission, ["ORGANIZATION"]));
   const [tab, set] = useState(""),
     [notice, show] = useState(""),
@@ -75,6 +77,11 @@ export default function LeaveBalances() {
         {active === "Quỹ phép năm" && (
           <EmployeePicker>
             {(id) => <Annual id={id} revision={revision} done={done} />}
+          </EmployeePicker>
+        )}
+        {active === "Quỹ nghỉ bù" && (
+          <EmployeePicker>
+            {(id) => <Compensatory id={id} revision={revision} done={done} />}
           </EmployeePicker>
         )}
         {active === "Loại nghỉ" && <Types revision={revision} done={done} />}
