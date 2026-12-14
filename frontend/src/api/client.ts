@@ -42,14 +42,15 @@ export async function request<T>(
   { accessToken = readSession()?.accessToken, ...options }: RequestInit & { accessToken?: string | null } = {},
 ): Promise<T> {
   const headers = new Headers(options.headers);
-  if (options.body && !headers.has("Content-Type"))
+  if (typeof options.body === "string" && !headers.has("Content-Type"))
     headers.set("Content-Type", "application/json");
   if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
 
   let response: Response;
   try {
     response = await fetch(`${API_BASE_URL}${path}`, { ...options, headers });
-  } catch {
+  } catch (error) {
+    if (options.signal?.aborted) throw error;
     throw new ApiRequestError(0, {
       message: `Cannot connect to the PeopleBase API at ${API_BASE_URL}.`,
     });
@@ -68,8 +69,18 @@ export async function request<T>(
     throw new ApiRequestError(response.status, body, seconds !== undefined && Number.isSafeInteger(seconds) && seconds > 0 ? seconds : undefined);
   }
 
-  if (response.status === 204 || response.status === 202) return undefined as T;
-  return response.json() as Promise<T>;
+  return parseResponse<T>(response);
+}
+
+async function parseResponse<T>(response: Response): Promise<T> {
+  if (response.status === 204 || response.status === 205) return undefined as T;
+  const text = await response.text();
+  if (!text && response.status === 202) return undefined as T;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new ApiRequestError(response.status, { message: "Phản hồi từ máy chủ không đúng định dạng." });
+  }
 }
 
 export function errorMessage(error: unknown) {
