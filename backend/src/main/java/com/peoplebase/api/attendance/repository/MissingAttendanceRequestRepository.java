@@ -20,8 +20,8 @@ public interface MissingAttendanceRequestRepository extends Repository<MissingAt
     @Query(value = """
             insert into missing_attendance_requests
                 (request_id, target_employee_id, scheduled_shift_id, event_type,
-                 proposed_event_at, intake_source, received_at)
-            select w.id, w.target_employee_id, :shift, :event, :proposed, :source, :received
+                 proposed_event_at, intake_source, received_at,source_correction_id)
+            select w.id, w.target_employee_id, :shift, :event, :proposed, :source, :received,:correction
             from workflow_requests w
             where w.id = :id and w.request_type = 'MISSING_ATTENDANCE' and w.status = 'DRAFT'
             for update of w
@@ -32,5 +32,8 @@ public interface MissingAttendanceRequestRepository extends Repository<MissingAt
             @Param("event") String event,
             @Param("proposed") Instant proposed,
             @Param("source") String source,
-            @Param("received") Instant received);
+            @Param("received") Instant received,@Param("correction") Long correction);
+    default int insertDraftPayload(long id,long shift,String event,Instant proposed,String source,Instant received) {
+        return insertDraftPayload(id,shift,event,proposed,source,received,null);
+    }
 }

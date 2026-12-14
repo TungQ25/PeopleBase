@@ -126,10 +126,12 @@ public class MissingAttendanceWorkflowService {
 
     private Request lockRequest(long id, long employee) {
         return jdbc.query("""
-                select w.requester_id,w.version,w.status,s.work_date,s.schedule_id,s.id,m.event_type,
+                select w.requester_id,w.version,w.status,s.work_date,coalesce(c.schedule_id,s.schedule_id),s.id,m.event_type,
                        m.proposed_event_at,w.evidence_asset_id,m.intake_source
                 from workflow_requests w join missing_attendance_requests m on m.request_id=w.id
                 join scheduled_shifts s on s.id=m.scheduled_shift_id
+                left join missing_attendance_schedule_sources pin on pin.request_id=m.request_id
+                left join schedule_source_corrections c on c.id=pin.source_correction_id
                 where w.id=? and w.target_employee_id=? and w.request_type='MISSING_ATTENDANCE'
                 for update of w,m
                 """, (rs,n) -> new Request(id, employee, rs.getLong(1), rs.getLong(2), rs.getString(3),

@@ -33,6 +33,7 @@ public class ScheduleSourceCorrectionService {
     private final SchedulePreviewSourceRepository sources;
     private final ScheduleCorrectionRepository corrections;
     private final ScheduleSourceInvalidationService invalidations;
+    private final ScheduleConsumerReconciliationService consumerReviews;
     private final WorkCalendarRepository calendar;
     private final WorkScheduleDayRepository patterns;
     private final ShiftRevisionRepository revisions;
@@ -90,7 +91,7 @@ public class ScheduleSourceCorrectionService {
         var reopened = reopenedDay(employee, request.workDate());
         if (reopened == null || reopened.cycleId() != inclusion.getCycleId())
             guardGlobalConsumers(request.workDate());
-        var impact = guardConsumers(employee, request.workDate(), day.settings().timezone(), SourceUse.SCHEDULE, reopened);
+        var impact = guardConsumers(employee, request.workDate(), day.settings().timezone(), SourceUse.CREATE_CORRECTION, reopened);
         var holiday = calendar.states(request.workDate(), request.workDate().plusDays(1));
         var active =
                 holiday.stream()
@@ -147,7 +148,7 @@ public class ScheduleSourceCorrectionService {
         return result;
     }
 
-    private enum SourceUse { SCHEDULE, BASE_EVIDENCE, REVISION, MISSING_APPLICATION }
+    private enum SourceUse { SCHEDULE, CREATE_CORRECTION, BASE_EVIDENCE, REVISION, MISSING_APPLICATION }
 
     void guardExceptionCorrection(Long employee, LocalDate date, String timezone, long period) {
         if (hasConsumers(employee, date, SourceUse.REVISION) || locked(date, period, employee))
@@ -181,7 +182,7 @@ public class ScheduleSourceCorrectionService {
         guardGlobalConsumers(date);
         Map<Long, ScheduleSourceInvalidationService.Impact> impacts = new LinkedHashMap<>();
         for (Long target : targets)
-            impacts.put(target, guardConsumers(target, date, settings.timezone()));
+            impacts.put(target, guardConsumers(target, date, settings.timezone(),SourceUse.CREATE_CORRECTION));
         var states = calendar.states(date, date.plusDays(1));
         var old = states.isEmpty() ? null : states.getFirst();
         if ((old == null ? -1 : old.getRevisionNo()) != request.expectedRevisionNo()) throw stale();
@@ -426,6 +427,7 @@ values (:id,:schedule,:date,:slot,:shift,:revision)
                     .setParameter("shift", slot.shiftId())
                     .setParameter("revision", slot.revision().id())
                     .executeUpdate();
+        consumerReviews.record(id,employee,date,actor);
         return new SourceCorrectionResponse(
                 id,
                 employee,
@@ -546,23 +548,24 @@ union select schedule_id from current_schedule_source_corrections where work_dat
         return (Boolean)
                         em.createNativeQuery(
                                         """
-select (exists(select 1 from leave_schedule_dependencies where employee_id=:employee and work_date=:date)
+select (not :proposal and exists(select 1 from leave_schedule_dependencies where employee_id=:employee and work_date=:date)
         and (not :allowLeave or exists(select from current_schedule_source_corrections
             where employee_id=:employee and work_date=:date)))
     or exists(select 1 from overtime_request_details d join workflow_requests w on w.id=d.request_id
         where d.employee_id=:employee and d.work_date=:date
-          and (not :baseEvidence or w.status<>'APPROVED' or d.approved_span is null
+          and ((not :proposal and (not :baseEvidence or w.status<>'APPROVED' or d.approved_span is null))
                or d.last_confirmation_no<>0 or exists(select from overtime_postings p where p.detail_id=d.id)))
     or exists(select 1 from payroll_work_credit_results where employee_id=:employee and work_date=:date)
     or exists(select 1 from missing_attendance_requests m join workflow_requests w on w.id=m.request_id
         join scheduled_shifts s on s.id=m.scheduled_shift_id
-        where w.target_employee_id=:employee and s.work_date=:date and w.status not in ('REJECTED','CANCELLED')
+        where not :proposal and w.target_employee_id=:employee and s.work_date=:date and w.status not in ('REJECTED','CANCELLED','COMPLETED')
             and not (:missing and w.status in ('PENDING','APPROVED','COMPLETED')))
 """,
                                         Boolean.class)
                                 .setParameter("employee", employee)
                                 .setParameter("date", date)
                                 .setParameter("baseEvidence", use == SourceUse.BASE_EVIDENCE || use == SourceUse.MISSING_APPLICATION)
+                                .setParameter("proposal",use==SourceUse.CREATE_CORRECTION)
                                 .setParameter("missing", use == SourceUse.MISSING_APPLICATION)
                                 .setParameter("allowLeave", use != SourceUse.SCHEDULE)
                                 .getSingleResult();

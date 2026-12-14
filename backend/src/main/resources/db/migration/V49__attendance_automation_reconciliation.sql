@@ -98,3 +98,74 @@ BEGIN
 END $$;
 CREATE CONSTRAINT TRIGGER overtime_deadline_event_complete AFTER INSERT ON overtime_deadline_events
  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION require_overtime_deadline_event();
+
+ALTER TABLE missing_attendance_requests ADD COLUMN source_correction_id bigint REFERENCES schedule_source_corrections(id);
+
+CREATE OR REPLACE FUNCTION guard_superseded_schedule_consumer() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+DECLARE employee BIGINT; source_date DATE; matched_shift BIGINT; instant_at TIMESTAMPTZ;
+BEGIN
+ IF TG_TABLE_NAME='missing_attendance_requests' THEN
+  employee:=NEW.target_employee_id; SELECT work_date INTO source_date FROM scheduled_shifts WHERE id=NEW.scheduled_shift_id;
+ ELSIF TG_TABLE_NAME='attendance_log_matches' THEN
+  employee:=NEW.employee_id; matched_shift:=NEW.scheduled_shift_id; instant_at:=NEW.event_at; SELECT work_date INTO source_date FROM scheduled_shifts WHERE id=matched_shift;
+ ELSE employee:=NEW.employee_id;source_date:=NEW.work_date;
+ END IF;
+ PERFORM FROM user_accounts WHERE account_type='SYSTEM_OWNER' FOR UPDATE;
+ PERFORM FROM employees WHERE id=employee FOR UPDATE;
+ IF TG_TABLE_NAME='missing_attendance_requests' THEN
+  IF NEW.source_correction_id IS NOT NULL THEN
+   IF NOT EXISTS(SELECT FROM current_schedule_source_corrections c JOIN schedule_source_correction_slots slot ON slot.correction_id=c.id
+     JOIN scheduled_shifts anchor ON anchor.id=NEW.scheduled_shift_id AND anchor.employee_id=c.employee_id AND anchor.work_date=c.work_date AND anchor.slot=slot.slot
+     JOIN shift_revisions r ON r.id=slot.shift_revision_id
+     WHERE c.id=NEW.source_correction_id AND c.employee_id=employee AND c.calendar_day_id IS NULL
+       AND NEW.proposed_event_at>=((c.work_date+CASE WHEN NEW.event_type='CHECK_IN' THEN r.checkin_from ELSE r.checkout_from END) AT TIME ZONE c.business_timezone)
+       AND NEW.proposed_event_at<=((c.work_date+CASE WHEN NEW.event_type='CHECK_IN' THEN r.checkin_to ELSE r.checkout_to END) AT TIME ZONE c.business_timezone)) THEN
+    RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='Missing corrected source is stale or outside the exact slot window';
+   END IF;
+   RETURN NEW;
+  END IF;
+ END IF;
+ IF EXISTS(SELECT FROM schedule_source_corrections c WHERE c.employee_id=employee AND (c.work_date=source_date OR (instant_at IS NOT NULL
+    AND instant_at>=c.work_date::timestamp AT TIME ZONE c.business_timezone AND instant_at<(c.work_date+1)::timestamp AT TIME ZONE c.business_timezone))) THEN
+  RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='SCHEDULE_SUPERSESSION_CONSUMER_INTEGRATION_HOLD';
+ END IF;
+ RETURN NEW;
+END $$;
+
+CREATE TABLE missing_attendance_schedule_sources (
+ request_id bigint PRIMARY KEY REFERENCES missing_attendance_requests(request_id),
+ source_correction_id bigint NOT NULL,
+ slot varchar(20) NOT NULL,
+ FOREIGN KEY(source_correction_id,slot) REFERENCES schedule_source_correction_slots(correction_id,slot)
+);
+CREATE TRIGGER immutable BEFORE UPDATE OR DELETE ON missing_attendance_schedule_sources FOR EACH ROW EXECUTE FUNCTION employee_history_immutable();
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON missing_attendance_schedule_sources FOR EACH STATEMENT EXECUTE FUNCTION employee_history_immutable();
+CREATE FUNCTION require_missing_corrected_source() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF NOT EXISTS(SELECT FROM missing_attendance_requests m JOIN scheduled_shifts s ON s.id=m.scheduled_shift_id
+   JOIN current_schedule_source_corrections c ON c.employee_id=m.target_employee_id AND c.work_date=s.work_date
+   JOIN workflow_requests w ON w.id=m.request_id WHERE m.request_id=NEW.request_id AND c.id=NEW.source_correction_id
+     AND s.slot=NEW.slot AND w.status='DRAFT') THEN
+  RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='Missing request requires exact current corrected slot and original anchor';
+ END IF;
+ RETURN NEW;
+END $$;
+CREATE TRIGGER missing_corrected_source BEFORE INSERT ON missing_attendance_schedule_sources FOR EACH ROW EXECUTE FUNCTION require_missing_corrected_source();
+
+CREATE TABLE attendance_schedule_consumer_reviews (
+ correction_id bigint NOT NULL REFERENCES schedule_source_corrections(id),
+ consumer_kind varchar(12) NOT NULL CHECK(consumer_kind IN ('MISSING','LEAVE','OVERTIME')),
+ consumer_id bigint NOT NULL,
+ missing_request_id bigint REFERENCES missing_attendance_requests(request_id),
+ leave_request_id bigint REFERENCES leave_requests(request_id),
+ overtime_detail_id bigint REFERENCES overtime_request_details(id),
+ status varchar(24) NOT NULL CHECK(status IN ('CURRENT','REQUIRES_REVIEW','APPLIED_LOG_HISTORY')),
+ actor_id bigint NOT NULL REFERENCES user_accounts(id),
+ observed_at timestamptz NOT NULL,
+ PRIMARY KEY(correction_id,consumer_kind,consumer_id),
+ CHECK(num_nonnulls(missing_request_id,leave_request_id,overtime_detail_id)=1),
+ CHECK(consumer_id=coalesce(missing_request_id,leave_request_id,overtime_detail_id)),
+ CHECK((consumer_kind='MISSING')=(missing_request_id IS NOT NULL) AND (consumer_kind='LEAVE')=(leave_request_id IS NOT NULL) AND (consumer_kind='OVERTIME')=(overtime_detail_id IS NOT NULL))
+);
+CREATE TRIGGER immutable BEFORE UPDATE OR DELETE ON attendance_schedule_consumer_reviews FOR EACH ROW EXECUTE FUNCTION employee_history_immutable();
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON attendance_schedule_consumer_reviews FOR EACH STATEMENT EXECUTE FUNCTION employee_history_immutable();

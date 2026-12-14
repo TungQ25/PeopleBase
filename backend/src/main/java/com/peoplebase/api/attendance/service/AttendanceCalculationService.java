@@ -109,7 +109,7 @@ public class AttendanceCalculationService {
         if (correctionPeriod != null) {
             corrections.guardExceptionCorrection(employee, date, day.settings().timezone(), correctionPeriod);
         } else if (missingPeriod != null) {
-            if (day.sourceCorrectionId() != null || !corrections.canApplyMissing(employee, date, missingPeriod))
+            if (!corrections.canApplyMissing(employee, date, missingPeriod))
                 throw stale();
         } else if (day.sourceCorrectionId()==null) corrections.guardBaseEvidence(employee,date,day.settings().timezone());
         else corrections.guardConsumers(employee,date,day.settings().timezone());
@@ -189,7 +189,7 @@ public class AttendanceCalculationService {
         // Validate pure calculation before delegating to a corrected-source writer as well.
         var results = prepare(() -> engine.calculate(day, matches, cover));
         if (day.sourceCorrectionId() != null) {
-            var result =
+            var result = missingPeriod!=null?reconciliation.reconcileForMissing(employee,date,new ReconcileRequest(day.sourceCorrectionId(),request.reason()),username,permission,protectedPermission,missingPeriod):
                     reconciliation.reconcileForAttendance(
                             employee,
                             date,

@@ -64,7 +64,7 @@ class MissingAttendanceApplicationService {
                 Timestamp.from(time.checkedAt()), "missing:" + r.id(), r.id(), approved.version());
         var run = calculations.calculateForMissing(r.employee(),
                 new CalculateRequest(r.date(), command.reason().strip()), actor.getUsername(), period);
-        if (!"CALCULATED".equals(run.status()) || !run.current() || !"BASE".equals(run.sourceType())
+        if (!"CALCULATED".equals(run.status()) || !run.current() || !java.util.Objects.equals(day.sourceCorrectionId(),run.sourceCorrectionId())
                 || run.matches().stream().noneMatch(m -> Long.valueOf(log).equals(m.logId())
                         && "MATCHED".equals(m.status())))
             throw new ConflictException("Chưa tính lại được công từ lượt bổ sung.");
@@ -85,7 +85,7 @@ class MissingAttendanceApplicationService {
         audit.setAfterData(new AuditData(1, Map.of("status", "COMPLETED", "version", Long.toString(version),
                 "employeeId", Long.toString(r.employee()), "periodId", Long.toString(period),
                 "decisionId", approved.decisionId().toString(), "logId", Long.toString(log),
-                "runId", run.id().toString(), "requestKey", command.requestKey().toString())));
+                "runId", run.id().toString(), "sourceType",run.sourceType(),"requestKey", command.requestKey().toString())));
         em.persist(audit);
         return new WorkflowResult(r.id(), "COMPLETED", version, approved.decisionId());
     }

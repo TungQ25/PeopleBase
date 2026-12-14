@@ -115,6 +115,7 @@ public class MissingAttendanceService {
                     || stored.getEventType() != input.eventType() || !stored.getProposedEventAt().equals(proposed)
                     || !reason.equals(w.getReason()) || stored.getIntakeSource() != source
                     || !Objects.equals(evidence, w.getEvidenceAssetId())
+                    || !Objects.equals(input.sourceCorrectionId(),sourceCorrection(w.getId()))
                     || (hr != null && !hr.receivedAt().equals(stored.getReceivedAt())))
                 throw keyConflict();
             return new Receipt(w.getId(), w.getStatus().name(), w.getVersion(), stored.getReceivedAt(), true);
@@ -140,7 +141,7 @@ public class MissingAttendanceService {
                 """, Integer.class, date, Timestamp.from(clock.instant()));
         if (cutoff.size() != 1) throw new ConflictException("Chưa xác định được chính sách chấm công.");
         if (proposed.isAfter(clock.instant())) throw new BusinessRuleException("Thời điểm chấm công chưa xảy ra.");
-        requireMissing(employee, day, input.scheduledShiftId(), input.eventType().name(), proposed, null);
+        requireMissing(employee, day, input.scheduledShiftId(), input.eventType().name(), proposed, null,input.sourceCorrectionId());
         long permission = jdbc.queryForList("select id from permissions where code=? and active for share",
                 Long.class, APPROVE).stream().findFirst()
                 .orElseThrow(() -> new ConflictException("Thiếu quyền duyệt bổ sung chấm công."));
@@ -169,7 +170,8 @@ public class MissingAttendanceService {
                 """, Long.class, "MA-" + input.requestKey(), account.getId(), employee, reason,
                 account.getId(), intake.evidence());
         if (requests.insertDraftPayload(id, input.scheduledShiftId(), input.eventType().name(),
-                proposed, intake.source().name(), intake.received()) != 1) throw new ConflictException("Không thể lưu yêu cầu.");
+                proposed, intake.source().name(), intake.received(),input.sourceCorrectionId()) != 1) throw new ConflictException("Không thể lưu yêu cầu.");
+        if(input.sourceCorrectionId()!=null)jdbc.update("insert into missing_attendance_schedule_sources(request_id,source_correction_id,slot) select ?,?,slot from scheduled_shifts where id=?",id,input.sourceCorrectionId(),input.scheduledShiftId());
         var route = new RoutingSnapshot(1, List.of(new ApprovalStep(1, "MISSING_ATTENDANCE", permission,
                 null, "PERMISSION_QUEUE")), false, null, null, null, null, "MISSING_ATTENDANCE");
         jdbc.update("""
@@ -210,10 +212,17 @@ public class MissingAttendanceService {
     }
 
     void requireMissing(Long employee, DayPreview day, Long shiftId, String event, Instant proposedAt, Long requestId) {
+        requireMissing(employee,day,shiftId,event,proposedAt,requestId,requestId==null?null:sourceCorrection(requestId));
+    }
+    Long sourceCorrection(long request) {
+        return jdbc.queryForList("select source_correction_id from missing_attendance_schedule_sources where request_id=?",Long.class,request).stream().findFirst().orElse(null);
+    }
+    private void requireMissing(Long employee, DayPreview day, Long shiftId, String event, Instant proposedAt, Long requestId,Long expectedCorrection) {
+        if(!Objects.equals(day.sourceCorrectionId(),expectedCorrection))throw new ConflictException("Nguồn lịch đã đổi; yêu cầu phải pin đúng correction hiện hành.");
         var shift = day.storedShifts().stream().filter(s -> s.id().equals(shiftId)
-                && Boolean.TRUE.equals(s.matchesPreviewSources())).findFirst()
+                && (day.sourceCorrectionId()!=null || Boolean.TRUE.equals(s.matchesPreviewSources()))).findFirst()
                 .orElseThrow(() -> new ConflictException("Ca làm việc không còn khớp lịch."));
-        if (day.sourceCorrectionId() != null || day.calendar() != null
+        if (day.calendar() != null
                 || day.contexts().contains("TEMPORARILY_INACTIVE"))
             throw new ConflictException("Ca làm việc không đủ điều kiện bổ sung chấm công.");
         var proposed = new Input(null, null, event, proposedAt, false, false);

@@ -14,10 +14,12 @@ public class AttendanceAutomationService {
     private final AttendanceAutomationQueue queue;
     private final AttendanceAutomationProcessor processor;
     private final com.peoplebase.api.overtime.service.OvertimeAutomationService overtime;
+    private final ScheduleConsumerReconciliationService consumers;
     public record Batch(int claimed,int calculated,int waiting,int failed) {}
     public Batch drain(int limit,String username) {
         var claims=queue.claim(limit,username);int calculated=0,waiting=0,failed=0;
         for(var claim:claims)try {
+            consumers.refresh(claim.employee(),claim.date(),username);
             if("CALCULATED".equals(processor.process(claim,username)))calculated++;else waiting++;
             if(overtime.processDay(claim.employee(),claim.date(),username).failed()>0)queue.retryOvertime(claim,username);
         }catch(RuntimeException error) {

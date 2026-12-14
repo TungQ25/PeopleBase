@@ -57,7 +57,7 @@ public class ScheduleSourceReconciliationService {
             LocalDate date,
             @NotNull @Valid ReconcileRequest request,
             String username) {
-        return reconcileAuthorized(employee, date, request, username, RECONCILE, PROTECTED, true, null);
+        return reconcileAuthorized(employee, date, request, username, RECONCILE, PROTECTED, true, null,null);
     }
 
     // Called only inside an Attendance command transaction; permission codes never come from JSON.
@@ -69,7 +69,10 @@ public class ScheduleSourceReconciliationService {
             String permission,
             String protectedPermission, Long correctionPeriod) {
         return reconcileAuthorized(
-                employee, date, request, username, permission, protectedPermission, false, correctionPeriod);
+                employee, date, request, username, permission, protectedPermission, false, correctionPeriod,null);
+    }
+    Reconciliation reconcileForMissing(Long employee,LocalDate date,ReconcileRequest request,String username,String permission,String protectedPermission,long period) {
+        return reconcileAuthorized(employee,date,request,username,permission,protectedPermission,false,null,period);
     }
 
     private Reconciliation reconcileAuthorized(
@@ -79,7 +82,7 @@ public class ScheduleSourceReconciliationService {
             String username,
             String permission,
             String protectedPermission,
-            boolean organizationOnly, Long correctionPeriod) {
+            boolean organizationOnly, Long correctionPeriod,Long missingPeriod) {
         finite(date);
         accounts.lockByType(AccountType.SYSTEM_OWNER).orElseThrow(AuthorizationService::denied);
         var access =
@@ -145,7 +148,8 @@ public class ScheduleSourceReconciliationService {
         if (day.contexts().contains("RESIGNED") && !day.contexts().contains("AFTER_APPROVED_LWD"))
             throw new ConflictException(
                     "Thiếu nguồn Last Working Date hợp lệ cho Employee đã nghỉ việc.");
-        if (correctionPeriod == null) corrections.guardConsumers(employee, date, day.settings().timezone());
+        if(missingPeriod!=null){if(!corrections.canApplyMissing(employee,date,missingPeriod))throw new ConflictException("Missing source is locked or requires reconciliation.");}
+        else if (correctionPeriod == null) corrections.guardConsumers(employee, date, day.settings().timezone());
         else corrections.guardExceptionCorrection(employee, date, day.settings().timezone(), correctionPeriod);
         for (var candidate : day.candidates())
             if (clock.instant()

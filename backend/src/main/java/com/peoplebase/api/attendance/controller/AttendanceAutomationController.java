@@ -15,6 +15,7 @@ import org.springframework.web.bind.annotation.*;
 public class AttendanceAutomationController {
     private final AttendanceAutomationQueue queue;
     private final AttendanceAutomationService service;
+    private final ScheduleConsumerReconciliationService consumers;
     public record Enqueue(@NotNull UUID requestKey,@NotNull LocalDate from,@NotNull LocalDate to,@NotBlank @Size(max=2000) String reason) {
         @JsonAnySetter public void unknown(String key,Object value){throw new IllegalArgumentException("Trường không được hỗ trợ: "+key);}
     }
@@ -29,5 +30,9 @@ public class AttendanceAutomationController {
     @PostMapping("/api/attendance/automation/process")
     public AttendanceAutomationService.Batch process(@RequestParam(defaultValue="25") int limit,Authentication actor) {
         return service.drain(limit,actor.getName());
+    }
+    @GetMapping("/api/attendance/employees/{employee}/schedule-source-impact")
+    public Map<String,Object> impact(@PathVariable long employee,@RequestParam LocalDate date,Authentication actor) {
+        return consumers.read(employee,date,actor.getName());
     }
 }

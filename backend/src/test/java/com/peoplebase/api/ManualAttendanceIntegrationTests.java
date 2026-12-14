@@ -313,6 +313,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired com.peoplebase.api.attendance.service.AttendanceAutomationService automation;
     @Autowired com.peoplebase.api.attendance.service.AttendanceAutomationProcessor automationProcessor;
     @Autowired com.peoplebase.api.overtime.service.OvertimeAutomationService overtimeAutomation;
+    @Autowired com.peoplebase.api.attendance.service.ScheduleConsumerReconciliationService consumerReconciliation;
     @Autowired com.peoplebase.api.auth.security.JwtTokenService deviceJwt;
     @Autowired com.peoplebase.api.auth.repository.UserAccountRepository deviceAccounts;
     long ownerId, settingsId, departmentId, teamId, positionId;
@@ -5515,6 +5516,42 @@ class ManualAttendanceIntegrationTests {
             var confirmed=calculationOtConfirm.act(f.employee(),request,detail,new com.peoplebase.api.overtime.dto.OvertimeConfirmationDtos.Command(UUID.randomUUID(),com.peoplebase.api.overtime.dto.OvertimeConfirmationDtos.Operation.CONFIRM,0,calculated,null,null,null,"Late confirmation reviewed"),reviewer);
             assertThat(confirmed.overdue()).isTrue();assertThat(count("select count(*) from overtime_issues where detail_id=? and code='OVERDUE_CONFIRMATION' and resolved_at is null",detail)).isZero();
         }
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"MISSING","STALE","LEAVE","OT"})
+    void correctedSourcesPinMissingAndExposeBenefitReconciliation(String mode) {
+        var f=fixture(true,true,false);String person=account(f.employee());grant(person,"SELF",MissingAttendanceService.CREATE);
+        com.peoplebase.api.attendance.dto.MissingAttendanceDtos.Receipt old=null;
+        if(mode.equals("STALE"))old=missing.submitSelf(missingInput(f,8),person);
+        if(mode.equals("LEAVE"))approveMorningLeave(f);
+        if(mode.equals("OT")) {
+            clock.time.set(at(DAY,8,0,0));laborContract(f.employee(),DAY,null);calculationPaidOtRequest(f.employee(),f.schedule(),DAY,member());endDay();
+        }
+        var corrected=readerCorrection(f);
+        if(mode.equals("MISSING")) {
+            var input=new com.peoplebase.api.attendance.dto.MissingAttendanceDtos.SelfRequest(UUID.randomUUID(),f.base(),CHECK_IN,at(DAY,8,0,0),"Missing on corrected source",corrected.id());
+            var receipt=missing.submitSelf(input,person);
+            id("insert into attendance_periods(cycle_id,start_date,end_date,created_by_id) select cycle_id,?,?,? from attendance_cycle_schedules where schedule_id=? returning id",DAY,DAY.plusDays(6),ownerId,corrected.scheduleId());
+            var result=missingWorkflow.act(receipt.requestId(),workflowCommand(receipt,Operation.APPROVE),OWNER);
+            assertThat(result.status()).isEqualTo("COMPLETED");
+            assertThat(count("select count(*) from attendance_logs where missing_request_id=? and source='MANUAL'",receipt.requestId())).isOne();
+            assertThat(count("select count(*) from current_schedule_source_reconciliations where employee_id=?",f.employee())).isOne();
+            assertThat(count("select count(*) from missing_attendance_schedule_sources where request_id=? and source_correction_id=?",receipt.requestId(),corrected.id())).isOne();
+            consumerReconciliation.refresh(f.employee(),DAY,OWNER);
+        }else if(mode.equals("STALE")) {
+            var stale=old;
+            assertThatThrownBy(()->missingWorkflow.act(stale.requestId(),workflowCommand(stale,Operation.APPROVE),OWNER)).isInstanceOf(ConflictException.class);
+            assertThat(count("select count(*) from attendance_logs")).isZero();
+        }else {
+            automationQueue.enqueue(f.employee(),DAY,DAY.plusDays(1),UUID.randomUUID(),"Review corrected benefits",OWNER);
+            assertThat(automation.drain(10,OWNER).failed()).isOne();
+            assertThat(count("select count(*) from overtime_confirmation_versions")).isZero();
+            if(mode.equals("LEAVE"))assertThat(count("select count(*) from leave_effective_slots where employee_id=?",f.employee())).isOne();
+        }
+        assertThat(consumerReconciliation.read(f.employee(),DAY,OWNER).get("sourceType")).isEqualTo("CORRECTED");
+        assertThat(count("select count(*) from attendance_schedule_consumer_reviews where correction_id=?",corrected.id())).isPositive();
+        if(!mode.equals("MISSING"))assertThat(count("select count(*) from attendance_schedule_consumer_reviews where correction_id=? and status='REQUIRES_REVIEW'",corrected.id())).isPositive();
     }
 
     @Test

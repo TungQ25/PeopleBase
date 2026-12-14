@@ -25,7 +25,11 @@ public final class MissingAttendanceDtos {
             @NotNull @Positive @JsonDeserialize(using = AssetIdDeserializer.class) Long scheduledShiftId,
             @NotNull @JsonDeserialize(using = EventTypeDeserializer.class) AttendanceEventType eventType,
             @NotNull @JsonDeserialize(using = InstantDeserializer.class) Instant proposedEventAt,
-            @NotBlank @Size(max = 2000) String reason) {
+            @NotBlank @Size(max = 2000) String reason,
+            @Positive Long sourceCorrectionId) {
+        public SelfRequest(UUID requestKey,Long scheduledShiftId,AttendanceEventType eventType,Instant proposedEventAt,String reason) {
+            this(requestKey,scheduledShiftId,eventType,proposedEventAt,reason,null);
+        }
         @JsonAnySetter
         public void rejectUnknown(String field, Object value) {
             throw new IllegalArgumentException("Trường không được hỗ trợ: " + field);
