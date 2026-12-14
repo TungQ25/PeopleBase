@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { PageHeader, Alert } from "../../components/Common";
+import { PayPolicies, BasisPolicies } from "./Versions";
+import { PageHeader } from "../../components/Common";
 import { useAuth } from "../../context/AuthContext";
 import { Plans } from "./Plans";
 import { Work } from "./Settings";
@@ -25,16 +26,17 @@ export default function Policies() {
 function Workspace() {
   const { can } = useAuth();
   const tabs = [
-    ...(can("payroll.view", organizationScope) ? ["Quy đổi công"] : []),
+    ...(can("payroll.view", organizationScope)
+      ? ["Quy đổi công", "Căn cứ OT", "Chính sách lương"]
+      : []),
     ...(can("payroll.view_plan_assignment", nonSelfScopes) ? ["Phân bổ"] : []),
     ...(can("payroll.view_compensation", nonSelfScopes) ? ["Mức hưởng"] : []),
     ...(can("payroll.manage_pay_component", organizationScope)
       ? ["Khoản lương"]
       : []),
   ];
-  const [tab, select] = useState(tabs[0]),
-    [notice, show] = useState(""),
-    [rev, refresh] = useState(0);
+  const [tab, select] = useState(tabs[0]);
+
   return (
     <div className="am pp">
       <PageHeader
@@ -51,8 +53,6 @@ function Workspace() {
             aria-pressed={tab === t}
             onClick={() => {
               select(t);
-              show("");
-              refresh((x) => x + 1);
             }}
           >
             {t}
@@ -62,8 +62,9 @@ function Workspace() {
       {tab === "Quy đổi công" && <Work />}
       {tab === "Phân bổ" && <Plans />}
       {tab === "Mức hưởng" && <Assignments />}
-      {notice && <Alert type="success">{notice}</Alert>}
-      {tab === "Khoản lương" && <Catalog key={rev} />}
+      {tab === "Căn cứ OT" && <BasisPolicies />}
+      {tab === "Chính sách lương" && <PayPolicies />}
+      {tab === "Khoản lương" && <Catalog />}
     </div>
   );
 }

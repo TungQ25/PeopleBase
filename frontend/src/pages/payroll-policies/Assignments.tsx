@@ -106,7 +106,11 @@ function Rates({ id }: { id: number }) {
                   </small>
                 </div>
                 <strong>
-                  {r.rate.toLocaleString("vi-VN")} ₫ / {unit(r.componentCode)}
+                  {Number.isSafeInteger(r.rate)
+                    ? r.rate.toLocaleString("vi-VN") +
+                      " ₫ / " +
+                      unit(r.componentCode)
+                    : "Mức tiền vượt giới hạn hiển thị chính xác"}
                 </strong>
                 <span>{span(r)}</span>
                 <div className="ws-tools">

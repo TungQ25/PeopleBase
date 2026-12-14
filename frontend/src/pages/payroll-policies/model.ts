@@ -47,3 +47,20 @@ export function unit(code: string) {
     ? "ngày đủ điều kiện"
     : "tháng";
 }
+type Interval = { effectiveFrom: string; effectiveTo: string | null };
+export function contains(source: Interval, target: Interval) {
+  return (
+    source.effectiveFrom <= target.effectiveFrom &&
+    (!source.effectiveTo ||
+      (!!target.effectiveTo && target.effectiveTo <= source.effectiveTo))
+  );
+}
+export function latest(
+  rows: { planCode: string; versionNo: number }[],
+  code: string,
+) {
+  return rows.reduce(
+    (max, r) => (r.planCode === code ? Math.max(max, r.versionNo) : max),
+    0,
+  );
+}

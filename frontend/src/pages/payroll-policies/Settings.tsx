@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { Meals } from "./Meals";
 import { Alert } from "../../components/Common";
 import { useAuth } from "../../context/AuthContext";
 import { organizationScope } from "../../routes/permissions";
@@ -117,12 +118,14 @@ export function Settings<T extends Version>({
     </section>
   );
 }
+
 export function Work() {
   return (
     <Settings
       title="Chính sách quy đổi công"
       path="work-credit-policies"
       permission="manage_work_credit_policy"
+      detail={(r) => <Meals id={r.id} />}
     />
   );
 }
