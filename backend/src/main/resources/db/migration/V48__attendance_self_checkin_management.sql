@@ -9,7 +9,8 @@ INSERT INTO permissions(code,name,module,active) VALUES
  ('attendance.create_device_change','Tạo yêu cầu đổi thiết bị của mình','attendance',true),
  ('attendance.approve_device_change','Duyệt yêu cầu đổi thiết bị chấm công','attendance',true),
  ('attendance.approve_device_change_protected','Duyệt đổi thiết bị của đối tượng được bảo vệ','attendance',true),
- ('attendance.self_checkin','Tự chấm công bằng thiết bị đã đăng ký','attendance',true);
+ ('attendance.self_checkin','Tự chấm công bằng thiết bị đã đăng ký','attendance',true),
+ ('attendance.self_checkin_protected','Tự chấm công của đối tượng được bảo vệ','attendance',true);
 
 ALTER TABLE registered_devices ADD COLUMN label varchar(120) CHECK(label IS NULL OR btrim(label)<>'');
 CREATE TABLE attendance_device_credentials (
@@ -98,6 +99,43 @@ BEGIN
 END $$;
 CREATE CONSTRAINT TRIGGER attendance_managed_device_swap AFTER INSERT OR UPDATE ON workflow_requests
  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION require_managed_device_swap();
+
+CREATE TABLE attendance_self_log_receipts (
+ log_id bigint PRIMARY KEY,
+ employee_id bigint NOT NULL,
+ device_id bigint NOT NULL REFERENCES attendance_device_credentials(device_id),
+ network_id bigint NOT NULL REFERENCES attendance_network_decisions(network_id),
+ event_type varchar(10) NOT NULL CHECK(event_type IN ('CHECK_IN','CHECK_OUT')),
+ received_at timestamptz NOT NULL CHECK(isfinite(received_at)),
+ work_date date NOT NULL CHECK(isfinite(work_date)),
+ work_day daterange GENERATED ALWAYS AS (daterange(work_date,work_date+1,'[)')) STORED,
+ organization_settings_id bigint NOT NULL,
+ business_timezone varchar(80) NOT NULL,
+ peer_fingerprint varchar(64) NOT NULL CHECK(peer_fingerprint ~ '^[a-f0-9]{64}$'),
+ protocol varchar(20) NOT NULL CHECK(protocol='M04/1'),
+ UNIQUE(employee_id,device_id,event_type,received_at),
+ FOREIGN KEY(log_id,employee_id,event_type) REFERENCES attendance_logs(id,employee_id,event_type),
+ FOREIGN KEY(log_id,received_at) REFERENCES attendance_logs(id,event_at),
+ FOREIGN KEY(organization_settings_id,business_timezone,PERIOD work_day) REFERENCES organization_settings(id,business_timezone,PERIOD effective_period)
+);
+CREATE TRIGGER attendance_self_receipt_history BEFORE UPDATE OR DELETE ON attendance_self_log_receipts
+ FOR EACH ROW EXECUTE FUNCTION employee_history_immutable();
+CREATE TRIGGER attendance_self_receipt_no_truncate BEFORE TRUNCATE ON attendance_self_log_receipts
+ FOR EACH STATEMENT EXECUTE FUNCTION employee_history_immutable();
+CREATE FUNCTION require_self_checkin_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF NOT EXISTS(SELECT FROM attendance_logs l WHERE l.id=NEW.log_id AND l.source='SELF_CHECKIN' AND l.device_id=NEW.device_id
+   AND l.network_id=NEW.network_id AND l.recorded_at=NEW.received_at
+   AND l.event_at>=NEW.work_date::timestamp AT TIME ZONE NEW.business_timezone
+   AND l.event_at<(NEW.work_date+1)::timestamp AT TIME ZONE NEW.business_timezone
+   AND EXISTS(SELECT FROM audit_logs a WHERE a.entity_type='AttendanceLog' AND a.entity_id=l.id AND a.actor_id=l.actor_id
+     AND a.action='ATTENDANCE_SELF_LOG_RECORDED' AND a.after_data->'values'->>'workDate'=NEW.work_date::text)) THEN
+  RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='SELF_CHECKIN requires exact server receipt and atomic audit';
+ END IF;
+ RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER attendance_self_receipt_complete AFTER INSERT ON attendance_self_log_receipts
+ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION require_self_checkin_receipt();
 CREATE TRIGGER attendance_device_credential_valid BEFORE INSERT ON attendance_device_credentials
  FOR EACH ROW EXECUTE FUNCTION check_attendance_device_credential();
 CREATE TABLE attendance_device_commands (

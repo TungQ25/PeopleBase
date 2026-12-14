@@ -198,6 +198,8 @@ class ManualAttendanceIntegrationTests {
     static void database(DynamicPropertyRegistry p) {
         p.add("app.payroll.input.archive-root", () -> archive.toString());
         p.add("app.payroll.payslip.archive-root", () -> payslipArchive.toString());
+        p.add("app.attendance.self-checkin.enabled", () -> "true");
+        p.add("app.attendance.self-checkin.audit-secret", () -> {byte[] fake=new byte[32];Arrays.fill(fake,(byte)2);return Base64.getEncoder().encodeToString(fake);});
         if (!URL.equals(System.getProperty("manual.entry.test.url")))
             throw new IllegalStateException("Requires isolated MANUAL fixture");
         p.add("spring.datasource.url", () -> URL);
@@ -267,6 +269,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired com.peoplebase.api.payroll.service.PayrollReportService payrollReports;
     @Autowired com.peoplebase.api.attendance.service.AttendanceDeviceManagementService deviceManagement;
     @Autowired com.peoplebase.api.attendance.service.AttendanceDeviceChangeService deviceChanges;
+    @Autowired com.peoplebase.api.attendance.service.AttendanceSelfCheckinService selfCheckin;
     @Autowired com.peoplebase.api.overtime.service.OvertimePolicyService calculationOtPolicies;
     @Autowired com.peoplebase.api.overtime.service.OvertimeRequestService calculationOtRequests;
     @Autowired com.peoplebase.api.overtime.service.OvertimeWorkflowService calculationOtWorkflow;
@@ -5160,6 +5163,55 @@ class ManualAttendanceIntegrationTests {
         mvc.perform(get("/api/me/attendance/devices").with(user(person))).andExpect(status().isOk()).andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("token_hash"))));
         assertThatThrownBy(()->jdbc.update("update attendance_device_credentials set token_hash=repeat('a',64)")).isInstanceOf(org.springframework.dao.DataAccessException.class);
         assertThat(count("select count(*) from registered_devices where status='ACTIVE'")).isOne();
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"NORMAL","NETWORK","REVOKED","ROLLBACK","RACE"})
+    void selfCheckinPinsAuthenticatedDeviceNetworkAndServerTime(String mode) throws Exception {
+        var f=fixture(true,true,false);String person=account(f.employee());String token=deviceKey();
+        grant(person,"SELF","attendance.register_device");grant(person,"SELF","attendance.self_checkin");
+        clock.time.set(at(DAY.plusDays(1),8,0,0));
+        var device=deviceManagement.register(new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Register(UUID.randomUUID(),"Self browser",token),person);
+        deviceManagement.manage(f.employee(),device.id(),new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Manage(UUID.randomUUID(),com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.DeviceAction.ACTIVATE,"Independent first activation"),OWNER);
+        deviceManagement.network(new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Network(UUID.randomUUID(),"SELFTEST",0,"192.0.2.0/24",clock.instant(),null,asset(ownerId),"Approved fixture network"),OWNER);
+        var input=new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Checkin(UUID.randomUUID(),CHECK_IN,device.id());
+        String path="/api/me/attendance/self-logs";
+        mvc.perform(post(path).header("X-Attendance-Device-Key",token).contentType("application/json").content(json.writeValueAsString(input))).andExpect(status().isUnauthorized());
+        if(mode.equals("NETWORK")) {
+            mvc.perform(post(path).with(user(person)).with(r->{r.setRemoteAddr("203.0.113.5");return r;}).header("X-Forwarded-For","192.0.2.1")
+                    .header("X-Attendance-Device-Key",token).contentType("application/json").content(json.writeValueAsString(input))).andExpect(status().isForbidden());
+            assertThat(count("select count(*) from attendance_logs where source='SELF_CHECKIN'")).isZero();return;
+        }
+        if(mode.equals("ROLLBACK")) {
+            jdbc.execute("create function fail_self_commit() returns trigger language plpgsql as $$ begin if NEW.action='ATTENDANCE_SELF_LOG_RECORDED' then raise exception 'self log commit rollback'; end if; return null; end $$");
+            jdbc.execute("create constraint trigger fail_self_commit after insert on audit_logs deferrable initially deferred for each row execute function fail_self_commit()");
+            var peer=new org.springframework.mock.web.MockHttpServletRequest();peer.setRemoteAddr("192.0.2.1");
+            assertThatThrownBy(()->selfCheckin.record(input,token,peer,person)).hasStackTraceContaining("self log commit rollback");
+            assertThat(count("select count(*) from attendance_self_log_receipts")).isZero();
+            assertThat(count("select count(*) from attendance_logs where source='SELF_CHECKIN'")).isZero();
+            jdbc.execute("drop trigger fail_self_commit on audit_logs");jdbc.execute("drop function fail_self_commit()");
+        }
+        if(mode.equals("RACE"))try(var pool=Executors.newFixedThreadPool(2)) {
+            var gate=new CyclicBarrier(2);Callable<com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.SelfLog> submit=()->{
+                var peer=new org.springframework.mock.web.MockHttpServletRequest();peer.setRemoteAddr("192.0.2.1");gate.await(10,TimeUnit.SECONDS);return selfCheckin.record(input,token,peer,person);};
+            var one=pool.submit(submit);var two=pool.submit(submit);assertThat(one.get(30,TimeUnit.SECONDS)).isEqualTo(two.get(30,TimeUnit.SECONDS));
+        }
+        var result=mvc.perform(post(path).with(user(person)).with(r->{r.setRemoteAddr("192.0.2.1");return r;}).header("X-Attendance-Device-Key",token)
+                .contentType("application/json").content(json.writeValueAsString(input))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.source").value("SELF_CHECKIN")).andExpect(jsonPath("$.eventAt").value(clock.instant().toString())).andReturn();
+        long log=json.readTree(result.getResponse().getContentAsString()).get("logId").asLong();
+        assertThat(jdbc.queryForObject("select peer_fingerprint from attendance_self_log_receipts where log_id=?",String.class,log)).hasSize(64).doesNotContain("192.0.2.1");
+        assertThat(jdbc.queryForObject("select payload::text from attendance_device_commands where request_key=?",String.class,input.requestKey())).doesNotContain(token,"192.0.2.1");
+        assertThat(count("select count(*) from attendance_logs where source='SELF_CHECKIN'")).isOne();
+        if(mode.equals("REVOKED")) {
+            clock.time.set(clock.instant().plusSeconds(1));
+            deviceManagement.manage(f.employee(),device.id(),new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Manage(UUID.randomUUID(),com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.DeviceAction.REVOKE,"Compromised"),OWNER);
+            mvc.perform(post(path).with(user(person)).with(r->{r.setRemoteAddr("192.0.2.1");return r;}).header("X-Attendance-Device-Key",token)
+                    .contentType("application/json").content(json.writeValueAsString(input))).andExpect(status().isForbidden());return;
+        }
+        mvc.perform(post(path).with(user(person)).with(r->{r.setRemoteAddr("192.0.2.1");return r;}).header("X-Attendance-Device-Key",token)
+                .contentType("application/json").content(json.writeValueAsString(input).replace("}",",\"eventAt\":\"2000-01-01T00:00:00Z\"}"))).andExpect(status().isBadRequest());
+        assertThatThrownBy(()->jdbc.update("update attendance_logs set event_at=event_at+interval '1 minute' where id=?",log)).isInstanceOf(org.springframework.dao.DataAccessException.class);
     }
 
     @ParameterizedTest

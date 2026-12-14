@@ -27,4 +27,7 @@ public final class AttendanceDeviceDtos {
    @NotBlank @Size(max=2000) String reason) implements Input {}
  public record Change(long id,long employeeId,long requesterId,Long oldDeviceId,long newDeviceId,String status,long version,
    Instant submittedAt,Instant decidedAt) {}
+ public record Checkin(@NotNull UUID requestKey,@NotNull com.peoplebase.api.attendance.enums.AttendanceEventType eventType,
+   @NotNull @Positive Long deviceId) implements Input {}
+ public record SelfLog(long logId,long employeeId,String source,String eventType,Instant eventAt,java.time.LocalDate workDate,String status) {}
 }
