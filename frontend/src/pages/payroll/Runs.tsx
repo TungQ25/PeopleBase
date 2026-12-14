@@ -1,3 +1,4 @@
+import { Issues } from "./Issues";
 import { Workflow } from "./Workflow";
 import { Breakdown, RunDetail } from "./Breakdown";
 import { useState } from "react";
@@ -37,6 +38,7 @@ export function Runs({ ctx }: { ctx: Context }) {
       {h.status === "OPEN" && (
         <p>Kiểm tra nguồn và khóa đầu vào trước khi tính lương.</p>
       )}
+      <Issues ctx={ctx} run={h.currentRunId} />
       {canExecute(h) && <Calculation ctx={ctx} h={h} />}
       <h3>Lịch sử tính chính thức</h3>
       {!data.items.length && <p>Chưa có lần tính chính thức.</p>}

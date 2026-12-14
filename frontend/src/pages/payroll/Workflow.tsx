@@ -6,6 +6,10 @@ import { post } from "../my-attendance/data";
 import type { Context } from "./model";
 import { active, type Header, type Run, type Receipt } from "./runModel";
 const actions = {
+  review: [
+    "Gửi rà soát",
+    "Chuyển bảng lương sang chờ duyệt. Kiểm tra vấn đề và thực nhận trước khi gửi.",
+  ],
   recalculation: [
     "Tính lại",
     "Giữ lịch sử và mở khóa đầu vào. Kiểm tra nguồn, khóa lại rồi tính chính thức để tạo phiên mới.",
@@ -27,6 +31,9 @@ export function Workflow({ ctx, h, r }: { ctx: Context; h: Header; r: Run }) {
       {can("payroll.recalculate", nonSelfScopes) &&
         can("payroll.unlock_input", organizationScope) &&
         button("recalculation")}
+      {h.status === "CALCULATED" &&
+        can("payroll.review", nonSelfScopes) &&
+        button("review")}
       {op && (
         <Command
           title={actions[op][0] + " · #" + r.id}
