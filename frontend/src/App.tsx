@@ -23,6 +23,7 @@ import { ManagementLevelsPage } from "./pages/ManagementLevelsPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
 
 const Approvals = lazy(() => import("./pages/leave-requests/Approvals"));
+const MyPayslips = lazy(() => import("./pages/payroll/MyPayslips"));
 const Payroll = lazy(() => import("./pages/payroll/Payroll"));
 const Policies = lazy(() => import("./pages/payroll-policies/Policies"));
 const Overtime = lazy(() => import("./pages/overtime/Overtime"));
@@ -49,6 +50,7 @@ function App() {
           >
             <Route index element={<Navigate to="/dashboard" replace />} />
             <Route path="leave-approvals" element={<NavigationRoute id="leave-approvals"><Suspense fallback={<LoadingState label="Đang tải hàng đợi…" />}><Approvals /></Suspense></NavigationRoute>} />
+            <Route path="my-payslips" element={<NavigationRoute id="my-payslips"><Suspense fallback={<LoadingState label="Đang tải phiếu lương…" />}><MyPayslips /></Suspense></NavigationRoute>} />
             <Route path="payroll" element={<NavigationRoute id="payroll-management"><Suspense fallback={<LoadingState label="Đang tải kỳ lương…" />}><Payroll /></Suspense></NavigationRoute>} />
             <Route path="payroll-policies" element={<NavigationRoute id="payroll-policies"><Suspense fallback={<LoadingState label="Đang tải chính sách…" />}><Policies /></Suspense></NavigationRoute>} />
             <Route path="overtime" element={<NavigationRoute id="overtime-management"><Suspense fallback={<LoadingState label="Đang tải tăng ca…" />}><Overtime management /></Suspense></NavigationRoute>} />
