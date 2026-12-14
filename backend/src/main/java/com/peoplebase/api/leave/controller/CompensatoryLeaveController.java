@@ -12,6 +12,17 @@ import org.springframework.web.bind.annotation.*;
 @RequiredArgsConstructor
 public class CompensatoryLeaveController {
     private final CompensatoryLeaveService service;
+    private final com.peoplebase.api.leave.service.CompensatoryReconciliationService reconciliation;
+
+    @GetMapping("/reconciliation-source")
+    public ReconciliationSource source(@PathVariable Long employeeId, @RequestParam long confirmationId, Authentication actor) {
+        return reconciliation.source(employeeId,confirmationId,actor.getName());
+    }
+
+    @PostMapping("/reconciliations")
+    public Reconciliation reconcile(@PathVariable Long employeeId, @Valid @RequestBody Reconcile input, Authentication actor) {
+        return reconciliation.reconcile(employeeId,input,actor.getName());
+    }
 
     @PostMapping("/adjustments")
     public AdjustmentReceipt adjust(@PathVariable Long employeeId, @Valid @RequestBody Adjustment input,

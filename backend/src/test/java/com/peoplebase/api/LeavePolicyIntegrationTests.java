@@ -59,6 +59,7 @@ class LeavePolicyIntegrationTests {
     @Autowired LeaveRequestService requests;
     @Autowired LeaveWorkflowService workflow;
     @Autowired CompensatoryLeaveService comp;
+    @Autowired CompensatoryReconciliationService compReconciliation;
     @Autowired com.peoplebase.api.overtime.repository.CompensatoryLeaveRepository compLedger;
     @Autowired LeaveAssignmentService assignments;
     @Autowired TestClock clock;
@@ -1295,6 +1296,49 @@ class LeavePolicyIntegrationTests {
         assertThatThrownBy(() -> comp.adjust(employee,new com.peoplebase.api.leave.dto.CompensatoryLeaveDtos.Adjustment(
                 UUID.randomUUID(),row.entryNo(),undo.deltaSeconds(),undo.evidenceAssetId(),"again"),OWNER))
                 .isInstanceOf(ConflictException.class);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"-0.75","0","0.75"})
+    void compensatoryReconciliationMatchesAuthoritativeDeltaWithoutRounding(String deltaText) {
+        long employee=compEmployee();
+        var input=credit(employee,1,new BigDecimal("1.5"));
+        var credited=comp.credit(employee,input,OWNER);
+        var delta=new BigDecimal(deltaText);
+        if(delta.signum()>0) comp.adjust(employee,new com.peoplebase.api.leave.dto.CompensatoryLeaveDtos.Adjustment(
+                UUID.randomUUID(),credited.entryNo(),delta.negate(),evidence(),"prior adjustment"),OWNER);
+        if(delta.signum()<0) jdbc.update("""
+                insert into compensatory_leave_ledger(employee_id,entry_no,entry_kind,minutes,available_before,
+                    remainder_before,remainder_after,actor_id,recorded_at,reason,evidence_asset_id,idempotency_key,adjustment_source_no)
+                values (?,2,'ADJUSTMENT',0,0,1.5,2.25,?,?,'Legacy excess',?,?,1)
+                """,employee,ownerId,java.sql.Timestamp.from(clock.instant()),evidence(),code());
+        var source=compReconciliation.source(employee,input.confirmationId(),OWNER);
+        assertThat(source.deltaSeconds()).isEqualByComparingTo(delta);
+        var command=new com.peoplebase.api.leave.dto.CompensatoryLeaveDtos.Reconcile(UUID.randomUUID(),input.confirmationId(),
+                source.netSeconds(),delta,evidence(),"authoritative reconciliation");
+        assertThatThrownBy(()->compReconciliation.reconcile(employee,command,member())).isInstanceOf(AccessDeniedException.class);
+        long before=id("select count(*) from compensatory_leave_ledger where employee_id=?",employee);
+        var result=compReconciliation.reconcile(employee,command,OWNER);
+        assertThat(compReconciliation.reconcile(employee,command,OWNER)).isEqualTo(result);
+        assertThat(result.availableSeconds()).isEqualByComparingTo("1.5");
+        assertThat(id("select count(*) from compensatory_leave_ledger where employee_id=?",employee)).isEqualTo(before+(delta.signum()==0?0:1));
+        assertThat(compReconciliation.source(employee,input.confirmationId(),OWNER).deltaSeconds()).isZero();
+        var stale=new com.peoplebase.api.leave.dto.CompensatoryLeaveDtos.Reconcile(UUID.randomUUID(),input.confirmationId(),
+                source.netSeconds(),delta,evidence(),"stale");
+        if(delta.signum()!=0) assertThatThrownBy(()->compReconciliation.reconcile(employee,stale,OWNER)).isInstanceOf(ConflictException.class);
+    }
+
+    @Test void compensatoryReconciliationCanEstablishFirstCredit() throws Exception {
+        long employee=compEmployee();
+        var source=credit(employee,1,new BigDecimal("1.5"));
+        var command=new com.peoplebase.api.leave.dto.CompensatoryLeaveDtos.Reconcile(UUID.randomUUID(),source.confirmationId(),
+                BigDecimal.ZERO,new BigDecimal("1.5"),evidence(),"first source credit");
+        var result=compReconciliation.reconcile(employee,command,OWNER);
+        assertThat(result.availableSeconds()).isEqualByComparingTo("1.5");
+        assertThat(id("select count(*) from overtime_postings where confirmation_id=?",source.confirmationId())).isOne();
+        mvc.perform(get("/api/leave/employees/{id}/compensatory-balance/reconciliation-source",employee)
+                .param("confirmationId",source.confirmationId().toString()).with(user(OWNER)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.deltaSeconds").value(0));
     }
 
     @Test void competingAnnualCorrectionsKeepOneRevisionAndFundedAmount() throws Exception {

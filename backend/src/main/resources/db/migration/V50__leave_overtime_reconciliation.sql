@@ -103,6 +103,58 @@ CREATE CONSTRAINT TRIGGER leave_correction_entry_valid AFTER INSERT ON leave_bal
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN(NEW.correction_key IS NOT NULL)
     EXECUTE FUNCTION check_leave_correction_entry();
 
+CREATE VIEW compensatory_reconciliation_sources AS
+SELECT b.employee_id,b.detail_id,b.confirmation_id,b.work_date,
+    CASE WHEN v.outcome_status='CONFIRMED_NO_OVERTIME' OR b.compensation_outcome='PAID' THEN 0
+        ELSE b.credit_seconds END expected_seconds,
+    overtime_credit_net(b.detail_id) net_seconds
+FROM overtime_benefit_sources b JOIN overtime_confirmation_versions v ON v.id=b.confirmation_id
+JOIN attendance_periods p ON p.id=b.period_id AND p.state<>'FINALIZED'
+WHERE NOT b.blocked AND overtime_live_calculation(b.calculation_id)
+  AND (v.outcome_status='CONFIRMED_NO_OVERTIME' OR b.compensation_outcome='PAID' OR b.credit_seconds IS NOT NULL)
+  AND NOT EXISTS(SELECT FROM payroll_source_references WHERE ot_confirmation_id=b.confirmation_id)
+  AND NOT EXISTS(SELECT FROM kpi_evidence WHERE overtime_confirmation_id=b.confirmation_id);
+
+CREATE TABLE compensatory_reconciliations (
+    request_key UUID PRIMARY KEY,
+    employee_id BIGINT NOT NULL REFERENCES compensatory_leave_accounts(employee_id),
+    confirmation_id BIGINT NOT NULL REFERENCES overtime_confirmation_versions(id),
+    detail_id BIGINT NOT NULL REFERENCES overtime_request_details(id),
+    actor_id BIGINT NOT NULL REFERENCES user_accounts(id),
+    net_before NUMERIC NOT NULL CHECK(net_before>=0),
+    expected_seconds NUMERIC NOT NULL CHECK(expected_seconds>=0),
+    delta_seconds NUMERIC NOT NULL,
+    entry_no BIGINT,
+    available_after NUMERIC NOT NULL CHECK(available_after>=0),
+    evidence_asset_id BIGINT NOT NULL REFERENCES document_assets(id),
+    reason VARCHAR(2000) NOT NULL CHECK(btrim(reason)<>''),
+    recorded_at TIMESTAMPTZ NOT NULL CHECK(isfinite(recorded_at)),
+    CHECK(delta_seconds=expected_seconds-net_before), CHECK((delta_seconds=0)=(entry_no IS NULL)),
+    FOREIGN KEY(employee_id,entry_no) REFERENCES compensatory_leave_ledger(employee_id,entry_no)
+);
+CREATE TRIGGER comp_reconciliation_immutable BEFORE UPDATE OR DELETE ON compensatory_reconciliations
+    FOR EACH ROW EXECUTE FUNCTION employee_history_immutable();
+CREATE TRIGGER comp_reconciliation_no_truncate BEFORE TRUNCATE ON compensatory_reconciliations
+    FOR EACH STATEMENT EXECUTE FUNCTION employee_history_immutable();
+CREATE FUNCTION check_comp_reconciliation() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM FROM employees WHERE id=NEW.employee_id FOR NO KEY UPDATE;
+    IF NOT EXISTS(SELECT FROM compensatory_reconciliation_sources s
+        JOIN overtime_confirmation_versions v ON v.id=s.confirmation_id
+        WHERE s.confirmation_id=NEW.confirmation_id AND s.detail_id=NEW.detail_id AND s.employee_id=NEW.employee_id
+          AND s.expected_seconds=NEW.expected_seconds AND s.net_seconds=NEW.expected_seconds AND v.confirmed_at<=NEW.recorded_at)
+      OR (NEW.entry_no IS NOT NULL AND NOT EXISTS(SELECT FROM compensatory_leave_ledger l
+          WHERE l.employee_id=NEW.employee_id AND l.entry_no=NEW.entry_no AND l.actor_id=NEW.actor_id
+            AND l.entry_kind IN ('ADJUSTMENT','CREDIT') AND l.delta_seconds=NEW.delta_seconds
+            AND l.reason=NEW.reason AND l.evidence_asset_id=NEW.evidence_asset_id
+            AND l.available_after::numeric*60+l.remainder_after=NEW.available_after
+            AND l.idempotency_key='leave:comp:reconcile:'||NEW.request_key::text))
+    THEN RAISE EXCEPTION 'Invalid authoritative compensatory reconciliation' USING ERRCODE='23514'; END IF;
+    RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER comp_reconciliation_valid AFTER INSERT ON compensatory_reconciliations
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_comp_reconciliation();
+
 CREATE OR REPLACE FUNCTION apply_leave_correction() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
     target bigint;
