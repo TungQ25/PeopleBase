@@ -11,6 +11,8 @@ CREATE TABLE attendance_automation_tasks (
  available_at timestamptz NOT NULL,
  requested_by_id bigint NOT NULL REFERENCES user_accounts(id),
  reason varchar(2000) NOT NULL CHECK(btrim(reason)<>''),
+ requested_key text,
+ finished_key text,
  UNIQUE(employee_id,work_date),
  CHECK((state='RUNNING')=(claim_token IS NOT NULL AND lease_until IS NOT NULL)),
  CHECK(state<>'DONE' OR completed_seq=requested_seq)
@@ -45,3 +47,27 @@ DO $$ DECLARE t text; BEGIN
   EXECUTE format('CREATE TRIGGER no_truncate BEFORE TRUNCATE ON %I FOR EACH STATEMENT EXECUTE FUNCTION employee_history_immutable()',t);
  END LOOP;
 END $$;
+
+CREATE FUNCTION attendance_automation_source_key(target bigint,day date,at_time timestamptz) RETURNS text LANGUAGE sql STABLE SET TimeZone='UTC' AS $$
+ SELECT md5(jsonb_build_object(
+  'base',attendance_calculation_input_key(target,day,(SELECT business_timezone FROM organization_settings WHERE effective_period @> day)),
+  'corrected',(SELECT schedule_reconciliation_input_key(id) FROM current_schedule_source_corrections WHERE employee_id=target AND work_date=day),
+  'ended',NOT EXISTS(SELECT FROM scheduled_shifts s JOIN shift_revisions r ON r.id=s.shift_revision_id WHERE s.employee_id=target AND s.work_date=day
+      AND (day+r.end_time) AT TIME ZONE s.business_timezone>at_time),
+  'leave',(SELECT coalesce(jsonb_agg(to_jsonb(l) ORDER BY l.request_id,l.slot),'[]') FROM leave_effective_slots l WHERE l.employee_id=target AND l.work_date=day),
+  'ot',(SELECT coalesce(jsonb_agg(jsonb_build_array(d.id,w.status,d.confirmation_status,d.current_confirmation_no) ORDER BY d.id),'[]')
+      FROM overtime_request_details d JOIN workflow_requests w ON w.id=d.request_id WHERE d.employee_id=target AND d.work_date=day)
+ )::text)
+$$;
+
+CREATE FUNCTION require_automation_attempt_source() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF NEW.outcome='CALCULATED' AND NOT EXISTS(SELECT FROM attendance_automation_tasks t WHERE t.id=NEW.task_id AND (
+    (NEW.source_type='BASE' AND EXISTS(SELECT FROM current_attendance_calculations r WHERE r.id=NEW.base_run_id AND r.employee_id=t.employee_id AND r.work_date=t.work_date))
+    OR (NEW.source_type='CORRECTED' AND EXISTS(SELECT FROM current_schedule_source_reconciliations r WHERE r.id=NEW.corrected_run_id AND r.employee_id=t.employee_id AND r.work_date=t.work_date)))) THEN
+  RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='Automation outcome requires exact current engine provenance';
+ END IF;
+ RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER automation_attempt_source AFTER INSERT ON attendance_automation_attempts
+ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION require_automation_attempt_source();

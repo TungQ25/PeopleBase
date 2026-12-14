@@ -310,6 +310,8 @@ class ManualAttendanceIntegrationTests {
     @Autowired Flyway flyway;
     @Autowired MutableClock clock;
     @Autowired com.peoplebase.api.attendance.service.AttendanceAutomationQueue automationQueue;
+    @Autowired com.peoplebase.api.attendance.service.AttendanceAutomationService automation;
+    @Autowired com.peoplebase.api.attendance.service.AttendanceAutomationProcessor automationProcessor;
     @Autowired com.peoplebase.api.auth.security.JwtTokenService deviceJwt;
     @Autowired com.peoplebase.api.auth.repository.UserAccountRepository deviceAccounts;
     long ownerId, settingsId, departmentId, teamId, positionId;
@@ -5443,6 +5445,37 @@ class ManualAttendanceIntegrationTests {
         automationQueue.failed(recovered,"SOURCE_NOT_READY",actor);assertThat(count("select count(*) from attendance_automation_attempts where outcome='FAILED'")).isOne();
         assertThat(automationQueue.claim(1,actor)).isEmpty();clock.time.set(clock.instant().plusSeconds(31));assertThat(automationQueue.claim(1,actor)).hasSize(1);
         assertThatThrownBy(()->jdbc.update("update attendance_automation_attempts set code='rewrite'")).isInstanceOf(org.springframework.dao.DataAccessException.class);
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"ABSENT","MISSING_POLICY","ROLLBACK","PENDING","REPLAY"})
+    void automationRunsRealEngineAndRecoversPerDay(String mode) throws Exception {
+        var f=fixture(true,!mode.equals("MISSING_POLICY"),false);
+        if(mode.equals("PENDING"))clock.time.set(at(DAY,11,0,0));
+        automationQueue.enqueue(f.employee(),DAY,DAY.plusDays(1),UUID.randomUUID(),"Automatic calculation",OWNER);
+        if(mode.equals("ROLLBACK")) {
+            jdbc.execute("create function fail_automation_process() returns trigger language plpgsql as $$ begin if NEW.action='ATTENDANCE_AUTOMATION_PROCESSED' then raise exception 'processing commit rollback'; end if; return null; end $$");
+            jdbc.execute("create constraint trigger fail_automation_process after insert on audit_logs deferrable initially deferred for each row execute function fail_automation_process()");
+            assertThat(automation.drain(10,OWNER).failed()).isOne();assertThat(count("select count(*) from attendance_calculation_runs")).isZero();
+            assertThat(count("select count(*) from attendance_automation_attempts where outcome='FAILED'")).isOne();
+            jdbc.execute("drop trigger fail_automation_process on audit_logs");jdbc.execute("drop function fail_automation_process()");clock.time.set(clock.instant().plusSeconds(31));
+        }
+        var batch=automation.drain(10,OWNER);
+        if(mode.equals("MISSING_POLICY")) {
+            assertThat(batch.failed()).isOne();assertThat(count("select count(*) from attendance_calculation_runs")).isZero();policy();clock.time.set(clock.instant().plusSeconds(31));
+            assertThat(automation.drain(10,OWNER).calculated()).isOne();
+        }else if(mode.equals("PENDING")) {
+            assertThat(batch.waiting()).isOne();assertThat(count("select count(*) from attendance_calculation_results")).isZero();endDay();
+            assertThat(automation.drain(10,OWNER).calculated()).isOne();
+        }else assertThat(batch.calculated()).isOne();
+        assertThat(count("select count(*) from current_attendance_calculations where employee_id=?",f.employee())).isOne();
+        assertThat(jdbc.queryForObject("select presence from attendance_calculation_results where employee_id=?",String.class,f.employee())).isEqualTo("ABSENT");
+        assertThat(automationQueue.status(f.employee(),DAY,DAY.plusDays(1),OWNER).getFirst().get("state")).isEqualTo("DONE");
+        assertThat(automation.scan(DAY,DAY.plusDays(1),OWNER)).isZero();assertThat(automation.drain(10,OWNER).claimed()).isZero();
+        if(mode.equals("REPLAY")) {
+            long before=count("select count(*) from attendance_calculation_runs");automationQueue.enqueue(f.employee(),DAY,DAY.plusDays(1),UUID.randomUUID(),"Explicit replay",OWNER);
+            assertThat(automation.drain(10,OWNER).calculated()).isOne();assertThat(count("select count(*) from attendance_calculation_runs")).isEqualTo(before);
+        }
     }
 
     @Test

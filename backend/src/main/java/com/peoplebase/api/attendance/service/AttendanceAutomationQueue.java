@@ -38,11 +38,11 @@ public class AttendanceAutomationQueue {
         }
         var ids=new ArrayList<Long>();
         for(var date=from;date.isBefore(to);date=date.plusDays(1))ids.add(jdbc.queryForObject("""
-            insert into attendance_automation_tasks(employee_id,work_date,available_at,requested_by_id,reason)
-            values (?,?,?,?,?) on conflict(employee_id,work_date) do update set requested_seq=attendance_automation_tasks.requested_seq+1,
+            insert into attendance_automation_tasks(employee_id,work_date,available_at,requested_by_id,reason,requested_key)
+            values (?,?,?,?,?,attendance_automation_source_key(?,?,?)) on conflict(employee_id,work_date) do update set requested_seq=attendance_automation_tasks.requested_seq+1,
             state=case when attendance_automation_tasks.state='RUNNING' then 'RUNNING' else 'READY' end,
-            available_at=excluded.available_at,requested_by_id=excluded.requested_by_id,reason=excluded.reason returning id
-            """,Long.class,employee,date,Timestamp.from(clock.instant()),actor.accountId(),reason.strip()));
+            available_at=excluded.available_at,requested_by_id=excluded.requested_by_id,reason=excluded.reason,requested_key=excluded.requested_key returning id
+            """,Long.class,employee,date,Timestamp.from(clock.instant()),actor.accountId(),reason.strip(),employee,date,Timestamp.from(clock.instant())));
         jdbc.update("insert into attendance_automation_commands(request_key,actor_id,employee_id,payload,task_ids) values (?,?,?,?::jsonb,?::bigint[])",
                 requestKey,actor.accountId(),employee,payload,ids.toString().replace('[','{').replace(']','}'));
         access.audit(actor,"ATTENDANCE_AUTOMATION_ENQUEUED","Employee",employee,reason.strip(),Map.of("from",from.toString(),"to",to.toString(),"tasks",Integer.toString(ids.size())));
@@ -52,6 +52,7 @@ public class AttendanceAutomationQueue {
     public List<Claim> claim(int limit,String username) {
         if(limit<1 || limit>100)throw new BusinessRuleException("Giới hạn xử lý từ 1 đến 100.");
         var actor=access.lock(username);var now=clock.instant();var claims=new ArrayList<Claim>();
+        if(actor.grants().stream().noneMatch(g->AttendanceCalculationService.CALCULATE.equals(g.permission())))throw AuthorizationService.denied();
         var candidates=jdbc.query("""
             select id,employee_id,work_date,requested_seq,reason from attendance_automation_tasks
             where (state in ('READY','WAITING') and available_at<=?) or (state='RUNNING' and lease_until<=?) order by id
@@ -66,6 +67,24 @@ public class AttendanceAutomationQueue {
             if(claims.size()==limit)break;
         }
         return List.copyOf(claims);
+    }
+
+    public record Due(long employee,LocalDate date,String key) {}
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    public List<Due> discover(LocalDate from,LocalDate to,String username) {
+        if(from==null || to==null || !to.isAfter(from) || from.plusDays(366).isBefore(to))throw new BusinessRuleException("Khoảng scan không hợp lệ.");
+        var actor=access.actor(username);var now=clock.instant();var rows=jdbc.query("""
+            with days as (
+              select employee_id,work_date from scheduled_shifts where work_date>=? and work_date<?
+              union select employee_id,work_date from current_schedule_source_corrections where work_date>=? and work_date<?
+              union select l.employee_id,(l.event_at at time zone s.business_timezone)::date from attendance_logs l
+                join organization_settings s on s.effective_period @> (l.event_at at time zone s.business_timezone)::date
+                where (l.event_at at time zone s.business_timezone)::date>=? and (l.event_at at time zone s.business_timezone)::date<?
+            ) select d.employee_id,d.work_date,attendance_automation_source_key(d.employee_id,d.work_date,?) source_key
+            from days d left join attendance_automation_tasks t on t.employee_id=d.employee_id and t.work_date=d.work_date
+            where t.id is null or t.finished_key is distinct from attendance_automation_source_key(d.employee_id,d.work_date,?) order by d.employee_id,d.work_date
+            """,(r,n)->new Due(r.getLong(1),r.getObject(2,LocalDate.class),r.getString(3)),from,to,from,to,from,to,Timestamp.from(now),Timestamp.from(now));
+        return rows.stream().filter(r->access.canStaff(actor,r.employee(),r.date(),AttendanceCalculationService.CALCULATE,AttendanceCalculationService.PROTECTED)).toList();
     }
 
     @Transactional(propagation=Propagation.REQUIRES_NEW,isolation=Isolation.READ_COMMITTED)
