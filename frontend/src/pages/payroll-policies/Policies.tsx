@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { PageHeader, Alert } from "../../components/Common";
 import { useAuth } from "../../context/AuthContext";
-import { organizationScope } from "../../routes/permissions";
+import { Assignments } from "./Assignments";
+import { nonSelfScopes, organizationScope } from "../../routes/permissions";
 import { useData } from "../my-attendance/data";
 import { root, names, methods } from "./model";
 import "../schedules/schedule.css";
@@ -22,6 +23,7 @@ export default function Policies() {
 function Workspace() {
   const { can } = useAuth();
   const tabs = [
+    ...(can("payroll.view_compensation", nonSelfScopes) ? ["Mức hưởng"] : []),
     ...(can("payroll.manage_pay_component", organizationScope)
       ? ["Khoản lương"]
       : []),
@@ -53,6 +55,7 @@ function Workspace() {
           </button>
         ))}
       </nav>
+      {tab === "Mức hưởng" && <Assignments />}
       {notice && <Alert type="success">{notice}</Alert>}
       {tab === "Khoản lương" && <Catalog key={rev} />}
     </div>

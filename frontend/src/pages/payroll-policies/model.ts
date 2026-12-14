@@ -24,3 +24,14 @@ export const methods: Record<string, string> = {
   CONFIRMED_EXTERNAL_AMOUNT: "Số tiền xác nhận từ bên ngoài",
   APPROVED_AMOUNT: "Theo số tiền đã duyệt",
 };
+export function validatePeriod(from: string, to: string | null) {
+  if (!from || (to && to <= from))
+    throw Error("Ngày kết thúc phải sau ngày bắt đầu hiệu lực.");
+}
+export function readRate(text: string) {
+  if (!/^\d+$/.test(text) || !Number.isSafeInteger(Number(text)))
+    throw Error(
+      "Nhập số nguyên VND không âm, không dùng dấu phân cách và không vượt quá giới hạn số nguyên an toàn.",
+    );
+  return Number(text);
+}

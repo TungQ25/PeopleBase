@@ -49,7 +49,7 @@ const routePermissions = {
   personnel: [{ permission: "lifecycle.view", scopes: nonSelfScopes }],
   kpi: [{ permission: "kpi.view", scopes: nonSelfScopes }],
   kpiBonus: [{ permission: "kpi.approve", scopes: nonSelfScopes }, { permission: "payroll.run", scopes: nonSelfScopes }],
-  payrollPolicies: [{ permission: "payroll.manage_pay_component", scopes: organizationScope }],
+  payrollPolicies: [{ permission: "payroll.view_compensation", scopes: nonSelfScopes }, { permission: "payroll.manage_pay_component", scopes: organizationScope }],
   payroll: [{ permission: "payroll.view", scopes: nonSelfScopes }],
   reports: ["employee.view", "attendance.view", "leave.view", "kpi.view", "payroll.view"].map(permission => ({ permission, scopes: nonSelfScopes })),
 } satisfies Record<string, readonly RequiredGrant[]>;
