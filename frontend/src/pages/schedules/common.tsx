@@ -1,3 +1,4 @@
+import { timestamp } from "../../utils/localDateTime";
 import { useState, useEffect, useRef, type ReactNode } from "react";
 import { ApiRequestError, errorMessage } from "../../api/client";
 import { Alert, Modal, EmptyState } from "../../components/Common";
@@ -23,6 +24,8 @@ export function Editor({
   close,
   save,
   submit = "Lưu",
+  hint,
+  afterReason,
   disabled = false,
 }: {
   title: string;
@@ -30,6 +33,8 @@ export function Editor({
   close: () => void;
   save: (form: Record<string, string>) => Promise<void>;
   submit?: string;
+  hint?: ReactNode;
+  afterReason?: ReactNode;
   disabled?: boolean;
 }) {
   const [busy, setBusy] = useState(false),
@@ -42,7 +47,7 @@ export function Editor({
   return (
     <Modal
       title={title}
-      containerClassName="ws-dialog"
+      containerClassName={hint ? "ws-dialog ws-config-dialog" : "ws-dialog"}
       onClose={() => {
         if (!lock.current) close();
       }}
@@ -83,7 +88,7 @@ export function Editor({
               name="reason"
               required
               maxLength={2000}
-              rows={2}
+              rows={hint ? 1 : 2}
               onChange={(e) =>
                 e.target.setCustomValidity(
                   e.target.value.trim() ? "" : "Cần nhập lý do",
@@ -91,6 +96,8 @@ export function Editor({
               }
             />
           </label>
+          {afterReason}
+          {hint && <div className="wide ws-note">{hint}</div>}
         </fieldset>
         {error && (
           <div ref={feedback} tabIndex={-1}>
@@ -173,5 +180,47 @@ export function Identity() {
         <input name="name" required maxLength={150} />
       </label>
     </>
+  );
+}
+export type Creation = { createdAt: string; createdById: number | null };
+export function CreationHistory({
+  entries,
+}: {
+  entries: (Creation & { title: string; id: number })[];
+}) {
+  const list = entries
+    .filter((e) => e.createdAt)
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  return (
+    <div className="ws-history">
+      <h3>Lịch sử tạo bản ghi</h3>
+      {!list.length ? (
+        <small>Chưa có thông tin tạo bản ghi.</small>
+      ) : (
+        <>
+          <p>
+            {list[0].title} · {timestamp(list[0].createdAt)}
+            {list[0].createdById != null
+              ? " · Tài khoản #" + list[0].createdById
+              : ""}
+          </p>
+          {list.length > 1 && (
+            <details>
+              <summary>Xem tất cả ({list.length})</summary>
+              <Table
+                heads={["Bản ghi", "Thời điểm tạo", "Tài khoản"]}
+                rows={list.map((e) => (
+                  <tr key={e.id}>
+                    <td>{e.title}</td>
+                    <td>{timestamp(e.createdAt)}</td>
+                    <td>{e.createdById != null ? "#" + e.createdById : "—"}</td>
+                  </tr>
+                ))}
+              />
+            </details>
+          )}
+        </>
+      )}
+    </div>
   );
 }

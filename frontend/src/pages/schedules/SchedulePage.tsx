@@ -5,7 +5,8 @@ import { WorkDays } from "./WorkDays";
 import { Calendar } from "./Calendar";
 import { Assignments } from "./Assignments";
 import { useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { canOpenRoute } from "../../routes/permissions";
+import { Link, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
 import { PageHeader, Alert } from "../../components/Common";
 import { root, useList } from "./data";
@@ -58,6 +59,13 @@ export function SchedulePage() {
     },
   ].filter((t) => t.allowed);
   const active = tabs.find((t) => t.id === params.get("tab")) ?? tabs[0];
+  const descriptions: Record<string, string> = {
+    week: "Quản lý lịch tuần và các ca làm việc dùng chung.",
+    shifts: "Thiết lập giờ làm việc và khoảng nhận giờ vào, ra.",
+    assign: "Theo dõi lịch làm việc của nhân viên theo ngày hiệu lực.",
+    calendar: "Quản lý ngày nghỉ cả ngày trên lịch làm việc.",
+    days: "Xem trước, sinh lịch và kiểm tra lịch hiệu lực của từng nhân viên.",
+  };
   function saved(message: string) {
     set({ tab: active.id, message });
     refresh((n) => n + 1);
@@ -67,7 +75,18 @@ export function SchedulePage() {
     <div className="page ws">
       <PageHeader
         title="Lịch làm việc"
-        description="Thiết lập ca và quản lý lịch theo ngày hiệu lực."
+        description={
+          descriptions[active.id] ??
+          "Thiết lập ca và quản lý lịch theo ngày hiệu lực."
+        }
+        action={
+          descriptions[active.id] &&
+          canOpenRoute(account?.grants, "attendance") ? (
+            <Link className="button button-secondary" to="/attendance">
+              Quản lý chấm công
+            </Link>
+          ) : undefined
+        }
       />
       <nav aria-label="Quản lý lịch">
         {tabs.map((t) => (
@@ -89,6 +108,7 @@ export function SchedulePage() {
         </Alert>
       )}
       <section
+        className={descriptions[active.id] ? "ws-config" : undefined}
         key={JSON.stringify([
           account?.accountId,
           account?.grants,

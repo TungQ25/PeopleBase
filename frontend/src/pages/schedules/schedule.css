@@ -279,3 +279,196 @@
 .ws-dialog label select {
   min-width: 0;
 }
+.ws-config .ws-panel {
+  padding: 16px;
+  margin: 12px 0;
+}
+.ws-config .ws-scroll th,
+.ws-config .ws-scroll td {
+  padding: 10px 12px;
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: var(--font-caption);
+}
+.ws-config .ws-tools {
+  margin: 14px 0;
+  gap: 10px;
+}
+.ws-config .ws-tools select,
+.ws-config .ws-tools input {
+  min-width: 0;
+  width: 100%;
+}
+.ws-config .ws-stats div {
+  padding: 12px 14px;
+  font-size: var(--font-small);
+  color: var(--muted);
+}
+.ws-config .ws-stats strong {
+  color: var(--navy);
+}
+.ws-config .ws-note strong,
+.ws-config-dialog .ws-note strong {
+  display: block;
+  margin-bottom: 3px;
+}
+.ws-config .ws-note,
+.ws-config-dialog .ws-note {
+  font-size: var(--font-caption);
+  padding: 10px 12px;
+}
+.ws-config .ws-grid {
+  gap: 0;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  overflow: hidden;
+}
+.ws-config .ws-grid strong {
+  background: #f5f7fb;
+  padding: 9px 0;
+}
+.ws-config .ws-grid button {
+  min-height: 38px;
+  border-radius: 0;
+  background: white;
+  border: 0;
+  border-top: 1px solid var(--border);
+  align-items: center;
+  font-size: var(--font-small);
+}
+.ws-config .ws-grid button.special,
+.ws-config .ws-grid button:hover {
+  background: var(--blue-soft);
+  color: var(--blue-dark);
+}
+.ws-config-dialog .modal {
+  width: min(680px, 100%);
+}
+.ws-config-dialog fieldset {
+  gap: 10px 12px;
+  padding: 15px 22px;
+}
+.ws-config-dialog fieldset h3 {
+  font-size: 1rem;
+  margin: 3px 0;
+}
+.ws-config-dialog label {
+  gap: 5px;
+}
+.ws-config-dialog input,
+.ws-config-dialog select,
+.ws-config-dialog textarea {
+  font-size: var(--font-small);
+  font-weight: 400;
+  padding: 8px 10px;
+  width: 100%;
+  min-width: 0;
+}
+.ws-config-dialog input[readonly] {
+  background: #f5f7fb;
+}
+.ws-config-dialog .ws-week {
+  grid-template-columns: 85px repeat(2, minmax(0, 1fr));
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+  font-size: var(--font-caption);
+}
+.ws-config-dialog h3 + .ws-week {
+  background: #f5f7fb;
+  padding: 9px;
+}
+.ws-config-dialog .ws-week + .ws-week {
+  margin-top: -10px;
+}
+.ws-config-dialog .ws-week select {
+  padding: 5px;
+}
+.ws-config-dialog footer {
+  padding: 12px 22px;
+}
+@media (max-width: 620px) {
+  .ws-config .ws-panel {
+    padding: 10px;
+  }
+  .ws-config-dialog fieldset {
+    padding: 12px;
+  }
+  .ws-config-dialog .ws-week {
+    grid-template-columns: 53px repeat(2, minmax(0, 1fr));
+    gap: 4px;
+    padding: 5px 0;
+  }
+  .ws-config .ws-grid strong {
+    font-size: 11px;
+  }
+  .ws-config .ws-tools label {
+    flex-basis: 100%;
+  }
+  .ws-config .ws-grid button {
+    padding: 6px 1px;
+  }
+}
+.ws-assign-results:has(tbody tr) .ws-filter-empty {
+  display: none;
+}
+.ws-filter-empty {
+  font-size: var(--font-small);
+  color: var(--muted);
+}
+.ws-config-dialog fieldset label {
+  font-size: var(--font-caption);
+}
+.ws-config-dialog .modal-header {
+  padding-top: 14px;
+  padding-bottom: 14px;
+}
+.ws-config-dialog .modal-header h2 {
+  margin: 0;
+}
+.ws-config-dialog .ws-note {
+  margin: 0;
+}
+.ws-config-dialog fieldset {
+  row-gap: 10px;
+}
+.ws-config-dialog footer {
+  position: sticky;
+  bottom: 0;
+  background: white;
+  z-index: 1;
+}
+.ws-config .ws-grid button:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+}
+.ws-config .ws-grid button:focus-visible small {
+  color: inherit;
+}
+.ws-history {
+  margin-top: 16px;
+  border: 1px solid var(--border);
+  padding: 14px;
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.ws-history h3 {
+  margin: 0;
+  font-size: var(--font-small);
+}
+.ws-history p {
+  margin: 6px 0 0;
+  font-size: var(--font-caption);
+  color: var(--muted);
+}
+.ws-history details {
+  margin-top: 8px;
+}
+.ws .ws-config .ws-stats small {
+  font-size: 11px;
+}
+.ws-config .ws-tools > label:has(input[name="person"]) {
+  flex-grow: 1.4;
+}
+.ws-config .ws-grid button.special {
+  font-weight: 700;
+}

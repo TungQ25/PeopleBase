@@ -1,3 +1,4 @@
+import { CreationHistory, type Creation } from "./common";
 import { DateTimeField } from "../../components/DateTimeField";
 import { useAuth } from "../../context/AuthContext";
 import { useState } from "react";
@@ -6,7 +7,7 @@ import { Table, Add, Editor } from "./common";
 
 import { Alert } from "../../components/Common";
 const kinds = { PUBLIC_HOLIDAY: "Ngày lễ", COMPANY_DAY_OFF: "Công ty nghỉ" };
-type Holiday = {
+type Holiday = Creation & {
   id: number;
   date: string;
   name: string;
@@ -71,9 +72,11 @@ export function Calendar() {
       {days.data && (
         <>
           <div className="ws-grid">
-            {["T2", "T3", "T4", "T5", "T6", "T7", "CN"].map((d) => (
-              <strong key={d}>{d}</strong>
-            ))}
+            {["Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6", "Thứ 7", "CN"].map(
+              (d) => (
+                <strong key={d}>{d}</strong>
+              ),
+            )}
             {Array.from({ length }, (_, i) => {
               const day = month + "-" + String(i + 1).padStart(2, "0");
               const item = days.data?.find((x) => x.date === day);
@@ -98,17 +101,18 @@ export function Calendar() {
             })}
           </div>
           <Table
-            heads={["Ngày", "Tên", "Loại", "Phiên bản", "Thao tác"]}
+            heads={["Ngày", "Tên ngày nghỉ", "Thời lượng", "Thao tác"]}
             empty="Tháng này chưa có ngày nghỉ đặc biệt"
             rows={days.data.map((h) => (
               <tr key={h.id}>
                 <td>{date(h.date)}</td>
                 <td>
                   {h.name}
-                  <small>ID {h.id}</small>
+                  <small>
+                    {kinds[h.dayType]} · ID {h.id} · v{h.revisionNo}
+                  </small>
                 </td>
-                <td>{kinds[h.dayType]}</td>
-                <td>v{h.revisionNo}</td>
+                <td>Cả ngày</td>
                 <td>
                   <button
                     className="text-button"
@@ -121,6 +125,19 @@ export function Calendar() {
             ))}
           />
         </>
+      )}
+      <p className="ws-note">
+        <strong>Quy tắc ngày nghỉ</strong>Ngày nghỉ áp dụng cho cả ngày. Lịch
+        gốc được giữ lại để đối chiếu, nhân viên không cần chấm công theo ca
+        thông thường.
+      </p>
+      {days.data && (
+        <CreationHistory
+          entries={(days.data ?? []).map((h) => ({
+            ...h,
+            title: h.name + " · " + date(h.date),
+          }))}
+        />
       )}
       <details>
         <summary>Tra cứu theo ID, kể cả ngày đã ngừng áp dụng</summary>
@@ -153,6 +170,14 @@ export function Calendar() {
       </details>
       {edit && (
         <Editor
+          hint={
+            <>
+              <strong>Ảnh hưởng tới lịch</strong>Áp dụng cho toàn công ty. Giữ
+              lại lịch gốc để đối chiếu. Ngày đã sử dụng hoặc đã khóa cần đối
+              soát riêng.
+            </>
+          }
+          submit="Lưu ngày nghỉ"
           title={edit.item ? "Điều chỉnh ngày nghỉ" : "Thêm ngày nghỉ"}
           close={() => set(undefined)}
           save={async (v) => {
@@ -203,7 +228,16 @@ export function Calendar() {
             set(undefined);
           }}
         >
-          <label>
+          <label className="wide">
+            Tên ngày nghỉ
+            <input
+              required
+              name="name"
+              maxLength={150}
+              defaultValue={edit.item?.name}
+            />
+          </label>
+          <label className="wide">
             Ngày
             <DateTimeField
               kind="date"
@@ -224,14 +258,9 @@ export function Calendar() {
             </select>
           </label>
           <label>
-            Tên ngày nghỉ
-            <input
-              required
-              name="name"
-              maxLength={150}
-              defaultValue={edit.item?.name}
-            />
-          </label>
+            Thời lượng
+            <input readOnly value="Cả ngày" />
+          </label>{" "}
           {edit.item && (
             <label>
               Trạng thái
@@ -252,10 +281,6 @@ export function Calendar() {
               </select>
             </label>
           )}
-          <small className="wide">
-            Áp dụng cho toàn công ty. Ngày đã sử dụng hoặc đã khóa cần đối soát
-            riêng. Ngày ngừng áp dụng sẽ ẩn khỏi lịch.
-          </small>
         </Editor>
       )}
     </div>

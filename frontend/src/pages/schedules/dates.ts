@@ -20,6 +20,7 @@ export const diagnostics: Record<string, string> = {
   STALE_SOURCE_RECONCILIATION: "Cần đối soát lại",
   APPROVED_SETTINGS_MISSING: "Thiếu cấu hình tổ chức",
   SETTINGS_AMBIGUOUS: "Trùng cấu hình tổ chức",
+  SOURCE_CORRECTED: "Đã hiệu chỉnh nguồn",
   CONFIGURED_PATTERN: "Theo lịch",
   SUNDAY_OFF: "Chủ nhật",
   PATTERN_OFF: "Nghỉ theo lịch",

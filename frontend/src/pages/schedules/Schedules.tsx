@@ -32,27 +32,70 @@ export function Schedules({
   const filtered = items.filter((s) =>
     (s.code + " " + s.name).toLowerCase().includes(query.trim().toLowerCase()),
   );
-  const names = new Map(shifts.map((s) => [s.id, s.name + " · " + s.code]));
-  const count = (slot: Slot) => shifts.filter((s) => s.slot === slot).length;
+  const latest = new Map(
+    shifts.map((s) => [
+      s.id,
+      s.revisions.reduce((a, b) => (a.revisionNo > b.revisionNo ? a : b)),
+    ]),
+  );
+  const names = new Map(
+    shifts.map((s) => {
+      const r = latest.get(s.id);
+      return [
+        s.id,
+        (r
+          ? r.startTime.slice(0, 5) + "–" + r.endTime.slice(0, 5) + " · "
+          : "") +
+          s.code +
+          " · " +
+          s.name,
+      ];
+    }),
+  );
+  const [pattern, update] = useState<Day[]>([]);
+  const minutes = (value: string) =>
+    Number(value.slice(0, 2)) * 60 + Number(value.slice(3, 5));
+  const daily = week.map((weekday) =>
+    pattern
+      .filter((d) => d.weekday === weekday)
+      .reduce((n, d) => {
+        const r = latest.get(d.shiftId);
+        return r ? n + minutes(r.endTime) - minutes(r.startTime) : NaN;
+      }, 0),
+  );
+  const total = daily.reduce((n, m) => n + m, 0);
+  const durations = [...new Set(daily.filter((n) => n > 0))].sort(
+    (a, b) => a - b,
+  );
+  const duration = (n: number) =>
+    Math.floor(n / 60) + " giờ" + (n % 60 ? " " + (n % 60) + " phút" : "");
   return (
     <>
       <div className="ws-stats">
         {[
           ["Tổng số ca", shifts.length],
-          ["Ca sáng", count("MORNING_SHIFT")],
-          ["Ca chiều", count("AFTERNOON_SHIFT")],
-          ["Phiên bản lịch", items.length],
+          ["Lịch làm việc", new Set(items.map((s) => s.code)).size],
+          ["Nhân viên đã phân công", "—"],
+          ["Vấn đề chặn", "—"],
         ].map(([label, n]) => (
           <div key={label}>
             {label}
             <strong>{n}</strong>
+            {n === "—" && <small>Chưa có số liệu tổng hợp</small>}
           </div>
         ))}
       </div>
       <div className="panel ws-panel">
         <div className="ws-bar">
           <h2>Lịch tuần</h2>
-          <Add click={() => set(null)}>Tạo lịch</Add>
+          <Add
+            click={() => {
+              update([]);
+              set(null);
+            }}
+          >
+            Tạo lịch
+          </Add>
         </div>
         <label>
           Tìm lịch
@@ -68,17 +111,15 @@ export function Schedules({
           heads={[
             "Lịch làm việc",
             "Ngày có ca",
-            "Số ca / tuần",
-            "Dùng từ",
+            "Ca làm việc",
+            "Phiên bản",
             "Thao tác",
           ]}
           rows={filtered.map((s) => (
             <tr key={s.id}>
               <td>
                 <strong>{s.name}</strong>
-                <small>
-                  {s.code} · v{s.revisionNo} · ID {s.id}
-                </small>
+                <small>{s.code}</small>
               </td>
               <td>
                 {week
@@ -86,13 +127,29 @@ export function Schedules({
                   .map((d) => "T" + (d + 1))
                   .join(" · ") || "Nghỉ cả tuần"}
               </td>
-              <td>{s.days.length}</td>
-              <td>{s.availableFrom ? date(s.availableFrom) : "—"}</td>
+              <td>
+                {halves
+                  .filter((slot) => s.days.some((d) => d.slot === slot))
+                  .map((slot) => slots[slot])
+                  .join(" / ") || "—"}
+              </td>
+              <td>
+                v{s.revisionNo}
+                <small>
+                  {s.availableFrom && "Từ " + date(s.availableFrom)}
+                </small>
+              </td>
               <td>
                 <button className="text-button" onClick={() => show(s)}>
                   Chi tiết
                 </button>
-                <button className="text-button" onClick={() => set(s)}>
+                <button
+                  className="text-button"
+                  onClick={() => {
+                    update(s.days);
+                    set(s);
+                  }}
+                >
                   Phiên bản mới
                 </button>
               </td>
@@ -100,8 +157,9 @@ export function Schedules({
           ))}
         />
         <p className="ws-note">
-          Chủ nhật nghỉ cố định. Khi đổi lịch, hãy kiểm tra phiên bản đã phân
-          công cho nhân viên.
+          <strong>Quy tắc lịch tuần</strong> Lịch tuần sử dụng ca trong danh
+          mục. Chủ nhật nghỉ cố định. Khi đổi lịch, hãy kiểm tra phiên bản đã
+          phân công cho nhân viên.
         </p>
       </div>
       {detail && (
@@ -135,6 +193,13 @@ export function Schedules({
       )}
       {edit !== undefined && (
         <Editor
+          hint={
+            <>
+              <strong>Quy tắc lịch tuần</strong>Chọn ca từ danh mục. Chủ nhật
+              luôn nghỉ. Phiên bản mới giữ nguyên lịch sử phân công.
+            </>
+          }
+          submit="Lưu lịch"
           title={edit ? "Phiên bản mới · " + edit.code : "Tạo lịch tuần"}
           close={() => set(undefined)}
           save={async (v) => {
@@ -156,17 +221,6 @@ export function Schedules({
             saved("Đã lưu lịch " + v.name);
           }}
         >
-          {edit ? (
-            <label>
-              Hiệu lực từ
-              <DateTimeField kind="date" required name="effectiveFrom" />
-            </label>
-          ) : (
-            <label>
-              Mã lịch
-              <input name="code" required maxLength={50} />
-            </label>
-          )}
           <label>
             Tên lịch
             <input
@@ -176,6 +230,17 @@ export function Schedules({
               maxLength={150}
             />
           </label>
+          <label>
+            Mã lịch
+            <input
+              name="code"
+              required
+              maxLength={50}
+              defaultValue={edit?.code}
+              readOnly={!!edit}
+            />
+          </label>
+          <h3 className="wide">Lịch tuần cố định</h3>{" "}
           <div className="wide ws-week">
             <span>Ngày</span>
             <strong>Sáng</strong>
@@ -187,6 +252,15 @@ export function Schedules({
               {halves.map((slot) => (
                 <select
                   aria-label={slots[slot] + " thứ " + (d + 1)}
+                  onChange={(e) => {
+                    const shiftId = Number(e.target.value);
+                    update((old) => [
+                      ...old.filter(
+                        (item) => item.weekday !== d || item.slot !== slot,
+                      ),
+                      ...(shiftId ? [{ weekday: d, slot, shiftId }] : []),
+                    ]);
+                  }}
                   name={d + slot}
                   key={slot}
                   defaultValue={
@@ -206,9 +280,28 @@ export function Schedules({
               ))}
             </div>
           ))}
+          <div className="wide ws-week">
+            <strong>Chủ nhật</strong>
+            <span>Nghỉ cố định</span>
+            <span>Nghỉ cố định</span>
+          </div>
           <small className="wide">
-            Chủ nhật luôn nghỉ. Nếu chưa có ca, hãy tạo ở thẻ Ca làm việc.
+            Theo phiên bản ca mới nhất ·{" "}
+            {Number.isFinite(total) ? (
+              <>
+                Ngày làm việc: {durations.map(duration).join(" / ") || "—"} · Cả
+                tuần: {duration(total)}
+              </>
+            ) : (
+              "Chưa đủ dữ liệu để tính giờ."
+            )}
           </small>
+          {edit && (
+            <label className="wide">
+              Hiệu lực từ
+              <DateTimeField kind="date" required name="effectiveFrom" />
+            </label>
+          )}
         </Editor>
       )}
     </>

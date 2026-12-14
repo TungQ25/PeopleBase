@@ -1,3 +1,4 @@
+import { CreationHistory, type Creation } from "./common";
 import { validateShift } from "./dates";
 import { DateTimeField } from "../../components/DateTimeField";
 import { slots, type Slot, date, post } from "./data";
@@ -13,14 +14,15 @@ const times = {
   checkoutFrom: "Nhận giờ ra từ",
   checkoutTo: "Nhận giờ ra đến",
 };
-type Revision = Record<keyof typeof times, string> & {
-  id: number;
-  revisionNo: number;
-  effectiveFrom: string;
-  effectiveTo: string | null;
-  lateGraceMinutes: number;
-  earlyGraceMinutes: number;
-};
+type Revision = Creation &
+  Record<keyof typeof times, string> & {
+    id: number;
+    revisionNo: number;
+    effectiveFrom: string;
+    effectiveTo: string | null;
+    lateGraceMinutes: number;
+    earlyGraceMinutes: number;
+  };
 export type Shift = {
   id: number;
   code: string;
@@ -76,9 +78,10 @@ export function Shifts({ items, saved }: { items: Shift[]; saved: Saved }) {
         key={query + slot}
         heads={[
           "Ca làm việc",
-          "Buổi",
-          "Giờ ca mới nhất",
-          "Hiệu lực",
+          "Bắt đầu / kết thúc",
+          "Nhận giờ vào",
+          "Nhận giờ ra",
+          "Cho phép (phút)",
           "Thao tác",
         ]}
         rows={matches.map((s) => {
@@ -88,20 +91,20 @@ export function Shifts({ items, saved }: { items: Shift[]; saved: Saved }) {
               <td>
                 <strong>{s.name}</strong>
                 <small>
-                  {s.code} · v{r.revisionNo}
+                  {s.code} · {slots[s.slot]} · v{r.revisionNo}
                 </small>
               </td>
               <td>
-                <span className="ws-pill">{slots[s.slot]}</span>
-              </td>
-              <td>{range(r.startTime, r.endTime)}</td>
-              <td>
-                {date(r.effectiveFrom)}
+                {range(r.startTime, r.endTime)}
                 <small>
-                  {r.effectiveTo
-                    ? "Đến trước " + date(r.effectiveTo)
-                    : "Không giới hạn"}
+                  Từ {date(r.effectiveFrom)}
+                  {r.effectiveTo && " đến trước " + date(r.effectiveTo)}
                 </small>
+              </td>
+              <td>{range(r.checkinFrom, r.checkinTo)}</td>
+              <td>{range(r.checkoutFrom, r.checkoutTo)}</td>
+              <td>
+                Muộn {r.lateGraceMinutes} · Sớm {r.earlyGraceMinutes}
               </td>
               <td>
                 <button className="text-button" onClick={() => show(s)}>
@@ -115,6 +118,19 @@ export function Shifts({ items, saved }: { items: Shift[]; saved: Saved }) {
           );
         })}
       />
+      <p className="ws-note">
+        <strong>Khoảng nhận giờ và thời gian cho phép</strong>Khoảng nhận giờ
+        giúp xác định lượt chấm thuộc ca nào. Số phút cho phép dùng để xét vi
+        phạm, không làm thay đổi giờ thực tế.
+      </p>
+      <CreationHistory
+        entries={matches.flatMap((s) =>
+          s.revisions.map((r) => ({
+            ...r,
+            title: s.name + " · v" + r.revisionNo,
+          })),
+        )}
+      />
       {detail && (
         <Modal
           containerClassName="ws-dialog"
@@ -122,6 +138,7 @@ export function Shifts({ items, saved }: { items: Shift[]; saved: Saved }) {
           onClose={() => show(undefined)}
         >
           <div className="ws-stack">
+            <h3>Lịch sử phiên bản ca</h3>
             {detail.revisions.map((r) => (
               <section key={r.id}>
                 <strong>
@@ -144,6 +161,14 @@ export function Shifts({ items, saved }: { items: Shift[]; saved: Saved }) {
       )}
       {edit !== undefined && (
         <Editor
+          submit="Lưu ca"
+          hint={
+            <>
+              <strong>Bảo toàn lịch sử</strong>Không thay đổi hồi tố ca đã bắt
+              đầu hoặc kết thúc. Nhập giờ 24h và kiểm tra khoảng nhận giờ của
+              từng ca.
+            </>
+          }
           title={edit ? "Phiên bản ca mới" : "Tạo ca làm việc"}
           close={() => set(undefined)}
           save={async (v) => {
@@ -185,22 +210,6 @@ export function Shifts({ items, saved }: { items: Shift[]; saved: Saved }) {
               </label>
             </>
           )}
-          <label>
-            Hiệu lực từ
-            <DateTimeField required kind="date" name="effectiveFrom" />
-          </label>
-          <label>
-            Đến trước ngày (tùy chọn)
-            <DateTimeField
-              kind="date"
-              name="effectiveTo"
-              defaultValue={prev?.effectiveTo ?? ""}
-            />
-          </label>
-          <small className="wide">
-            Giờ 24h · 00:00 là nửa đêm, 12:00 là giữa trưa. Có thể nhập 1330 để
-            điền 13:30.
-          </small>
           {(Object.keys(times) as (keyof typeof times)[]).map((k) => (
             <label key={k}>
               {times[k]}
@@ -232,6 +241,18 @@ export function Shifts({ items, saved }: { items: Shift[]; saved: Saved }) {
               max="1439"
               name="earlyGraceMinutes"
               defaultValue={prev?.earlyGraceMinutes ?? 0}
+            />
+          </label>
+          <label>
+            Hiệu lực từ
+            <DateTimeField required kind="date" name="effectiveFrom" />
+          </label>
+          <label>
+            Đến trước ngày (tùy chọn)
+            <DateTimeField
+              kind="date"
+              name="effectiveTo"
+              defaultValue={prev?.effectiveTo ?? ""}
             />
           </label>
         </Editor>
