@@ -44,6 +44,10 @@ function Attendance() {
   const [missing, setMissing] = useState<HistoryRow | true | null>(null);
   const [notice, setNotice] = useState("");
   const data = overview.data;
+  const canCheckin = can("attendance.self_checkin", ["SELF"]);
+  const checkin = useCheckin(!!data && !requests && canCheckin, revision);
+  const blockers = checkin.readiness.data?.blockers;
+  const networkIssue = blockers?.find((code) => code.startsWith("NETWORK_"));
   const [custom, setCustom] = useState(false);
   const period = data?.periods.find(
     (p) => p.startDate === data.from && nextDate(p.endDate) === data.to,
@@ -78,8 +82,8 @@ function Attendance() {
           ) : (
             <div className="ma-period">
               <label>
-                Kỳ công
                 <select
+                  aria-label="Kỳ công"
                   value={custom ? "custom" : (period?.id ?? "range")}
                   onChange={(e) => {
                     const p = data.periods.find(
@@ -250,8 +254,8 @@ function Attendance() {
                         {data.today.diagnostics.map(label).join(" · ")}
                       </Alert>
                     )}
-                    {can("attendance.self_checkin", ["SELF"]) ? (
-                      <SelfCheckin revision={revision} saved={saved} />
+                    {canCheckin ? (
+                      <SelfCheckin checkin={checkin} saved={saved} />
                     ) : (
                       <Alert type="info">Bạn chưa có quyền tự chấm công.</Alert>
                     )}
@@ -276,7 +280,19 @@ function Attendance() {
                     </p>
                   </section>
                   {can("attendance.view_device", ["SELF"]) && (
-                    <Devices revision={revision} saved={saved} />
+                    <Devices
+                      network={
+                        canCheckin
+                          ? !blockers
+                            ? "Chưa xác minh"
+                            : networkIssue
+                              ? label(networkIssue)
+                              : "Đã xác minh"
+                          : undefined
+                      }
+                      revision={revision}
+                      saved={saved}
+                    />
                   )}
                 </aside>
               </div>
@@ -297,15 +313,12 @@ function Attendance() {
     </div>
   );
 }
-function SelfCheckin({
-  revision,
-  saved,
-}: {
-  revision: number;
-  saved: (message: string) => void;
-}) {
+function useCheckin(enabled: boolean, revision: number) {
   const { account } = useAuth();
-  const identity = useData<Readiness>(root + "checkin-readiness", revision);
+  const identity = useData<Readiness>(
+    enabled ? root + "checkin-readiness" : null,
+    revision,
+  );
   const credential = readCredential(
     account!.accountId,
     account!.employeeId!,
@@ -322,6 +335,16 @@ function SelfCheckin({
     headers,
   );
   const readiness = credential ? proof : identity;
+  return { identity, credential, readiness, headers };
+}
+function SelfCheckin({
+  checkin,
+  saved,
+}: {
+  checkin: ReturnType<typeof useCheckin>;
+  saved: (message: string) => void;
+}) {
+  const { identity, credential, readiness, headers } = checkin;
   const [busy, setBusy] = useState(false),
     [notice, setNotice] = useState<{ error: boolean; text: string }>();
   const pending = useRef<{ event: string; key: string } | null>(null),
@@ -366,14 +389,14 @@ function SelfCheckin({
       ))}
       <div className="ma-toolbar">
         <button
-          className="button button-primary"
+          className="button button-secondary"
           disabled={busy || !readiness.data?.ready}
           onClick={() => void record("CHECK_IN")}
         >
           {busy ? "Đang ghi…" : "Chấm giờ vào"}
         </button>
         <button
-          className="button button-secondary"
+          className="button button-primary"
           disabled={busy || !readiness.data?.ready}
           onClick={() => void record("CHECK_OUT")}
         >

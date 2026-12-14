@@ -102,169 +102,193 @@ export function History({
     setPage(0);
   }
   return (
-    <section className="panel ma-panel ma-history ma-log">
-      <div className="ma-heading">
-        <h2>Lịch sử chấm công</h2>
-        <span className="ma-tag">
-          {periodState ? label(periodState) : "Tùy chọn"}
-        </span>
-      </div>
-      <p>
-        {date(data.from)} – {date(nextDate(data.to, -1))}
-      </p>
-      <div className="ma-toolbar ma-filters">
-        <input
-          aria-label="Tìm ngày hoặc ca"
-          type="search"
-          value={search}
-          onChange={(e) => {
-            find(e.target.value);
-            reset();
-          }}
-          placeholder="Tìm ngày hoặc ca…"
-        />
-        <select
-          aria-label="Ca làm việc"
-          value={slot}
-          onChange={(e) => {
-            setSlot(e.target.value);
-            reset();
-          }}
-        >
-          <option value="">Tất cả ca</option>
-          {["MORNING_SHIFT", "AFTERNOON_SHIFT"].map((s) => (
-            <option key={s} value={s}>
-              {label(s)}
-            </option>
-          ))}
-        </select>
-        <select
-          aria-label="Trạng thái"
-          value={status}
-          onChange={(e) => {
-            setStatus(e.target.value);
-            reset();
-          }}
-        >
-          <option value="">Tất cả trạng thái</option>
-          {[
-            "COMPLETE",
-            "INCOMPLETE",
-            "NO_ATTENDANCE",
-            "ATTENDED",
-            "ABSENT",
-            "EXCUSED_LEAVE",
-            "NOT_REQUIRED",
-            "NOT_CALCULATED",
-            "STALE",
-          ].map((s) => (
-            <option key={s} value={s}>
-              {label(s)}
-            </option>
-          ))}
-        </select>
-      </div>
-      {!rows.length ? (
-        <EmptyState
-          title="Chưa có ca phù hợp"
-          description="Thay đổi khoảng ngày hoặc bộ lọc để xem dữ liệu."
-        />
-      ) : (
-        <>
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  {[
-                    "Ngày",
-                    "Ca",
-                    "Vào",
-                    "Ra",
-                    "Thời gian",
-                    "Kết quả",
-                    "Lượt / vi phạm",
-                  ].map((h, i) => (
-                    <th key={i}>{h}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {visible.map((r) => (
-                  <tr
-                    key={keyOf(r)}
-                    className={row === r ? "ma-picked" : undefined}
-                    onClick={() => pick(keyOf(r))}
-                  >
-                    <td data-label="Ngày">
-                      <label>
-                        <input
-                          type="radio"
-                          name="shift"
-                          aria-label={
-                            date(r.day.workDate) + " " + label(r.shift.slot)
-                          }
-                          checked={row === r}
-                          onChange={() => pick(keyOf(r))}
-                        />
-                        {date(r.day.workDate).slice(0, 5)}
-                      </label>
-                    </td>
-                    <td
-                      data-label="Ca"
-                      title={
-                        time(r.shift.startTime) + "–" + time(r.shift.endTime)
-                      }
-                    >
-                      {label(r.shift.slot)}
-                    </td>
-                    <td data-label="Vào">
-                      {eventTime(r.result?.effectiveCheckIn)}
-                    </td>
-                    <td data-label="Ra">
-                      {eventTime(r.result?.effectiveCheckOut)}
-                    </td>
-                    <td data-label="Thời gian">
-                      {duration(r.result?.normalWorkingSeconds)}
-                    </td>
-                    <td data-label="Kết quả">
-                      {r.result
-                        ? label(r.result.presence)
-                        : label(r.day.attendance?.status)}
-                    </td>
-                    <td data-label="Lượt / vi phạm">
-                      {r.result ? label(r.result.completion) : "—"}
-                      <small>
-                        {[
-                          r.result?.lateViolation && "Đi muộn",
-                          r.result?.earlyLeaveViolation && "Về sớm",
-                        ]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </small>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <Pager
-            page={current}
-            total={rows.length}
-            size={6}
-            change={(p) => {
-              pick("");
-              setPage(p);
+    <div className="ma-history-column">
+      <section className="panel ma-panel ma-history ma-log">
+        <div className="ma-heading">
+          <h2>Lịch sử chấm công</h2>
+          <span className="ma-tag">
+            {periodState ? label(periodState) : "Tùy chọn"}
+          </span>
+        </div>
+        <p>
+          {date(data.from)} – {date(nextDate(data.to, -1))}
+        </p>
+        <div className="ma-toolbar ma-filters">
+          <input
+            aria-label="Tìm ngày hoặc ca"
+            type="search"
+            value={search}
+            onChange={(e) => {
+              find(e.target.value);
+              reset();
             }}
+            placeholder="Tìm ngày hoặc ca…"
           />
-          <button
-            className="button button-secondary"
-            disabled={!row}
-            onClick={() => select(row)}
+          <select
+            aria-label="Ca làm việc"
+            value={slot}
+            onChange={(e) => {
+              setSlot(e.target.value);
+              reset();
+            }}
           >
-            Xem chi tiết ca đã chọn
-          </button>
-        </>
-      )}
+            <option value="">Tất cả ca</option>
+            {["MORNING_SHIFT", "AFTERNOON_SHIFT"].map((s) => (
+              <option key={s} value={s}>
+                {label(s)}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label="Trạng thái"
+            value={status}
+            onChange={(e) => {
+              setStatus(e.target.value);
+              reset();
+            }}
+          >
+            <option value="">Tất cả trạng thái</option>
+            {[
+              "COMPLETE",
+              "INCOMPLETE",
+              "NO_ATTENDANCE",
+              "ATTENDED",
+              "ABSENT",
+              "EXCUSED_LEAVE",
+              "NOT_REQUIRED",
+              "NOT_CALCULATED",
+              "STALE",
+            ].map((s) => (
+              <option key={s} value={s}>
+                {label(s)}
+              </option>
+            ))}
+          </select>
+        </div>
+        {!rows.length ? (
+          <EmptyState
+            title="Chưa có ca phù hợp"
+            description="Thay đổi khoảng ngày hoặc bộ lọc để xem dữ liệu."
+          />
+        ) : (
+          <>
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    {[
+                      "Ngày",
+                      "Ca",
+                      "Vào",
+                      "Ra",
+                      "Thời gian",
+                      "Kết quả",
+                      "Lượt / vi phạm",
+                    ].map((h, i) => (
+                      <th key={i}>{h}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {visible.map((r) => (
+                    <tr
+                      key={keyOf(r)}
+                      className={row === r ? "ma-picked" : undefined}
+                      onClick={() => pick(keyOf(r))}
+                    >
+                      <td data-label="Ngày">
+                        <label>
+                          <input
+                            type="radio"
+                            name="shift"
+                            aria-label={
+                              date(r.day.workDate) + " " + label(r.shift.slot)
+                            }
+                            checked={row === r}
+                            onChange={() => pick(keyOf(r))}
+                          />
+                          {date(r.day.workDate).slice(0, 5)}
+                        </label>
+                      </td>
+                      <td
+                        data-label="Ca"
+                        title={
+                          time(r.shift.startTime) + "–" + time(r.shift.endTime)
+                        }
+                      >
+                        {label(r.shift.slot)}
+                      </td>
+                      <td data-label="Vào">
+                        {eventTime(r.result?.effectiveCheckIn)}
+                      </td>
+                      <td data-label="Ra">
+                        {eventTime(r.result?.effectiveCheckOut)}
+                      </td>
+                      <td data-label="Thời gian">
+                        {duration(r.result?.normalWorkingSeconds)}
+                      </td>
+                      <td data-label="Kết quả">
+                        {r.result
+                          ? label(r.result.presence)
+                          : label(r.day.attendance?.status)}
+                      </td>
+                      <td data-label="Lượt / vi phạm">
+                        {r.result ? label(r.result.completion) : "—"}
+                        <small>
+                          {[
+                            r.result?.lateViolation && "Đi muộn",
+                            r.result?.earlyLeaveViolation && "Về sớm",
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </small>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <Pager
+              page={current}
+              total={rows.length}
+              size={6}
+              change={(p) => {
+                pick("");
+                setPage(p);
+              }}
+            />
+            <button
+              className="button button-secondary"
+              disabled={!row}
+              onClick={() => select(row)}
+            >
+              Xem chi tiết ca đã chọn
+            </button>
+          </>
+        )}
+        {data.summary.unavailableDays > 0 && (
+          <p className="ma-note">
+            Thống kê gồm {data.summary.calculatedDays} ngày đã tính, còn{" "}
+            {data.summary.unavailableDays} ngày chưa có kết quả. Đây là giờ ghi
+            nhận, chưa phải công hưởng lương.
+          </p>
+        )}
+        {selected && (
+          <AttendanceDetail
+            row={selected}
+            periods={data.periods}
+            close={() => select(undefined)}
+            requestMissing={
+              requestMissing
+                ? () => {
+                    select(undefined);
+                    requestMissing(selected);
+                  }
+                : undefined
+            }
+          />
+        )}
+      </section>{" "}
       {requestMissing && (
         <div className="ma-missing">
           <button
@@ -275,29 +299,7 @@ export function History({
           </button>
         </div>
       )}
-      {data.summary.unavailableDays > 0 && (
-        <p className="ma-note">
-          Thống kê gồm {data.summary.calculatedDays} ngày đã tính, còn{" "}
-          {data.summary.unavailableDays} ngày chưa có kết quả. Đây là giờ ghi
-          nhận, chưa phải công hưởng lương.
-        </p>
-      )}
-      {selected && (
-        <AttendanceDetail
-          row={selected}
-          periods={data.periods}
-          close={() => select(undefined)}
-          requestMissing={
-            requestMissing
-              ? () => {
-                  select(undefined);
-                  requestMissing(selected);
-                }
-              : undefined
-          }
-        />
-      )}
-    </section>
+    </div>
   );
 }
 export function Pager({
@@ -335,6 +337,12 @@ export function Pager({
     </div>
   );
 }
+function EvidenceSource({ path, source }: { path: string; source?: string }) {
+  const detail = useData<LogHistory>(source ? null : path);
+  return (
+    <>{source ? label(source) : (detail.state ?? label(detail.data?.source))}</>
+  );
+}
 function AttendanceDetail({
   row,
   periods,
@@ -369,11 +377,12 @@ function AttendanceDetail({
   );
   const r = row.result,
     calculation = row.day.attendance?.calculation;
+  const matches = calculation?.matches.filter((m) => m.slot === row.shift.slot);
   return (
     <Modal
       title={logId ? `Nguồn log #${logId}` : "Chi tiết chấm công"}
       onClose={close}
-      containerClassName="ma-dialog"
+      containerClassName={logId ? "ma-dialog" : "ma-dialog ma-evidence"}
     >
       {logId ? (
         <LogDetails
@@ -387,8 +396,6 @@ function AttendanceDetail({
             <dd>
               {date(row.day.workDate)} · {label(row.shift.slot)}
             </dd>
-            <dt>Lịch làm việc</dt>
-            <dd>{row.day.scheduleName ?? "Chưa xác định"}</dd>
             <dt>Giờ theo lịch</dt>
             <dd>
               {time(row.shift.startTime)}–{time(row.shift.endTime)}
@@ -430,81 +437,144 @@ function AttendanceDetail({
                 ? "—"
                 : `${Math.floor(r.earlyLeaveSeconds / 60)} phút`}
             </dd>
-            <dt>Thời gian làm việc bình thường</dt>
-            <dd>{duration(r?.normalWorkingSeconds)}</dd>
-            <dt>Nguồn kết quả</dt>
-            <dd>
-              {calculation
-                ? `${calculation.sourceType === "CORRECTED" ? "Hiệu chỉnh" : "Gốc"} · phiên ${calculation.revisionNo}`
-                : "Chưa có phiên hiện hành"}
-            </dd>
           </dl>
           {!!row.day.diagnostics.length && (
             <p>{row.day.diagnostics.map(label).join(" · ")}</p>
           )}
+          <h3>Dấu vết chấm công</h3>
+          <p>Chỉ đọc. Giờ vào và ra hiệu lực được chọn từ các lượt khớp ca.</p>
+          {logs.state ??
+            (!matches ? (
+              <p>Chưa tính công nên chưa xác định được lượt khớp ca.</p>
+            ) : !matches.length ? (
+              <p>Không có lượt khớp ca này.</p>
+            ) : (
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Sự kiện</th>
+                      <th>Giờ</th>
+                      <th>Nguồn</th>
+                      <th>Khớp ca</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {matches.map((m) => (
+                      <tr key={m.logId}>
+                        <td>
+                          <button
+                            className="text-button"
+                            onClick={() => setLog(m.logId)}
+                          >
+                            {label(m.eventType)}
+                          </button>
+                        </td>
+                        <td>{eventTime(m.eventAt)}</td>
+                        <td>
+                          <EvidenceSource
+                            path={`${path}/logs/${m.logId}`}
+                            source={
+                              logs.data?.logs.items.find(
+                                (l) => l.logId === m.logId,
+                              )?.source
+                            }
+                          />
+                        </td>
+                        <td>{label(m.status)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ))}
           {row.day.attendance?.openBlockingIssues.map((issue) => (
             <p className="ma-blocker" key={issue.id}>
               {label(issue.code)}
             </p>
           ))}
-          <h3>Dấu vết chấm công trong ngày</h3>
-          <p>
-            Log chỉ đọc. Giờ hiệu lực được chọn từ các lượt khớp ca; lượt ngoài
-            ca vẫn được giữ.
-          </p>
-          {logs.state ??
-            (logs.data && (
-              <>
-                <div className="table-wrap">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Sự kiện</th>
-                        <th>Thời điểm</th>
-                        <th>Nguồn</th>
-                        <th>Trạng thái</th>
-                        <th>Khớp ca</th>
-                        <th></th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {logs.data.logs.items.map((log) => (
-                        <tr key={log.logId}>
-                          <td>{label(log.eventType)}</td>
-                          <td>{timestamp(log.effective.eventAt)}</td>
-                          <td>{label(log.source)}</td>
-                          <td>{label(log.status)}</td>
-                          <td>
-                            {label(
-                              calculation?.matches.find(
-                                (m) => m.logId === log.logId,
-                              )?.status,
-                            )}
-                          </td>
-                          <td>
-                            <button
-                              className="text-button"
-                              onClick={() => setLog(log.logId)}
-                            >
-                              Nguồn log #{log.logId}
-                            </button>
-                          </td>
+          {r?.completion === "INCOMPLETE" &&
+            !row.day.attendance?.openBlockingIssues.length && (
+              <p>
+                Thiếu{" "}
+                {r.effectiveCheckIn
+                  ? "giờ ra"
+                  : r.effectiveCheckOut
+                    ? "giờ vào"
+                    : "lượt chấm công"}
+                . Bạn có thể đề nghị bổ sung nếu đủ điều kiện.
+              </p>
+            )}
+          <details>
+            <summary>Thông tin thêm và các lượt trong ngày</summary>
+            <dl className="ma-detail">
+              <dt>Lịch làm việc</dt>
+              <dd>{row.day.scheduleName ?? "Chưa xác định"}</dd>
+              <dt>Thời gian làm việc bình thường</dt>
+              <dd>{duration(r?.normalWorkingSeconds)}</dd>
+              <dt>Nguồn kết quả</dt>
+              <dd>
+                {calculation
+                  ? `${calculation.sourceType === "CORRECTED" ? "Hiệu chỉnh" : "Gốc"} · phiên ${calculation.revisionNo}`
+                  : "Chưa có phiên hiện hành"}
+              </dd>
+            </dl>
+            {logs.state ??
+              (logs.data && (
+                <>
+                  <div className="table-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Sự kiện</th>
+                          <th>Thời điểm</th>
+                          <th>Nguồn</th>
+                          <th>Trạng thái</th>
+                          <th>Khớp ca</th>
+                          <th></th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-                {!logs.data.logs.total && (
-                  <p>Chưa có lượt chấm công trong ngày.</p>
-                )}
-                <Pager
-                  page={page}
-                  total={logs.data.logs.total}
-                  size={10}
-                  change={setPage}
-                />
-              </>
-            ))}
+                      </thead>
+                      <tbody>
+                        {logs.data.logs.items.map((log) => (
+                          <tr key={log.logId}>
+                            <td>{label(log.eventType)}</td>
+                            <td>{timestamp(log.effective.eventAt)}</td>
+                            <td>{label(log.source)}</td>
+                            <td>{label(log.status)}</td>
+                            <td>
+                              {label(
+                                calculation?.matches.find(
+                                  (m) => m.logId === log.logId,
+                                )?.status,
+                              )}
+                            </td>
+                            <td>
+                              <button
+                                className="text-button"
+                                onClick={() => setLog(log.logId)}
+                              >
+                                Nguồn log #{log.logId}
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  {!logs.data.logs.total && (
+                    <p>Chưa có lượt chấm công trong ngày.</p>
+                  )}
+                  {logs.data.logs.total > 10 && (
+                    <Pager
+                      page={page}
+                      total={logs.data.logs.total}
+                      size={10}
+                      change={setPage}
+                    />
+                  )}
+                </>
+              ))}
+          </details>
           <details>
             <summary>Lịch sử tính công</summary>
             {history.state ??

@@ -1,6 +1,6 @@
 .ma {
   display: grid;
-  gap: 14px;
+  gap: 12px;
   grid-template-columns: minmax(0, 1fr);
 }
 .ma .page-header,
@@ -96,7 +96,7 @@
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 .ma-metrics article {
-  padding: 14px 16px;
+  padding: 11px 14px;
   display: grid;
   gap: 5px;
   align-content: start;
@@ -117,7 +117,8 @@
   gap: 16px;
 }
 .ma-panel {
-  padding: 16px;
+  padding: 12px;
+  gap: 8px;
   grid-template-columns: minmax(0, 1fr);
   align-items: start;
 }
@@ -135,7 +136,7 @@
 }
 .ma-side .ma-panel,
 .ma-checkin {
-  gap: 9px;
+  gap: 6px;
 }
 .ma-side small,
 .ma-side dl,
@@ -158,7 +159,7 @@
 .ma-side dl {
   display: grid;
   grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
-  gap: 7px;
+  gap: 4px;
   margin: 0;
 }
 .ma dd,
@@ -198,7 +199,7 @@
   text-transform: none;
 }
 .ma-log td {
-  padding: 10px 6px;
+  padding: 8px 6px;
   overflow-wrap: normal;
 }
 .ma-log td label {
@@ -230,8 +231,7 @@
   justify-self: start;
 }
 .ma-missing {
-  border-top: 1px solid var(--border);
-  padding-top: 12px;
+  padding-top: 10px;
   width: 100%;
 }
 .ma-pager {
@@ -274,12 +274,12 @@
   font-size: var(--font-small);
 }
 .ma-form .modal {
-  max-width: 540px;
+  max-width: 520px;
 }
 .ma-form label {
   display: grid;
   gap: 6px;
-  margin: 12px 0;
+  margin: 9px 0;
   font-size: var(--font-small);
 }
 .ma-form fieldset {
@@ -322,6 +322,8 @@
     min-width: 0;
   }
   .ma-history thead {
+    display: block;
+    width: 1px;
     position: absolute;
     clip-path: inset(50%);
     height: 1px;
@@ -390,4 +392,97 @@
     max-width: 100%;
     flex: 1;
   }
+}
+.ma-history-column {
+  min-width: 0;
+}
+.ma-dates summary,
+.ma-evidence summary {
+  color: var(--muted);
+  font-size: var(--font-caption);
+  cursor: pointer;
+}
+.ma-dates summary {
+  padding: 10px 0;
+}
+.ma-dates[open] {
+  width: 100%;
+}
+.ma-requests form.ma-toolbar {
+  align-items: center;
+}
+.ma-requests form select {
+  width: auto;
+  max-width: 100%;
+}
+.ma-form small {
+  font-weight: 400;
+  color: var(--muted);
+}
+.ma-form textarea {
+  min-height: 40px;
+  resize: vertical;
+}
+.ma-form p + p,
+.ma-evidence p + p {
+  margin-top: 6px;
+}
+.ma-evidence .modal {
+  max-width: 480px;
+}
+.ma-evidence .ma-detail {
+  gap: 4px 12px;
+  font-size: var(--font-caption);
+  margin: 10px 0;
+}
+.ma-evidence h3 {
+  font-size: 1rem;
+  margin: 12px 0 6px;
+}
+.ma-evidence details {
+  margin-top: 8px;
+}
+.ma-evidence .table-wrap {
+  margin: 7px 0;
+}
+.ma-evidence th,
+.ma-evidence td {
+  padding: 8px;
+  font-size: var(--font-caption);
+  white-space: normal;
+}
+.ma-evidence table {
+  min-width: 0;
+  width: 100%;
+}
+@media (min-width: 601px) {
+  .ma-evidence .ma-detail {
+    grid-template-columns: 44% 1fr;
+  }
+}
+.ma-requests th {
+  text-transform: none;
+  letter-spacing: 0;
+}
+.ma-side .ma-shift {
+  gap: 4px;
+  padding: 8px;
+}
+.ma-evidence .ma-blocker {
+  background: transparent;
+  padding: 0;
+  margin-top: 4px;
+}
+.ma-evidence .ma-detail dd {
+  line-height: 1.35;
+}
+.ma-form label input,
+.ma-form label select,
+.ma-form label textarea {
+  font-weight: 400;
+  font-size: var(--font-small);
+  padding: 8px 10px;
+}
+.ma-period select {
+  padding: 8px 10px;
 }

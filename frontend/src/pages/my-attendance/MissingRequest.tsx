@@ -47,7 +47,7 @@ function MissingEditor({options,initialShiftId,close,saved,submitting}:{options:
       {shift?.events.filter(e=>!e.available).map(e=><p key={e.eventType}>{label(e.eventType)}: {e.reason}</p>)}
       <label>Giờ đề nghị<DateTimeField key={shiftId+activeEvent} name="proposedTime" kind="time" required defaultValue={shift ? time(activeEvent==="CHECK_IN" ? shift.startTime : shift.endTime) : ""}/></label>
       {shift && activeEvent && <p>Cửa sổ hợp lệ: {activeEvent==="CHECK_IN" ? `${time(shift.checkinFrom)}–${time(shift.checkinTo)}` : `${time(shift.checkoutFrom)}–${time(shift.checkoutTo)}`} · {options.timezone}</p>}
-      <label>Lý do<textarea name="reason" required rows={3} maxLength={2000} onChange={e=>e.target.setCustomValidity(e.target.value.trim()?"":"Cần nhập lý do.")}/></label>
+      <label>Lý do<textarea name="reason" required rows={1} placeholder="Mô tả lý do thiếu lượt chấm công" maxLength={2000} onChange={e=>e.target.setCustomValidity(e.target.value.trim()?"":"Cần nhập lý do.")}/></label>
     </fieldset>
     <p>Hạn gửi theo cấu hình: {date(options.cutoffDate)}. Kỳ đã chốt vẫn tiếp nhận đơn đủ điều kiện; việc áp dụng cần người có thẩm quyền mở lại kỳ.</p>
     {options.blockers.map((b,i)=><Alert key={i} type="warning">{b}</Alert>)}

@@ -102,47 +102,65 @@ export function Requests({ today, revision, saved }: Props) {
           }
         }}
       >
-        <label>
-          Tạo từ ngày
-          <DateTimeField name="from" defaultValue={filters.from} required />
-        </label>
-        <label>
-          Đến hết ngày
-          <DateTimeField
-            name="last"
-            defaultValue={nextDate(filters.to, -1)}
-            required
-          />
-        </label>
-        <label>
-          Loại đơn
-          <select name="type">
-            <option value="ALL">Tất cả</option>
-            {Object.entries(names).map(([k, v]) => (
-              <option
-                key={k}
-                value={k}
-                disabled={!!data && !data.availableTypes.includes(k as Kind)}
-              >
-                {v}
+        <select
+          aria-label="Loại đơn"
+          name="type"
+          value={filters.type}
+          onChange={(e) => {
+            set({ ...filters, type: e.target.value });
+            go(0);
+          }}
+        >
+          <option value="ALL">Tất cả loại đơn</option>
+          {Object.entries(names).map(([k, v]) => (
+            <option
+              key={k}
+              value={k}
+              disabled={!!data && !data.availableTypes.includes(k as Kind)}
+            >
+              {v}
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label="Trạng thái"
+          name="status"
+          value={filters.status}
+          onChange={(e) => {
+            set({ ...filters, status: e.target.value });
+            go(0);
+          }}
+        >
+          <option value="">Tất cả trạng thái</option>
+          {["DRAFT", "PENDING", "APPROVED", "REJECTED", "CANCELLED"].map(
+            (k) => (
+              <option key={k} value={k}>
+                {label(k)}
               </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Trạng thái
-          <select name="status">
-            <option value="">Tất cả</option>
-            {["DRAFT", "PENDING", "APPROVED", "REJECTED", "CANCELLED"].map(
-              (k) => (
-                <option key={k} value={k}>
-                  {label(k)}
-                </option>
-              ),
-            )}
-          </select>
-        </label>
-        <button className="button button-primary">Lọc đơn</button>
+            ),
+          )}
+        </select>
+        <details className="ma-dates">
+          <summary>
+            Ngày tạo · {date(filters.from)} – {date(nextDate(filters.to, -1))}
+          </summary>
+          <div className="ma-toolbar">
+            {" "}
+            <label>
+              Tạo từ ngày
+              <DateTimeField name="from" defaultValue={filters.from} required />
+            </label>
+            <label>
+              Đến hết ngày
+              <DateTimeField
+                name="last"
+                defaultValue={nextDate(filters.to, -1)}
+                required
+              />
+            </label>
+            <button className="button button-primary">Lọc đơn</button>
+          </div>
+        </details>{" "}
       </form>
       {error && <Alert>{error}</Alert>}
       {state ??
@@ -204,9 +222,15 @@ export function Requests({ today, revision, saved }: Props) {
                 description="Thử thay đổi khoảng ngày tạo hoặc bộ lọc."
               />
             )}
+            <p>
+              Phê duyệt và áp dụng là hai bước riêng. Đơn bổ sung đã duyệt trong
+              kỳ đã chốt cần chờ mở lại kỳ trước khi áp dụng.
+            </p>
             <div className="ma-toolbar ma-pager">
               <span>
-                {rows.total} đơn · Trang {page + 1}
+                {rows.total > 0 &&
+                  `${page * 10 + 1}–${page * 10 + rows.items.length} / `}
+                {rows.total} đơn
               </span>
               <button
                 className="button button-secondary"
@@ -223,10 +247,6 @@ export function Requests({ today, revision, saved }: Props) {
                 Sau
               </button>
             </div>
-            <p>
-              Đơn bổ sung được duyệt trong kỳ đã chốt cần chờ mở lại kỳ trước
-              khi áp dụng.
-            </p>
           </>
         ))}
       {selected && (

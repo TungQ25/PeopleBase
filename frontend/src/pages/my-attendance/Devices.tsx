@@ -40,7 +40,9 @@ export function Devices({
   revision,
   saved,
   compact,
+  network,
 }: {
+  network?: string;
   compact?: boolean;
   revision: number;
   saved: (m: string) => void;
@@ -103,17 +105,20 @@ export function Devices({
             >
               {active.state ?? changes.state ?? candidateRecord.state ?? (
                 <>
+                  <DeviceFields
+                    current={current?.label}
+                    candidate={candidate?.label}
+                    status={candidateRecord.data?.status}
+                  />
                   <label>
-                    Thiết bị hiện hành
-                    <input readOnly value={current?.label ?? "Chưa có"} />
-                  </label>
-                  <label>
-                    Thiết bị mới
-                    <input
-                      readOnly
-                      value={candidate?.label ?? "Chưa đăng ký thiết bị mới"}
+                    Lý do
+                    <textarea
+                      disabled
+                      rows={1}
+                      placeholder="Mô tả lý do đổi thiết bị"
                     />
                   </label>
+                  <ApprovalHint />{" "}
                   <p>
                     {unfinished
                       ? "Đã có đơn đổi thiết bị chưa hoàn tất. Kiểm tra tại Đơn của tôi."
@@ -121,13 +126,16 @@ export function Devices({
                   </p>
                 </>
               )}
-              <footer>
+              <footer className="ma-toolbar">
                 <button
                   className="button button-secondary"
                   data-cancel
                   onClick={() => setModal(null)}
                 >
-                  Đóng
+                  Hủy
+                </button>
+                <button className="button button-primary" disabled>
+                  Gửi yêu cầu
                 </button>
               </footer>
             </Modal>
@@ -150,6 +158,12 @@ export function Devices({
                   ? "Đã đăng ký ứng viên, chờ được duyệt"
                   : "Chưa đăng ký trên trình duyệt này"}
             </dd>
+            {network && (
+              <>
+                <dt>Mạng công ty</dt>
+                <dd>{network}</dd>
+              </>
+            )}
           </dl>
           {candidate && candidate.deviceId !== current?.id && (
             <p>
@@ -333,6 +347,48 @@ function RegisterDevice({
     </Modal>
   );
 }
+function DeviceFields({
+  current,
+  candidate,
+  status,
+}: {
+  current?: string;
+  candidate?: string;
+  status?: string;
+}) {
+  return (
+    <>
+      <label>
+        Thiết bị hiện hành
+        <input
+          readOnly
+          value={current ? current + " · Đang hoạt động" : "Chưa có"}
+        />
+        <small>Thông tin từ thiết bị đã đăng ký.</small>
+      </label>
+      <label>
+        Thiết bị mới
+        <input
+          readOnly
+          value={
+            candidate
+              ? candidate + " · " + label(status)
+              : "Chưa đăng ký thiết bị mới"
+          }
+        />
+        <small>Thiết bị được xác định khi đăng ký trình duyệt này.</small>
+      </label>
+    </>
+  );
+}
+function ApprovalHint() {
+  return (
+    <p>
+      Đơn được duyệt một bước. Thiết bị cũ có thể tiếp tục hoạt động đến khi
+      thiết bị mới được duyệt thay thế.
+    </p>
+  );
+}
 function ChangeDevice({
   current,
   candidate,
@@ -363,14 +419,11 @@ function ChangeDevice({
         if (!lock.current) close();
       }}
     >
-      <label>
-        Thiết bị hiện hành
-        <input readOnly value={current?.label ?? "Chưa có"} />
-      </label>
-      <label>
-        Thiết bị mới
-        <input readOnly value={candidate.label + " · Trình duyệt này"} />
-      </label>
+      <DeviceFields
+        current={current?.label}
+        candidate={candidate.label}
+        status="PENDING"
+      />
       <form
         onSubmit={async (event) => {
           event.preventDefault();
@@ -426,7 +479,8 @@ function ChangeDevice({
             name="reason"
             required
             maxLength={2000}
-            rows={3}
+            rows={1}
+            placeholder="Mô tả lý do đổi thiết bị"
             disabled={busy}
             readOnly={attempted}
             onChange={(event) =>
@@ -436,10 +490,7 @@ function ChangeDevice({
             }
           />
         </label>
-        <p>
-          Người có thẩm quyền duyệt một bước. Khi được duyệt, thiết bị cũ bị thu
-          hồi và thiết bị mới được kích hoạt cùng giao dịch.
-        </p>
+        <ApprovalHint />
         {draft && (
           <Alert type="info">
             Bản nháp #{draft.id} đã được lưu. Có thể gửi lại tại đây hoặc tiếp
@@ -454,10 +505,10 @@ function ChangeDevice({
             disabled={busy}
             onClick={close}
           >
-            Đóng
+            Hủy
           </button>
           <button className="button button-primary" disabled={busy}>
-            {busy ? "Đang gửi…" : "Gửi yêu cầu đổi"}
+            {busy ? "Đang gửi…" : "Gửi yêu cầu"}
           </button>
         </footer>
       </form>
