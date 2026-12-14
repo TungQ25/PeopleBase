@@ -1,3 +1,4 @@
+import { lockReady } from "./model";
 import { useState } from "react";
 import { useAuth } from "../../context/AuthContext";
 import { nonSelfScopes } from "../../routes/permissions";
@@ -73,7 +74,7 @@ export function Sources({ ctx }: { ctx: Context }) {
       {r && (
         <>
           <h3>
-            {r.inputLockReady
+            {lockReady(r)
               ? "Nguồn đủ điều kiện khóa"
               : "Chưa đủ điều kiện khóa"}{" "}
             · {r.employeeCount} nhân viên

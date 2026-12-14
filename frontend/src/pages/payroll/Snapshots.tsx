@@ -1,3 +1,9 @@
+import { Command } from "../attendance/Command";
+import { useAuth } from "../../context/AuthContext";
+import { organizationScope } from "../../routes/permissions";
+import { post } from "../my-attendance/data";
+import { expectedVersion, lockReady } from "./model";
+import type { Ready } from "./Sources";
 import { useState } from "react";
 import { Alert, Modal } from "../../components/Common";
 import { timestamp } from "../../utils/localDateTime";
@@ -58,6 +64,7 @@ export function Snapshots({ ctx }: { ctx: Context }) {
               ? "Đang dùng #" + h.currentSnapshotId
               : "Chưa có bản đang dùng"}
           </h3>
+          {!pages.length && <Lock ctx={ctx} h={h} />}
           {h.historyUnknown && (
             <Alert>Cần đối soát lịch sử khóa trước khi tiếp tục.</Alert>
           )}
@@ -174,5 +181,79 @@ function Snapshot({
           </div>
         ))}
     </Modal>
+  );
+}
+function Lock({ ctx, h }: { ctx: Context; h: History }) {
+  const { can } = useAuth();
+  const [open, set] = useState(false);
+  const lock = ctx.period.status === "OPEN";
+  const allowed =
+    (lock || ctx.period.status === "INPUT_LOCKED") &&
+    can(
+      lock ? "payroll.lock_input" : "payroll.unlock_input",
+      organizationScope,
+    );
+  const version = expectedVersion(ctx.period.id, ctx.period.status, h);
+  const { state, data } = useData<Ready>(
+    allowed && version !== null && lock ? ctx.path + "/source-readiness" : null,
+  );
+  if (!allowed) return null;
+  if (version === null)
+    return (
+      <Alert>
+        Trạng thái hoặc phiên bản chưa khớp. Tải lại kỳ để đối soát.
+      </Alert>
+    );
+  const title = lock ? "Khóa đầu vào" : "Mở khóa đầu vào";
+  const disabled = lock && (!data || !lockReady(data));
+  return (
+    <div className="pr-box">
+      {state}
+      {disabled && data && (
+        <p>Chưa đủ điều kiện khóa. Mở Nguồn dữ liệu để xem lý do.</p>
+      )}
+      <div>
+        <button
+          className="button button-primary"
+          disabled={disabled}
+          onClick={() => set(true)}
+        >
+          {title}
+        </button>
+      </div>
+      {open && !disabled && (
+        <Command
+          title={title + " · " + ctx.period.code}
+          close={() => set(false)}
+          done={ctx.done}
+          submit={async (_, __, reason) => {
+            const result = await post<{
+              version: number;
+              snapshotId: number;
+              status: string;
+            }>(ctx.path + (lock ? "/input-lock" : "/input-unlock"), {
+              expectedVersion: version,
+              reason,
+            });
+            return (
+              (lock ? "Đã khóa" : "Đã mở khóa") +
+              " · Bản chụp #" +
+              result.snapshotId +
+              " · Phiên " +
+              result.version
+            );
+          }}
+        >
+          <p>
+            {lock
+              ? "Ghi và niêm phong bản chụp nguồn mới cho toàn kỳ. Đầu vào sẽ ngừng nhận chỉnh sửa."
+              : "Mở lại để chỉnh đầu vào. Bản chụp cũ được giữ trong lịch sử. Máy chủ kiểm tra kỳ chưa có lần tính lương."}
+          </p>
+          <p>
+            Phiên đối chiếu {version} · {ctx.period.planCode}
+          </p>
+        </Command>
+      )}
+    </div>
   );
 }
