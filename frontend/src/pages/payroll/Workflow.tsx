@@ -6,6 +6,14 @@ import { post } from "../my-attendance/data";
 import type { Context } from "./model";
 import { active, type Header, type Run, type Receipt } from "./runModel";
 const actions = {
+  reject: [
+    "Từ chối",
+    "Giữ bản chụp đã khóa và lịch sử. Cần tính chính thức lại.",
+  ],
+  approve: [
+    "Duyệt bảng lương",
+    "Chốt lần tính này. Sau duyệt chỉ đối soát riêng, không sửa bảng gốc.",
+  ],
   review: [
     "Gửi rà soát",
     "Chuyển bảng lương sang chờ duyệt. Kiểm tra vấn đề và thực nhận trước khi gửi.",
@@ -16,7 +24,7 @@ const actions = {
   ],
 };
 export function Workflow({ ctx, h, r }: { ctx: Context; h: Header; r: Run }) {
-  const { can } = useAuth();
+  const { can, account } = useAuth();
   const [op, set] = useState<keyof typeof actions | null>(null);
   if (!active(h, r)) return null;
   function button(key: keyof typeof actions) {
@@ -34,18 +42,33 @@ export function Workflow({ ctx, h, r }: { ctx: Context; h: Header; r: Run }) {
       {h.status === "CALCULATED" &&
         can("payroll.review", nonSelfScopes) &&
         button("review")}
+      {h.status === "IN_REVIEW" && (
+        <>
+          {can("payroll.review", nonSelfScopes) && button("reject")}
+          {can("payroll.approve", nonSelfScopes) &&
+            (account &&
+            account.accountId !== r.calculatedById &&
+            account.accountId !== r.reviewedById ? (
+              button("approve")
+            ) : (
+              <p>Cần người duyệt độc lập với người tính và rà soát.</p>
+            ))}
+        </>
+      )}
       {op && (
         <Command
           title={actions[op][0] + " · #" + r.id}
           close={() => set(null)}
           done={ctx.done}
-          submit={async (_, requestKey, reason) => {
+          submit={async (form, requestKey, reason) => {
             const result = await post<Receipt>(ctx.path + "/runs/" + op, {
               requestKey,
               reason,
               expectedRevision: h.revision,
               expectedSnapshotVersion: h.snapshotVersion,
               expectedRunVersion: r.version,
+              evidenceAssetId:
+                op === "approve" ? Number(form.get("proof")) : undefined,
             });
             if (!result.accepted)
               throw Error(
@@ -57,6 +80,12 @@ export function Workflow({ ctx, h, r }: { ctx: Context; h: Header; r: Run }) {
           }}
         >
           <p>{actions[op][1]}</p>
+          {op === "approve" && (
+            <label>
+              ID chứng từ quyết định của người duyệt
+              <input name="proof" type="number" min="1" required />
+            </label>
+          )}
         </Command>
       )}
     </div>
