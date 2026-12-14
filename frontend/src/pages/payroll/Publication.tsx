@@ -65,7 +65,16 @@ export function Publication({
                     : "Chưa phát hành"}
               </strong>
               {can("payroll.publish", nonSelfScopes) && (
-                <div className="ws-tools">{!active && action("PUBLISH")}</div>
+                <div className="ws-tools">
+                  {active ? (
+                    <>
+                      {action("REPLACE")}
+                      {action("WITHDRAW")}
+                    </>
+                  ) : (
+                    action("PUBLISH")
+                  )}
+                </div>
               )}
             </>
           )}
@@ -121,8 +130,11 @@ export function Publication({
                 {v.runVersion}
               </p>
               <p>
-                Nhân viên được xem và tải phiếu đã phát hành. Không ghi thanh
-                toán.
+                {op === "WITHDRAW"
+                  ? "Nhân viên sẽ mất quyền xem và tải phiếu này trên hệ thống. Không thể xóa bản đã tải xuống."
+                  : op === "REPLACE"
+                    ? "Bản mới thay bản đang phát hành. Giữ nguyên bảng lương đã duyệt và lịch sử."
+                    : "Nhân viên được xem và tải phiếu đã phát hành. Không ghi thanh toán."}
               </p>
             </Command>
           )}
