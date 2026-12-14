@@ -1,3 +1,5 @@
+import { Check, Correction, History } from "./Reconciliation";
+import type { Shift } from "./data";
 import { nonSelfScopes } from "../../routes/permissions";
 import { Action, Buttons, type Choice } from "./Actions";
 import { Draft, Submit } from "./Draft";
@@ -142,6 +144,7 @@ export function Detail(ctx: Context & { id: number; close: () => void }) {
     ? account?.employeeId !== ctx.employee &&
       can("leave.create_for_others", nonSelfScopes)
     : can("leave.create", ["SELF"]);
+  const [source, select] = useState<Shift>();
   const [choice, pick] = useState<Choice>();
   const [mode, choose] = useState<"edit" | "submit">();
   const { data, state } = useData<Details>(
@@ -150,6 +153,25 @@ export function Detail(ctx: Context & { id: number; close: () => void }) {
   );
   const editable =
     data?.request.status === "DRAFT" && data.createdByMe && mayDraft;
+  const allow =
+    !!ctx.management &&
+    ctx.employee !== account?.employeeId &&
+    can("leave.correct_request", ["ORGANIZATION"]);
+  if (data && source && allow)
+    return (
+      <Correction
+        data={data}
+        source={source}
+        close={() => select(undefined)}
+        ctx={{
+          ...ctx,
+          done: (s) => {
+            ctx.close();
+            ctx.done(s);
+          },
+        }}
+      />
+    );
   if (data && choice)
     return (
       <Action
@@ -180,7 +202,14 @@ export function Detail(ctx: Context & { id: number; close: () => void }) {
     );
   }
   return (
-    <Modal title={"Đơn nghỉ #" + ctx.id} onClose={ctx.close}>
+    <Modal
+      title={
+        "Đơn nghỉ #" +
+        ctx.id +
+        (ctx.management ? " · Nhân viên #" + ctx.employee : "")
+      }
+      onClose={ctx.close}
+    >
       <div className="am-detail">
         {state}
         {data && (
@@ -236,6 +265,10 @@ export function Detail(ctx: Context & { id: number; close: () => void }) {
                 {date(s.date)} · {units[s.unit]} · #{s.scheduledShiftId}
               </p>
             ))}
+            <History data={data} />
+            {ctx.management && (
+              <Check ctx={ctx} data={data} allow={allow} select={select} />
+            )}
             <h3>Lịch sử xử lý</h3>
             {data.events.map((v, i) => (
               <p key={i}>
