@@ -22,6 +22,7 @@ import { AccessPage } from "./pages/AccessPage";
 import { ManagementLevelsPage } from "./pages/ManagementLevelsPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
 
+const LeaveBalances = lazy(() => import("./pages/leave-balances/LeaveBalances"));
 const Management = lazy(() => import("./pages/attendance/Management").then(m => ({ default: m.Management })));
 const SchedulePage = lazy(() => import("./pages/schedules/SchedulePage").then(m => ({ default: m.SchedulePage })));
 
@@ -42,6 +43,7 @@ function App() {
             }
           >
             <Route index element={<Navigate to="/dashboard" replace />} />
+            <Route path="leave-balances" element={<NavigationRoute id="leave-balances"><Suspense fallback={<LoadingState label="Đang tải quỹ nghỉ…" />}><LeaveBalances /></Suspense></NavigationRoute>} />
             <Route path="attendance" element={<NavigationRoute id="attendance-management"><Suspense fallback={<LoadingState label="Đang tải chấm công…" />}><Management /></Suspense></NavigationRoute>} />
             <Route path="my-attendance" element={<NavigationRoute id="my-attendance"><AttendancePage /></NavigationRoute>} />
             <Route path="work-schedules" element={<NavigationRoute id="work-schedules"><Suspense fallback={<LoadingState label="Đang tải lịch…" />}><SchedulePage /></Suspense></NavigationRoute>} />

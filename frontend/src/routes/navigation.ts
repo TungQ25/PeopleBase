@@ -62,7 +62,7 @@ export const navigationCatalog: readonly NavigationSection[] = [
     ] },
     { id: "leave-management", label: "Leave Management", icon: "calendar", children: [
       pending("leave-approvals", "UI-22", "Leave Approvals", "/leave-approvals", "positions", "leaveApprovals", "PREVIEW"),
-      pending("leave-balances", "UI-23", "Leave Types & Balances", "/leave-balances", "calendar", "leaveBalances", "PREVIEW"),
+      ready("leave-balances", "UI-23", "Loại nghỉ và quỹ phép", "/leave-balances", "calendar", "leaveBalances"),
     ] },
     pending("overtime-management", "UI-24", "Overtime Management", "/overtime", "clock", "overtime"),
     { id: "personnel", label: "Personnel Requests", icon: "employees", children: [
