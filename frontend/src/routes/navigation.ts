@@ -78,12 +78,12 @@ export const navigationCatalog: readonly NavigationSection[] = [
       pending("kpi-bonus", null, "KPI Bonus Management", "/kpi-bonus", "wallet", "kpiBonus", "PREVIEW"),
     ] },
     { id: "payroll", label: "Payroll", icon: "briefcase", children: [
-      pending("payroll-policies", null, "Compensation & Payroll Policies", "/payroll-policies", "wallet", "payroll", "PREVIEW"),
+      pending("payroll-policies", "UI-31", "Compensation & Payroll Policies", "/payroll-policies", "wallet", "payroll", "PREVIEW"),
       pending("payroll-management", "UI-32", "Payroll Management", "/payroll", "document", "payroll"),
     ] },
   ] },
   { id: "system", label: "System", items: [
-    pending("reports", null, "Reports & Analytics", "/reports", "chart", "reports", "PREVIEW"),
+    pending("reports", "UI-33", "Reports & Analytics", "/reports", "chart", "reports", "PREVIEW"),
     { id: "access-management", label: "Access Management", icon: "shield", children: [
       ready("accounts", "UI-34", "Accounts", "/accounts", "accounts", "accounts"),
       ready("management-levels", "UI-35", "Management Levels", "/management-levels", "positions", "access"),
@@ -97,7 +97,8 @@ export const navigationItems = navigationCatalog.flatMap(section => section.item
 export function navigationState(grants: readonly EffectiveGrant[] | undefined, item: NavigationItem, permission: RouteWithPermission | undefined = item.route,
   context?: NavigationContext | null, preview = developmentNavigationPreview): "enabled" | "hidden" {
   if (item.availability === "hold" || item.bindingStatus === "UNMAPPED_DO_NOT_GRANT" ||
-      item.bindingStatus === "PREVIEW" && !preview || !item.route || !permission || !canOpenRoute(grants, permission)) return "hidden";
+      (item.bindingStatus === "PREVIEW" && (!preview || item.availability !== "unimplemented")) ||
+      !item.route || !permission || !canOpenRoute(grants, permission)) return "hidden";
   if (item.eligibility && context?.[item.eligibility] !== true) return "hidden";
   return "enabled";
 }
