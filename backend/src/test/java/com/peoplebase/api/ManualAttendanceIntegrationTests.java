@@ -265,6 +265,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired com.peoplebase.api.payroll.service.PayrollPayslipPublicationService payslipPublications;
     @Autowired com.peoplebase.api.payroll.service.PayrollEmployeePayslipService ownPayslips;
     @Autowired com.peoplebase.api.payroll.service.PayrollReportService payrollReports;
+    @Autowired com.peoplebase.api.attendance.service.AttendanceDeviceManagementService deviceManagement;
     @Autowired com.peoplebase.api.overtime.service.OvertimePolicyService calculationOtPolicies;
     @Autowired com.peoplebase.api.overtime.service.OvertimeRequestService calculationOtRequests;
     @Autowired com.peoplebase.api.overtime.service.OvertimeWorkflowService calculationOtWorkflow;
@@ -5109,6 +5110,55 @@ class ManualAttendanceIntegrationTests {
         calculationOtPosting.act(employee,request,new com.peoplebase.api.overtime.dto.OvertimeCompensationDtos.Command(
                 UUID.randomUUID(),com.peoplebase.api.overtime.dto.OvertimeCompensationDtos.Operation.POST_PAID,List.of(confirmation),
                 null,null,"Record paid OT source"),reviewer);
+    }
+
+    private String deviceKey() {
+        byte[] bytes=new byte[32];new java.security.SecureRandom().nextBytes(bytes);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    }
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"NORMAL","ROLLBACK","RACE"})
+    void registeredDevicesAndNetworksRequireAuthorityAndKeepHistory(String mode) throws Exception {
+        String person=member();long employee=id("select employee_id from user_accounts where username=?",person);
+        String key=deviceKey();var registration=new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Register(UUID.randomUUID(),"Browser",key);
+        mvc.perform(post("/api/me/attendance/devices").with(user(person)).contentType("application/json").content(json.writeValueAsString(registration))).andExpect(status().isForbidden());
+        for(String permission:List.of("attendance.register_device","attendance.view_device","attendance.self_checkin"))grant(person,"SELF",permission);
+        if(mode.equals("ROLLBACK")) {
+            jdbc.execute("create function fail_device_commit() returns trigger language plpgsql as $$ begin if NEW.action='ATTENDANCE_DEVICE_REGISTER' then raise exception 'device commit rollback'; end if; return null; end $$");
+            jdbc.execute("create constraint trigger fail_device_commit after insert on audit_logs deferrable initially deferred for each row execute function fail_device_commit()");
+            assertThatThrownBy(()->deviceManagement.register(registration,person)).hasStackTraceContaining("device commit rollback");
+            assertThat(count("select count(*) from registered_devices")).isZero();assertThat(count("select count(*) from attendance_device_credentials")).isZero();
+            jdbc.execute("drop trigger fail_device_commit on audit_logs");jdbc.execute("drop function fail_device_commit()");
+        }
+        if(mode.equals("RACE")) try(var pool=Executors.newFixedThreadPool(2)) {
+            var gate=new CyclicBarrier(2);
+            Callable<com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Device> submit=()->{gate.await(10,TimeUnit.SECONDS);return deviceManagement.register(registration,person);};
+            var one=pool.submit(submit);var two=pool.submit(submit);assertThat(one.get(30,TimeUnit.SECONDS)).isEqualTo(two.get(30,TimeUnit.SECONDS));
+        }
+        var registered=deviceManagement.register(registration,person);assertThat(registered.status()).isEqualTo("PENDING");
+        assertThat(deviceManagement.register(registration,person)).isEqualTo(registered);assertThat(registered.proofReady()).isTrue();
+        assertThat(jdbc.queryForObject("select payload::text from attendance_device_commands where request_key=?",String.class,registration.requestKey())).doesNotContain(key);
+        var activate=new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Manage(UUID.randomUUID(),com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.DeviceAction.ACTIVATE,"Independent activation");
+        assertThatThrownBy(()->deviceManagement.manage(employee,registered.id(),activate,person)).isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
+        var active=deviceManagement.manage(employee,registered.id(),activate,OWNER);assertThat(active.status()).isEqualTo("ACTIVE");
+        var second=deviceManagement.register(new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Register(UUID.randomUUID(),"Replacement",deviceKey()),person);
+        var activateSecond=new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Manage(UUID.randomUUID(),com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.DeviceAction.ACTIVATE,"Cannot bypass replacement");
+        assertThatThrownBy(()->deviceManagement.manage(employee,second.id(),activateSecond,OWNER)).isInstanceOf(ConflictException.class);
+        var revoke=new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Manage(UUID.randomUUID(),com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.DeviceAction.REVOKE,"Compromised device");
+        var revoked=deviceManagement.manage(employee,registered.id(),revoke,OWNER);assertThat(revoked.activatedAt()).isEqualTo(active.activatedAt());
+        assertThat(deviceManagement.manage(employee,second.id(),activateSecond,OWNER).status()).isEqualTo("ACTIVE");
+        var network=new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Network(UUID.randomUUID(),"OFFICE",0,"192.0.2.0/24",clock.instant(),null,asset(ownerId),"Approved test network");
+        var configured=deviceManagement.network(network,OWNER);assertThat(deviceManagement.network(network,OWNER)).isEqualTo(configured);
+        var next=new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Network(UUID.randomUUID(),"OFFICE",1,"198.51.100.0/24",clock.instant().plusSeconds(60),null,asset(ownerId),"Network revision");
+        assertThat(deviceManagement.network(next,OWNER).revision()).isEqualTo(2);
+        assertThat(deviceManagement.networks(OWNER).get(1).effectiveTo()).isEqualTo(next.effectiveFrom());
+        var closing=new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.CloseNetwork(UUID.randomUUID(),2,clock.instant().plusSeconds(120),"Disable network");
+        long latestNetwork=deviceManagement.networks(OWNER).getFirst().id();
+        assertThat(deviceManagement.closeNetwork(latestNetwork,closing,OWNER).effectiveTo()).isEqualTo(closing.effectiveTo());
+        assertThat(deviceManagement.closeNetwork(latestNetwork,closing,OWNER).effectiveTo()).isEqualTo(closing.effectiveTo());
+        mvc.perform(get("/api/me/attendance/devices").with(user(person))).andExpect(status().isOk()).andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("token_hash"))));
+        assertThatThrownBy(()->jdbc.update("update attendance_device_credentials set token_hash=repeat('a',64)")).isInstanceOf(org.springframework.dao.DataAccessException.class);
+        assertThat(count("select count(*) from registered_devices where status='ACTIVE'")).isOne();
     }
 
     @Test

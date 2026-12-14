@@ -23,4 +23,10 @@ class AttendanceDeviceSecurityTests {
   String same=Base64.getEncoder().encodeToString(new byte[32]);
   assertThat(new AttendanceDeviceSecurity(new TransportPeerResolver(),true,same,same,"","").keyReady()).isFalse();
  }
+ @Test void onlyCanonicalBoundedNetworksAreAccepted() {
+  var s=security(false,"");assertThat(s.cidr("192.0.2.0/24")).isEqualTo("192.0.2.0/24");
+  assertThat(s.cidr("2001:db8::/32")).endsWith("/32");
+  for(String bad:new String[]{"0.0.0.0/0","192.0.2.1/24","example.test/24","::/0"})
+   assertThatThrownBy(()->s.cidr(bad)).isInstanceOf(BusinessRuleException.class);
+ }
 }

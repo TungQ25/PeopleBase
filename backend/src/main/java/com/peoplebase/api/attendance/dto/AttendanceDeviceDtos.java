@@ -18,5 +18,7 @@ public final class AttendanceDeviceDtos {
    @NotBlank @Size(max=2000) String reason) implements Input {}
  public record Device(long id,long employeeId,String label,String status,Instant createdAt,Instant activatedAt,Instant revokedAt,boolean proofReady) {}
  public record AllowedNetwork(long id,String code,int revision,String cidr,Instant effectiveFrom,Instant effectiveTo) {}
+ public record CloseNetwork(@NotNull UUID requestKey,@NotNull @Positive Integer expectedRevision,@NotNull Instant effectiveTo,
+   @NotBlank @Size(max=2000) String reason) implements Input {}
  public record Readiness(boolean enabled,boolean auditKeyReady,String transport,String proofProtocol) {}
 }

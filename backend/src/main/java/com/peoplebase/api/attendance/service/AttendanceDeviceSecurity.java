@@ -18,7 +18,7 @@ public class AttendanceDeviceSecurity {
  private final byte[] key;
  private final TransportPeerResolver peers;
  public AttendanceDeviceSecurity(TransportPeerResolver peers,@Value("${app.attendance.self-checkin.enabled:false}") boolean enabled,
-   @Value("${app.attendance.self-checkin.audit-secret:}") String secret,@Value("${app.auth.rate-limit.secret:}") String limiter,
+   @Value("${app.attendance.self-checkin.audit-secret:}") String secret,@Value("${app.auth.rate-limit.secret:${APP_AUTH_RATE_LIMIT_SECRET:}}") String limiter,
    @Value("${app.security.jwt.secret:}") String jwt,@Value("${APP_EMPLOYEE_PII_KEY:}") String pii) {
   this.peers=peers; this.enabled=enabled;
   byte[] parsed=decode(secret);
@@ -47,5 +47,14 @@ public class AttendanceDeviceSecurity {
   try {var mac=Mac.getInstance("HmacSHA256");mac.init(new SecretKeySpec(key,"HmacSHA256"));
    return HexFormat.of().formatHex(mac.doFinal(("M04/1/peer/"+peer).getBytes(StandardCharsets.UTF_8)));
   }catch(GeneralSecurityException ex){throw new IllegalStateException(ex);}
+ }
+ public String cidr(String value) {
+  try {
+   String[] parts=value.split("/",-1); if(parts.length!=2) throw new IllegalArgumentException();
+   byte[] bytes=HexFormat.of().parseHex(peers.canonical(parts[0])); int prefix=Integer.parseInt(parts[1]);
+   if(prefix<1 || prefix>bytes.length*8 || !parts[1].matches("[0-9]{1,3}")) throw new IllegalArgumentException();
+   for(int bit=prefix;bit<bytes.length*8;bit++) if((bytes[bit/8] & (1<<(7-bit%8)))!=0) throw new IllegalArgumentException();
+   return InetAddress.getByAddress(bytes).getHostAddress()+"/"+prefix;
+  }catch(Exception ex){throw new BusinessRuleException("CIDR phải là mạng IPv4/IPv6 chuẩn, không cho phép toàn Internet hoặc hostname.");}
  }
 }
