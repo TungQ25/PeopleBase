@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Credit } from "./Credit";
 import { Command } from "../attendance/Command";
 import { useAuth } from "../../context/AuthContext";
 import { nonSelfScopes } from "../../routes/permissions";
@@ -18,6 +19,7 @@ type Benefit = {
   reversalId: number | null;
   blocked: boolean;
 };
+import { nested } from "./nested";
 export function Benefits({ r, ctx }: { r: Order; ctx: Context }) {
   const { account, can } = useAuth();
   const [action, set] = useState<{
@@ -43,6 +45,17 @@ export function Benefits({ r, ctx }: { r: Order; ctx: Context }) {
             #{b.confirmationId} · Phiên {b.version} · {types[b.type]} ·{" "}
             {seconds(b.confirmedSeconds)}
           </strong>
+          {b.type === "COMPENSATORY_LEAVE" && (
+            <span>
+              Quy đổi {b.creditSeconds == null ? "—" : seconds(b.creditSeconds)}
+            </span>
+          )}
+          {b.creditDeltaSeconds != null && (
+            <span>Chênh lệch quỹ {seconds(b.creditDeltaSeconds)}</span>
+          )}
+          {(b.type === "COMPENSATORY_LEAVE" || !!b.creditDeltaSeconds) && (
+            <Credit ctx={ctx} id={b.confirmationId} blocked={b.blocked} />
+          )}
           {b.blocked && <p>Cần xử lý ngoại lệ trước khi ghi nhận.</p>}
           {b.type === "PAID" && (
             <>
@@ -106,7 +119,7 @@ export function Benefits({ r, ctx }: { r: Order; ctx: Context }) {
       {action && (
         <Command
           title={action.title}
-          done={ctx.done}
+          done={nested(ctx, () => set(undefined)).done}
           close={() => set(undefined)}
           submit={async (_, requestKey, reason) => {
             await post(url, {

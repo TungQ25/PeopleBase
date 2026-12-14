@@ -13,6 +13,7 @@ const labels: Record<string, string> = {
   CONFIRM: "Xác nhận giờ",
   CONFIRM_NO_OVERTIME: "Không phát sinh OT",
 };
+import { nested } from "./nested";
 export function Actual({ ctx, r, d }: { ctx: Context; r: Order; d: Line }) {
   const { account, can } = useAuth();
   const [op, set] = useState("");
@@ -64,7 +65,7 @@ export function Actual({ ctx, r, d }: { ctx: Context; r: Order; d: Line }) {
       </div>
       {op && (
         <Form
-          ctx={{ ...ctx, close: () => set("") }}
+          ctx={nested(ctx, () => set(""))}
           title={labels[op]}
           save={async (f, requestKey) => {
             if (op === "CALCULATE") {

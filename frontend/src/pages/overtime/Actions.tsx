@@ -4,6 +4,7 @@ import { post } from "../my-attendance/data";
 import { useAuth } from "../../context/AuthContext";
 import { nonSelfScopes } from "../../routes/permissions";
 import { states, type Context, type Order } from "./model";
+import { nested } from "./nested";
 export function Actions({ ctx, r }: { ctx: Context; r: Order }) {
   const { can, account } = useAuth();
   const self = account?.employeeId === ctx.employee,
@@ -56,7 +57,7 @@ export function Actions({ ctx, r }: { ctx: Context; r: Order }) {
         <Command
           title={labels[action] + " #" + r.id}
           close={() => set("")}
-          done={ctx.done}
+          done={nested(ctx, () => set("")).done}
           submit={async (_, requestKey, reason) => {
             const result = await post<{
               status: string;

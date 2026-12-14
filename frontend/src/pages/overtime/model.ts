@@ -95,3 +95,14 @@ export function checkLines(
   }
   return rows;
 }
+export function creditAction(
+  delta: number,
+  net: number,
+  blocked: boolean,
+  credit: boolean,
+  adjust: boolean,
+) {
+  if (!delta || blocked) return null;
+  if (delta < 0) return adjust ? "reconciliations" : null;
+  return credit ? (net === 0 ? "credits" : "reconciliations") : null;
+}

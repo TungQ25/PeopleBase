@@ -19,6 +19,7 @@ type History = {
   }[];
   postings: { id: number; kind: string; at: string; reason: string }[];
 };
+import { nested } from "./nested";
 export function History({ ctx, r }: { ctx: Context; r: Order }) {
   const [issue, select] = useState<number>(),
     [open, toggle] = useState(false);
@@ -60,7 +61,7 @@ export function History({ ctx, r }: { ctx: Context; r: Order }) {
       {issue && confirmationId && (
         <Command
           title={"Ghi nhận ngoại lệ #" + issue}
-          done={ctx.done}
+          done={nested(ctx, () => select(undefined)).done}
           close={() => select(undefined)}
           submit={async (_, requestKey, reason) => {
             await post(path + "/compensation", {
