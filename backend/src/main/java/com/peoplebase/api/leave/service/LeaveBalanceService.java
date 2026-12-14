@@ -58,11 +58,23 @@ public class LeaveBalanceService {
     public Balance balance(Long employee, LocalDate start, String username) {
         var actor = guard.access(username, ADMIN);
         if (!auth.canEmployee(actor, ADMIN, PROTECTED, employee, start)) throw AuthorizationService.denied();
+        return summarize(employee, start, actor, ADMIN, PROTECTED);
+    }
+
+    Balance personal(AuthorizationService.Access actor) {
+        Long employee = actor.employeeId();
+        if (employee == null || !auth.canSelf(actor, "leave.view", employee)) throw AuthorizationService.denied();
+        return years.findCoveringDate(employee, actor.date()).map(y ->
+                summarize(employee, y.getYearStart(), actor, "leave.view", "leave.view_protected")).orElse(null);
+    }
+
+    private Balance summarize(Long employee, LocalDate start, AuthorizationService.Access actor,
+                              String permission, String protectedPermission) {
         var account = load(employee, start, false);
         BigDecimal earned = ZERO, carried = ZERO, adjusted = ZERO, pending = ZERO, used = ZERO;
         var outcomes = journal.outcomes(account.id());
         for (var row : account.rows()) {
-            if (!auth.canEmployee(actor, ADMIN, PROTECTED, employee, row.getBusinessDate())) throw AuthorizationService.denied();
+            if (!auth.canEmployee(actor, permission, protectedPermission, employee, row.getBusinessDate())) throw AuthorizationService.denied();
             switch (row.getTransactionKind()) {
                 case ACCRUAL -> earned = earned.add(row.getDays());
                 case CARRY_FORWARD, PRIOR_YEAR_RELEASE -> carried = carried.add(row.getDays());
@@ -85,7 +97,7 @@ public class LeaveBalanceService {
         used = used.add(journal.correctedUsage(account.id()));
         var issues = journal.unresolved(account.id());
         for (var issue : issues) {
-            if (!auth.canEmployee(actor, ADMIN, PROTECTED, employee, issue.basisDate())) throw AuthorizationService.denied();
+            if (!auth.canEmployee(actor, permission, protectedPermission, employee, issue.basisDate())) throw AuthorizationService.denied();
         }
         boolean closed = journal.closed(account.id());
         return new Balance(account.id(), start, account.year().getNextYearStart(), earned, carried, adjusted,

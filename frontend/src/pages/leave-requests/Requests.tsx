@@ -1,0 +1,158 @@
+import { useState } from "react";
+import { Alert, Modal } from "../../components/Common";
+import { DateTimeField } from "../../components/DateTimeField";
+import { timestamp } from "../../utils/localDateTime";
+import { date } from "../my-attendance/format";
+import { useData } from "../my-attendance/data";
+import {
+  types,
+  units,
+  statuses,
+  operations,
+  path,
+  type Details,
+  type Summary,
+  type Context,
+} from "./data";
+export function Requests(ctx: Context) {
+  const [query, set] = useState(""),
+    [pages, turn] = useState<number[]>([]),
+    [id, select] = useState(0),
+    [error, fail] = useState("");
+  const cursor = pages.at(-1);
+  const { data, state } = useData<{
+    items: Summary[];
+    nextBeforeId: number | null;
+  }>(
+    path(ctx.employee) +
+      "?limit=15&" +
+      query +
+      (cursor ? "&beforeId=" + cursor : ""),
+    ctx.revision,
+  );
+  return (
+    <div className="panel ws-panel">
+      <form
+        className="ws-tools"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const params = new URLSearchParams();
+          new FormData(e.currentTarget).forEach((v, k) => {
+            if (v) params.set(k, String(v));
+          });
+          if ((params.get("from") ?? "") > (params.get("to") ?? "9999-12-31"))
+            return fail("Ngày kết thúc phải từ ngày bắt đầu trở đi.");
+          fail("");
+          set(params.toString());
+          turn([]);
+        }}
+      >
+        <label>
+          Từ ngày
+          <DateTimeField name="from" />
+        </label>
+        <label>
+          Đến ngày
+          <DateTimeField name="to" />
+        </label>
+        <label>
+          Loại nghỉ
+          <select name="leaveType">
+            <option value="">Tất cả</option>
+            {Object.entries(types).map(([v, t]) => (
+              <option key={v} value={v}>
+                {t}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Trạng thái
+          <select name="status">
+            <option value="">Tất cả</option>
+            {["DRAFT", "PENDING", "APPROVED", "REJECTED", "CANCELLED"].map(
+              (v) => (
+                <option key={v} value={v}>
+                  {statuses[v]}
+                </option>
+              ),
+            )}
+          </select>
+        </label>
+        <button className="button button-secondary">Lọc đơn</button>
+      </form>
+      {error && <Alert>{error}</Alert>}
+      {state}
+      {data && !data.items.length && <p>Không có đơn phù hợp.</p>}
+      {data?.items.map((r) => (
+        <div className="am-line" key={r.id}>
+          <span>
+            <strong>{r.requestCode}</strong> · {types[r.leaveType]} ·{" "}
+            {r.requestedDays} ngày
+            <br />
+            {date(r.firstDate)} – {date(r.lastDate)}
+          </span>
+          <b>{statuses[r.status] ?? r.status}</b>
+          <button className="text-button" onClick={() => select(r.id)}>
+            Chi tiết
+          </button>
+        </div>
+      ))}
+      <div className="ws-tools">
+        {cursor && (
+          <button
+            className="text-button"
+            onClick={() => turn(pages.slice(0, -1))}
+          >
+            Trước
+          </button>
+        )}
+        {data?.nextBeforeId && (
+          <button
+            className="text-button"
+            onClick={() => turn([...pages, data.nextBeforeId!])}
+          >
+            Sau
+          </button>
+        )}
+      </div>
+      {id > 0 && <Detail {...ctx} id={id} close={() => select(0)} />}
+    </div>
+  );
+}
+export function Detail(ctx: Context & { id: number; close: () => void }) {
+  const { data, state } = useData<Details>(
+    path(ctx.employee) + "/" + ctx.id,
+    ctx.revision,
+  );
+  return (
+    <Modal title={"Đơn nghỉ #" + ctx.id} onClose={ctx.close}>
+      <div className="am-detail">
+        {state}
+        {data && (
+          <>
+            <h3>
+              {types[data.request.leaveType]} · {statuses[data.request.status]}{" "}
+              · {data.request.requestedDays} ngày
+            </h3>
+            <p>{data.reason}</p>
+            <h3>Ca đăng ký</h3>
+            {data.shifts.map((s) => (
+              <p key={s.scheduledShiftId}>
+                {date(s.date)} · {units[s.unit]} · #{s.scheduledShiftId}
+              </p>
+            ))}
+            <h3>Lịch sử xử lý</h3>
+            {data.events.map((v, i) => (
+              <p key={i}>
+                {timestamp(v.recordedAt)} ·{" "}
+                {operations[v.operation] ?? v.operation} ·{" "}
+                {statuses[v.status] ?? v.status}
+              </p>
+            ))}
+          </>
+        )}
+      </div>
+    </Modal>
+  );
+}
