@@ -40,6 +40,39 @@ public class AttendancePeriodService {
     private final EmployeeIdentityService businessTime;
     private final Clock clock;
     private final EntityManager em;
+    private final AttendanceAutomationQueue automation;
+    private final org.springframework.jdbc.core.JdbcTemplate jdbc;
+    private final tools.jackson.databind.ObjectMapper json;
+
+    @Transactional(isolation=Isolation.READ_COMMITTED)
+    public ReconciliationQueued reconcile(long id,@Valid @NotNull ReconciliationRequest request,String username) {
+        if(id<1 || request.from().getYear()<1 || request.to().getYear()>9999 || !request.to().isAfter(request.from())
+                || request.from().plusDays(366).isBefore(request.to()))throw new BusinessRuleException("Khoảng đối soát không hợp lệ.");
+        long actor=foundation.lockActor(username,Action.RECONCILE);
+        var initial=periods.findById(id).orElseThrow(()->new ResourceNotFoundException("Không tìm thấy kỳ công."));
+        var scope=lockCoverage(initial.getCycleId(),initial.getStartDate(),initial.getEndDate(),id,username,actor,Action.RECONCILE);
+        var payload=json.writeValueAsString(request);
+        var replay=jdbc.queryForList("select actor_id,period_id,payload=?::jsonb same,result::text from attendance_period_reconciliation_commands where request_key=?",payload,request.requestKey());
+        if(!replay.isEmpty()) {
+            var old=replay.getFirst();if(((Number)old.get("actor_id")).longValue()!=actor || ((Number)old.get("period_id")).longValue()!=id || !Boolean.TRUE.equals(old.get("same")))throw new ConflictException("Mã yêu cầu đã dùng.");
+            return json.readValue((String)old.get("result"),ReconciliationQueued.class);
+        }
+        var header=scope.header();AttendancePeriodFoundation.requireVersion(header,request.expectedVersion());
+        if(header.getState()==AttendancePeriod.State.FINALIZED)throw new ConflictException("Phải REOPEN hợp lệ trước khi tính lại kỳ đã chốt.");
+        if(request.from().isBefore(initial.getStartDate()) || request.to().isAfter(initial.getEndDate().plusDays(1)) || request.to().minusDays(1).isAfter(scope.business().date()))
+            throw new BusinessRuleException("Phạm vi phải nằm trong kỳ và không gồm ngày tương lai.");
+        var days=scope.days().stream().filter(d->!d.date().isBefore(request.from()) && d.date().isBefore(request.to())).toList();
+        if(days.isEmpty() || days.size()>5000)throw new ConflictException("Phạm vi rỗng hoặc quá lớn; cần chia khoảng đối soát.");
+        for(var day:days)if(corrections.locked(day.date(),id,day.employeeId()))throw new ConflictException("Nguồn Payroll/KPI hoặc kỳ liên quan đã khóa; cần đối soát tại module sở hữu.");
+        var tasks=new ArrayList<Long>();
+        for(var day:days)tasks.addAll(automation.enqueue(day.employeeId(),day.date(),day.date().plusDays(1),
+                UUID.nameUUIDFromBytes((request.requestKey()+"/"+day.employeeId()+"/"+day.date()).getBytes(java.nio.charset.StandardCharsets.UTF_8)),request.reason(),username));
+        var result=new ReconciliationQueued(id,header.getVersion(),(int)days.stream().map(Day::employeeId).distinct().count(),tasks.size(),request.from(),request.to(),"QUEUED");
+        jdbc.update("insert into attendance_period_reconciliation_commands(request_key,period_id,period_version,actor_id,payload,task_ids,result) values (?,?,?,?,?::jsonb,?::bigint[],?::jsonb)",
+                request.requestKey(),id,header.getVersion(),actor,payload,tasks.toString().replace('[','{').replace(']','}'),json.writeValueAsString(result));
+        var period=periods.findById(id).orElseThrow();audit(period,scope,"ATTENDANCE_PERIOD_RECONCILIATION_QUEUED",request.reason(),Map.of("from",request.from().toString(),"to",request.to().toString(),"taskCount",Integer.toString(tasks.size())));
+        return result;
+    }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Created create(@Valid @NotNull CreateRequest request, String username) {

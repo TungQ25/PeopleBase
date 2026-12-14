@@ -12,6 +12,11 @@ public final class AttendancePeriodDtos {
 
     public record PeriodSummary(long id, long cycleId, LocalDate startDate, LocalDate endDate, State state,
                                 long version, Integer currentFinalizedVersionNo, long createdById, Instant createdAt) {}
+    public record ReconciliationRequest(@NotNull java.util.UUID requestKey,@NotNull @PositiveOrZero Long expectedVersion,
+            @NotNull LocalDate from,@NotNull LocalDate to,@NotBlank @Size(max=2000) String reason) {
+        @JsonAnySetter public void unknown(String field,Object value){throw new IllegalArgumentException("Trường không được hỗ trợ: "+field);}
+    }
+    public record ReconciliationQueued(long periodId,long periodVersion,int employeeCount,int taskCount,LocalDate from,LocalDate to,String status) {}
     public record PeriodRevision(long periodVersionId, int versionNo, boolean sealed, Long reviewedById,
                                  Instant reviewedAt, Long finalizedById, Instant finalizedAt) {}
     public record ReopenEvent(int versionNo, long reopenedById, Instant reopenedAt, String reason) {}

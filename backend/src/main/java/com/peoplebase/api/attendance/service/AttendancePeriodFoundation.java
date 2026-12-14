@@ -25,7 +25,8 @@ public class AttendancePeriodFoundation {
         VIEW(AttendanceReadService.VIEW),
         MANAGE("attendance.manage_period"),
         FINALIZE("attendance.finalize_period"),
-        REOPEN("attendance.reopen_period");
+        REOPEN("attendance.reopen_period"),
+        RECONCILE("attendance.calculate");
 
         public final String permission;
         public final String protectedPermission;

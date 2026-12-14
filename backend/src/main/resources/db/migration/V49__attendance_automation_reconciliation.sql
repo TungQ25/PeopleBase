@@ -55,6 +55,9 @@ CREATE FUNCTION attendance_automation_source_key(target bigint,day date,at_time 
   'ended',NOT EXISTS(SELECT FROM scheduled_shifts s JOIN shift_revisions r ON r.id=s.shift_revision_id WHERE s.employee_id=target AND s.work_date=day
       AND (day+r.end_time) AT TIME ZONE s.business_timezone>at_time),
   'leave',(SELECT coalesce(jsonb_agg(to_jsonb(l) ORDER BY l.request_id,l.slot),'[]') FROM leave_effective_slots l WHERE l.employee_id=target AND l.work_date=day),
+  'missing',(SELECT coalesce(jsonb_agg(jsonb_build_array(m.request_id,w.status) ORDER BY m.request_id),'[]') FROM missing_attendance_requests m
+      JOIN workflow_requests w ON w.id=m.request_id JOIN scheduled_shifts s ON s.id=m.scheduled_shift_id WHERE m.target_employee_id=target AND s.work_date=day),
+  'periods',(SELECT coalesce(jsonb_agg(jsonb_build_array(p.id,p.state,p.version) ORDER BY p.id),'[]') FROM attendance_periods p WHERE p.period_span @> day),
   'ot',(SELECT coalesce(jsonb_agg(jsonb_build_array(d.id,w.status,d.confirmation_status,d.current_confirmation_no,
           upper(d.approved_span)<=at_time,upper(d.approved_span)+make_interval(mins=>p.confirmation_deadline_minutes)<=at_time) ORDER BY d.id),'[]')
       FROM overtime_request_details d JOIN workflow_requests w ON w.id=d.request_id JOIN overtime_policies p ON p.id=d.policy_id WHERE d.employee_id=target AND d.work_date=day)
@@ -169,3 +172,16 @@ CREATE TABLE attendance_schedule_consumer_reviews (
 );
 CREATE TRIGGER immutable BEFORE UPDATE OR DELETE ON attendance_schedule_consumer_reviews FOR EACH ROW EXECUTE FUNCTION employee_history_immutable();
 CREATE TRIGGER no_truncate BEFORE TRUNCATE ON attendance_schedule_consumer_reviews FOR EACH STATEMENT EXECUTE FUNCTION employee_history_immutable();
+
+CREATE TABLE attendance_period_reconciliation_commands (
+ request_key uuid PRIMARY KEY,
+ period_id bigint NOT NULL REFERENCES attendance_periods(id),
+ period_version bigint NOT NULL CHECK(period_version>=0),
+ actor_id bigint NOT NULL REFERENCES user_accounts(id),
+ payload jsonb NOT NULL,
+ task_ids bigint[] NOT NULL CHECK(cardinality(task_ids)>0),
+ result jsonb NOT NULL,
+ recorded_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE TRIGGER immutable BEFORE UPDATE OR DELETE ON attendance_period_reconciliation_commands FOR EACH ROW EXECUTE FUNCTION employee_history_immutable();
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON attendance_period_reconciliation_commands FOR EACH STATEMENT EXECUTE FUNCTION employee_history_immutable();

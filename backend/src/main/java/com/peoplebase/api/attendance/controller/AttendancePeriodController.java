@@ -62,4 +62,8 @@ public class AttendancePeriodController {
     public Reopened reopen(@PathVariable long id, @Valid @RequestBody ReopenRequest request, Authentication actor) {
         return periods.reopen(id, request, actor.getName());
     }
+    @PostMapping("/{id}/reconcile")
+    public ReconciliationQueued reconcile(@PathVariable long id,@Valid @RequestBody ReconciliationRequest request,Authentication actor) {
+        return periods.reconcile(id,request,actor.getName());
+    }
 }

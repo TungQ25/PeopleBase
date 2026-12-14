@@ -5554,6 +5554,51 @@ class ManualAttendanceIntegrationTests {
         if(!mode.equals("MISSING"))assertThat(count("select count(*) from attendance_schedule_consumer_reviews where correction_id=? and status='REQUIRES_REVIEW'",corrected.id())).isPositive();
     }
 
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"NORMAL","ROLLBACK","RACE"})
+    void periodReconciliationQueuesAtomicallyWithFullAuthority(String mode) throws Exception {
+        var f=fixture(true,true,false);long period=reviewOneDay(f.schedule());
+        var request=new com.peoplebase.api.attendance.dto.AttendancePeriodDtos.ReconciliationRequest(UUID.randomUUID(),1L,DAY,DAY.plusDays(1),"Period source reconciliation");
+        String actor=member();grant(actor,"SELF","attendance.calculate");
+        assertThatThrownBy(()->periodService.reconcile(period,request,actor)).isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
+        grant(actor,"ORGANIZATION","attendance.calculate");
+        if(mode.equals("ROLLBACK")) {
+            jdbc.execute("create function fail_period_reconcile() returns trigger language plpgsql as $$ begin if NEW.action='ATTENDANCE_PERIOD_RECONCILIATION_QUEUED' then raise exception 'period queue commit rollback'; end if; return null; end $$");
+            jdbc.execute("create constraint trigger fail_period_reconcile after insert on audit_logs deferrable initially deferred for each row execute function fail_period_reconcile()");
+            assertThatThrownBy(()->periodService.reconcile(period,request,actor)).hasStackTraceContaining("period queue commit rollback");
+            assertThat(count("select count(*) from attendance_automation_tasks")).isZero();assertThat(count("select count(*) from attendance_period_reconciliation_commands")).isZero();
+            jdbc.execute("drop trigger fail_period_reconcile on audit_logs");jdbc.execute("drop function fail_period_reconcile()");
+        }
+        if(mode.equals("RACE"))try(var pool=Executors.newFixedThreadPool(2)) {
+            var gate=new CyclicBarrier(2);Callable<com.peoplebase.api.attendance.dto.AttendancePeriodDtos.ReconciliationQueued> command=()->{gate.await(10,TimeUnit.SECONDS);return periodService.reconcile(period,request,actor);};
+            var first=pool.submit(command);var second=pool.submit(command);assertThat(first.get(30,TimeUnit.SECONDS)).isEqualTo(second.get(30,TimeUnit.SECONDS));
+        }
+        var result=periodService.reconcile(period,request,actor);assertThat(result.taskCount()).isOne();assertThat(result.status()).isEqualTo("QUEUED");
+        assertThat(periodService.reconcile(period,request,actor)).isEqualTo(result);assertThat(count("select count(*) from attendance_automation_tasks")).isOne();
+        mvc.perform(post("/api/attendance/periods/"+period+"/reconcile").with(user(actor)).contentType("application/json").content(json.writeValueAsString(request))).andExpect(status().isOk());
+        assertThatThrownBy(()->periodService.reconcile(period,new com.peoplebase.api.attendance.dto.AttendancePeriodDtos.ReconciliationRequest(UUID.randomUUID(),0L,DAY,DAY.plusDays(1),"Stale period"),actor)).isInstanceOf(ConflictException.class);
+    }
+
+    @ParameterizedTest
+    @EnumSource(SourceType.class)
+    void automationRespectsFinalizeReopenAndRetainsBothPublishedVersions(SourceType source) {
+        var f=fixture(true,true,false);long schedule=f.schedule();if(source==SourceType.CORRECTED)schedule=readerCorrection(f).scheduleId();
+        long period=reviewOneDay(schedule);var first=manual.create(f.employee(),input(CHECK_IN,8,0,0),OWNER);manual.create(f.employee(),input(CHECK_OUT,12,0,0),OWNER);
+        var sealed=periodService.finalizePeriod(period,new FinalizeRequest(1L,"First published source"),OWNER);
+        var oldDays=jdbc.queryForList("select * from attendance_finalized_days where period_version_id=?",sealed.periodVersionId());
+        assertThatThrownBy(()->periodService.reconcile(period,new com.peoplebase.api.attendance.dto.AttendancePeriodDtos.ReconciliationRequest(UUID.randomUUID(),2L,DAY,DAY.plusDays(1),"Forbidden while finalized"),OWNER)).isInstanceOf(ConflictException.class);
+        periodService.reopen(period,new ReopenRequest(2L,"Authorized source revision"),OWNER);
+        revisions.edit(f.employee(),first.id(),edit(0,DAY,DAY,8,15,0),OWNER);
+        var request=new com.peoplebase.api.attendance.dto.AttendancePeriodDtos.ReconciliationRequest(UUID.randomUUID(),3L,DAY,DAY.plusDays(1),"Reconcile reopened source");
+        assertThat(periodService.reconcile(period,request,OWNER).taskCount()).isOne();assertThat(automation.drain(10,OWNER).calculated()).isOne();
+        periodService.review(period,new StartReview(3L,"Review revised source"),OWNER);
+        var second=periodService.finalizePeriod(period,new FinalizeRequest(4L,"Second published source"),OWNER);
+        assertThat(second.currentFinalizedVersionNo()).isEqualTo(2);assertThat(second.periodVersionId()).isNotEqualTo(sealed.periodVersionId());
+        assertThat(jdbc.queryForList("select * from attendance_finalized_days where period_version_id=?",sealed.periodVersionId())).isEqualTo(oldDays);
+        assertThat(periodService.reconcile(period,request,OWNER).status()).isEqualTo("QUEUED");
+        assertThat(jdbc.queryForObject("select count(*) from attendance_period_versions where period_id=? and sealed",Long.class,period)).isEqualTo(2);
+    }
+
     @Test
     void selfCheckinFoundationPreservesLegacyDeviceNetworkAndGrantsOnUpgrade() {
         Flyway.configure().dataSource(jdbc.getDataSource()).cleanDisabled(false).load().clean();
