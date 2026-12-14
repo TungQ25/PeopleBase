@@ -1,3 +1,4 @@
+import { Finance } from "./Finance";
 import { Reconcile } from "./Reconcile";
 import { Issues } from "./Issues";
 import { Workflow } from "./Workflow";
@@ -42,6 +43,7 @@ export function Runs({ ctx }: { ctx: Context }) {
       {!!h.snapshotId && !pages.length && (
         <Reconcile history={data} ctx={ctx} />
       )}
+      {h.selectedRunId && <Finance ctx={ctx} run={h.selectedRunId} />}
       <Issues ctx={ctx} run={h.currentRunId} />
       {canExecute(h) &&
         !pages.length &&
