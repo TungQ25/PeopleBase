@@ -21,6 +21,12 @@ public final class MyAttendanceDtos {
                            LocalDate from, LocalDate to, List<Period> periods, Summary summary,
                            List<Day> days, Day today) {}
     public record CheckinReadiness(boolean ready, List<String> blockers, Long activeDeviceId) {}
+    public record MissingEvent(String eventType, boolean available, String reason) {}
+    public record MissingShift(long scheduledShiftId, String slot, LocalTime startTime, LocalTime endTime,
+                               LocalTime checkinFrom, LocalTime checkinTo, LocalTime checkoutFrom, LocalTime checkoutTo,
+                               List<MissingEvent> events) {}
+    public record MissingOptions(LocalDate workDate, String timezone, String utcOffset, LocalDate cutoffDate,
+                                 Long sourceCorrectionId, List<String> blockers, List<MissingShift> shifts) {}
 
     public static Summary summarize(List<Day> days) {
         var calculated = days.stream().filter(d -> d.attendance() != null

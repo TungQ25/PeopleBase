@@ -53,4 +53,18 @@ class MyAttendanceIntegrationTests {
         mvc.perform(get("/api/me/attendance/overview").with(user("fe03staff"))
                 .param("from","2026-12-15").param("to","2026-12-10")).andExpect(status().isBadRequest());
     }
+    @Test void missingLookupUsesConfiguredCutoffAndStoredOwnShifts() throws Exception {
+        mvc.perform(get("/api/me/attendance/missing-options").with(user("fe03staff")).param("workDate","2026-12-12"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.cutoffDate").value("2026-12-15"))
+                .andExpect(jsonPath("$.utcOffset").value("+07:00"))
+                .andExpect(jsonPath("$.shifts.length()").value(2))
+                .andExpect(jsonPath("$.shifts[0].events.length()").value(2));
+        mvc.perform(get("/api/me/attendance/missing-options").with(user("fe03staff")).param("workDate","2026-12-10"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.blockers[0]").value("Đã quá hạn yêu cầu bổ sung chấm công."));
+    }
+    @Test void missingLookupDoesNotBorrowAttendanceViewOrOwnerAuthority() throws Exception {
+        for(String actor:new String[]{"fe01staff","fe01owner"})
+            mvc.perform(get("/api/me/attendance/missing-options").with(user(actor)).param("workDate","2026-12-12"))
+                    .andExpect(status().isForbidden());
+    }
 }

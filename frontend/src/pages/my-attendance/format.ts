@@ -1,4 +1,4 @@
-import { timestamp } from "../../utils/localDateTime.ts";
+import { timestamp, parseValue } from "../../utils/localDateTime.ts";
 
 const labels: Record<string, string> = {
   MORNING_SHIFT: "Ca sáng", AFTERNOON_SHIFT: "Ca chiều", CHECK_IN: "Giờ vào", CHECK_OUT: "Giờ ra",
@@ -41,4 +41,11 @@ export function range(from: string, last: string) {
   const to = nextDate(last);
   if ((Date.parse(to) - Date.parse(from)) / 86400000 > 366) throw new Error("Chọn tối đa 366 ngày.");
   return { from, to };
+}
+export function proposedInstant(workDate: string, clock: string, offset: string) {
+  if (parseValue(date(workDate), "date") !== workDate || !parseValue(clock, "time") || !/^(Z|[+-]\d{2}:\d{2})$/.test(offset))
+    throw new Error("Ngày, giờ đề nghị hoặc múi giờ chưa hợp lệ.");
+  const value = Date.parse(`${workDate}T${clock}:00${offset}`);
+  if (!Number.isFinite(value)) throw new Error("Không chuyển được giờ đề nghị theo múi giờ lịch.");
+  return new Date(value).toISOString();
 }

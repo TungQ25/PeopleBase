@@ -14,6 +14,11 @@ import org.springframework.web.bind.annotation.*;
 public class MyAttendanceController {
     private final MyAttendanceService service;
     private final AttendanceCheckinReadinessService readiness;
+    private final MyMissingAttendanceService missing;
+    @GetMapping("/missing-options")
+    public MissingOptions missing(@RequestParam LocalDate workDate, Authentication actor) {
+        return missing.options(workDate,actor.getName());
+    }
     @GetMapping("/overview")
     public Overview overview(@RequestParam(required=false) LocalDate from, @RequestParam(required=false) LocalDate to, Authentication actor) {
         return service.overview(from,to,actor.getName());

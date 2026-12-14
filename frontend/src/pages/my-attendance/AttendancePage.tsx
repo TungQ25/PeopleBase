@@ -7,6 +7,8 @@ import { date, duration, eventTime, label, nextDate, range, time } from "./forma
 import { message, post, root, useData } from "./data";
 import type { Overview, Readiness } from "./types";
 import { History } from "./History";
+import type { HistoryRow } from "./History";
+import { MissingRequest } from "./MissingRequest";
 import "./attendance.css";
 
 export function AttendancePage() {
@@ -20,9 +22,12 @@ function Attendance() {
   const query = selection ? "?" + new URLSearchParams(selection) : "";
   const overview = useData<Overview>(root + "overview" + query, revision);
   const [rangeError, setRangeError] = useState("");
+  const [missing,setMissing] = useState<HistoryRow | true | null>(null);
+  const [notice,setNotice] = useState("");
   const data = overview.data;
   return <div className="page ma">
-    <PageHeader title="Chấm công của tôi" description="Theo dõi lịch làm việc và ghi nhận giờ vào, giờ ra của bạn." />
+    <PageHeader title="Chấm công của tôi" description="Theo dõi lịch làm việc và ghi nhận giờ vào, giờ ra của bạn." action={data && can("attendance.create_missing_request",["SELF"]) ? <button className="button button-primary" onClick={()=>setMissing(true)}>Đề nghị bổ sung chấm công</button> : undefined}/>
+    {notice && <Alert type="success" onClose={()=>setNotice("")}>{notice}</Alert>}
     {overview.state ?? (data && <>
       <div className="ma-toolbar">
         <label>Kỳ công<select aria-label="Kỳ công" value={data.periods.find(p => p.startDate === data.from && nextDate(p.endDate) === data.to)?.id ?? ""}
@@ -45,7 +50,7 @@ function Attendance() {
         ["Ca đi muộn / về sớm", data.summary.violationShifts], ["Ca thiếu lượt", data.summary.incompleteShifts],
       ].map(([name, value]) => <article className="panel" key={name}><span>{name}</span><strong>{value ?? "Chưa có dữ liệu"}</strong><small>Trong phần dữ liệu đã tính</small></article>)}</div>
       {data.summary.unavailableDays > 0 && <Alert type="info">Có {data.summary.unavailableDays} ngày chưa có kết quả hiện hành. Tổng hợp chỉ gồm {data.summary.calculatedDays} ngày đã tính; không phải công hưởng lương.</Alert>}
-      <div className="ma-columns"><History key={data.from + data.to + revision} data={data} /><aside className="ma-side"><section className="panel ma-panel">
+      <div className="ma-columns"><History key={data.from + data.to + revision} data={data} requestMissing={can("attendance.create_missing_request",["SELF"]) ? setMissing : undefined}/><aside className="ma-side"><section className="panel ma-panel">
         <h2>Chấm công hôm nay</h2><p>{date(data.businessDate)} · {data.timezone}</p>
         {!data.today.shifts.length && <EmptyState title="Hôm nay chưa có ca làm việc" description="Giờ vào, giờ ra vẫn do máy chủ kiểm tra theo lịch và điều kiện thực tế." />}
         {data.today.shifts.map(shift => {
@@ -60,6 +65,7 @@ function Attendance() {
         <dl><dt>Lịch được gán</dt><dd>{data.today.scheduleName ?? "Chưa được gán"}</dd><dt>Hiệu lực từ</dt><dd>{date(data.today.assignedFrom)}</dd></dl>
         <p>Lịch chỉ đọc. Liên hệ người có thẩm quyền khi cần điều chỉnh.</p>
       </section></aside></div>
+      {missing && <MissingRequest initialDate={missing===true ? data.businessDate : missing.day.workDate} initialShiftId={missing===true ? undefined : missing.shift.scheduledShiftId} close={()=>setMissing(null)} saved={text=>{setNotice(text);refresh(n=>n+1);}}/>}
     </>)}
   </div>;
 }

@@ -245,4 +245,22 @@ public class MissingAttendanceService {
     private ConflictException keyConflict() {
         return new ConflictException("Mã gửi yêu cầu đã được sử dụng cho dữ liệu khác.");
     }
+
+    /** Advisory SELF lookup. Reuse the writer's exact source, matching and duplicate checks without writing. */
+    java.util.List<com.peoplebase.api.attendance.dto.MyAttendanceDtos.MissingEvent> availableEvents(
+            Long employee, DayPreview day, Long shiftId, com.peoplebase.api.attendance.dto.ScheduledShiftPreviewDtos.Candidate candidate) {
+        var events = new java.util.ArrayList<com.peoplebase.api.attendance.dto.MyAttendanceDtos.MissingEvent>();
+        for (String event : java.util.List.of("CHECK_IN", "CHECK_OUT")) {
+            var revision = candidate.revision();
+            var proposed = AttendanceCalculationEngine.instant(day.workDate(),
+                    "CHECK_IN".equals(event) ? revision.checkinFrom() : revision.checkoutFrom(), ZoneId.of(day.settings().timezone()));
+            try {
+                requireMissing(employee, day, shiftId, event, proposed, null, day.sourceCorrectionId());
+                events.add(new com.peoplebase.api.attendance.dto.MyAttendanceDtos.MissingEvent(event, true, null));
+            } catch (BusinessRuleException | ConflictException blocked) {
+                events.add(new com.peoplebase.api.attendance.dto.MyAttendanceDtos.MissingEvent(event, false, blocked.getMessage()));
+            }
+        }
+        return java.util.List.copyOf(events);
+    }
 }
