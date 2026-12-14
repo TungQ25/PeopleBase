@@ -3,6 +3,7 @@ import { DateTimeField } from "../../components/DateTimeField";
 import { useState } from "react";
 import { useAuth } from "../../context/AuthContext";
 import { Alert } from "../../components/Common";
+import { WorkDays } from "./WorkDays";
 import { EmployeePicker } from "./EmployeePicker";
 import { scheduleName, root, post, useList, date } from "./data";
 import { type Schedule } from "./Schedules";
@@ -23,13 +24,34 @@ type Assignment = Creation & {
     details: string;
   }[];
 };
-export function Assignments() {
+export function Assignments({
+  canAssign,
+  canSeeDays,
+}: {
+  canAssign: boolean;
+  canSeeDays: boolean;
+}) {
   const { can } = useAuth();
-  if (!can("employee.view"))
-    return <EmployeePicker>{(id) => <Timeline id={id} />}</EmployeePicker>;
-  return <Directory />;
+  if (!canAssign || !can("employee.view"))
+    return (
+      <EmployeePicker>
+        {(id) => (
+          <>
+            {canAssign && <Timeline id={id} />}
+            {canSeeDays && (
+              <>
+                <h2>Lịch nhân viên</h2>
+                <WorkDays id={id} />
+              </>
+            )}
+          </>
+        )}
+      </EmployeePicker>
+    );
+  return <Directory canSeeDays={canSeeDays} />;
 }
-function Directory() {
+function Directory({ canSeeDays }: { canSeeDays: boolean }) {
+  const [showDays, openDays] = useState(false);
   const { can } = useAuth();
   const departments = useList<Department[]>("/api/departments");
   const catalog = useList<Schedule[]>(
@@ -157,7 +179,9 @@ function Directory() {
                     schedule={schedule}
                     catalog={catalog.data}
                     revision={revision}
-                    choose={() => {
+                    canSeeDays={canSeeDays}
+                    choose={(days) => {
+                      openDays(days);
                       pick(person);
                       requestAnimationFrame(() =>
                         document
@@ -212,14 +236,24 @@ function Directory() {
       </div>
       {target && (
         <div className="panel ws-panel" id="ws-history" key={target.id}>
-          <h2>
-            {target.fullName} · {target.employeeCode}
-          </h2>
-          <Timeline
-            id={target.id}
-            employee={target.fullName + " · " + target.employeeCode}
-            changed={() => reload((n) => n + 1)}
-          />
+          <div className="ws-bar">
+            <h2>
+              {showDays && "Lịch nhân viên · "}
+              {target.fullName} · {target.employeeCode}
+            </h2>
+            <button className="text-button" onClick={() => pick(undefined)}>
+              Đóng
+            </button>
+          </div>
+          {showDays && canSeeDays ? (
+            <WorkDays id={target.id} />
+          ) : (
+            <Timeline
+              id={target.id}
+              employee={target.fullName + " · " + target.employeeCode}
+              changed={() => reload((n) => n + 1)}
+            />
+          )}
         </div>
       )}
     </>
@@ -231,6 +265,7 @@ function AssignmentRow({
   schedule,
   catalog,
   revision,
+  canSeeDays,
   choose,
 }: {
   person: Employee;
@@ -238,7 +273,8 @@ function AssignmentRow({
   schedule: string;
   catalog?: Schedule[];
   revision: number;
-  choose: () => void;
+  canSeeDays: boolean;
+  choose: (days: boolean) => void;
 }) {
   const rows = useList<Assignment[]>(
     root +
@@ -269,9 +305,14 @@ function AssignmentRow({
       <td>{row ? date(row.effectiveFrom) : "—"}</td>
       <td>{row ? date(row.effectiveTo) : "—"}</td>
       <td>
-        <button className="text-button" onClick={choose}>
+        <button className="text-button" onClick={() => choose(false)}>
           Xem lịch sử
         </button>
+        {canSeeDays && (
+          <button className="text-button" onClick={() => choose(true)}>
+            Xem lịch
+          </button>
+        )}
       </td>
     </tr>
   );

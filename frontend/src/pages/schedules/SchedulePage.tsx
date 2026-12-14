@@ -1,7 +1,6 @@
 import { Cycles } from "../attendance/Cycles";
 import { Periods } from "../attendance/Periods";
 import { canViewPeriods } from "../../routes/permissions";
-import { WorkDays } from "./WorkDays";
 import { Calendar } from "./Calendar";
 import { Assignments } from "./Assignments";
 import { useState } from "react";
@@ -23,29 +22,26 @@ export function SchedulePage() {
   const [notice, set] = useState<{ tab: string; message: string }>();
   const [revision, refresh] = useState(0);
   const manage = can("attendance.manage_schedule", ["ORGANIZATION"]);
+  const canAssign = can("attendance.manage_assignment", ["ORGANIZATION"]);
+  const canSeeDays =
+    can("attendance.preview_schedule", ["ORGANIZATION"]) ||
+    can("attendance.view_schedule_source", [
+      "TEAM",
+      "DEPARTMENT",
+      "ORGANIZATION",
+    ]);
   const tabs = [
     { id: "week", label: "Lịch tuần", allowed: manage },
     { id: "shifts", label: "Ca làm việc", allowed: manage },
     {
       id: "assign",
       label: "Phân công",
-      allowed: can("attendance.manage_assignment", ["ORGANIZATION"]),
+      allowed: canAssign || canSeeDays,
     },
     {
       id: "calendar",
       label: "Ngày nghỉ",
       allowed: can("attendance.manage_calendar", ["ORGANIZATION"]),
-    },
-    {
-      id: "days",
-      label: "Lịch nhân viên",
-      allowed:
-        can("attendance.preview_schedule", ["ORGANIZATION"]) ||
-        can("attendance.view_schedule_source", [
-          "TEAM",
-          "DEPARTMENT",
-          "ORGANIZATION",
-        ]),
     },
     {
       id: "cycles",
@@ -58,13 +54,14 @@ export function SchedulePage() {
       allowed: canViewPeriods(account?.grants),
     },
   ].filter((t) => t.allowed);
-  const active = tabs.find((t) => t.id === params.get("tab")) ?? tabs[0];
+  const tab = params.get("tab");
+  const active =
+    tabs.find((t) => t.id === (tab === "days" ? "assign" : tab)) ?? tabs[0];
   const descriptions: Record<string, string> = {
     week: "Quản lý lịch tuần và các ca làm việc dùng chung.",
     shifts: "Thiết lập giờ làm việc và khoảng nhận giờ vào, ra.",
     assign: "Theo dõi lịch làm việc của nhân viên theo ngày hiệu lực.",
     calendar: "Quản lý ngày nghỉ cả ngày trên lịch làm việc.",
-    days: "Xem trước, sinh lịch và kiểm tra lịch hiệu lực của từng nhân viên.",
   };
   function saved(message: string) {
     set({ tab: active.id, message });
@@ -119,11 +116,12 @@ export function SchedulePage() {
         {(active.id === "week" || active.id === "shifts") && (
           <Catalog saved={saved} week={active.id === "week"} />
         )}
-        {active.id === "assign" && <Assignments />}
+        {active.id === "assign" && (
+          <Assignments canAssign={canAssign} canSeeDays={canSeeDays} />
+        )}
         {active.id === "calendar" && <Calendar />}
         {active.id === "cycles" && <Cycles />}
         {active.id === "periods" && <Periods />}
-        {active.id === "days" && <WorkDays />}
       </section>
     </div>
   );

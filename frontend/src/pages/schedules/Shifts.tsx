@@ -111,7 +111,7 @@ export function Shifts({ items, saved }: { items: Shift[]; saved: Saved }) {
                   Chi tiết
                 </button>{" "}
                 <button className="text-button" onClick={() => set(s)}>
-                  Phiên bản mới
+                  Chỉnh sửa
                 </button>
               </td>
             </tr>
@@ -123,6 +123,26 @@ export function Shifts({ items, saved }: { items: Shift[]; saved: Saved }) {
         giúp xác định lượt chấm thuộc ca nào. Số phút cho phép dùng để xét vi
         phạm, không làm thay đổi giờ thực tế.
       </p>
+      <figure className="ws-late-example">
+        <dl>
+          <div>
+            <dt>Giờ vào thực tế</dt>
+            <dd>08:49</dd>
+          </div>
+          <div>
+            <dt>Giờ bắt đầu ca</dt>
+            <dd>08:30</dd>
+          </div>
+          <div>
+            <dt>Số phút đi muộn thực tế</dt>
+            <dd>19 phút</dd>
+          </div>
+        </dl>
+        <figcaption>
+          Ví dụ minh họa cách tính thời gian đi muộn, không phải dữ liệu chấm
+          công thực tế.
+        </figcaption>
+      </figure>
       <CreationHistory
         entries={matches.flatMap((s) =>
           s.revisions.map((r) => ({
@@ -161,15 +181,17 @@ export function Shifts({ items, saved }: { items: Shift[]; saved: Saved }) {
       )}
       {edit !== undefined && (
         <Editor
-          submit="Lưu ca"
+          submit={edit ? "Lưu thay đổi" : "Lưu ca"}
           hint={
             <>
-              <strong>Bảo toàn lịch sử</strong>Không thay đổi hồi tố ca đã bắt
-              đầu hoặc kết thúc. Nhập giờ 24h và kiểm tra khoảng nhận giờ của
-              từng ca.
+              <strong>Bảo toàn lịch sử</strong>
+              {edit &&
+                "Thay đổi sẽ tạo phiên bản mới từ ngày hiệu lực đã chọn. Lịch sử trước đó được giữ nguyên. "}
+              Không thay đổi hồi tố ca đã bắt đầu hoặc kết thúc. Nhập giờ 24h và
+              kiểm tra khoảng nhận giờ của từng ca.
             </>
           }
-          title={edit ? "Phiên bản ca mới" : "Tạo ca làm việc"}
+          title={edit ? "Chỉnh sửa ca làm việc" : "Tạo ca làm việc"}
           close={() => set(undefined)}
           save={async (v) => {
             const definition = {

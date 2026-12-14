@@ -472,3 +472,41 @@
 .ws-config .ws-grid button.special {
   font-weight: 700;
 }
+.ws-late-example {
+  margin: 16px 0;
+  font-size: var(--font-small);
+}
+.ws-late-example dl {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0 0 10px;
+}
+.ws-late-example dt,
+.ws-late-example figcaption {
+  font-size: var(--font-caption);
+  color: var(--muted);
+}
+.ws-late-example dd {
+  margin: 5px 0 0;
+  font-weight: 600;
+}
+.ws-assign-results td:last-child .text-button {
+  white-space: nowrap;
+}
+@media (max-width: 600px) {
+  .ws-late-example dl {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  .ws-late-example dl div {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .ws-late-example dd {
+    margin: 0;
+    white-space: nowrap;
+  }
+}

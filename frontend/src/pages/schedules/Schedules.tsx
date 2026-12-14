@@ -150,7 +150,7 @@ export function Schedules({
                     set(s);
                   }}
                 >
-                  Phiên bản mới
+                  Chỉnh sửa
                 </button>
               </td>
             </tr>
@@ -196,11 +196,13 @@ export function Schedules({
           hint={
             <>
               <strong>Quy tắc lịch tuần</strong>Chọn ca từ danh mục. Chủ nhật
-              luôn nghỉ. Phiên bản mới giữ nguyên lịch sử phân công.
+              luôn nghỉ.{" "}
+              {edit &&
+                "Thay đổi sẽ tạo phiên bản mới từ ngày hiệu lực đã chọn. Lịch sử phân công trước đó được giữ nguyên."}
             </>
           }
-          submit="Lưu lịch"
-          title={edit ? "Phiên bản mới · " + edit.code : "Tạo lịch tuần"}
+          submit={edit ? "Lưu thay đổi" : "Lưu lịch"}
+          title={edit ? "Chỉnh sửa lịch làm việc" : "Tạo lịch tuần"}
           close={() => set(undefined)}
           save={async (v) => {
             const days: Day[] = [];

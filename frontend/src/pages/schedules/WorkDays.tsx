@@ -4,7 +4,6 @@ import { useState } from "react";
 import { request, errorMessage } from "../../api/client";
 import { useAuth } from "../../context/AuthContext";
 import { Alert, LoadingState } from "../../components/Common";
-import { EmployeePicker } from "./EmployeePicker";
 import { root, post, date, slots, type Slot } from "./data";
 import { Table, Editor } from "./common";
 
@@ -31,10 +30,7 @@ export type WorkDay = {
 };
 type Projection = { days: WorkDay[]; checkedAt: string };
 type Generated = { shifts: { created: boolean }[] };
-export function WorkDays() {
-  return <EmployeePicker>{(id) => <Days id={id} />}</EmployeePicker>;
-}
-function Days({ id }: { id: number }) {
+export function WorkDays({ id }: { id: number }) {
   const { can } = useAuth();
   const path = "employees/" + id + "/scheduled-shifts";
   const preview = can("attendance.preview_schedule", ["ORGANIZATION"]),
