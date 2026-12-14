@@ -36,7 +36,7 @@ public class MissingAttendanceQueryService {
 
     private static final String FIELDS = """
             select m.request_id, m.target_employee_id, s.work_date, m.scheduled_shift_id, m.event_type,
-                   m.proposed_event_at, m.intake_source, m.received_at, w.submitted_at, w.status, w.version
+                   m.proposed_event_at, m.intake_source, m.received_at, w.submitted_at, w.status, w.version,m.source_correction_id
             """;
     private static final String SOURCE = """
             from missing_attendance_requests m join workflow_requests w on w.id=m.request_id
@@ -87,7 +87,7 @@ public class MissingAttendanceQueryService {
             events.add(new Event("WITHDRAWN", row.cancelled(), row.cancelledBy(), row.cancelReason(), null, null, null));
         if (d.logId() != null)
             events.add(new Event("APPLIED", row.recorded(), row.appliedBy(), row.applyReason(),
-                    d.decisionId(), d.logId(), d.runId()));
+                    d.decisionId(), d.logId(), d.runId(),d.sourceType()));
         return new History(id, r.version(), List.copyOf(events));
     }
 
@@ -101,7 +101,8 @@ public class MissingAttendanceQueryService {
                 ,w.requester_id,w.reason,w.evidence_asset_id,w.cancelled_at,w.cancellation_reason,
                 w.updated_by_id,t.id task_id,t.assigned_to_id,d.id decision_id,d.task_outcome decision,d.decided_at,
                 d.actor_id reviewer,d.reason decision_reason,l.id log_id,l.recorded_at,l.actor_id applied_by,
-                a.reason apply_reason,cast(a.after_data->'values'->>'runId' as bigint) run_id
+                a.reason apply_reason,cast(a.after_data->'values'->>'runId' as bigint) run_id,
+                case when l.id is not null then coalesce(a.after_data->'values'->>'sourceType','BASE') end run_source_type
                 """ + SOURCE + """
                 left join approval_tasks t on t.request_id=w.id and t.step_no=w.current_step_no and t.status='PENDING'
                 left join approval_decisions d on d.request_id=w.id
@@ -112,7 +113,7 @@ public class MissingAttendanceQueryService {
                 """, (rs,n) -> new Row(new Detail(summary(rs), rs.getLong("requester_id"), rs.getString("reason"),
                         rs.getObject("evidence_asset_id", Long.class), rs.getObject("task_id", Long.class),
                         rs.getObject("assigned_to_id", Long.class), rs.getObject("decision_id", Long.class),
-                        rs.getObject("log_id", Long.class), rs.getObject("run_id", Long.class)),
+                        rs.getObject("log_id", Long.class), rs.getObject("run_id", Long.class),rs.getString("run_source_type")),
                         rs.getString("decision"), instant(rs,"decided_at"), rs.getObject("reviewer", Long.class),
                         rs.getString("decision_reason"), instant(rs,"cancelled_at"), rs.getObject("updated_by_id", Long.class),
                         rs.getString("cancellation_reason"), instant(rs,"recorded_at"), rs.getObject("applied_by", Long.class),
@@ -143,7 +144,7 @@ public class MissingAttendanceQueryService {
                 rs.getObject("work_date", LocalDate.class), rs.getLong("scheduled_shift_id"),
                 AttendanceEventType.valueOf(rs.getString("event_type")), instant(rs,"proposed_event_at"),
                 IntakeSource.valueOf(rs.getString("intake_source")), instant(rs,"received_at"),
-                instant(rs,"submitted_at"), WorkflowRequestStatus.valueOf(rs.getString("status")), rs.getLong("version"));
+                instant(rs,"submitted_at"), WorkflowRequestStatus.valueOf(rs.getString("status")), rs.getLong("version"),rs.getObject("source_correction_id",Long.class));
     }
 
     private Instant instant(ResultSet rs, String name) throws SQLException {

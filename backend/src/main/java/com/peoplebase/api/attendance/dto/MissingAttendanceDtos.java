@@ -26,7 +26,7 @@ public final class MissingAttendanceDtos {
             @NotNull @JsonDeserialize(using = EventTypeDeserializer.class) AttendanceEventType eventType,
             @NotNull @JsonDeserialize(using = InstantDeserializer.class) Instant proposedEventAt,
             @NotBlank @Size(max = 2000) String reason,
-            @Positive Long sourceCorrectionId) {
+            @Positive @JsonDeserialize(using = AssetIdDeserializer.class) Long sourceCorrectionId) {
         public SelfRequest(UUID requestKey,Long scheduledShiftId,AttendanceEventType eventType,Instant proposedEventAt,String reason) {
             this(requestKey,scheduledShiftId,eventType,proposedEventAt,reason,null);
         }
@@ -74,13 +74,17 @@ public final class MissingAttendanceDtos {
 
     public record Summary(long requestId, long employeeId, LocalDate workDate, long scheduledShiftId,
                           AttendanceEventType eventType, Instant proposedEventAt, IntakeSource intakeSource,
-                          Instant receivedAt, Instant submittedAt, WorkflowRequestStatus status, long version) {}
+                          Instant receivedAt, Instant submittedAt, WorkflowRequestStatus status, long version,Long sourceCorrectionId) {}
 
     public record Detail(Summary request, long requesterId, String reason, Long evidenceAssetId,
-                         Long pendingTaskId, Long assignedToId, Long decisionId, Long logId, Long runId) {}
+                         Long pendingTaskId, Long assignedToId, Long decisionId, Long logId, Long runId,String sourceType) {}
 
     public record Event(String action, Instant occurredAt, Long actorId, String reason,
-                        Long decisionId, Long logId, Long runId) {}
+                        Long decisionId, Long logId, Long runId,String sourceType) {
+        public Event(String action,Instant occurredAt,Long actorId,String reason,Long decisionId,Long logId,Long runId) {
+            this(action,occurredAt,actorId,reason,decisionId,logId,runId,runId==null?null:"BASE");
+        }
+    }
 
     public record History(long requestId, long version, List<Event> events) {}
 }

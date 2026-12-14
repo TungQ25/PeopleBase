@@ -314,6 +314,8 @@ class ManualAttendanceIntegrationTests {
     @Autowired com.peoplebase.api.attendance.service.AttendanceAutomationProcessor automationProcessor;
     @Autowired com.peoplebase.api.overtime.service.OvertimeAutomationService overtimeAutomation;
     @Autowired com.peoplebase.api.attendance.service.ScheduleConsumerReconciliationService consumerReconciliation;
+    @Autowired com.peoplebase.api.employee.service.EmployeeIdentityService automationCalendar;
+    @Autowired org.springframework.context.ApplicationContext automationContext;
     @Autowired com.peoplebase.api.auth.security.JwtTokenService deviceJwt;
     @Autowired com.peoplebase.api.auth.repository.UserAccountRepository deviceAccounts;
     long ownerId, settingsId, departmentId, teamId, positionId;
@@ -5441,6 +5443,9 @@ class ManualAttendanceIntegrationTests {
         assertThat(automationQueue.enqueue(f.employee(),DAY,DAY.plusDays(1),key,"Reconcile",actor)).isEqualTo(tasks);
         assertThat(count("select count(*) from attendance_automation_tasks")).isOne();
         assertThatThrownBy(()->automationQueue.enqueue(f.employee(),DAY,DAY.plusDays(1),key,"Other reason",actor)).isInstanceOf(ConflictException.class);
+        long otherEmployee=id("select employee_id from user_accounts where username=?",member());
+        assertThatThrownBy(()->jdbc.update("update attendance_automation_tasks set employee_id=? where id=?",otherEmployee,tasks.getFirst())).isInstanceOf(org.springframework.dao.DataAccessException.class);
+        assertThatThrownBy(()->jdbc.update("delete from attendance_automation_tasks where id=?",tasks.getFirst())).isInstanceOf(org.springframework.dao.DataAccessException.class);
         var first=automationQueue.claim(1,actor).getFirst();assertThat(automationQueue.claim(1,actor)).isEmpty();
         clock.time.set(clock.instant().plusSeconds(121));var recovered=automationQueue.claim(1,actor).getFirst();assertThat(recovered.token()).isNotEqualTo(first.token());
         automationQueue.failed(first,"STALE_WORKER",actor);assertThat(count("select count(*) from attendance_automation_attempts")).isZero();
@@ -5472,7 +5477,7 @@ class ManualAttendanceIntegrationTests {
         }else assertThat(batch.calculated()).isOne();
         assertThat(count("select count(*) from current_attendance_calculations where employee_id=?",f.employee())).isOne();
         assertThat(jdbc.queryForObject("select presence from attendance_calculation_results where employee_id=?",String.class,f.employee())).isEqualTo("ABSENT");
-        assertThat(automationQueue.status(f.employee(),DAY,DAY.plusDays(1),OWNER).getFirst().get("state")).isEqualTo("DONE");
+        assertThat(automationQueue.status(f.employee(),DAY,DAY.plusDays(1),OWNER).getFirst().state()).isEqualTo("DONE");
         assertThat(automation.scan(DAY,DAY.plusDays(1),OWNER)).isZero();assertThat(automation.drain(10,OWNER).claimed()).isZero();
         if(mode.equals("REPLAY")) {
             long before=count("select count(*) from attendance_calculation_runs");automationQueue.enqueue(f.employee(),DAY,DAY.plusDays(1),UUID.randomUUID(),"Explicit replay",OWNER);
@@ -5489,7 +5494,7 @@ class ManualAttendanceIntegrationTests {
         jdbc.update("update contracts set status='ACTIVE',finalized_by_id=?,finalized_at=?,version=version+1 where id=?",ownerId,Timestamp.from(clock.instant()),contract);
         String reviewer=member();long request=calculationPaidOtRequest(f.employee(),f.schedule(),date,reviewer);
         long detail=id("select id from overtime_request_details where request_id=?",request);
-        id("insert into attendance_periods(cycle_id,start_date,end_date,created_by_id) select cycle_id,?,?,? from attendance_cycle_schedules where schedule_id=? returning id",date,date,ownerId,f.schedule());
+        long period=id("insert into attendance_periods(cycle_id,start_date,end_date,created_by_id) select cycle_id,?,?,? from attendance_cycle_schedules where schedule_id=? returning id",date,date,ownerId,f.schedule());
         clock.time.set(at(date,19,0,0));
         for(var event:List.of(new CreateManualLogRequest(date,CHECK_IN,at(date,8,0,0),"Normal in",code(),null),new CreateManualLogRequest(date,CHECK_OUT,at(date,12,0,0),"Normal out",code(),null),new CreateManualLogRequest(date,CHECK_IN,at(date,18,0,0),"OT in",code(),null)))manual.create(f.employee(),event,OWNER);
         if(!mode.equals("MISSING"))manual.create(f.employee(),new CreateManualLogRequest(date,CHECK_OUT,clock.instant(),"OT out",code(),null),OWNER);
@@ -5501,7 +5506,7 @@ class ManualAttendanceIntegrationTests {
         automationQueue.enqueue(f.employee(),date,date.plusDays(1),UUID.randomUUID(),"Automatic OT source",OWNER);automation.drain(10,OWNER);
         if(mode.equals("ROLLBACK")) {
             assertThat(count("select count(*) from overtime_calculations")).isZero();assertThat(count("select count(*) from current_attendance_calculations")).isOne();
-            assertThat(automationQueue.status(f.employee(),date,date.plusDays(1),OWNER).getFirst().get("state")).isEqualTo("WAITING");
+            assertThat(automationQueue.status(f.employee(),date,date.plusDays(1),OWNER).getFirst().state()).isEqualTo("WAITING");
             jdbc.execute("drop trigger fail_auto_ot on audit_logs");jdbc.execute("drop function fail_auto_ot()");clock.time.set(clock.instant().plusSeconds(31));automation.drain(10,OWNER);
         }
         assertThat(count("select count(*) from overtime_confirmation_versions")).isZero();assertThat(count("select count(*) from overtime_postings")).isZero();
@@ -5515,15 +5520,27 @@ class ManualAttendanceIntegrationTests {
             overtimeAutomation.processDay(f.employee(),date,OWNER);assertThat(count("select count(*) from overtime_deadline_events where detail_id=?",detail)).isOne();
             var confirmed=calculationOtConfirm.act(f.employee(),request,detail,new com.peoplebase.api.overtime.dto.OvertimeConfirmationDtos.Command(UUID.randomUUID(),com.peoplebase.api.overtime.dto.OvertimeConfirmationDtos.Operation.CONFIRM,0,calculated,null,null,null,"Late confirmation reviewed"),reviewer);
             assertThat(confirmed.overdue()).isTrue();assertThat(count("select count(*) from overtime_issues where detail_id=? and code='OVERDUE_CONFIRMATION' and resolved_at is null",detail)).isZero();
+            long confirmation=id("select id from overtime_confirmation_versions where detail_id=? and version_no=1",detail);
+            calculationOtPosting.act(f.employee(),request,new com.peoplebase.api.overtime.dto.OvertimeCompensationDtos.Command(UUID.randomUUID(),com.peoplebase.api.overtime.dto.OvertimeCompensationDtos.Operation.POST_PAID,List.of(confirmation),null,null,"Authorized paid source after late review"),reviewer);
+            for(long issue:jdbc.queryForList("select issue_id from reviewable_attendance_issues where employee_id=? and code='UNMATCHED'",Long.class,f.employee()))
+                reviews.review(f.employee(),issue,new ReviewRequest(ReviewAction.MATCHED_TO_OVERTIME,"Evidence belongs to approved and human-confirmed OT"),OWNER);
+            clock.time.set(at(date.plusDays(1),0,0,0));periodService.review(period,new StartReview(0L,"Review automatic Attendance and human-confirmed OT"),OWNER);
+            var readiness=periodReadiness.read(period,OWNER);assertThat(readiness.ready()).as("%s",readiness).isTrue();
+            assertThat(periodService.finalizePeriod(period,new FinalizeRequest(1L,"Publish reconciled source"),OWNER).employeeDayCount()).isOne();
+            assertThat(count("select count(*) from overtime_postings where detail_id=? and posting_kind='GRANT'",detail)).isOne();
         }
     }
 
     @ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings={"MISSING","STALE","LEAVE","OT"})
+    @org.junit.jupiter.params.provider.ValueSource(strings={"MISSING","STALE","LEAVE","OT","APPLIED"})
     void correctedSourcesPinMissingAndExposeBenefitReconciliation(String mode) {
         var f=fixture(true,true,false);String person=account(f.employee());grant(person,"SELF",MissingAttendanceService.CREATE);
         com.peoplebase.api.attendance.dto.MissingAttendanceDtos.Receipt old=null;
         if(mode.equals("STALE"))old=missing.submitSelf(missingInput(f,8),person);
+        if(mode.equals("APPLIED")) {
+            missingPeriod(f);old=missing.submitSelf(missingInput(f,8),person);
+            assertThat(missingWorkflow.act(old.requestId(),workflowCommand(old,Operation.APPROVE),OWNER).status()).isEqualTo("COMPLETED");
+        }
         if(mode.equals("LEAVE"))approveMorningLeave(f);
         if(mode.equals("OT")) {
             clock.time.set(at(DAY,8,0,0));laborContract(f.employee(),DAY,null);calculationPaidOtRequest(f.employee(),f.schedule(),DAY,member());endDay();
@@ -5535,6 +5552,8 @@ class ManualAttendanceIntegrationTests {
             id("insert into attendance_periods(cycle_id,start_date,end_date,created_by_id) select cycle_id,?,?,? from attendance_cycle_schedules where schedule_id=? returning id",DAY,DAY.plusDays(6),ownerId,corrected.scheduleId());
             var result=missingWorkflow.act(receipt.requestId(),workflowCommand(receipt,Operation.APPROVE),OWNER);
             assertThat(result.status()).isEqualTo("COMPLETED");
+            assertThat(missingQueries.detail(f.employee(),receipt.requestId(),OWNER).sourceType()).isEqualTo("CORRECTED");
+            assertThat(missingQueries.detail(f.employee(),receipt.requestId(),OWNER).request().sourceCorrectionId()).isEqualTo(corrected.id());
             assertThat(count("select count(*) from attendance_logs where missing_request_id=? and source='MANUAL'",receipt.requestId())).isOne();
             assertThat(count("select count(*) from current_schedule_source_reconciliations where employee_id=?",f.employee())).isOne();
             assertThat(count("select count(*) from missing_attendance_schedule_sources where request_id=? and source_correction_id=?",receipt.requestId(),corrected.id())).isOne();
@@ -5543,15 +5562,21 @@ class ManualAttendanceIntegrationTests {
             var stale=old;
             assertThatThrownBy(()->missingWorkflow.act(stale.requestId(),workflowCommand(stale,Operation.APPROVE),OWNER)).isInstanceOf(ConflictException.class);
             assertThat(count("select count(*) from attendance_logs")).isZero();
+        }else if(mode.equals("APPLIED")) {
+            automationQueue.enqueue(f.employee(),DAY,DAY.plusDays(1),UUID.randomUUID(),"Re-evaluate applied raw history",OWNER);
+            assertThat(automation.drain(10,OWNER).calculated()).isOne();
+            assertThat(count("select count(*) from current_schedule_source_reconciliations where employee_id=?",f.employee())).isOne();
+            assertThat(count("select count(*) from attendance_logs where missing_request_id=?",old.requestId())).isOne();
+            assertThat(missingQueries.detail(f.employee(),old.requestId(),OWNER).sourceType()).isEqualTo("BASE");
         }else {
             automationQueue.enqueue(f.employee(),DAY,DAY.plusDays(1),UUID.randomUUID(),"Review corrected benefits",OWNER);
             assertThat(automation.drain(10,OWNER).failed()).isOne();
             assertThat(count("select count(*) from overtime_confirmation_versions")).isZero();
             if(mode.equals("LEAVE"))assertThat(count("select count(*) from leave_effective_slots where employee_id=?",f.employee())).isOne();
         }
-        assertThat(consumerReconciliation.read(f.employee(),DAY,OWNER).get("sourceType")).isEqualTo("CORRECTED");
+        assertThat(consumerReconciliation.read(f.employee(),DAY,OWNER).sourceType()).isEqualTo("CORRECTED");
         assertThat(count("select count(*) from attendance_schedule_consumer_reviews where correction_id=?",corrected.id())).isPositive();
-        if(!mode.equals("MISSING"))assertThat(count("select count(*) from attendance_schedule_consumer_reviews where correction_id=? and status='REQUIRES_REVIEW'",corrected.id())).isPositive();
+        if(!Set.of("MISSING","APPLIED").contains(mode))assertThat(count("select count(*) from attendance_schedule_consumer_reviews where correction_id=? and status='REQUIRES_REVIEW'",corrected.id())).isPositive();
     }
 
     @ParameterizedTest
@@ -5597,6 +5622,90 @@ class ManualAttendanceIntegrationTests {
         assertThat(jdbc.queryForList("select * from attendance_finalized_days where period_version_id=?",sealed.periodVersionId())).isEqualTo(oldDays);
         assertThat(periodService.reconcile(period,request,OWNER).status()).isEqualTo("QUEUED");
         assertThat(jdbc.queryForObject("select count(*) from attendance_period_versions where period_id=? and sealed",Long.class,period)).isEqualTo(2);
+    }
+
+    @Test
+    void automationBackgroundTickCompletesPendingSelfEvidence() throws Exception {
+        assertThat(automationContext.getBeansOfType(com.peoplebase.api.attendance.service.AttendanceAutomationJob.class)).isEmpty();
+        var f=fixture(true,true,false);var date=DAY.plusDays(1);String person=account(f.employee()),token=deviceKey();
+        grant(person,"SELF","attendance.register_device");grant(person,"SELF","attendance.self_checkin");clock.time.set(at(date,8,0,0));
+        var device=deviceManagement.register(new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Register(UUID.randomUUID(),"Background self",token),person);
+        deviceManagement.manage(f.employee(),device.id(),new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Manage(UUID.randomUUID(),com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.DeviceAction.ACTIVATE,"Independent activation"),OWNER);
+        deviceManagement.network(new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Network(UUID.randomUUID(),"BACKGROUND",0,"192.0.2.0/24",clock.instant(),null,asset(ownerId),"Approved fixture network"),OWNER);
+        var peer=new org.springframework.mock.web.MockHttpServletRequest();peer.setRemoteAddr("192.0.2.1");
+        selfCheckin.record(new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Checkin(UUID.randomUUID(),CHECK_IN,device.id()),token,peer,person);
+        clock.time.set(at(date,11,59,0));var out=selfCheckin.record(new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Checkin(UUID.randomUUID(),CHECK_OUT,device.id()),token,peer,person);
+        assertThat(out.status()).isEqualTo("PENDING_SHIFT_END");assertThat(count("select count(*) from attendance_calculation_runs")).isZero();
+        var raw=jdbc.queryForList("select * from attendance_logs order by id");clock.time.set(at(date,12,1,0));
+        assertThatThrownBy(()->new com.peoplebase.api.attendance.service.AttendanceAutomationJob(automation,automationCalendar,clock,"",0)).isInstanceOf(IllegalStateException.class);
+        var job=new com.peoplebase.api.attendance.service.AttendanceAutomationJob(automation,automationCalendar,clock,OWNER,1);
+        new com.peoplebase.api.attendance.service.AttendanceAutomationJob(automation,automationCalendar,clock,"unassigned-automation@peoplebase.test",1).tick();
+        assertThat(count("select count(*) from attendance_automation_tasks")).isZero();
+        var completed=new java.util.concurrent.CountDownLatch(1);var scheduler=Executors.newSingleThreadScheduledExecutor();
+        var scheduled=scheduler.scheduleWithFixedDelay(()->{job.tick();if(count("select count(*) from current_attendance_calculations where employee_id=? and work_date=?",f.employee(),date)==1)completed.countDown();},0,50,TimeUnit.MILLISECONDS);
+        try{assertThat(completed.await(25,TimeUnit.SECONDS)).isTrue();}finally{scheduled.cancel(false);scheduler.shutdown();assertThat(scheduler.awaitTermination(25,TimeUnit.SECONDS)).isTrue();}
+        assertThat(jdbc.queryForObject("select normal_working_seconds from attendance_calculation_results where employee_id=? and work_date=?",BigDecimal.class,f.employee(),date)).isEqualByComparingTo("14340");
+        assertThat(jdbc.queryForList("select * from attendance_logs order by id")).isEqualTo(raw);
+        assertThat(count("select count(*) from attendance_automation_attempts where outcome='CALCULATED'")).isOne();
+    }
+
+    @Test
+    void automationClaimIdentityAndFairRecoveryProtectNewWork() {
+        var f=fixture(true,false,false);automationQueue.enqueue(f.employee(),DAY,DAY.plusDays(1),UUID.randomUUID(),"Missing policy source",OWNER);
+        assertThat(automation.drain(1,OWNER).failed()).isOne();clock.time.set(clock.instant().plusSeconds(31));policy();
+        automationQueue.enqueue(f.employee(),DAY.plusDays(1),DAY.plusDays(2),UUID.randomUUID(),"Fresh source first",OWNER);
+        var claim=automationQueue.claim(1,OWNER).getFirst();assertThat(claim.date()).isEqualTo(DAY.plusDays(1));
+        long other=id("select employee_id from user_accounts where username=?",member());
+        var forged=new com.peoplebase.api.attendance.service.AttendanceAutomationQueue.Claim(claim.id(),other,claim.date(),claim.sequence(),claim.token(),claim.reason());
+        assertThatThrownBy(()->automationProcessor.process(forged,OWNER)).isInstanceOf(ConflictException.class);
+        assertThat(automationProcessor.process(claim,OWNER)).isEqualTo("PENDING_SHIFT_END");
+        assertThat(count("select count(*) from attendance_calculation_runs")).isZero();
+        String tokyo=tx().execute(s->{jdbc.execute("set local time zone 'Asia/Tokyo'");return jdbc.queryForObject("select attendance_automation_source_key(?,?,?)",String.class,f.employee(),DAY,Timestamp.from(clock.instant()));});
+        String newYork=tx().execute(s->{jdbc.execute("set local time zone 'America/New_York'");return jdbc.queryForObject("select attendance_automation_source_key(?,?,?)",String.class,f.employee(),DAY,Timestamp.from(clock.instant()));});
+        assertThat(tokyo).isEqualTo(newYork);
+    }
+
+    @Test
+    void automationUpgradePreservesV48ResultsMissingDraftAndGrants() {
+        Flyway.configure().dataSource(jdbc.getDataSource()).cleanDisabled(false).load().clean();
+        Flyway.configure().dataSource(jdbc.getDataSource()).target("48").load().migrate();seedOrganization();
+        var f=fixture(true,true,false);manual.create(f.employee(),input(CHECK_IN,8,0,0),OWNER);
+        String sender=account(f.employee());grant(sender,"SELF","attendance.calculate");long senderId=id("select id from user_accounts where username=?",sender);
+        tx().executeWithoutResult(s->{
+            long request=id("insert into workflow_requests(request_code,request_type,requester_id,target_employee_id,reason) values (?,'MISSING_ATTENDANCE',?,?,'Legacy missing draft') returning id",code(),senderId,f.employee());
+            jdbc.update("insert into missing_attendance_requests(request_id,target_employee_id,scheduled_shift_id,event_type,proposed_event_at,intake_source,received_at) values (?,?,?,'CHECK_OUT',?,'SELF_SERVICE',?)",request,f.employee(),f.base(),Timestamp.from(at(DAY,12,0,0)),Timestamp.from(clock.instant()));
+        });
+        var missingBefore=jdbc.queryForList("select to_jsonb(m)-'source_correction_id' snapshot from missing_attendance_requests m");
+        var logs=jdbc.queryForList("select * from attendance_logs");var runs=jdbc.queryForList("select * from attendance_calculation_runs");var results=jdbc.queryForList("select * from attendance_calculation_results");
+        var audit=jdbc.queryForList("select * from audit_logs");var roles=jdbc.queryForList("select * from role_permissions");var levels=jdbc.queryForList("select * from management_level_permissions");
+        assertThat(flyway.migrate().migrationsExecuted).isOne();flyway.validate();assertThat(flyway.migrate().migrationsExecuted).isZero();
+        assertThat(jdbc.queryForList("select to_jsonb(m)-'source_correction_id' snapshot from missing_attendance_requests m")).isEqualTo(missingBefore);
+        assertThat(jdbc.queryForList("select * from attendance_logs")).isEqualTo(logs);assertThat(jdbc.queryForList("select * from attendance_calculation_runs")).isEqualTo(runs);
+        assertThat(jdbc.queryForList("select * from attendance_calculation_results")).isEqualTo(results);assertThat(jdbc.queryForList("select * from audit_logs")).isEqualTo(audit);
+        assertThat(jdbc.queryForList("select * from role_permissions")).isEqualTo(roles);assertThat(jdbc.queryForList("select * from management_level_permissions")).isEqualTo(levels);
+        assertThat(count("select count(*) from attendance_automation_tasks")).isZero();assertThat(count("select count(*) from missing_attendance_schedule_sources")).isZero();
+    }
+
+    @Test
+    void automationApiUsesCurrentScopedAuthorityAndRejectsClientActorFields() throws Exception {
+        var f=fixture(true,true,false);String actor=member();String path="/api/attendance/employees/"+f.employee()+"/automation";
+        var body=Map.of("requestKey",UUID.randomUUID(),"from",DAY,"to",DAY.plusDays(1),"reason","Authorized API reconciliation");String content=json.writeValueAsString(body);
+        mvc.perform(post(path).contentType("application/json").content(content)).andExpect(status().isUnauthorized());
+        mvc.perform(post("/api/attendance/automation/process").with(user(actor))).andExpect(status().isForbidden());
+        grant(actor,"SELF","attendance.calculate");mvc.perform(post(path).with(user(actor)).contentType("application/json").content(content)).andExpect(status().isForbidden());
+        grant(actor,"ORGANIZATION","attendance.calculate");
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(content.replace("}",",\"actorId\":1}"))).andExpect(status().isBadRequest());
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(content)).andExpect(status().isOk());
+        mvc.perform(get(path).with(user(actor)).param("from",DAY.toString()).param("to",DAY.plusDays(1).toString())).andExpect(status().isForbidden());
+        grant(actor,"ORGANIZATION","attendance.view");
+        mvc.perform(get(path).with(user(actor)).param("from",DAY.toString()).param("to",DAY.plusDays(1).toString())).andExpect(status().isOk()).andExpect(jsonPath("$[0].employeeId").value(f.employee()));
+        jdbc.update("update employee_assignments set management_level='CEO',department_id=null,team_id=null where employee_id=?",f.employee());
+        mvc.perform(post("/api/attendance/automation/process").with(user(actor))).andExpect(status().isOk()).andExpect(jsonPath("$.claimed").value(0));
+        mvc.perform(post(path).with(user(actor)).contentType("application/json").content(content)).andExpect(status().isForbidden());
+        grant(actor,"ORGANIZATION","attendance.calculate_protected");
+        mvc.perform(post("/api/attendance/automation/process").with(user(actor)).param("limit","0")).andExpect(status().isBadRequest());
+        mvc.perform(post("/api/attendance/automation/process").with(user(actor))).andExpect(status().isOk()).andExpect(jsonPath("$.calculated").value(1)).andExpect(jsonPath("$.overtimeFailed").value(0));
+        assertThat(jdbc.queryForObject("select a.username from current_attendance_calculations r join user_accounts a on a.id=r.actor_id where r.employee_id=?",String.class,f.employee())).isEqualTo(actor);
     }
 
     @Test

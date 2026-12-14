@@ -7,17 +7,25 @@ CREATE TABLE attendance_automation_tasks (
  completed_seq bigint NOT NULL DEFAULT 0 CHECK(completed_seq>=0 AND completed_seq<=requested_seq),
  state varchar(12) NOT NULL DEFAULT 'READY' CHECK(state IN ('READY','RUNNING','WAITING','DONE')),
  claim_token uuid,
+ claimed_seq bigint,
  lease_until timestamptz,
+ last_attempted_at timestamptz,
  available_at timestamptz NOT NULL,
  requested_by_id bigint NOT NULL REFERENCES user_accounts(id),
  reason varchar(2000) NOT NULL CHECK(btrim(reason)<>''),
  requested_key text,
  finished_key text,
  UNIQUE(employee_id,work_date),
- CHECK((state='RUNNING')=(claim_token IS NOT NULL AND lease_until IS NOT NULL)),
+ CHECK((state='RUNNING')=(claim_token IS NOT NULL AND lease_until IS NOT NULL AND claimed_seq IS NOT NULL)),
+ CHECK(claimed_seq IS NULL OR (claimed_seq>0 AND claimed_seq<=requested_seq)),
  CHECK(state<>'DONE' OR completed_seq=requested_seq)
 );
 CREATE INDEX attendance_automation_due ON attendance_automation_tasks(available_at,id) WHERE state<>'DONE';
+CREATE TRIGGER automation_task_identity BEFORE UPDATE OF id,employee_id,work_date ON attendance_automation_tasks
+ FOR EACH ROW WHEN (ROW(OLD.id,OLD.employee_id,OLD.work_date) IS DISTINCT FROM ROW(NEW.id,NEW.employee_id,NEW.work_date))
+ EXECUTE FUNCTION employee_history_immutable();
+CREATE TRIGGER no_delete BEFORE DELETE ON attendance_automation_tasks FOR EACH ROW EXECUTE FUNCTION employee_history_immutable();
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON attendance_automation_tasks FOR EACH STATEMENT EXECUTE FUNCTION employee_history_immutable();
 CREATE TABLE attendance_automation_commands (
  request_key uuid PRIMARY KEY,
  actor_id bigint NOT NULL REFERENCES user_accounts(id),
@@ -39,6 +47,7 @@ CREATE TABLE attendance_automation_attempts (
  code varchar(80),
  attempted_at timestamptz NOT NULL,
  CHECK((outcome='CALCULATED')=(num_nonnulls(base_run_id,corrected_run_id)=1)),
+ CHECK(num_nonnulls(base_run_id,corrected_run_id)<=1),
  CHECK((source_type='BASE' AND corrected_run_id IS NULL) OR (source_type='CORRECTED' AND base_run_id IS NULL) OR source_type IS NULL)
 );
 DO $$ DECLARE t text; BEGIN
@@ -147,7 +156,7 @@ CREATE FUNCTION require_missing_corrected_source() RETURNS trigger LANGUAGE plpg
 BEGIN
  IF NOT EXISTS(SELECT FROM missing_attendance_requests m JOIN scheduled_shifts s ON s.id=m.scheduled_shift_id
    JOIN current_schedule_source_corrections c ON c.employee_id=m.target_employee_id AND c.work_date=s.work_date
-   JOIN workflow_requests w ON w.id=m.request_id WHERE m.request_id=NEW.request_id AND c.id=NEW.source_correction_id
+   JOIN workflow_requests w ON w.id=m.request_id WHERE m.request_id=NEW.request_id AND c.id=NEW.source_correction_id AND m.source_correction_id=c.id
      AND s.slot=NEW.slot AND w.status='DRAFT') THEN
   RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='Missing request requires exact current corrected slot and original anchor';
  END IF;
@@ -185,3 +194,69 @@ CREATE TABLE attendance_period_reconciliation_commands (
 );
 CREATE TRIGGER immutable BEFORE UPDATE OR DELETE ON attendance_period_reconciliation_commands FOR EACH ROW EXECUTE FUNCTION employee_history_immutable();
 CREATE TRIGGER no_truncate BEFORE TRUNCATE ON attendance_period_reconciliation_commands FOR EACH STATEMENT EXECUTE FUNCTION employee_history_immutable();
+
+CREATE FUNCTION require_missing_source_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF NEW.source_correction_id IS NOT NULL AND NOT EXISTS(SELECT FROM missing_attendance_schedule_sources p
+   WHERE p.request_id=NEW.request_id AND p.source_correction_id=NEW.source_correction_id) THEN
+  RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='Missing corrected payload requires an atomic immutable source receipt';
+ END IF;
+ RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER missing_source_complete AFTER INSERT ON missing_attendance_requests
+ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION require_missing_source_receipt();
+
+CREATE FUNCTION require_consumer_review_evidence() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE c schedule_source_corrections;
+BEGIN
+ SELECT * INTO STRICT c FROM schedule_source_corrections WHERE id=NEW.correction_id;
+ IF NOT (
+   (NEW.consumer_kind='MISSING' AND EXISTS(SELECT FROM missing_attendance_requests m JOIN scheduled_shifts s ON s.id=m.scheduled_shift_id
+      WHERE m.request_id=NEW.missing_request_id AND m.target_employee_id=c.employee_id AND s.work_date=c.work_date))
+   OR (NEW.consumer_kind='LEAVE' AND EXISTS(SELECT FROM leave_current_days l WHERE l.request_id=NEW.leave_request_id AND l.employee_id=c.employee_id AND l.work_date=c.work_date))
+   OR (NEW.consumer_kind='OVERTIME' AND EXISTS(SELECT FROM overtime_request_details d WHERE d.id=NEW.overtime_detail_id AND d.employee_id=c.employee_id AND d.work_date=c.work_date)))
+   OR NOT EXISTS(SELECT FROM audit_logs a WHERE a.entity_type='ScheduleSourceCorrection' AND a.entity_id=c.id AND a.actor_id=NEW.actor_id
+      AND a.action='ATTENDANCE_CONSUMER_SOURCE_REVIEWED') THEN
+  RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='Consumer review requires exact employee/day lineage and atomic audit';
+ END IF;
+ RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER consumer_review_complete AFTER INSERT ON attendance_schedule_consumer_reviews
+ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION require_consumer_review_evidence();
+
+CREATE FUNCTION require_automation_command_evidence() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF EXISTS(SELECT FROM unnest(NEW.task_ids) task LEFT JOIN attendance_automation_tasks t ON t.id=task
+     WHERE t.id IS NULL OR t.employee_id<>NEW.employee_id OR t.work_date<(NEW.payload->>'from')::date OR t.work_date>=(NEW.payload->>'to')::date)
+ OR NOT EXISTS(SELECT FROM audit_logs a WHERE a.entity_type='Employee' AND a.entity_id=NEW.employee_id AND a.actor_id=NEW.actor_id
+   AND a.action='ATTENDANCE_AUTOMATION_ENQUEUED' AND a.after_data->'values'->>'requestKey'=NEW.request_key::text) THEN
+  RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='Automation command requires exact tasks and atomic actor audit';
+ END IF;
+ RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER automation_command_complete AFTER INSERT ON attendance_automation_commands
+ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION require_automation_command_evidence();
+
+CREATE FUNCTION require_automation_attempt_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF NOT EXISTS(SELECT FROM audit_logs a WHERE a.entity_type='AttendanceAutomationTask' AND a.entity_id=NEW.task_id AND a.actor_id=NEW.actor_id
+   AND a.action=CASE WHEN NEW.outcome='FAILED' THEN 'ATTENDANCE_AUTOMATION_FAILED' ELSE 'ATTENDANCE_AUTOMATION_PROCESSED' END) THEN
+  RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='Automation attempt requires atomic actor audit';
+ END IF;
+ RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER automation_attempt_audit AFTER INSERT ON attendance_automation_attempts
+ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION require_automation_attempt_audit();
+
+CREATE FUNCTION require_period_reconciliation_evidence() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF EXISTS(SELECT FROM unnest(NEW.task_ids) task LEFT JOIN attendance_automation_tasks t ON t.id=task
+     WHERE t.id IS NULL OR t.work_date<(NEW.payload->>'from')::date OR t.work_date>=(NEW.payload->>'to')::date)
+ OR NOT EXISTS(SELECT FROM audit_logs a WHERE a.entity_type='AttendancePeriod' AND a.entity_id=NEW.period_id AND a.actor_id=NEW.actor_id
+   AND a.action='ATTENDANCE_PERIOD_RECONCILIATION_QUEUED') THEN
+  RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='Period reconciliation requires exact tasks and atomic actor audit';
+ END IF;
+ RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER period_reconciliation_complete AFTER INSERT ON attendance_period_reconciliation_commands
+ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION require_period_reconciliation_evidence();

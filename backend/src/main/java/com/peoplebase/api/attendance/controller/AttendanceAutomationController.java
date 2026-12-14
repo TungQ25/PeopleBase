@@ -24,7 +24,7 @@ public class AttendanceAutomationController {
         return queue.enqueue(employee,input.from(),input.to(),input.requestKey(),input.reason(),actor.getName());
     }
     @GetMapping("/api/attendance/employees/{employee}/automation")
-    public List<Map<String,Object>> status(@PathVariable long employee,@RequestParam LocalDate from,@RequestParam LocalDate to,Authentication actor) {
+    public List<AttendanceAutomationQueue.TaskStatus> status(@PathVariable long employee,@RequestParam LocalDate from,@RequestParam LocalDate to,Authentication actor) {
         return queue.status(employee,from,to,actor.getName());
     }
     @PostMapping("/api/attendance/automation/process")
@@ -32,7 +32,7 @@ public class AttendanceAutomationController {
         return service.drain(limit,actor.getName());
     }
     @GetMapping("/api/attendance/employees/{employee}/schedule-source-impact")
-    public Map<String,Object> impact(@PathVariable long employee,@RequestParam LocalDate date,Authentication actor) {
+    public ScheduleConsumerReconciliationService.Impact impact(@PathVariable long employee,@RequestParam LocalDate date,Authentication actor) {
         return consumers.read(employee,date,actor.getName());
     }
 }

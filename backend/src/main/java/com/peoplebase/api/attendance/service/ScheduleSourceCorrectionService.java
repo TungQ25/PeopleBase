@@ -558,7 +558,8 @@ select (not :proposal and exists(select 1 from leave_schedule_dependencies where
     or exists(select 1 from payroll_work_credit_results where employee_id=:employee and work_date=:date)
     or exists(select 1 from missing_attendance_requests m join workflow_requests w on w.id=m.request_id
         join scheduled_shifts s on s.id=m.scheduled_shift_id
-        where not :proposal and w.target_employee_id=:employee and s.work_date=:date and w.status not in ('REJECTED','CANCELLED','COMPLETED')
+        where not :proposal and w.target_employee_id=:employee and s.work_date=:date and w.status not in ('REJECTED','CANCELLED')
+            and not (w.status='COMPLETED' and exists(select from attendance_logs l where l.missing_request_id=w.id and l.source='MANUAL'))
             and not (:missing and w.status in ('PENDING','APPROVED','COMPLETED')))
 """,
                                         Boolean.class)
