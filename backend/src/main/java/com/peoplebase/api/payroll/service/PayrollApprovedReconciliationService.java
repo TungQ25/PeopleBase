@@ -33,6 +33,22 @@ public class PayrollApprovedReconciliationService {
     private final java.time.Clock clock;
     private record Item(long id,String component,String direction,BigDecimal amount) {}
 
+    @Transactional(propagation=Propagation.MANDATORY)
+    public void verifyCurrent(long id) {
+        var row=jdbc.queryForMap("select period_id,origin_run_id,source_fingerprint,payload from payroll_source_reconciliations where id=?",id);
+        var input=json.readValue(row.get("payload").toString(),Reconcile.class);
+        var captured=snapshots.loadApproved(((Number)row.get("period_id")).longValue(),((Number)row.get("origin_run_id")).longValue());
+        var computed=projection.compute(captured.source(),input,0,clock.instant());
+        if(!fingerprint(captured,input,computed.candidate()).equals(row.get("source_fingerprint")))
+            throw new ConflictException("Nguồn đối soát đã thay đổi, cần phiên bản đối soát mới.");
+    }
+
+    private String fingerprint(PayrollCalculationStore.Captured captured,Reconcile input,PayrollCalculationSnapshot candidate) {
+        String basis=json.writeValueAsString(Map.of("origin",HexFormat.of().formatHex(captured.fingerprint()),"employee",input.employeeId(),
+                "rates",input.rates(),"evidence",input.evidenceAssetId(),"ot",candidate.overtime(),"kpi",candidate.bonuses()));
+        return jdbc.queryForObject("select encode(sha256(convert_to(cast(? as jsonb)::text,'UTF8')),'hex')",String.class,basis);
+    }
+
     @Transactional(isolation=Isolation.SERIALIZABLE)
     public Reconciliation reconcile(@Positive long period,@NotNull @Valid Reconcile input,String username) {
         runs.reserve();long actor=access.begin(username,Action.RECONCILE,true);
@@ -76,9 +92,7 @@ public class PayrollApprovedReconciliationService {
             var corrected=computed.corrected().items().stream().filter(i->i.component().equals(parts[0]) && i.direction().equals(parts[1])).map(PayrollCalculationLine::amount).reduce(BigDecimal.ZERO,BigDecimal::add);
             deltas.add(new Delta(deltas.size()+1,parts[0],parts[1],originals.stream().map(Item::id).toList(),amount,corrected,corrected.subtract(amount)));
         }
-        String basis=json.writeValueAsString(Map.of("origin",HexFormat.of().formatHex(captured.fingerprint()),"employee",input.employeeId(),
-                "rates",input.rates(),"evidence",input.evidenceAssetId(),"ot",computed.candidate().overtime(),"kpi",computed.candidate().bonuses()));
-        String fingerprint=jdbc.queryForObject("select encode(sha256(convert_to(cast(? as jsonb)::text,'UTF8')),'hex')",String.class,basis);
+        String fingerprint=fingerprint(captured,input,computed.candidate());
         if(Boolean.TRUE.equals(jdbc.queryForObject("select exists(select from payroll_source_reconciliations where origin_run_id=? and employee_id=? and source_fingerprint=?)",Boolean.class,run.id(),input.employeeId(),fingerprint)))
             throw new ConflictException("Phiên bản nguồn đã có đối soát, không lập lại ở kỳ khác.");
         var blockers=new ArrayList<String>();blockers.add("FINANCE_APPROVAL_AND_POSTING_REQUIRED");

@@ -29,4 +29,18 @@ public final class PayrollCorrectionDtos {
     public record Reconciliation(long id,long originPeriodId,long originRunId,long employeeId,long targetPeriodId,int revision,
                                  String currency,String sourceFingerprint,BigDecimal originalNet,BigDecimal correctedNet,
                                  BigDecimal signedNetDelta,List<Delta> items,List<String> blockers) {}
+    public record Handover(@NotNull UUID requestKey,@Positive long reconciliationId,
+                           @NotBlank @Size(max=2000) String reason) implements PayrollRunDtos.Input {}
+    public record HandoverLine(int number,String component,String direction,List<Long> originalItemIds,
+                               BigDecimal cumulativeDelta,BigDecimal recognizedDelta,BigDecimal remainingDelta) {}
+    public record Packet(long id,long reconciliationId,int revision,long originPeriodId,long originRunId,long originSnapshotId,
+                         long payslipId,long employeeId,long targetPeriodId,String currency,String sourceFingerprint,
+                         BigDecimal originalNet,BigDecimal correctedNet,BigDecimal remainingNetDelta,
+                         List<HandoverLine> items,List<String> requiredReviews) {}
+    public record FinanceReceipt(@NotNull UUID requestKey,@NotBlank @Pattern(regexp="[a-f0-9]{64}") String sourceFingerprint,
+                                 @NotNull @Size(max=100) List<@NotNull @Positive Long> adjustmentIds,
+                                 @NotBlank @Size(max=2000) String reason) implements PayrollRunDtos.Input {}
+    public record Adjustment(long id,String status,BigDecimal signedAmount,long originItemId,Long postedRunId,Long postedItemId) {}
+    public record FinanceState(boolean received,String status,BigDecimal outstanding,String settlementStatus,List<Adjustment> adjustments) {}
+    public record Delivery(Packet packet,FinanceState finance) {}
 }

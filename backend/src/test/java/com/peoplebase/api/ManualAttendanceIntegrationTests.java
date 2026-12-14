@@ -318,6 +318,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired com.peoplebase.api.payroll.service.PayrollSourceChangeService sourceChanges;
     @Autowired com.peoplebase.api.payroll.service.PayrollCorrectionWorkflowService correctionWorkflow;
     @Autowired com.peoplebase.api.payroll.service.PayrollApprovedReconciliationService approvedReconciliation;
+    @Autowired com.peoplebase.api.payroll.service.PayrollFinanceHandoverService financeHandover;
     @Autowired com.peoplebase.api.employee.service.EmployeeIdentityService automationCalendar;
     @Autowired org.springframework.context.ApplicationContext automationContext;
     @Autowired com.peoplebase.api.auth.security.JwtTokenService deviceJwt;
@@ -4976,6 +4977,23 @@ class ManualAttendanceIntegrationTests {
                 assertThat(count("select count(*) from payroll_adjustments")).isZero();
                 assertThat(count("select count(*) from payroll_payment_records")).isZero();
                 assertThat(count("select count(*) from payroll_source_reconciliations")).isOne();
+                var handover=new com.peoplebase.api.payroll.dto.PayrollCorrectionDtos.Handover(UUID.randomUUID(),candidate.id(),"Finance handover exact version");
+                assertThatThrownBy(()->financeHandover.prepare(period,handover,member())).isInstanceOf(AccessDeniedException.class);
+                var delivery=financeHandover.prepare(period,handover,OWNER);
+                assertThat(financeHandover.prepare(period,handover,OWNER).packet()).isEqualTo(delivery.packet());
+                assertThat(delivery.packet().remainingNetDelta()).isEqualByComparingTo(candidate.signedNetDelta());
+                assertThat(delivery.packet().originRunId()).isEqualTo(result.runId());
+                assertThat(delivery.finance().status()).isEqualTo("PENDING_FINANCE");
+                assertThat(delivery.finance().outstanding()).isEqualByComparingTo(finalDetail.run().net());
+                mvc.perform(get("/api/payroll/periods/{period}/finance-handover/{id}",period,delivery.packet().id()).with(user(OWNER)))
+                        .andExpect(status().isOk()).andExpect(jsonPath("$.packet.currency").value("VND"));
+                var receipt=new com.peoplebase.api.payroll.dto.PayrollCorrectionDtos.FinanceReceipt(UUID.randomUUID(),candidate.sourceFingerprint(),List.of(),"Finance receipt");
+                if(mode.endsWith("SAME")) {
+                    assertThat(financeHandover.receive(period,delivery.packet().id(),receipt,OWNER).finance().status()).isEqualTo("RECEIVED_ZERO_DELTA");
+                    assertThat(financeHandover.receive(period,delivery.packet().id(),receipt,OWNER).finance().received()).isTrue();
+                } else assertThatThrownBy(()->financeHandover.receive(period,delivery.packet().id(),receipt,OWNER)).isInstanceOf(ConflictException.class);
+                assertThat(count("select count(*) from payroll_adjustments")).isZero();
+                assertThat(count("select count(*) from payroll_payment_records")).isZero();
             }
             return;
         }
