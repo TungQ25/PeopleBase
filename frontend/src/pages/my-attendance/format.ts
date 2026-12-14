@@ -11,6 +11,8 @@ const labels: Record<string, string> = {
   MANUAL: "Ghi thủ công", SELF_CHECKIN: "Tự chấm công", ACTIVE: "Đang hoạt động", PENDING: "Chờ xử lý",
   DRAFT: "Bản nháp", APPROVED: "Đã duyệt", REJECTED: "Từ chối", CANCELLED: "Đã hủy", REVOKED: "Đã thu hồi",
   MATCHED: "Khớp ca", UNMATCHED: "Chưa khớp ca", UNSCHEDULED_ATTENDANCE: "Chấm công ngoài lịch",
+  VOIDED: "Đã hủy hiệu lực", OUT_OF_DAY: "Ngoài ngày công", NOT_MATCHED: "Chưa khớp ca",
+  SCHEDULED: "Cần chấm công", EXCUSED: "Được miễn theo nguồn hợp lệ",
   LEAVE_ATTENDANCE_CONFLICT: "Xung đột nghỉ và chấm công", HOLIDAY: "Ngày nghỉ công ty",
   TEMPORARILY_INACTIVE: "Tạm ngừng làm việc", BEFORE_ACTUAL_JOIN: "Chưa đến ngày vào làm",
   AFTER_LAST_WORKING_DATE: "Sau ngày làm việc cuối", SUNDAY_OFF: "Nghỉ Chủ nhật", PATTERN_OFF: "Không có ca theo lịch",

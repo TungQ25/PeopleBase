@@ -6,6 +6,7 @@ import { readCredential } from "./credential";
 import { date, duration, eventTime, label, nextDate, range, time } from "./format";
 import { message, post, root, useData } from "./data";
 import type { Overview, Readiness } from "./types";
+import { History } from "./History";
 import "./attendance.css";
 
 export function AttendancePage() {
@@ -44,7 +45,7 @@ function Attendance() {
         ["Ca đi muộn / về sớm", data.summary.violationShifts], ["Ca thiếu lượt", data.summary.incompleteShifts],
       ].map(([name, value]) => <article className="panel" key={name}><span>{name}</span><strong>{value ?? "Chưa có dữ liệu"}</strong><small>Trong phần dữ liệu đã tính</small></article>)}</div>
       {data.summary.unavailableDays > 0 && <Alert type="info">Có {data.summary.unavailableDays} ngày chưa có kết quả hiện hành. Tổng hợp chỉ gồm {data.summary.calculatedDays} ngày đã tính; không phải công hưởng lương.</Alert>}
-      <div className="ma-columns"><section className="panel ma-panel">
+      <div className="ma-columns"><History key={data.from + data.to + revision} data={data} /><aside className="ma-side"><section className="panel ma-panel">
         <h2>Chấm công hôm nay</h2><p>{date(data.businessDate)} · {data.timezone}</p>
         {!data.today.shifts.length && <EmptyState title="Hôm nay chưa có ca làm việc" description="Giờ vào, giờ ra vẫn do máy chủ kiểm tra theo lịch và điều kiện thực tế." />}
         {data.today.shifts.map(shift => {
@@ -55,10 +56,10 @@ function Attendance() {
         {data.today.contexts.length > 0 && <p>{data.today.contexts.map(label).join(" · ")}</p>}
         {data.today.diagnostics.length > 0 && <Alert type="warning">{data.today.diagnostics.map(label).join(" · ")}</Alert>}
         {can("attendance.self_checkin", ["SELF"]) ? <SelfCheckin revision={revision} saved={() => refresh(n => n + 1)} /> : <Alert type="info">Bạn chưa có quyền tự chấm công.</Alert>}
-      </section><aside className="panel ma-panel"><h2>Lịch làm việc của tôi</h2>
+      </section><section className="panel ma-panel"><h2>Lịch làm việc của tôi</h2>
         <dl><dt>Lịch được gán</dt><dd>{data.today.scheduleName ?? "Chưa được gán"}</dd><dt>Hiệu lực từ</dt><dd>{date(data.today.assignedFrom)}</dd></dl>
         <p>Lịch chỉ đọc. Liên hệ người có thẩm quyền khi cần điều chỉnh.</p>
-      </aside></div>
+      </section></aside></div>
     </>)}
   </div>;
 }
