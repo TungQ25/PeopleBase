@@ -10,6 +10,68 @@ permissions:
   contents: read
 
 jobs:
+  backend-unit:
+    name: Backend unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+      - name: Run JUnit unit tests with JaCoCo
+        run: sh ./mvnw -B -ntp -Punit clean test
+      - name: Verify unit reports and summarize coverage
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          import os
+
+          required = {"com.peoplebase.api.auth.service.AuthorizationServiceTests": 7}
+          for path in Path("target/surefire-unit").glob("TEST-*.xml"):
+              suite = ET.parse(path).getroot()
+              name = suite.attrib["name"]
+              if int(suite.attrib["tests"]) < required.pop(name, 1) or any(
+                  int(suite.attrib[key]) for key in ("errors", "failures", "skipped")
+              ):
+                  raise SystemExit(f"Incomplete unit suite: {name}")
+          if required:
+              raise SystemExit(f"Missing unit suites: {list(required)}")
+
+          site = Path("target/site/jacoco-unit")
+          if not (site / "index.html").stat().st_size:
+              raise SystemExit("Empty JaCoCo HTML report")
+          coverage = ET.parse(site / "jacoco.xml").getroot()
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              for metric in ("LINE", "BRANCH"):
+                  counts = coverage.find(f"counter[@type='{metric}']").attrib
+                  covered = int(counts["covered"])
+                  total = covered + int(counts["missed"])
+                  if not total:
+                      raise SystemExit(f"Missing {metric} data")
+                  print(f"- {metric}: {covered}/{total} ({covered / total:.2%})", file=summary)
+          PY
+      - name: Upload unit test and coverage reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: backend-unit-${{ github.run_attempt }}
+          path: |
+            backend/target/surefire-unit/TEST-*.xml
+            backend/target/surefire-unit/*.txt
+            backend/target/site/jacoco-unit/
+          if-no-files-found: error
+          retention-days: 14
+
   backend:
     name: Backend CI
     runs-on: ubuntu-24.04
@@ -37,7 +99,7 @@ jobs:
       - name: Verify backend with H2, PostgreSQL and Flyway
         working-directory: backend
         run: |
-          sh ./mvnw -B -ntp -DfailIfNoTests=true \
+          sh ./mvnw -B -ntp -DexcludedGroups=unit -DfailIfNoTests=true \
             -Der01.test.url=jdbc:postgresql://127.0.0.1:55463/peoplebase_er01_c1cde0000001 \
             -Ddeclarations.test.upgrade.url=jdbc:postgresql://127.0.0.1:55441/peoplebase_declarations_upgrade_ci \
             clean verify
@@ -83,32 +145,45 @@ jobs:
           node-version: '24'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - run: npm ci
-      - run: npm run lint
-      - name: Run frontend tests when present
+      - name: Run frontend unit tests
+        env:
+          TZ: UTC
         run: |
-          has_test=$(node -p 'Boolean(require("./package.json").scripts.test)')
-          if [[ "$has_test" == true ]]; then
-            npm test | tee "$RUNNER_TEMP/frontend-tests.log"
-          elif compgen -G 'tests/*.test.mjs' > /dev/null; then
-            node --test tests/*.test.mjs | tee "$RUNNER_TEMP/frontend-tests.log"
-          else
-            echo 'No test script or tests/*.test.mjs in this checkout.' >> "$GITHUB_STEP_SUMMARY"
-          fi
-      - name: Type-check and build with Vite
-        run: npm run build
-      - name: Upload frontend test output
+          node --test --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=junit --test-reporter-destination="$RUNNER_TEMP/frontend-unit.xml" \
+            "tests/*.test.mjs"
+          python3 - <<'PY'
+          from collections import Counter
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          import os
+
+          report = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "frontend-unit.xml")
+          cases = report.findall(".//testcase")
+          if any(case.find(tag) is not None for case in cases for tag in ("failure", "error", "skipped")):
+              raise SystemExit("Incomplete frontend unit run")
+          counts = Counter(Path(case.attrib["file"]).name for case in cases)
+          required = {"dashboard.test.mjs": 6, "permissions.test.mjs": 11, "session.test.mjs": 6}
+          for name, minimum in required.items():
+              if counts[name] < minimum:
+                  raise SystemExit(f"{name}: expected at least {minimum} tests, got {counts[name]}")
+          PY
+      - name: Upload frontend unit report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: frontend-tests-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/frontend-tests.log
-          if-no-files-found: ignore
+          name: frontend-unit-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/frontend-unit.xml
+          if-no-files-found: error
           retention-days: 14
+      - run: npm ci
+      - run: npm run lint
+      - name: Type-check and build with Vite
+        run: npm run build
 
   images:
     name: Docker images
-    needs: [backend, frontend]
+    needs: [backend-unit, backend, frontend]
     if: success() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
