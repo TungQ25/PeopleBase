@@ -1,3 +1,4 @@
+import { Missing } from "./Missing";
 import { Manual } from "./Manual";
 import { useState } from "react";
 import { Alert, Modal, PageHeader } from "../../components/Common";
@@ -111,6 +112,7 @@ export function Pager({
   );
 }
 function Workspace({ id }: { id: number }) {
+  const [tab, go] = useState("Tra cứu công");
   const today = new Intl.DateTimeFormat("sv-SE", {
     timeZone: "Asia/Ho_Chi_Minh",
   }).format(new Date());
@@ -171,8 +173,21 @@ function Workspace({ id }: { id: number }) {
           {notice}
         </Alert>
       )}
+      <div className="ws-tools">
+        {["Tra cứu công", "Đơn quên công"].map((t) => (
+          <button
+            key={t}
+            className={
+              "button " + (t === tab ? "button-primary" : "button-secondary")
+            }
+            onClick={() => go(t)}
+          >
+            {t}
+          </button>
+        ))}
+      </div>
       <section key={period + revision}>
-        <Overview {...ctx} />
+        {tab === "Đơn quên công" ? <Missing {...ctx} /> : <Overview {...ctx} />}
       </section>
     </>
   );
