@@ -1,3 +1,4 @@
+import { nonSelfScopes } from "../../routes/permissions";
 import { Action, Buttons, type Choice } from "./Actions";
 import { Draft, Submit } from "./Draft";
 import { useAuth } from "../../context/AuthContext";
@@ -19,7 +20,11 @@ import {
 } from "./data";
 export function Requests(ctx: Context & { available?: string[] }) {
   const [creating, open] = useState(false);
-  const { can } = useAuth();
+  const { can, account } = useAuth();
+  const mayDraft = ctx.management
+    ? account?.employeeId !== ctx.employee &&
+      can("leave.create_for_others", nonSelfScopes)
+    : can("leave.create", ["SELF"]);
   const [query, set] = useState(""),
     [pages, turn] = useState<number[]>([]),
     [id, select] = useState(0),
@@ -37,9 +42,9 @@ export function Requests(ctx: Context & { available?: string[] }) {
   );
   return (
     <div className="panel ws-panel">
-      {!ctx.management && can("leave.create", ["SELF"]) && (
+      {mayDraft && (
         <button className="button button-primary" onClick={() => open(true)}>
-          Tạo đơn nghỉ
+          {ctx.management ? "Tạo hộ" : "Tạo đơn nghỉ"}
         </button>
       )}
       {creating && <Draft {...ctx} close={() => open(false)} />}
@@ -132,7 +137,11 @@ export function Requests(ctx: Context & { available?: string[] }) {
   );
 }
 export function Detail(ctx: Context & { id: number; close: () => void }) {
-  const { can } = useAuth();
+  const { can, account } = useAuth();
+  const mayDraft = ctx.management
+    ? account?.employeeId !== ctx.employee &&
+      can("leave.create_for_others", nonSelfScopes)
+    : can("leave.create", ["SELF"]);
   const [choice, pick] = useState<Choice>();
   const [mode, choose] = useState<"edit" | "submit">();
   const { data, state } = useData<Details>(
@@ -140,9 +149,7 @@ export function Detail(ctx: Context & { id: number; close: () => void }) {
     ctx.revision,
   );
   const editable =
-    data?.request.status === "DRAFT" &&
-    !ctx.management &&
-    can("leave.create", ["SELF"]);
+    data?.request.status === "DRAFT" && data.createdByMe && mayDraft;
   if (data && choice)
     return (
       <Action

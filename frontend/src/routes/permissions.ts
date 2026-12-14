@@ -43,7 +43,7 @@ const routePermissions = {
     { permission: "attendance.preview_schedule", scopes: organizationScope },
     { permission: "attendance.view_schedule_source", scopes: nonSelfScopes },
   ],
-  leaveApprovals: ["approve_hr","approve_manager","reroute","reject","cancel_approve","correct_request"].map(k=>({permission:"leave."+k,scopes:nonSelfScopes})),
+  leaveApprovals: ["approve_hr","approve_manager","reroute","reject","cancel_approve","correct_request","create_for_others"].map(k=>({permission:"leave."+k,scopes:nonSelfScopes})),
   leaveBalances: [{ permission: "leave.view_compensatory", scopes: organizationScope }, { permission: "leave.administer_balance", scopes: organizationScope }, { permission: "leave.manage_assignment", scopes: organizationScope }, { permission: "leave.manage_policy", scopes: organizationScope }],
   overtime: [{ permission: "overtime.view", scopes: nonSelfScopes }, { permission: "overtime.approve", scopes: nonSelfScopes }],
   personnel: [{ permission: "lifecycle.view", scopes: nonSelfScopes }],
