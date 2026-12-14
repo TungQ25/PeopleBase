@@ -1,3 +1,4 @@
+import { useSearchParams } from "react-router-dom";
 import { useState } from "react";
 import { PageHeader, Alert } from "../../components/Common";
 import { useAuth } from "../../context/AuthContext";
@@ -91,9 +92,10 @@ function Queue({
   revision: number;
   done: (v: string) => void;
 }) {
+  const [params] = useSearchParams();
   const [pages, turn] = useState<number[]>([]),
     [item, select] = useState<Item>(),
-    [mode, set] = useState("");
+    [mode, set] = useState(!cancellations && params.get("assigned") === "me" ? "mine" : "");
   const cursor = pages.at(-1);
   const { account } = useAuth();
   const { data, state } = useData<{
