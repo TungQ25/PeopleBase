@@ -309,6 +309,8 @@ class ManualAttendanceIntegrationTests {
     @Autowired ObjectMapper json;
     @Autowired Flyway flyway;
     @Autowired MutableClock clock;
+    @Autowired com.peoplebase.api.auth.security.JwtTokenService deviceJwt;
+    @Autowired com.peoplebase.api.auth.repository.UserAccountRepository deviceAccounts;
     long ownerId, settingsId, departmentId, teamId, positionId;
 
     @BeforeEach
@@ -5215,7 +5217,7 @@ class ManualAttendanceIntegrationTests {
     }
 
     @ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings={"SELF","MANUAL","MISSING","UNMATCHED","LEAVE","OT"})
+    @org.junit.jupiter.params.provider.ValueSource(strings={"SELF","MANUAL","MISSING","UNMATCHED","LEAVE","OT","CORRECTED"})
     void selfCheckinIntegratesCalculationPendingAndCorrection(String mode) throws Exception {
         var fixtureDay=mode.equals("OT")?LocalDate.now(ZoneId.of("Asia/Ho_Chi_Minh")).with(java.time.temporal.TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).minusWeeks(1):DAY;
         if(mode.equals("OT"))clock.time.set(at(fixtureDay.minusDays(1),9,0,0));
@@ -5223,6 +5225,11 @@ class ManualAttendanceIntegrationTests {
         Long leave=mode.equals("LEAVE")?approveMorningLeave(f):null;
         grant(person,"SELF","attendance.register_device");grant(person,"SELF","attendance.self_checkin");
         clock.time.set(at(date,8,0,0));
+        if(mode.equals("CORRECTED")) {
+            clock.time.set(NOW);long replacement=schedule(f.shift());cycle(replacement);clock.time.set(at(date,8,0,0));
+            long oldShift=id("select id from scheduled_shifts where employee_id=? and work_date=?",f.employee(),date);
+            corrections.correct(f.employee(),new CorrectSourceRequest(date,0,List.of(oldShift),replacement,"Corrected source before SELF intake"),OWNER);
+        }
         var device=deviceManagement.register(new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Register(UUID.randomUUID(),"Calculation browser",token),person);
         deviceManagement.manage(f.employee(),device.id(),new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Manage(UUID.randomUUID(),com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.DeviceAction.ACTIVATE,"Independent activation"),OWNER);
         long networkProof=mode.equals("OT")?id("insert into document_assets(storage_key,sha256,content_type,byte_size,classification,uploaded_by_id,uploaded_at) values (?,repeat('a',64),'application/pdf',1,'ATTENDANCE_EVIDENCE',?,?) returning id",code(),ownerId,Timestamp.from(clock.instant())):asset(ownerId);
@@ -5244,6 +5251,7 @@ class ManualAttendanceIntegrationTests {
         if(mode.equals("MANUAL"))manual.create(f.employee(),new CreateManualLogRequest(date,CHECK_OUT,clock.instant(),"Authorized manual counterpart",code(),null),OWNER);
         else assertThat(selfCheckin.record(new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Checkin(UUID.randomUUID(),CHECK_OUT,device.id()),token,peer,person).status()).isEqualTo("CALCULATED");
         var current=calculations.calculate(f.employee(),new CalculateRequest(date,"Verify integrated sources"),OWNER);
+        assertThat(current.sourceType()).isEqualTo(mode.equals("CORRECTED")?"CORRECTED":"BASE");
         assertThat(current.matches()).anyMatch(m->m.logId().equals(first.logId()));
         if(mode.equals("UNMATCHED") || mode.equals("LEAVE")) {
             missingPeriod(f);
@@ -5270,6 +5278,90 @@ class ManualAttendanceIntegrationTests {
             assertThat(actual.exceptionCode()).isNull();assertThat(actual.start()).isEqualTo(at(date,18,0,0));assertThat(actual.end()).isEqualTo(at(date,19,0,0));
             assertThat(count("select count(*) from attendance_logs where id=? and source='SELF_CHECKIN'",otIn.logId())).isOne();
         }
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"NORMAL","WRONG_KEY","CROSS_OWNER","DISABLED","REVOKED_SESSION","KEY_CONFLICT","DUPLICATE","NETWORK_CLOSED","PROTECTED","NO_GRANT","AMBIGUOUS"})
+    void selfCheckinEnforcesJwtAndSecurityBoundaries(String mode) throws Exception {
+        var f=fixture(true,true,false);String person=account(f.employee()),token=deviceKey();
+        grant(person,"SELF","attendance.register_device");if(!mode.equals("NO_GRANT"))grant(person,"SELF","attendance.self_checkin");
+        clock.time.set(at(DAY.plusDays(1),8,0,0));
+        var device=deviceManagement.register(new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Register(UUID.randomUUID(),"JWT browser",token),person);
+        deviceManagement.manage(f.employee(),device.id(),new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Manage(UUID.randomUUID(),com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.DeviceAction.ACTIVATE,"Independent activation"),OWNER);
+        var network=deviceManagement.network(new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Network(UUID.randomUUID(),"JWT",0,"192.0.2.0/24",clock.instant(),null,asset(ownerId),"Approved fixture network"),OWNER);
+        if(mode.equals("AMBIGUOUS"))deviceManagement.network(new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Network(UUID.randomUUID(),"OVERLAP",0,"192.0.2.0/24",clock.instant(),null,asset(ownerId),"Conflicting fixture configuration"),OWNER);
+        if(mode.equals("CROSS_OWNER")){person=member();grant(person,"SELF","attendance.self_checkin");}
+        var actor=deviceAccounts.findByUsernameIgnoreCase(person).orElseThrow();String jwt=deviceJwt.issue(actor).value();
+        if(mode.equals("DISABLED"))jdbc.update("update user_accounts set status='DISABLED',token_version=token_version+1 where id=?",actor.getId());
+        if(mode.equals("REVOKED_SESSION"))jdbc.update("update user_accounts set token_version=token_version+1 where id=?",actor.getId());
+        if(mode.equals("PROTECTED"))jdbc.update("update employee_assignments set management_level='CEO',department_id=null,team_id=null where employee_id=?",f.employee());
+        var input=new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Checkin(UUID.randomUUID(),CHECK_IN,device.id());String body=json.writeValueAsString(input),path="/api/me/attendance/self-logs";
+        String proof=mode.equals("WRONG_KEY")?deviceKey():token;
+        java.util.function.Function<String,org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder> command=payload->post(path)
+                .header("Authorization","Bearer "+jwt).header("X-Attendance-Device-Key",proof).with(r->{r.setRemoteAddr("192.0.2.1");return r;})
+                .contentType("application/json").content(payload);
+        int expected=Set.of("DISABLED","REVOKED_SESSION").contains(mode)?401:Set.of("WRONG_KEY","CROSS_OWNER","PROTECTED","NO_GRANT").contains(mode)?403:mode.equals("AMBIGUOUS")?409:200;
+        mvc.perform(command.apply(body)).andExpect(status().is(expected));
+        if(mode.equals("PROTECTED")) {
+            assertThat(count("select count(*) from attendance_logs where source='SELF_CHECKIN'")).isZero();
+            grant(person,"SELF","attendance.self_checkin_protected");mvc.perform(command.apply(body)).andExpect(status().isOk());
+        }else if(expected!=200){assertThat(count("select count(*) from attendance_logs where source='SELF_CHECKIN'")).isZero();return;}
+        if(mode.equals("KEY_CONFLICT"))mvc.perform(command.apply(json.writeValueAsString(new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Checkin(input.requestKey(),CHECK_OUT,device.id())))).andExpect(status().isConflict());
+        if(mode.equals("DUPLICATE"))mvc.perform(command.apply(json.writeValueAsString(new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Checkin(UUID.randomUUID(),CHECK_IN,device.id())))).andExpect(status().isConflict());
+        if(mode.equals("NETWORK_CLOSED")) {
+            clock.time.set(clock.instant().plusSeconds(1));
+            deviceManagement.closeNetwork(network.id(),new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.CloseNetwork(UUID.randomUUID(),1,clock.instant(),"Withdraw approved network"),OWNER);
+            mvc.perform(command.apply(body)).andExpect(status().isForbidden());
+        }
+        if(mode.equals("NORMAL")) {
+            mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options(path).header("Origin","http://localhost:5173")
+                    .header("Access-Control-Request-Method","POST").header("Access-Control-Request-Headers","authorization,content-type,x-attendance-device-key"))
+                    .andExpect(status().isOk()).andExpect(header().string("Access-Control-Allow-Headers",org.hamcrest.Matchers.containsString("x-attendance-device-key")));
+            mvc.perform(post(path).header("Authorization","Bearer "+jwt).header("X-Attendance-Device-Key","invalid")
+                    .with(r->{r.setRemoteAddr("192.0.2.1");return r;}).contentType("application/json").content(body)).andExpect(status().isBadRequest());
+        }
+        assertThat(count("select count(*) from attendance_logs where source='SELF_CHECKIN'")).isOne();
+        assertThat(jdbc.queryForList("select after_data::text from audit_logs where action='ATTENDANCE_SELF_LOG_RECORDED'",String.class)).allSatisfy(data->assertThat(data).doesNotContain(token,"192.0.2.1"));
+    }
+
+    @Test
+    void deviceChangeChecksScopedProtectedAuthorityBeforePaging() throws Exception {
+        String person=member(),approver=member();long employee=id("select employee_id from user_accounts where username=?",person);
+        grant(person,"SELF","attendance.register_device");grant(person,"SELF","attendance.create_device_change");
+        var next=deviceManagement.register(new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Register(UUID.randomUUID(),"Protected request",deviceKey()),person);
+        var draft=deviceChanges.draft(new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.ChangeDraft(UUID.randomUUID(),next.id(),"New device"),person);
+        var sent=deviceChanges.act(draft.id(),new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.ChangeCommand(UUID.randomUUID(),draft.version(),com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.ChangeAction.SUBMIT,"Submit"),person);
+        grant(approver,"SELF","attendance.approve_device_change");
+        assertThat(deviceChanges.list(false,null,1,approver)).isEmpty();
+        assertThat(deviceChanges.list(true,null,1,person)).extracting(com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Change::id).containsExactly(sent.id());
+        grant(approver,"ORGANIZATION","attendance.approve_device_change");
+        jdbc.update("update employee_assignments set management_level='CEO',department_id=null,team_id=null where employee_id=?",employee);
+        assertThat(deviceChanges.list(false,null,1,approver)).isEmpty();
+        var approval=new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.ChangeCommand(UUID.randomUUID(),sent.version(),com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.ChangeAction.APPROVE,"Independent protected approval");
+        assertThatThrownBy(()->deviceChanges.act(sent.id(),approval,approver)).isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
+        grant(approver,"ORGANIZATION","attendance.approve_device_change_protected");
+        assertThat(deviceChanges.list(false,null,1,approver)).hasSize(1);
+        assertThat(deviceChanges.act(sent.id(),approval,approver).status()).isEqualTo("APPROVED");
+        assertThat(count("select count(*) from approval_decisions where request_id=? and protected_permission_id is not null and authority_source='ROLE'",sent.id())).isOne();
+        mvc.perform(get("/api/attendance/device-change-requests").param("limit","0").with(user(approver))).andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void protectedSelfDeviceActionsRequireTheirOwnProtectedPermissions() throws Exception {
+        String person=member();long employee=id("select employee_id from user_accounts where username=?",person);
+        for(String permission:List.of("attendance.register_device","attendance.view_device","attendance.create_device_change"))grant(person,"SELF",permission);
+        jdbc.update("update employee_assignments set management_level='CEO',department_id=null,team_id=null where employee_id=?",employee);
+        var input=new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Register(UUID.randomUUID(),"Protected self",deviceKey());
+        assertThatThrownBy(()->deviceManagement.register(input,person)).isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
+        grant(person,"SELF","attendance.register_device_protected");var device=deviceManagement.register(input,person);
+        mvc.perform(get("/api/me/attendance/devices").with(user(person))).andExpect(status().isForbidden());
+        grant(person,"SELF","attendance.view_device_protected");
+        mvc.perform(get("/api/me/attendance/devices").with(user(person))).andExpect(status().isOk()).andExpect(jsonPath("$[0].id").value(device.id()));
+        var draft=new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.ChangeDraft(UUID.randomUUID(),device.id(),"Own pending change");
+        assertThatThrownBy(()->deviceChanges.draft(draft,person)).isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
+        grant(person,"SELF","attendance.create_device_change_protected");var created=deviceChanges.draft(draft,person);
+        assertThat(deviceChanges.list(true,null,1,person)).hasSize(1);
+        assertThat(deviceChanges.detail(created.id(),person).id()).isEqualTo(created.id());
     }
 
     @ParameterizedTest
@@ -5337,14 +5429,24 @@ class ManualAttendanceIntegrationTests {
                 """,ownerId);
         var devices=jdbc.queryForList("select id,employee_id,device_key_hash,status,activated_at,revoked_at,created_by_id,created_at from registered_devices");
         var networks=jdbc.queryForList("select * from allowed_company_networks");
+        jdbc.update("""
+                insert into attendance_logs(employee_id,source,event_type,event_at,device_id,network_id,actor_id,idempotency_key)
+                select ?,'SELF_CHECKIN','CHECK_IN',clock_timestamp(),d.id,n.id,a.id,'legacy-self'
+                from registered_devices d cross join allowed_company_networks n join user_accounts a on a.employee_id=d.employee_id
+                where d.employee_id=?
+                """,employee,employee);
+        var rawLogs=jdbc.queryForList("select * from attendance_logs");var audit=jdbc.queryForList("select * from audit_logs");
         var grants=jdbc.queryForList("select * from role_permissions"); var levels=jdbc.queryForList("select * from management_level_permissions");
         assertThat(flyway.migrate().migrationsExecuted).isOne(); flyway.validate(); assertThat(flyway.migrate().migrationsExecuted).isZero();
         assertThat(jdbc.queryForList("select id,employee_id,device_key_hash,status,activated_at,revoked_at,created_by_id,created_at from registered_devices")).isEqualTo(devices);
         assertThat(jdbc.queryForList("select * from allowed_company_networks")).isEqualTo(networks);
+        assertThat(jdbc.queryForList("select * from attendance_logs")).isEqualTo(rawLogs);
+        assertThat(jdbc.queryForList("select * from audit_logs")).isEqualTo(audit);
         assertThat(jdbc.queryForList("select * from role_permissions")).isEqualTo(grants);
         assertThat(jdbc.queryForList("select * from management_level_permissions")).isEqualTo(levels);
         assertThat(count("select count(*) from attendance_device_credentials")).isZero();
         assertThat(count("select count(*) from attendance_device_commands")).isZero();
+        assertThat(count("select count(*) from attendance_self_log_receipts")).isZero();
     }
 
     @Test

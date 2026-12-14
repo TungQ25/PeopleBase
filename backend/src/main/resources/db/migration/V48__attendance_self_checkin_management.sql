@@ -10,7 +10,9 @@ INSERT INTO permissions(code,name,module,active) VALUES
  ('attendance.approve_device_change','Duyệt yêu cầu đổi thiết bị chấm công','attendance',true),
  ('attendance.approve_device_change_protected','Duyệt đổi thiết bị của đối tượng được bảo vệ','attendance',true),
  ('attendance.self_checkin','Tự chấm công bằng thiết bị đã đăng ký','attendance',true),
- ('attendance.self_checkin_protected','Tự chấm công của đối tượng được bảo vệ','attendance',true);
+ ('attendance.self_checkin_protected','Tự chấm công của đối tượng được bảo vệ','attendance',true),
+ ('attendance.register_device_protected','Đăng ký thiết bị của đối tượng được bảo vệ','attendance',true),
+ ('attendance.create_device_change_protected','Tạo yêu cầu đổi thiết bị của đối tượng được bảo vệ','attendance',true);
 
 ALTER TABLE registered_devices ADD COLUMN label varchar(120) CHECK(label IS NULL OR btrim(label)<>'');
 CREATE TABLE attendance_device_credentials (
@@ -99,6 +101,36 @@ BEGIN
 END $$;
 CREATE CONSTRAINT TRIGGER attendance_managed_device_swap AFTER INSERT OR UPDATE ON workflow_requests
  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION require_managed_device_swap();
+
+CREATE FUNCTION require_device_event_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF NOT EXISTS(SELECT FROM audit_logs a WHERE a.actor_id=NEW.actor_id AND a.entity_type='RegisteredDevice'
+   AND a.entity_id=NEW.device_id AND a.action='ATTENDANCE_DEVICE_'||NEW.action)
+ AND NOT EXISTS(SELECT FROM attendance_device_change_applications p JOIN approval_decisions d ON d.id=p.decision_id
+   JOIN audit_logs a ON a.entity_type='DeviceChangeRequest' AND a.entity_id=p.request_id AND a.actor_id=d.actor_id
+     AND a.action='DEVICE_CHANGE_APPROVE'
+   WHERE d.actor_id=NEW.actor_id AND p.applied_at=NEW.occurred_at
+     AND ((NEW.action='ACTIVATE' AND p.new_device_id=NEW.device_id) OR (NEW.action='REVOKE' AND p.old_device_id=NEW.device_id))) THEN
+  RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='Device history requires atomic actor audit';
+ END IF;
+ RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER attendance_device_event_audit AFTER INSERT ON attendance_device_events
+ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION require_device_event_audit();
+
+CREATE FUNCTION require_network_decision_evidence() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF NOT EXISTS(SELECT FROM allowed_company_networks n JOIN document_assets a ON a.id=NEW.decision_asset_id
+   WHERE n.id=NEW.network_id AND n.created_by_id=NEW.actor_id AND n.effective_from>=NEW.approved_at
+     AND a.uploaded_by_id=NEW.actor_id AND a.uploaded_at<=NEW.approved_at AND a.byte_size>0 AND a.classification='ATTENDANCE_EVIDENCE'
+     AND EXISTS(SELECT FROM audit_logs l WHERE l.entity_type='AllowedCompanyNetwork' AND l.entity_id=n.id
+       AND l.actor_id=NEW.actor_id AND l.action='ATTENDANCE_NETWORK_REGISTER')) THEN
+  RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='Network decision requires owned evidence and atomic audit';
+ END IF;
+ RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER attendance_network_decision_evidence AFTER INSERT ON attendance_network_decisions
+ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION require_network_decision_evidence();
 
 CREATE TABLE attendance_self_log_receipts (
  log_id bigint PRIMARY KEY,

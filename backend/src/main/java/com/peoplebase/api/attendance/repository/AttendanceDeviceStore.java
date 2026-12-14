@@ -34,7 +34,7 @@ public class AttendanceDeviceStore {
     rs.getTimestamp(6)==null?null:rs.getTimestamp(6).toInstant(),rs.getTimestamp(7)==null?null:rs.getTimestamp(7).toInstant(),rs.getBoolean(8)),employee,before,before,limit);
  }
  public Device device(long employee,long device) {
-  return devices(employee,device+1,1).stream().filter(d->d.id()==device).findFirst().orElseThrow(()->new ResourceNotFoundException("Không tìm thấy thiết bị."));
+  return devices(employee,device==Long.MAX_VALUE?null:device+1,1).stream().filter(d->d.id()==device).findFirst().orElseThrow(()->new ResourceNotFoundException("Không tìm thấy thiết bị."));
  }
  public void event(long device,String action,long actor,com.peoplebase.api.attendance.service.AttendanceDeviceFoundation.Time time,String reason) {
   jdbc.update("insert into attendance_device_events(device_id,action,actor_id,business_date,occurred_at,reason) values (?,?,?,?,?,?)",device,action,actor,time.date(),Timestamp.from(time.at()),reason);

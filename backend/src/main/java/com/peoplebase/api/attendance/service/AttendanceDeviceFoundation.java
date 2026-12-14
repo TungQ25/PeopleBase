@@ -52,6 +52,11 @@ public class AttendanceDeviceFoundation {
   if(!sensitive.isEmpty()) grants.proof(actor,protectedPermission,sensitive);
   return proof;
  }
+ public boolean canStaff(Access actor,long employee,LocalDate date,String permission,String protectedPermission) {
+  // Filter within this component so a denied row does not mark the outer read transaction rollback-only.
+  try{staff(actor,employee,date,permission,protectedPermission);return true;}
+  catch(org.springframework.security.access.AccessDeniedException denied){return false;}
+ }
  public Proof organization(Access actor,String permission){return grants.organizationRole(actor,permission);}
  public Long protectedPermission(Access actor,long employee,LocalDate date,String permission) {
   var checks=List.of(auth.employeeAccess(actor,employee,date),auth.employeeAccess(actor,employee,actor.date())).stream()

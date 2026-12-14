@@ -26,9 +26,14 @@ public class AttendanceDeviceManagementService {
  public Device register(@NotNull @Valid Register input,String username) {
   var actor=foundation.lock(username); var proof=foundation.self(actor,"attendance.register_device");
   foundation.lockEmployee(actor.employeeId()); String hash=security.tokenHash(input.deviceKey());
-  var payload=Map.of("label",input.label().strip(),"hash",hash);
-  var old=store.replay(input.requestKey(),actor.accountId(),"REGISTER",payload,Device.class);if(old.isPresent()) return old.get();
   var time=foundation.time();
+  foundation.staff(actor,actor.employeeId(),time.date(),"attendance.register_device","attendance.register_device_protected");
+  var payload=Map.of("label",input.label().strip(),"hash",hash);
+  var old=store.replay(input.requestKey(),actor.accountId(),"REGISTER",payload,Device.class);
+  if(old.isPresent()) {
+   var registeredDate=jdbc.queryForObject("select business_date from attendance_device_events where device_id=? and action='REGISTER'",java.time.LocalDate.class,old.get().id());
+   foundation.staff(actor,actor.employeeId(),registeredDate,"attendance.register_device","attendance.register_device_protected");return old.get();
+  }
   long device=jdbc.queryForObject("insert into registered_devices(employee_id,device_key_hash,label,created_by_id) values (?,?,?,?) returning id",Long.class,
     actor.employeeId(),"m04:v1:"+hash,input.label().strip(),actor.accountId());
   jdbc.update("insert into attendance_device_credentials(device_id,employee_id,token_hash,protocol) values (?,?,?,'M04/1')",device,actor.employeeId(),hash);
@@ -55,14 +60,15 @@ public class AttendanceDeviceManagementService {
   foundation.audit(actor,"ATTENDANCE_DEVICE_"+input.action(),"RegisteredDevice",device,input.reason().strip(),Map.of("employeeId",Long.toString(employee),"grant",proof.toString()));
   var result=store.device(employee,device);store.record(input.requestKey(),actor.accountId(),"MANAGE_DEVICE",payload,result);return result;
  }
+ @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
  public List<Device> devices(Long employee,Long before,int limit,String username) {
   if(limit<1 || limit>100 || before!=null && before<1) throw new BusinessRuleException("Con trỏ/giới hạn không hợp lệ.");
   var actor=foundation.actor(username); long target=employee==null?Objects.requireNonNullElse(actor.employeeId(),0L):employee;
   if(target<1) throw AuthorizationService.denied();
   if(Objects.equals(actor.employeeId(),target)) foundation.self(actor,"attendance.view_device");
-  else foundation.staff(actor,target,actor.date(),"attendance.view_device","attendance.view_device_protected");
+  foundation.staff(actor,target,actor.date(),"attendance.view_device","attendance.view_device_protected");
   for(var date:jdbc.queryForList("select distinct business_date from attendance_device_events e join registered_devices d on d.id=e.device_id where d.employee_id=?",java.time.LocalDate.class,target))
-   if(!Objects.equals(actor.employeeId(),target)) foundation.staff(actor,target,date,"attendance.view_device","attendance.view_device_protected");
+   foundation.staff(actor,target,date,"attendance.view_device","attendance.view_device_protected");
   return store.devices(target,before,limit);
  }
  public AllowedNetwork network(@NotNull @Valid Network input,String username) {

@@ -26,10 +26,12 @@ public class AttendanceDeviceChangeService {
  private static final String CREATE="attendance.create_device_change",APPROVE="attendance.approve_device_change";
  public Change draft(@NotNull @Valid ChangeDraft input,String username) {
   var actor=foundation.lock(username);var proof=foundation.self(actor,CREATE);foundation.lockEmployee(actor.employeeId());
-  var replay=store.replay(input.requestKey(),actor.accountId(),"DEVICE_CHANGE_DRAFT",input,Change.class);if(replay.isPresent())return replay.get();
+  var time=foundation.time();foundation.staff(actor,actor.employeeId(),time.date(),CREATE,"attendance.create_device_change_protected");
+  var replay=store.replay(input.requestKey(),actor.accountId(),"DEVICE_CHANGE_DRAFT",input,Change.class);
+  if(replay.isPresent()){foundation.staff(actor,actor.employeeId(),resourceDate(replay.get().id()),CREATE,"attendance.create_device_change_protected");return replay.get();}
   if(Boolean.TRUE.equals(jdbc.queryForObject("select exists(select from workflow_requests where request_type='DEVICE_CHANGE' and target_employee_id=? and status in ('DRAFT','PENDING'))",Boolean.class,actor.employeeId())))
    throw new ConflictException("Đã có yêu cầu đổi thiết bị chưa kết thúc; cần xử lý trước.");
-  requirePending(actor.employeeId(),input.newDeviceId());var time=foundation.time();Long old=active(actor.employeeId());
+  requirePending(actor.employeeId(),input.newDeviceId());Long old=active(actor.employeeId());
   long request=jdbc.queryForObject("""
    insert into workflow_requests(request_code,request_type,requester_id,target_employee_id,reason,updated_by_id)
    values (?,'DEVICE_CHANGE',?,?,?,?) returning id
@@ -48,6 +50,7 @@ public class AttendanceDeviceChangeService {
   if(own) {
    if(request.requesterId()!=actor.accountId() || !Objects.equals(actor.employeeId(),request.employeeId())) throw AuthorizationService.denied();
    proof=foundation.self(actor,CREATE);
+   foundation.staff(actor,request.employeeId(),resourceDate,CREATE,"attendance.create_device_change_protected");
   }else {
    if(request.requesterId()==actor.accountId() || Objects.equals(actor.employeeId(),request.employeeId())) throw AuthorizationService.denied();
    proof=foundation.staff(actor,request.employeeId(),resourceDate,APPROVE,"attendance.approve_device_change_protected");
@@ -100,11 +103,28 @@ public class AttendanceDeviceChangeService {
   foundation.audit(actor,op,"DeviceChangeRequest",id,input.reason().strip(),Map.of("employeeId",Long.toString(request.employeeId()),"grant",proof.toString(),"expectedVersion",Long.toString(request.version())));
   var result=read(id);store.record(input.requestKey(),actor.accountId(),op,payload,result);return result;
  }
+ @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
  public Change detail(@Positive long id,String username) {
   var actor=foundation.actor(username);var result=read(id);
-  if(Objects.equals(actor.employeeId(),result.employeeId()))foundation.self(actor,CREATE);
-  else foundation.staff(actor,result.employeeId(),actor.date(),APPROVE,"attendance.approve_device_change_protected");return result;
+  if(Objects.equals(actor.employeeId(),result.employeeId())){foundation.self(actor,CREATE);foundation.staff(actor,result.employeeId(),resourceDate(id),CREATE,"attendance.create_device_change_protected");}
+  else foundation.staff(actor,result.employeeId(),resourceDate(id),APPROVE,"attendance.approve_device_change_protected");return result;
  }
+ @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+ public List<Change> list(boolean own,Long before,int limit,String username) {
+  if(limit<1 || limit>100 || before!=null && before<1)throw new BusinessRuleException("Con trỏ/giới hạn không hợp lệ.");
+  var actor=foundation.actor(username);if(own)foundation.self(actor,CREATE);
+  var result=new ArrayList<Change>();
+  for(long id:jdbc.queryForList("select request_id from attendance_device_change_receipts order by request_id desc",Long.class)) {
+   var row=read(id);
+   if(own && (row.requesterId()!=actor.accountId() || !Objects.equals(actor.employeeId(),row.employeeId())))continue;
+   if(!foundation.canStaff(actor,row.employeeId(),resourceDate(id),own?CREATE:APPROVE,
+     own?"attendance.create_device_change_protected":"attendance.approve_device_change_protected"))continue;
+   // Apply pagination only after resource-date Scope and Protected Target checks.
+   if((before==null || row.id()<before) && result.size()<limit)result.add(row);
+  }
+  return List.copyOf(result);
+ }
+ private java.time.LocalDate resourceDate(long id){return jdbc.queryForObject("select business_date from attendance_device_change_receipts where request_id=?",java.time.LocalDate.class,id);}
  private Change read(long id) {
   return jdbc.query("""
    select w.id,w.target_employee_id,w.requester_id,d.old_device_id,d.new_device_id,w.status,w.version,w.submitted_at,w.decided_at

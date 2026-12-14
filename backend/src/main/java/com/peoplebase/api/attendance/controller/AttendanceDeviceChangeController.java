@@ -11,6 +11,8 @@ import org.springframework.web.bind.annotation.*;
 @RequiredArgsConstructor
 public class AttendanceDeviceChangeController {
  private final AttendanceDeviceChangeService service;
+ @GetMapping("/api/me/attendance/device-change-requests") public java.util.List<Change> own(@RequestParam(required=false) Long beforeId,@RequestParam(defaultValue="20") int limit,Authentication actor){return service.list(true,beforeId,limit,actor.getName());}
+ @GetMapping("/api/attendance/device-change-requests") public java.util.List<Change> queue(@RequestParam(required=false) Long beforeId,@RequestParam(defaultValue="20") int limit,Authentication actor){return service.list(false,beforeId,limit,actor.getName());}
  @PostMapping("/api/me/attendance/device-change-requests") public Change draft(@Valid @RequestBody ChangeDraft input,Authentication actor){return service.draft(input,actor.getName());}
  @GetMapping("/api/attendance/device-change-requests/{id}") public Change detail(@PathVariable long id,Authentication actor){return service.detail(id,actor.getName());}
  @PostMapping("/api/attendance/device-change-requests/{id}/commands") public Change act(@PathVariable long id,@Valid @RequestBody ChangeCommand input,Authentication actor){return service.act(id,input,actor.getName());}

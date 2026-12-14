@@ -60,7 +60,8 @@ public class AttendanceSelfCheckinService {
   if(networks.isEmpty())throw AuthorizationService.denied();
   if(networks.size()!=1)throw new ConflictException("Có nhiều cấu hình mạng cùng khớp; cần đối soát cấu hình.");
   var payload=Map.of("employeeId",employee,"deviceId",input.deviceId(),"eventType",input.eventType(),"credentialHash",hash,"peerFingerprint",fingerprint);
-  var old=journal.replay(input.requestKey(),actor.accountId(),"SELF_CHECKIN",payload,SelfLog.class);if(old.isPresent())return old.get();
+  var old=journal.replay(input.requestKey(),actor.accountId(),"SELF_CHECKIN",payload,SelfLog.class);
+  if(old.isPresent()){foundation.staff(actor,employee,old.get().workDate(),SELF,PROTECTED);return old.get();}
   long log=jdbc.queryForObject("""
    insert into attendance_logs(employee_id,source,event_type,event_at,actor_id,device_id,network_id,recorded_at,idempotency_key)
    values (?,'SELF_CHECKIN',?,?,?,?,?,?,?) returning id
