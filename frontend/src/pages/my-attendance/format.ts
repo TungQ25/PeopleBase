@@ -1,6 +1,7 @@
 import { timestamp, parseValue } from "../../utils/localDateTime.ts";
 
 const labels: Record<string, string> = {
+  PENDING_MISSING_ATTENDANCE: "Đơn bổ sung chấm công đang chờ xử lý",
   MORNING_SHIFT: "Ca sáng", AFTERNOON_SHIFT: "Ca chiều", CHECK_IN: "Giờ vào", CHECK_OUT: "Giờ ra",
   OPEN: "Đang mở", REVIEWING: "Đang rà soát", FINALIZED: "Đã chốt", REOPENED: "Đã mở lại",
   COMPLETE: "Đủ lượt", INCOMPLETE: "Thiếu lượt", NO_ATTENDANCE: "Chưa có lượt",

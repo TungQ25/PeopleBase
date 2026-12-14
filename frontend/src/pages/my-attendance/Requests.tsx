@@ -81,8 +81,9 @@ export function Requests({ today, revision, saved }: Props) {
   const { data, state } = useData<List>(root + "requests?" + query, revision);
   const rows = data?.requests;
   return (
-    <section className="panel ma-panel ma-history">
-      <h2>Đơn của tôi</h2>
+    <section className="panel ma-panel ma-history ma-requests">
+      <h2>Lịch sử đơn</h2>
+      <p>Đơn bổ sung chấm công và yêu cầu đổi thiết bị của bạn.</p>
       <form
         className="ma-toolbar"
         onSubmit={(e) => {
@@ -153,12 +154,12 @@ export function Requests({ today, revision, saved }: Props) {
                   <thead>
                     <tr>
                       {[
-                        "Đơn",
+                        "Mã đơn",
+                        "Loại đơn / Ngày công",
                         "Thời điểm tạo",
-                        "Ngày công",
-                        "Trạng thái",
-                        "Kết quả",
-                        "Thao tác",
+                        "Phê duyệt",
+                        "Áp dụng",
+                        "Chi tiết",
                       ].map((h) => (
                         <th key={h}>{h}</th>
                       ))}
@@ -167,22 +168,24 @@ export function Requests({ today, revision, saved }: Props) {
                   <tbody>
                     {rows.items.map((r) => (
                       <tr key={r.requestId}>
-                        <td>
+                        <td data-label="Mã đơn">
                           <strong>#{r.requestId}</strong>
-                          <small>{names[r.type]}</small>
                         </td>
-                        <td>{timestamp(r.createdAt)}</td>
-                        <td>
-                          {date(r.workDate)}
+                        <td data-label="Loại đơn / Ngày công">
+                          {names[r.type]}{" "}
+                          {r.workDate && " · " + date(r.workDate)}
                           {r.slot && (
                             <small>
                               {label(r.slot)} · {label(r.eventType)}
                             </small>
                           )}
                         </td>
-                        <td>{label(r.status)}</td>
-                        <td>{outcome(r)}</td>
-                        <td>
+                        <td data-label="Thời điểm tạo">
+                          {timestamp(r.createdAt)}
+                        </td>
+                        <td data-label="Phê duyệt">{label(r.status)}</td>
+                        <td data-label="Áp dụng">{outcome(r)}</td>
+                        <td data-label="Chi tiết">
                           <button
                             className="text-button"
                             onClick={() => open(r)}
