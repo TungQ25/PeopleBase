@@ -11,6 +11,15 @@ import { AccountDialog } from "./AccountDialog";
 import { Alert, LoadingState } from "./Common";
 import "./ManageAccountRolesDialog.css";
 
+function grantStatus(grant: RoleGrant, now: number) {
+  const start = Date.parse(grant.effectiveFrom);
+  const end = grant.effectiveTo ? Date.parse(grant.effectiveTo) : Infinity;
+  if (grant.revokedBy && (end <= now || end <= start)) return "Đã thu hồi";
+  if (!grant.roleActive) return "Vai trò ngừng hoạt động";
+  if (start > now) return "Sắp có hiệu lực";
+  return end <= now ? "Đã kết thúc" : "Trong thời hạn";
+}
+
 type Confirmation = {kind: "grant"; role: RoleGrantOptions["roles"][number]; reason: string; from?: string; to?: string} | {kind: "revoke"; grant: RoleGrant};
 export function ManageAccountRolesDialog({ account, onClose, onChanged }: {account: Account; onClose: () => void; onChanged: () => void}) {
   const { account: actor } = useAuth();
@@ -78,7 +87,7 @@ export function ManageAccountRolesDialog({ account, onClose, onChanged }: {accou
         {periodError ? <Alert>{periodError}</Alert> : !current ? <LoadingState label="Đang kiểm tra vai trò đã cấp…" /> : current.error ? <><Alert>{current.error}</Alert><button className="button button-secondary" onClick={() => setRevision(value => value + 1)}>{vi.common.retry}</button></>
           : !current.grants?.length ? <p>Chưa cấp vai trò bổ sung.</p>
           : <ul className="account-role-history">{current.grants.map(grant => <li key={grant.id}>
-            <div className="role-history-heading"><strong>{roleLabel(grant.role)}</strong><span>{grant.revokedBy ? "Đã thu hồi" : !grant.roleActive ? "Vai trò ngừng hoạt động" : Date.parse(grant.effectiveFrom) > clock ? "Sắp có hiệu lực" : grant.effectiveTo && Date.parse(grant.effectiveTo) <= clock ? "Đã kết thúc" : "Trong thời hạn"}</span></div>
+            <div className="role-history-heading"><strong>{roleLabel(grant.role)}</strong><span>{grantStatus(grant, clock)}</span></div>
             <p>{vi.access.defaultScope} {titleCase(grant.scope)}</p><p>{formatDateTime(grant.effectiveFrom)} → {grant.effectiveTo ? formatDateTime(grant.effectiveTo) : "Không thời hạn"}</p>
             <p>Người cấp {grant.grantedBy}{grant.revokedBy && ` · Người thu hồi ${grant.revokedBy}`}</p><p className="role-reason">{grant.reason}</p>
             {grant.hrAppointmentId !== null && <p>Nhiệm kỳ trưởng bộ phận nhân sự số {grant.hrAppointmentId}</p>}

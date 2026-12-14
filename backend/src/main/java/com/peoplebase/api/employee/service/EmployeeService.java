@@ -25,6 +25,9 @@ import com.peoplebase.api.organization.entity.EmployeeAssignment;
 import com.peoplebase.api.organization.entity.Position;
 import com.peoplebase.api.organization.entity.Team;
 import com.peoplebase.api.organization.service.EmployeeAssignmentService;
+import com.peoplebase.api.organization.service.LeadershipGuard;
+import com.peoplebase.api.organization.dto.LeadershipCommands.InitializeCeo;
+import com.peoplebase.api.organization.enums.ManagementLevel;
 import jakarta.persistence.EntityManager;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.AccessDeniedException;
@@ -59,6 +62,7 @@ public class EmployeeService {
     private final AccountService accounts;
     private final EmployeeIdentityProtection identityProtection;
     private final EmployeeDirectory directory;
+    private final LeadershipGuard leadership;
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public EmployeeDirectory.DirectoryPage getAll(EmployeeDirectory.Filters filters, int page, int size, Authentication actor) {
@@ -91,8 +95,29 @@ public class EmployeeService {
     }
 
     public EmployeeCreationResponse create(EmployeeCreateRequest request, Authentication actor) {
+        return createProfile(request, actor, null, null);
+    }
+
+    public EmployeeCreationResponse initializeCeo(InitializeCeo input, String revision, Authentication actor) {
+        if (!Boolean.TRUE.equals(input.confirmed()) || input.reason() == null || input.reason().isBlank())
+            throw new BusinessRuleException("Cần xác nhận và lý do khởi tạo CEO.");
+        return createProfile(input.profile(), actor, input.reason().strip(), revision);
+    }
+
+    private EmployeeCreationResponse createProfile(EmployeeCreateRequest request, Authentication actor,
+                                                   String ceoReason, String revision) {
+        boolean ceo = ceoReason != null;
         Created created = new TransactionTemplate(transactionManager).execute(transaction -> {
-            var access = authorization.access(actor.getName());
+            var access = ceo ? leadership.lock(actor.getName(), "ceo.initialize", null, null, revision)
+                    : authorization.access(actor.getName());
+            if (ceo) {
+                if (!access.hasOrganization("employee.update_protected")) throw AuthorizationService.denied();
+                if (request.hireDate().isBefore(access.date()))
+                    throw invalid("hireDate", "Không được lùi ngày tuyển dụng CEO.");
+                if (entityManager.createQuery("select count(a) from EmployeeAssignment a where a.managementLevel = :level",
+                        Long.class).setParameter("level", ManagementLevel.CEO).getSingleResult() > 0)
+                    throw new ConflictException("CEO đã được khởi tạo.");
+            }
             var location = new Location(request.teamId(), request.departmentId());
             if (!access.covers("employee.create", null, location)) throw AuthorizationService.denied();
             EmployeeType type = entityManager.createQuery(
@@ -114,13 +139,20 @@ public class EmployeeService {
                 throw new DuplicateIdentity();
             }
             employees.saveAndFlush(employee);
-            assignments.createInitial(employee, request.departmentId(), request.teamId(), request.positionId(),
-                    request.reportingProfile(), context.date(), context.checkedAt());
+            if (ceo) {
+                assignments.createCeoAssignment(employee, request.positionId(), context.date(), context.checkedAt(), ceoReason);
+            } else {
+                assignments.createInitial(employee, request.departmentId(), request.teamId(), request.positionId(),
+                        request.reportingProfile(), context.date(), context.checkedAt());
+            }
             // Check the persisted location after waiting for the allocator and organization locks.
             var current = authorization.access(actor.getName());
             if (!current.date().equals(context.date())) throw new ConflictException("Ngày nghiệp vụ đã thay đổi. Vui lòng thử lại.");
             var target = authorization.employeeAccess(current, employee.getId(), context.date());
-            if (!target.allows("employee.create", null)) throw AuthorizationService.denied();
+            if (!target.allows("employee.create", "employee.update_protected")) throw AuthorizationService.denied();
+            if (ceo && (!current.owner() || !current.hasOrganization("ceo.initialize")
+                    || !current.hasOrganization("employee.update_protected") || !context.date().equals(access.date())))
+                throw AuthorizationService.denied();
             record(employee, Action.CREATED, actor, context.checkedAt(), List.of(), null, null);
             Long accountId = null;
             if (type.isAutoCreateAccount()) {
@@ -128,6 +160,13 @@ public class EmployeeService {
                 accountId = employeeAccounts.provision(employee, actor.getName());
             }
             var assignment = assignments.effectiveAssignment(employee.getId(), context.date());
+            if (ceo) {
+                leadership.audit(current, "CEO_INITIALIZED", "Employee", employee.getId(), Map.of(),
+                        Map.of("assignmentId", assignment.getId().toString(), "effectiveFrom", context.date().toString(),
+                                "positionId", request.positionId().toString(), "employeeType", type.getCode(),
+                                "settingsId", context.settingsId().toString(), "status", employee.getStatus().name(),
+                                "accountId", Objects.toString(accountId, "NONE")), ceoReason);
+            }
             return new Created(commandResponse(employee, assignment, context.date(), target, true), accountId);
         });
         return new EmployeeCreationResponse(created.employee(), activationWarning(created.accountId(), actor.getName()));
@@ -215,6 +254,9 @@ public class EmployeeService {
         if (actualJoinDate == null || actualJoinDate.isAfter(command.date()) || !actualJoinDate.isAfter(employee.getDateOfBirth())) {
             throw invalid("actualJoinDate", "Ngày nhận việc phải sau ngày sinh và không được trong tương lai.");
         }
+        if (command.assignment().getManagementLevel() == ManagementLevel.CEO
+                && actualJoinDate.isBefore(command.assignment().getEffectiveFrom()))
+            throw invalid("actualJoinDate", "Ngày nhận việc không thể trước ngày khởi tạo CEO.");
         validateEvidence(command, reason, evidenceAssetId, actualJoinDate.isAfter(employee.getHireDate()));
         employee.setActualJoinDate(actualJoinDate);
         employee.setStatus(EmployeeStatus.ACTIVE);
@@ -232,6 +274,8 @@ public class EmployeeService {
     @Transactional
     public EmployeeResponse cancelOnboarding(Long id, String reason, Long evidenceAssetId, Long version, Authentication actor) {
         var command = onboarding(id, version, actor, "employee.cancel_onboarding");
+        if (command.assignment() != null && command.assignment().getManagementLevel() == ManagementLevel.CEO)
+            throw new ConflictException("Không thể hủy phân công CEO qua thao tác tiếp nhận thông thường.");
         validateEvidence(command, reason, evidenceAssetId, true);
         Employee employee = command.employee();
         employee.setOnboardingClosedAt(command.time());
@@ -417,15 +461,17 @@ public class EmployeeService {
                 accountVisible, departmentVisible, teamVisible, employee.getEmployeeType().getName(),
                 assignment == null ? null : assignment.getEffectiveFrom(), assignment == null ? null : assignment.getEffectiveTo(),
                 true, date, managementProfile && target.allows("employee.update", "employee.update_protected") && account == null,
-                managementProfile ? availableActions(employee, account, target, assignment != null) : List.of());
+                managementProfile ? availableActions(employee, account, target, assignment) : List.of());
     }
 
-    private List<EmployeeResponse.Action> availableActions(Employee employee, EmployeeAccountSummary account, EmployeeAccess target, boolean assigned) {
+    private List<EmployeeResponse.Action> availableActions(Employee employee, EmployeeAccountSummary account, EmployeeAccess target, EmployeeAssignment assignment) {
         List<EmployeeResponse.Action> actions = new ArrayList<>();
         if (target.allows("employee.update", "employee.update_protected")) actions.add(EmployeeResponse.Action.EDIT_PROFILE);
         if (openOnboarding(employee)) {
-            if (assigned && target.allows("employee.confirm_join", "employee.update_protected")) actions.add(EmployeeResponse.Action.CONFIRM_JOIN);
-            if (target.allows("employee.cancel_onboarding", "employee.update_protected")) actions.add(EmployeeResponse.Action.CANCEL_ONBOARDING);
+            if (assignment != null && target.allows("employee.confirm_join", "employee.update_protected")) actions.add(EmployeeResponse.Action.CONFIRM_JOIN);
+            if ((assignment == null || assignment.getManagementLevel() != ManagementLevel.CEO)
+                    && target.allows("employee.cancel_onboarding", "employee.update_protected"))
+                actions.add(EmployeeResponse.Action.CANCEL_ONBOARDING);
         }
         if (employee.canHaveAccount()) {
             if (account == null && target.allows("account.provision", "account.manage_protected")) {

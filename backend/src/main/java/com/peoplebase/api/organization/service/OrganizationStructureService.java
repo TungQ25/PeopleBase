@@ -3,14 +3,17 @@ package com.peoplebase.api.organization.service;
 import com.peoplebase.api.auth.service.AuthorizationService;
 import com.peoplebase.api.common.exception.ResourceNotFoundException;
 import com.peoplebase.api.organization.dto.OrganizationStructure.*;
+import com.peoplebase.api.employee.entity.Employee;
+import com.peoplebase.api.organization.entity.Department;
 import com.peoplebase.api.organization.entity.EmployeeAssignment;
-import com.peoplebase.api.organization.entity.ManagerAssignment;
 import com.peoplebase.api.organization.entity.Team;
 import jakarta.persistence.EntityManager;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDate;
 import java.util.List;
 
 /** Organization catalog access never implies access to employee identities or protected targets. */
@@ -20,6 +23,7 @@ import java.util.List;
 public class OrganizationStructureService {
     private final AuthorizationService authorization;
     private final DepartmentService departments;
+    private final EmployeeAssignmentService assignments;
     private final EntityManager em;
 
     public List<DepartmentEntry> directory(String username) {
@@ -65,7 +69,7 @@ public class OrganizationStructureService {
 
     private TeamView teamView(AuthorizationService.Access access, Team team) {
         return new TeamView(team.getId(), team.getCode(), team.getName(), team.getDescription(), team.isActive(),
-                team.getDepartment().getId(), team.getVersion(), manager(access, null, team.getId()),
+                team.getDepartment().getId(), team.getVersion(), manager(access, team.getDepartment().getId(), team.getId()),
                 count(access, team.getDepartment().getId(), team.getId()),OrganizationMutationSupport.revision(team),
                 access.covers("team.update",null,new AuthorizationService.Location(team.getId(),team.getDepartment().getId())));
     }
@@ -90,20 +94,54 @@ public class OrganizationStructureService {
     }
 
     private Manager manager(AuthorizationService.Access access, Long department, Long team) {
-        if (!access.has("employee.view")) return new Manager("NOT_AUTHORIZED", null, null);
-        var rows = em.createQuery("""
-                select m from ManagerAssignment m join fetch m.manager e
-                where ((:team is not null and m.team.id = :team) or (:team is null and m.department.id = :department))
-                and m.effectiveFrom <= :date and (m.effectiveTo is null or m.effectiveTo > :date)
-                """, ManagerAssignment.class).setParameter("team", team).setParameter("department", department)
-                .setParameter("date", access.date()).getResultList();
-        if (rows.isEmpty()) return new Manager("UNASSIGNED", null, null);
-        var employee = rows.getFirst().getManager();
-        if (!authorization.canEmployee(access, "employee.view", "employee.view_protected", employee.getId(), access.date()))
-            return new Manager("NOT_AUTHORIZED", null, null);
-        if (employee.getActualJoinDate() == null || employee.getActualJoinDate().isAfter(access.date())
-                || employee.getTerminationDate() != null && employee.getTerminationDate().isBefore(access.date()))
-            return new Manager("UNASSIGNED", null, null);
-        return new Manager("ASSIGNED", employee.getId(), employee.getFirstName() + " " + employee.getLastName());
+        return office(access, department, team, access.date()).manager();
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Leadership leadership(String username, LocalDate requested) {
+        var access = authorization.access(username);
+        authorization.requireOrganization(access, "organization.view");
+        LocalDate date = requested == null ? access.date() : requested;
+        Long hr = em.createQuery("select d.id from Department d where d.hrDepartment = true", Long.class)
+                .getResultStream().findFirst().orElse(null);
+        var ceo = assignments.effectiveCeo(date)
+                .map(a -> visibleOffice(access, date, a.getEmployee(), null, a.getEffectiveFrom(), a.getEffectiveTo()))
+                .orElseGet(() -> vacant(access, null, null));
+        return new Leadership(date, ceo, hr, hr == null ? vacant(access, null, null) : office(access, hr, null, date));
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Office officeAt(String username, Long department, Long team, LocalDate requested) {
+        var access = authorization.access(username);
+        if (!covers(access, team, department)) throw AuthorizationService.denied();
+        if (team == null) {
+            if (em.find(Department.class, department) == null) throw AuthorizationService.denied();
+        } else {
+            Team unit = em.find(Team.class, team);
+            if (unit == null || !unit.getDepartment().getId().equals(department)) throw AuthorizationService.denied();
+        }
+        return office(access, department, team, requested == null ? access.date() : requested);
+    }
+
+    private Office office(AuthorizationService.Access access, Long department, Long team, LocalDate date) {
+        // Repository accepts either unit key. Never match the parent in a team lookup.
+        return assignments.effectiveOffice(team == null ? department : null, team, date)
+                .map(m -> visibleOffice(access, date, m.getManager(), m.getId(), m.getEffectiveFrom(), m.getEffectiveTo()))
+                .orElseGet(() -> vacant(access, department, team));
+    }
+
+    private Office vacant(AuthorizationService.Access access, Long department, Long team) {
+        // A grant for a different unit must not reveal a vacancy or a change in occupancy here.
+        boolean visible = access.covers("employee.view", null, new AuthorizationService.Location(team, department));
+        return new Office(new Manager(visible ? "UNASSIGNED" : "NOT_AUTHORIZED", null, null),
+                null, null, null);
+    }
+
+    private Office visibleOffice(AuthorizationService.Access access, LocalDate date, Employee employee, Long appointmentId,
+                                 LocalDate from, LocalDate to) {
+        if (!authorization.canEmployee(access, "employee.view", "employee.view_protected", employee.getId(), date)) {
+            return new Office(new Manager("NOT_AUTHORIZED", null, null), null, null, null);
+        }
+        return new Office(new Manager("ASSIGNED", employee.getId(), employee.getFullName()), appointmentId, from, to);
     }
 }

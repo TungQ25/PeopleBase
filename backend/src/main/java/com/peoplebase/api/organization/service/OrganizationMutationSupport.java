@@ -86,16 +86,26 @@ class OrganizationMutationSupport {
         em.flush();
         // Read back PostgreSQL timestamp precision so a freshly returned revision is immediately reusable.
         em.refresh(entity);
+        String type = entity instanceof Department ? "Department" : entity instanceof Team ? "Team" : "Position";
+        auditDecision(actor, action, type, entity.getId(), before, snapshot(entity), reason);
+    }
+
+    void auditDecision(AuthorizationService.Access actor, String action, String type, Long id,
+                       Map<String, String> before, Map<String, String> after, String reason) {
         var entry = new AuditLog();
         UserAccount account = em.getReference(UserAccount.class, actor.accountId());
         entry.setActor(account); entry.setActorUsername(account.getUsername());
-        entry.setAction(action); entry.setEntityType(entity instanceof Department ? "Department" : entity instanceof Team ? "Team" : "Position");
+        entry.setAction(action); entry.setEntityType(type);
         entry.setReason(reason);
-        entry.setEntityId(entity.getId()); entry.setOccurredAt(LocalDateTime.now(ZoneOffset.UTC));
+        entry.setEntityId(id); entry.setOccurredAt(LocalDateTime.now(ZoneOffset.UTC));
         if (!before.isEmpty()) entry.setBeforeData(new AuditData(1, before));
-        entry.setAfterData(new AuditData(1, snapshot(entity)));
-        em.persist(entry);
-        em.flush();
+        entry.setAfterData(new AuditData(1, after));
+        try {
+            em.persist(entry);
+            em.flush();
+        } catch (org.hibernate.exception.ConstraintViolationException failure) {
+            throw new ConflictException("Không thể ghi nhật ký. Giao dịch đã được hủy.");
+        }
     }
 
     private static String value(String value) { return value == null ? "" : value; }

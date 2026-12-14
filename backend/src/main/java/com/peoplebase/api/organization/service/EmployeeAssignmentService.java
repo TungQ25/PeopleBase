@@ -23,6 +23,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Optional;
 
 @Service
 @RequiredArgsConstructor
@@ -49,6 +50,18 @@ public class EmployeeAssignmentService {
         if (profile == ReportingProfile.HR_SPECIALIST && !department.isHrDepartment()) {
             throw new BusinessRuleException("Tuyến báo cáo HR Specialist chỉ áp dụng trong phòng Nhân sự.");
         }
+        createAssignment(employee, department, team, positionId, profile, effectiveFrom, observedAt,
+                "Phân công ban đầu khi tạo hồ sơ nhân viên", ManagementLevel.EMPLOYEE);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void createCeoAssignment(Employee employee, Long positionId, LocalDate date, Instant observedAt, String reason) {
+        createAssignment(employee, null, null, positionId, null, date, observedAt, reason, ManagementLevel.CEO);
+    }
+
+    private void createAssignment(Employee employee, Department department, Team team, Long positionId,
+                                  ReportingProfile profile, LocalDate effectiveFrom, Instant observedAt,
+                                  String reason, ManagementLevel level) {
         Position position = entityManager.find(Position.class, positionId, LockModeType.PESSIMISTIC_READ);
         if (position == null) {
             throw new ResourceNotFoundException("Không tìm thấy chức danh id=" + positionId);
@@ -62,12 +75,12 @@ public class EmployeeAssignmentService {
         assignment.setDepartment(department);
         assignment.setTeam(team);
         assignment.setPosition(position);
-        assignment.setManagementLevel(ManagementLevel.EMPLOYEE);
+        assignment.setManagementLevel(level);
         assignment.setReportingProfile(profile);
         assignment.setEffectiveFrom(effectiveFrom);
         assignment.setObservedAt(observedAt);
         assignment.setProvenance("EMPLOYEE_CREATION");
-        assignment.setReason("Phân công ban đầu khi tạo hồ sơ nhân viên");
+        assignment.setReason(reason);
         assignments.saveAndFlush(assignment);
     }
 
@@ -114,8 +127,7 @@ public class EmployeeAssignmentService {
         if (assignment == null || assignment.getManagementLevel() == ManagementLevel.CEO) {
             return new ReportingLine(null, null, null);
         }
-        Employee ceo = assignments.findEffectiveByLevel(ManagementLevel.CEO, date)
-                .map(EmployeeAssignment::getEmployee).filter(e -> employedOn(e, date)).orElse(null);
+        Employee ceo = effectiveCeo(date).map(EmployeeAssignment::getEmployee).orElse(null);
         if (assignment.getManagementLevel() == ManagementLevel.DEPARTMENT_MANAGER) {
             return new ReportingLine(ceo, null, null);
         }
@@ -129,9 +141,17 @@ public class EmployeeAssignmentService {
         return new ReportingLine(teamManager, departmentManager, ceo);
     }
 
+    Optional<EmployeeAssignment> effectiveCeo(LocalDate date) {
+        return assignments.findEffectiveByLevel(ManagementLevel.CEO, date)
+                .filter(a -> employedOn(a.getEmployee(), date));
+    }
+
+    Optional<ManagerAssignment> effectiveOffice(Long departmentId, Long teamId, LocalDate date) {
+        return managers.findEffectiveForUnit(departmentId, teamId, date).filter(a -> holdsOffice(a, date));
+    }
+
     private Employee managerOf(Long departmentId, Long teamId, LocalDate date) {
-        return managers.findEffectiveForUnit(departmentId, teamId, date)
-                .filter(a -> holdsOffice(a, date)).map(ManagerAssignment::getManager).orElse(null);
+        return effectiveOffice(departmentId, teamId, date).map(ManagerAssignment::getManager).orElse(null);
     }
 
     private boolean holdsOffice(ManagerAssignment office, LocalDate date) {
