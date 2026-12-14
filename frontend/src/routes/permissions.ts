@@ -36,6 +36,7 @@ const routePermissions = {
   contracts: [{ permission: "contract.view", scopes: nonSelfScopes }],
   attendance: [{ permission: "attendance.view", scopes: nonSelfScopes }],
   schedules: [
+    { permission: "attendance.manage_cycle", scopes: organizationScope },
     { permission: "attendance.manage_schedule", scopes: organizationScope },
     { permission: "attendance.manage_assignment", scopes: organizationScope },
     { permission: "attendance.manage_calendar", scopes: organizationScope },
@@ -60,7 +61,13 @@ export function hasGrant(grants: readonly EffectiveGrant[] | undefined, permissi
 
 export function canOpenRoute(grants: readonly EffectiveGrant[] | undefined, route: RouteWithPermission) {
   if (!grants) return false;
+  if (route === "schedules" && canViewPeriods(grants)) return true;
   if (route === "overview") return true;
   const requirements: readonly RequiredGrant[] = routePermissions[route];
   return requirements?.some(({ permission, scopes }) => hasGrant(grants, permission, scopes)) ?? false;
+}
+
+export function canViewPeriods(grants: readonly EffectiveGrant[] | undefined) {
+  return hasGrant(grants, "attendance.view", nonSelfScopes) &&
+    ["manage_period", "finalize_period", "reopen_period", "calculate", "manage_cycle"].some(p => hasGrant(grants, "attendance." + p, nonSelfScopes));
 }

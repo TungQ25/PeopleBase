@@ -1,0 +1,25 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {cycleEnd,reconcileDates} from "../src/pages/attendance/periodRules.ts";
+import {postLoginPath} from "../src/routes/navigation.ts";
+test("period end uses configured month and exclusive coverage",()=>{
+ const c={startDay:26,endDay:25,endMonthOffset:1,effectiveFrom:"2027-12-01",effectiveTo:"2028-03-01"};
+ assert.equal(cycleEnd(c,"2027-12-26"),"2028-01-25");
+ assert.equal(cycleEnd({...c,endDay:null},"2028-01-26"),"2028-02-29");
+ assert.throws(()=>cycleEnd({...c,endDay:30},"2028-01-26"));
+ assert.throws(()=>cycleEnd(c,"2028-02-26"));
+ assert.throws(()=>cycleEnd(c,"2027-12-25"));
+});
+test("reconciliation preserves inclusive last day and refuses future and outside dates",()=>{
+ const p={startDate:"2026-12-10",endDate:"2026-12-12"};
+ const run=(a,b)=>reconcileDates(p,a,b,"2026-12-11");
+ assert.deepEqual(run("2026-12-10","2026-12-10"),{from:"2026-12-10",to:"2026-12-11"});
+ assert.throws(()=>run("2026-12-10","2026-12-12"));
+ assert.throws(()=>run("2026-12-09","2026-12-11"));
+});
+test("period navigation needs non-self view and operational authority",()=>{
+ const path="/work-schedules",grants=[{permission:"attendance.manage_period",scope:"TEAM"}];
+ assert.equal(postLoginPath(path,grants),"/dashboard");
+ assert.equal(postLoginPath(path,[...grants,{permission:"attendance.view",scope:"SELF"}]),"/dashboard");
+ assert.equal(postLoginPath(path,[...grants,{permission:"attendance.view",scope:"TEAM"}]),path);
+});

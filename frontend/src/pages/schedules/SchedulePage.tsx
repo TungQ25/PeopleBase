@@ -1,3 +1,6 @@
+import { Cycles } from "../attendance/Cycles";
+import { Periods } from "../attendance/Periods";
+import { canViewPeriods } from "../../routes/permissions";
 import { WorkDays } from "./WorkDays";
 import { Calendar } from "./Calendar";
 import { Assignments } from "./Assignments";
@@ -42,6 +45,16 @@ export function SchedulePage() {
           "DEPARTMENT",
           "ORGANIZATION",
         ]),
+    },
+    {
+      id: "cycles",
+      label: "Chu kỳ công",
+      allowed: can("attendance.manage_cycle", ["ORGANIZATION"]),
+    },
+    {
+      id: "periods",
+      label: "Kỳ công",
+      allowed: canViewPeriods(account?.grants),
     },
   ].filter((t) => t.allowed);
   const active = tabs.find((t) => t.id === params.get("tab")) ?? tabs[0];
@@ -88,6 +101,8 @@ export function SchedulePage() {
         )}
         {active.id === "assign" && <Assignments />}
         {active.id === "calendar" && <Calendar />}
+        {active.id === "cycles" && <Cycles />}
+        {active.id === "periods" && <Periods />}
         {active.id === "days" && <WorkDays />}
       </section>
     </div>

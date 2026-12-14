@@ -437,6 +437,7 @@ function Overview(ctx: Context) {
         </>
       )}
       <Logs {...ctx} />
+      <Tasks {...ctx} />
     </>
   );
 }
@@ -507,6 +508,40 @@ function Logs(ctx: Context) {
           </div>
         </Modal>
       )}
+    </>
+  );
+}
+
+function Tasks({ base, period }: Context) {
+  const [revision, set] = useState(0);
+  const { data, state } = useData<
+    {
+      workDate: string;
+      state: string;
+      completedSequence: number;
+      requestedSequence: number;
+    }[]
+  >(revision ? base + "/automation?" + period : null, revision);
+  const names: Record<string, string> = {
+    DONE: "Hoàn thành",
+    READY: "Đang chờ",
+    RUNNING: "Đang tính",
+    WAITING: "Chờ dữ liệu",
+    FAILED: "Thất bại",
+  };
+  return (
+    <>
+      <button className="text-button" onClick={() => set((n) => n + 1)}>
+        Kiểm tra tác vụ tính lại
+      </button>
+      {state}
+      {data && !data.length && <p>Không có tác vụ trong khoảng này.</p>}
+      {data?.map((t) => (
+        <p key={t.workDate}>
+          {date(t.workDate)} · {names[t.state] ?? t.state} ·{" "}
+          {t.completedSequence}/{t.requestedSequence}
+        </p>
+      ))}
     </>
   );
 }
