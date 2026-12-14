@@ -1,3 +1,4 @@
+import { Reconcile } from "./Reconcile";
 import { Issues } from "./Issues";
 import { Workflow } from "./Workflow";
 import { Breakdown, RunDetail } from "./Breakdown";
@@ -37,6 +38,9 @@ export function Runs({ ctx }: { ctx: Context }) {
       </p>
       {h.status === "OPEN" && (
         <p>Kiểm tra nguồn và khóa đầu vào trước khi tính lương.</p>
+      )}
+      {!!h.snapshotId && !pages.length && (
+        <Reconcile history={data} ctx={ctx} />
       )}
       <Issues ctx={ctx} run={h.currentRunId} />
       {canExecute(h) &&
