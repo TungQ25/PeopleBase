@@ -1,3 +1,4 @@
+import { WorkDays } from "./WorkDays";
 import { Calendar } from "./Calendar";
 import { Assignments } from "./Assignments";
 import { useState } from "react";
@@ -27,6 +28,17 @@ export function SchedulePage() {
       id: "calendar",
       label: "Ngày nghỉ",
       allowed: can("attendance.manage_calendar", ["ORGANIZATION"]),
+    },
+    {
+      id: "days",
+      label: "Lịch nhân viên",
+      allowed:
+        can("attendance.preview_schedule", ["ORGANIZATION"]) ||
+        can("attendance.view_schedule_source", [
+          "TEAM",
+          "DEPARTMENT",
+          "ORGANIZATION",
+        ]),
     },
   ].filter((t) => t.allowed);
   const active = tabs.find((t) => t.id === params.get("tab")) ?? tabs[0];
@@ -73,6 +85,7 @@ export function SchedulePage() {
         )}
         {active.id === "assign" && <Assignments />}{" "}
         {active.id === "calendar" && <Calendar />}{" "}
+        {active.id === "days" && <WorkDays />}{" "}
       </section>
     </div>
   );
