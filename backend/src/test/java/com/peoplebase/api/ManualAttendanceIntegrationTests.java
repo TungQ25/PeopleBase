@@ -315,6 +315,7 @@ class ManualAttendanceIntegrationTests {
     @Autowired com.peoplebase.api.overtime.service.OvertimeAutomationService overtimeAutomation;
     @Autowired com.peoplebase.api.attendance.service.ScheduleConsumerReconciliationService consumerReconciliation;
     @Autowired ScheduleSourceReconciliationService reconciliations;
+    @Autowired com.peoplebase.api.payroll.service.PayrollSourceChangeService sourceChanges;
     @Autowired com.peoplebase.api.employee.service.EmployeeIdentityService automationCalendar;
     @Autowired org.springframework.context.ApplicationContext automationContext;
     @Autowired com.peoplebase.api.auth.security.JwtTokenService deviceJwt;
@@ -4666,6 +4667,11 @@ class ManualAttendanceIntegrationTests {
         assertThat(count("select count(*) from payroll_work_credit_results")).isZero();
     }
 
+    @Test
+    void payrollSourceObservationDetectsChangesAndKeepsPinnedRun() throws Exception {
+        verifyWorkCreditCalculation("M02_DETECT");
+    }
+
     private void exerciseManagedRun(String mode,long period,long snapshot,long employee,long pit,String approver) throws Exception {
         var command=new com.peoplebase.api.payroll.dto.PayrollRunDtos.Execute(UUID.randomUUID(),0L,1,"M02 calculation");
         String path="/api/payroll/periods/"+period+"/runs";
@@ -4729,6 +4735,24 @@ class ManualAttendanceIntegrationTests {
         assertThat(detail.run().net()).isEqualByComparingTo(BigDecimal.valueOf(719000-pit));
         assertThat(count("select count(*) from payroll_run_commands")).isOne();
         assertThat(count("select count(*) from audit_logs where action='PAYROLL_RUN_EXECUTE'")).isOne();
+        if(mode.equals("M02_DETECT")) {
+            var input=new com.peoplebase.api.payroll.dto.PayrollCorrectionDtos.Detect(UUID.randomUUID(),1L,"Inspect sources");
+            assertThatThrownBy(()->sourceChanges.detect(period,input,member())).isInstanceOf(AccessDeniedException.class);
+            var clean=sourceChanges.detect(period,input,OWNER);
+            assertThat(clean.stage()).isEqualTo("AFTER_RUN");assertThat(clean.changes()).isEmpty();
+            assertThat(sourceChanges.detect(period,input,OWNER)).isEqualTo(clean);
+            jdbc.update("""
+                    insert into payroll_manual_inputs(period_id,employee_id,component_code,amount,source_note,entered_by_id,entered_at,idempotency_key)
+                    values (?,?,'OTHER_EARNINGS',1,'New source',?,clock_timestamp(),?)
+                    """,period,employee,ownerId,code());
+            var changed=sourceChanges.detect(period,new com.peoplebase.api.payroll.dto.PayrollCorrectionDtos.Detect(UUID.randomUUID(),1L,"Inspect changed sources"),OWNER);
+            assertThat(changed.changes()).extracting(com.peoplebase.api.payroll.dto.PayrollCorrectionDtos.SourceChange::code).contains("NEW_MANUAL_INPUT");
+            assertThat(changed.fingerprint()).isNotEqualTo(clean.fingerprint());
+            assertThat(count("select count(*) from payroll_issues where code='SOURCE_STALE' and state='OPEN'")).isOne();
+            mvc.perform(get("/api/payroll/periods/{id}/source-reconciliation",period).with(user(OWNER))).andExpect(status().isOk());
+            assertThat(count("select count(*) from payroll_source_observations")).isEqualTo(2);
+            return;
+        }
         if(mode.startsWith("M03_PUBLISH")) {
             var publish=new com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Publish(UUID.randomUUID(),0,
                     com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Operation.PUBLISH,"First publication");

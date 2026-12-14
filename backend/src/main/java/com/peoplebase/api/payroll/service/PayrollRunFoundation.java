@@ -15,7 +15,7 @@ import org.springframework.transaction.annotation.*;
 public class PayrollRunFoundation {
     public enum Action {
         VIEW("payroll.view"),RUN("payroll.run"),RECALCULATE("payroll.recalculate"),REVIEW("payroll.review"),
-        APPROVE("payroll.approve"),RESOLVE("payroll.resolve_issue"),WAIVE("payroll.waive_issue");
+        APPROVE("payroll.approve"),RESOLVE("payroll.resolve_issue"),WAIVE("payroll.waive_issue"),RECONCILE("payroll.reconcile_sources");
         public final String permission;
         Action(String permission) { this.permission=permission; }
     }
