@@ -15,6 +15,25 @@ public class MyAttendanceController {
     private final MyAttendanceService service;
     private final AttendanceCheckinReadinessService readiness;
     private final MyMissingAttendanceService missing;
+    private final MyAttendanceRequestService requests;
+    @GetMapping("/requests")
+    public com.peoplebase.api.attendance.dto.MyAttendanceRequestDtos.RequestList requests(
+            @RequestParam LocalDate from,@RequestParam LocalDate to,@RequestParam(defaultValue="ALL") String type,
+            @RequestParam(required=false) String status,@RequestParam(defaultValue="0") int page,@RequestParam(defaultValue="20") int size,Authentication actor) {
+        return requests.list(from,to,type,status,page,size,actor.getName());
+    }
+    @GetMapping("/missing-requests/{id}")
+    public com.peoplebase.api.attendance.dto.MissingAttendanceDtos.Detail missingDetail(@PathVariable long id,Authentication actor) {
+        return requests.missingDetail(id,actor.getName());
+    }
+    @GetMapping("/missing-requests/{id}/history")
+    public com.peoplebase.api.attendance.dto.MissingAttendanceDtos.History missingHistory(@PathVariable long id,Authentication actor) {
+        return requests.missingHistory(id,actor.getName());
+    }
+    @GetMapping("/device-change-requests/{id}")
+    public com.peoplebase.api.attendance.dto.MyAttendanceRequestDtos.DeviceDetail deviceDetail(@PathVariable long id,Authentication actor) {
+        return requests.deviceDetail(id,actor.getName());
+    }
     @GetMapping("/missing-options")
     public MissingOptions missing(@RequestParam LocalDate workDate, Authentication actor) {
         return missing.options(workDate,actor.getName());

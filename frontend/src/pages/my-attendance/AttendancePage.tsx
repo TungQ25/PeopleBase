@@ -1,3 +1,4 @@
+import { Requests } from "./Requests";
 import { useRef, useState } from "react";
 import { useAuth } from "../../context/AuthContext";
 import { Alert, EmptyState, PageHeader } from "../../components/Common";
@@ -18,6 +19,7 @@ export function AttendancePage() {
 }
 function Attendance() {
   const { can } = useAuth();
+  const [requests, showRequests] = useState(false);
   const [selection, select] = useState<{ from: string; to: string }>();
   const [revision, refresh] = useState(0);
   const query = selection ? "?" + new URLSearchParams(selection) : "";
@@ -28,8 +30,9 @@ function Attendance() {
   const data = overview.data;
   return <div className="page ma">
     <PageHeader title="Chấm công của tôi" description="Theo dõi lịch làm việc và ghi nhận giờ vào, giờ ra của bạn." action={data && can("attendance.create_missing_request",["SELF"]) ? <button className="button button-primary" onClick={()=>setMissing(true)}>Đề nghị bổ sung chấm công</button> : undefined}/>
+    <nav className="ma-tabs" aria-label="Chấm công cá nhân"><button aria-current={!requests?"page":undefined} onClick={()=>showRequests(false)}>Tổng quan</button><button aria-current={requests?"page":undefined} onClick={()=>showRequests(true)}>Đơn của tôi</button></nav>
     {notice && <Alert type="success" onClose={()=>setNotice("")}>{notice}</Alert>}
-    {overview.state ?? (data && <>
+    {overview.state ?? (data && (requests ? <Requests today={data.businessDate} revision={revision} saved={text=>{setNotice(text);refresh(n=>n+1)}}/> : <>
       <div className="ma-toolbar">
         <label>Kỳ công<select aria-label="Kỳ công" value={data.periods.find(p => p.startDate === data.from && nextDate(p.endDate) === data.to)?.id ?? ""}
           onChange={e => { const p = data.periods.find(p => p.id === Number(e.target.value)); if (p) select({ from: p.startDate, to: nextDate(p.endDate) }); }}>
@@ -66,8 +69,8 @@ function Attendance() {
         <dl><dt>Lịch được gán</dt><dd>{data.today.scheduleName ?? "Chưa được gán"}</dd><dt>Hiệu lực từ</dt><dd>{date(data.today.assignedFrom)}</dd></dl>
         <p>Lịch chỉ đọc. Liên hệ người có thẩm quyền khi cần điều chỉnh.</p>
       </section>{can("attendance.view_device",["SELF"]) && <Devices revision={revision} saved={text=>{setNotice(text);refresh(n=>n+1);}}/>}</aside></div>
-      {missing && <MissingRequest initialDate={missing===true ? data.businessDate : missing.day.workDate} initialShiftId={missing===true ? undefined : missing.shift.scheduledShiftId} close={()=>setMissing(null)} saved={text=>{setNotice(text);refresh(n=>n+1);}}/>}
-    </>)}
+    </>))}
+      {data && missing && <MissingRequest initialDate={missing===true ? data.businessDate : missing.day.workDate} initialShiftId={missing===true ? undefined : missing.shift.scheduledShiftId} close={()=>setMissing(null)} saved={text=>{setNotice(text);refresh(n=>n+1);}}/>}
   </div>;
 }
 function SelfCheckin({ revision, saved }: { revision: number; saved: (message: string) => void }) {

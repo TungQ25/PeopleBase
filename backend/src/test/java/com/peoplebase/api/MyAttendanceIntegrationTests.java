@@ -76,4 +76,30 @@ class MyAttendanceIntegrationTests {
         mvc.perform(get("/api/me/attendance/devices/9223372036854775807").with(user("fe03staff")))
                 .andExpect(status().isNotFound());
     }
+    @Test void personalRequestsFilterBeforePagingAndKeepApplicationSeparate() throws Exception {
+        var path="/api/me/attendance/requests";
+        var staff=user("fe03staff");
+        mvc.perform(get(path).with(staff).param("from","2026-12-01").param("to","2027-01-01")
+                .param("type","DEVICE_CHANGE").param("status","REJECTED").param("size","1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.requests.items[0].status").value("REJECTED"))
+                .andExpect(jsonPath("$.requests.items[0].applied").value(false));
+        mvc.perform(get(path).with(staff).param("from","2026-12-01").param("to","2027-01-01")
+                .param("type","DEVICE_CHANGE").param("status","APPROVED"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.requests.items[0].applied").value(true));
+        for(String actor: java.util.List.of("fe01owner","fe01staff"))
+            mvc.perform(get(path).with(user(actor)).param("from","2026-12-01").param("to","2027-01-01"))
+                    .andExpect(status().isForbidden());
+        mvc.perform(get(path).with(staff).param("from","2026-12-01").param("to","2027-01-01").param("size","101"))
+                .andExpect(status().isBadRequest());
+    }
+    @Test void detailAndHistoryBelongToLinkedEmployee() throws Exception {
+        var path="/api/me/attendance/";
+        for(String suffix:java.util.List.of("missing-requests/1","missing-requests/1/history","device-change-requests/3")){
+            mvc.perform(get(path+suffix).with(user("fe03staff"))).andExpect(status().isOk());
+            mvc.perform(get(path+suffix).with(user("fe01staff"))).andExpect(result ->
+                    assertThat(result.getResponse().getStatus()).isIn(403,404));
+        }
+        mvc.perform(get(path+"device-change-requests/3").with(user("fe03staff")))
+                .andExpect(jsonPath("$.decision.reason").isNotEmpty()).andExpect(jsonPath("$.events").isNotEmpty());
+    }
 }

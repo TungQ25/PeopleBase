@@ -38,3 +38,9 @@
 @media(max-width:560px) { .ma-detail { grid-template-columns: 1fr; gap: 6px; } .ma-detail dd { margin-bottom: 10px; } }
 @media(max-width:1100px) { .ma-metrics { grid-template-columns: repeat(2,minmax(0,1fr)); } .ma-columns { grid-template-columns: 1fr; } .ma-side { order: -1; } }
 @media(max-width:560px) { .ma-metrics { grid-template-columns: 1fr; } .ma-panel { padding: 14px; } .ma-toolbar > label { flex: 1; min-width: 130px; } .ma-toolbar input { width: 100%; } }
+.ma-tabs { display:flex; gap:24px; border-bottom:1px solid var(--border); }
+.ma-tabs button { background:none; border:0; border-bottom:3px solid transparent; padding:12px 0; font-weight:600; color:var(--muted); }
+.ma-tabs button[aria-current] { color:var(--blue); border-color:currentColor; }
+.ma-request { padding: 0 24px 24px; overflow-wrap:anywhere; }
+.ma-request h3 { margin-top:20px; }
+.ma-request footer { display:flex; justify-content:end; }
