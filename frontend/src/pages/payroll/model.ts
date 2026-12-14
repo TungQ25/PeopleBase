@@ -114,3 +114,6 @@ export function lockReady(r: {
     r.holds.every((x) => x === "WORK_CREDIT")
   );
 }
+export function signed(n: number) {
+  return (n > 0 ? "+" : "") + money(n);
+}

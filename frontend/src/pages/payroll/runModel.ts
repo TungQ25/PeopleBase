@@ -88,3 +88,15 @@ export function matches(h: Header, x: Preview) {
     h.snapshotVersion === x.snapshotVersion
   );
 }
+export function active(h: Header, r: Run) {
+  return (
+    h.currentRunId === r.id &&
+    r.workflowVersion === 1 &&
+    r.complete &&
+    r.status === h.status &&
+    ["CALCULATED", "IN_REVIEW"].includes(h.status) &&
+    h.snapshotId === r.snapshotId &&
+    h.snapshotVersion === r.snapshotVersion &&
+    !h.selectedRunId
+  );
+}

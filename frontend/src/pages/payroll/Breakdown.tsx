@@ -3,10 +3,19 @@ import { Alert } from "../../components/Common";
 import { timestamp } from "../../utils/localDateTime";
 import { names } from "../payroll-policies/model";
 import { useData } from "../my-attendance/data";
-import { money, type Context } from "./model";
+import { signed, money, type Context } from "./model";
 import type { Header, Run, Employee, Item } from "./runModel";
 export type Detail = {
   period: Header;
+  differences: {
+    employeeId: number;
+    previousRunId: number;
+    previousNet: number | null;
+    currentNet: number | null;
+    grossDelta: number;
+    deductionDelta: number;
+    netDelta: number;
+  }[];
   run: Run;
   employees: Employee[];
   items: Item[];
@@ -98,6 +107,19 @@ export function RunDetail({ ctx, row }: { ctx: Context; row: Run }) {
           <Alert>Phiên bản không khớp. Tải lại kỳ.</Alert>
         ) : (
           <>
+            {!!data.differences.length && (
+              <details>
+                <summary>So sánh với lần tính trước</summary>
+                {data.differences.map((d) => (
+                  <p key={d.employeeId}>
+                    NV #{d.employeeId} · Thực nhận từ lần #{d.previousRunId}{" "}
+                    {money(d.previousNet)} → {money(d.currentNet)} · Thu nhập{" "}
+                    {signed(d.grossDelta)} · Khấu trừ {signed(d.deductionDelta)}{" "}
+                    · Thực nhận {signed(d.netDelta)}
+                  </p>
+                ))}
+              </details>
+            )}
             <Breakdown employees={data.employees} items={data.items} />
             <details>
               <summary>Lịch sử xử lý</summary>

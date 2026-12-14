@@ -1,3 +1,4 @@
+import { Workflow } from "./Workflow";
 import { Breakdown, RunDetail } from "./Breakdown";
 import { useState } from "react";
 import { useAuth } from "../../context/AuthContext";
@@ -52,6 +53,7 @@ export function Runs({ ctx }: { ctx: Context }) {
             chụp v{r.snapshotVersion}
           </p>
           <Amounts data={r} />
+          <Workflow ctx={ctx} h={h} r={r} />
           <RunDetail ctx={ctx} row={r} />
         </div>
       ))}
