@@ -1,3 +1,4 @@
+import { Policies } from "./Policies";
 import { useState } from "react";
 import { Alert, PageHeader } from "../../components/Common";
 import { useAuth } from "../../context/AuthContext";
@@ -18,9 +19,10 @@ type Type = {
 };
 export default function LeaveBalances() {
   const { can, account } = useAuth();
-  const tabs = [{ name: "Loại nghỉ", permission: "manage_policy" }].filter(
-    (t) => can("leave." + t.permission, ["ORGANIZATION"]),
-  );
+  const tabs = [
+    { name: "Chính sách", permission: "manage_policy" },
+    { name: "Loại nghỉ", permission: "manage_policy" },
+  ].filter((t) => can("leave." + t.permission, ["ORGANIZATION"]));
   const [tab, set] = useState(""),
     [notice, show] = useState(""),
     [revision, refresh] = useState(0);
@@ -57,6 +59,9 @@ export default function LeaveBalances() {
       <section
         key={JSON.stringify([account?.accountId, account?.grants, active])}
       >
+        {active === "Chính sách" && (
+          <Policies revision={revision} done={done} />
+        )}
         {active === "Loại nghỉ" && <Types revision={revision} done={done} />}
       </section>
     </div>
