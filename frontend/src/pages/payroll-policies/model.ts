@@ -35,3 +35,15 @@ export function readRate(text: string) {
     );
   return Number(text);
 }
+export const rateCodes = [
+  "BASE_SALARY",
+  "MEAL_ALLOWANCE",
+  "TRANSPORT_ALLOWANCE",
+  "PHONE_ALLOWANCE",
+  "POSITION_ALLOWANCE",
+];
+export function unit(code: string) {
+  return ["MEAL_ALLOWANCE", "TRANSPORT_ALLOWANCE"].includes(code)
+    ? "ngày đủ điều kiện"
+    : "tháng";
+}

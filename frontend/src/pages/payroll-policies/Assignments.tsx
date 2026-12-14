@@ -6,7 +6,7 @@ import { EmployeePicker } from "../schedules/EmployeePicker";
 import { Command } from "../attendance/Command";
 import { field } from "../attendance/field";
 import { useData, post } from "../my-attendance/data";
-import { root, names, readRate } from "./model";
+import { root, names, readRate, unit, rateCodes } from "./model";
 import { Decision, Dates, Filter } from "./shared";
 import { range, span, type Period } from "./period";
 const url = root + "compensation/";
@@ -22,6 +22,7 @@ export function Assignments() {
 }
 function Rates({ id }: { id: number }) {
   const { account, can } = useAuth();
+  const [allowance, setAllowance] = useState("MEAL_ALLOWANCE");
   const write =
     account?.employeeId !== id &&
     can("payroll.manage_compensation", nonSelfScopes);
@@ -61,6 +62,29 @@ function Rates({ id }: { id: number }) {
               </button>
             </div>
           )}
+          {write && (
+            <div className="ws-tools">
+              <label>
+                Loại phụ cấp
+                <select
+                  value={allowance}
+                  onChange={(e) => setAllowance(e.target.value)}
+                >
+                  {rateCodes.slice(1).map((k) => (
+                    <option value={k} key={k}>
+                      {names[k]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                className="button button-secondary"
+                onClick={() => choose(allowance)}
+              >
+                Gán phụ cấp
+              </button>
+            </div>
+          )}
           {!data.length && <p>Chưa có mức hưởng trong phạm vi tra cứu.</p>}
           {data.map((r) => (
             <div key={r.id} className="pp-row">
@@ -70,7 +94,9 @@ function Rates({ id }: { id: number }) {
                   #{r.id} · Hợp đồng #{r.contractId}
                 </small>
               </div>
-              <strong>{r.rate.toLocaleString("vi-VN")} ₫</strong>
+              <strong>
+                {r.rate.toLocaleString("vi-VN")} ₫ / {unit(r.componentCode)}
+              </strong>
               <span>{span(r)}</span>
               <small>Quyết định #{r.decisionAssetId}</small>
             </div>
@@ -90,12 +116,16 @@ function Rates({ id }: { id: number }) {
               decisionAssetId: Number(field(f, "asset")),
               reason,
             };
-            const r = await post<{ id: number }>(url + "base-salaries", body);
+            const r = await post<{ id: number }>(
+              url +
+                (add === "BASE_SALARY" ? "base-salaries" : "allowances/" + add),
+              body,
+            );
             return "Đã gán " + names[add] + " #" + r.id + ". " + span(body);
           }}
         >
           <label>
-            Mức tiền (VND)
+            Mức tiền (VND / {unit(add)})
             <input name="rate" inputMode="numeric" required />
           </label>
           <Dates />
