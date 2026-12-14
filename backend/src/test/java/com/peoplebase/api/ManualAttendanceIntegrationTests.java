@@ -5112,6 +5112,31 @@ class ManualAttendanceIntegrationTests {
     }
 
     @Test
+    void selfCheckinFoundationPreservesLegacyDeviceNetworkAndGrantsOnUpgrade() {
+        Flyway.configure().dataSource(jdbc.getDataSource()).cleanDisabled(false).load().clean();
+        Flyway.configure().dataSource(jdbc.getDataSource()).target("47").load().migrate();
+        seedOrganization(); String person=member(); long employee=id("select employee_id from user_accounts where username=?",person);
+        jdbc.update("""
+                insert into registered_devices(employee_id,device_key_hash,status,activated_at,created_by_id)
+                values (?,'legacy-unverified-key','ACTIVE',clock_timestamp(),?)
+                """,employee,ownerId);
+        jdbc.update("""
+                insert into allowed_company_networks(code,revision_no,network,effective_from,created_by_id)
+                values ('LEGACY',1,'192.0.2.0/24',clock_timestamp(),?)
+                """,ownerId);
+        var devices=jdbc.queryForList("select id,employee_id,device_key_hash,status,activated_at,revoked_at,created_by_id,created_at from registered_devices");
+        var networks=jdbc.queryForList("select * from allowed_company_networks");
+        var grants=jdbc.queryForList("select * from role_permissions"); var levels=jdbc.queryForList("select * from management_level_permissions");
+        assertThat(flyway.migrate().migrationsExecuted).isOne(); flyway.validate(); assertThat(flyway.migrate().migrationsExecuted).isZero();
+        assertThat(jdbc.queryForList("select id,employee_id,device_key_hash,status,activated_at,revoked_at,created_by_id,created_at from registered_devices")).isEqualTo(devices);
+        assertThat(jdbc.queryForList("select * from allowed_company_networks")).isEqualTo(networks);
+        assertThat(jdbc.queryForList("select * from role_permissions")).isEqualTo(grants);
+        assertThat(jdbc.queryForList("select * from management_level_permissions")).isEqualTo(levels);
+        assertThat(count("select count(*) from attendance_device_credentials")).isZero();
+        assertThat(count("select count(*) from attendance_device_commands")).isZero();
+    }
+
+    @Test
     void payslipUpgradePreservesLegacyPublicationAndDoesNotGrantAccess() {
         Flyway.configure().dataSource(jdbc.getDataSource()).cleanDisabled(false).load().clean();
         Flyway.configure().dataSource(jdbc.getDataSource()).target("46").load().migrate();
