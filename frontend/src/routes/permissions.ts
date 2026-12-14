@@ -45,7 +45,7 @@ const routePermissions = {
   ],
   leaveApprovals: ["approve_hr","approve_manager","reroute","reject","cancel_approve","correct_request","create_for_others"].map(k=>({permission:"leave."+k,scopes:nonSelfScopes})),
   leaveBalances: [{ permission: "leave.view_compensatory", scopes: organizationScope }, { permission: "leave.administer_balance", scopes: organizationScope }, { permission: "leave.manage_assignment", scopes: organizationScope }, { permission: "leave.manage_policy", scopes: organizationScope }],
-  overtime: [{ permission: "overtime.view", scopes: nonSelfScopes }, { permission: "overtime.approve", scopes: nonSelfScopes }],
+  overtime: [{ permission: "overtime.view", scopes: nonSelfScopes }],
   personnel: [{ permission: "lifecycle.view", scopes: nonSelfScopes }],
   kpi: [{ permission: "kpi.view", scopes: nonSelfScopes }],
   kpiBonus: [{ permission: "kpi.approve", scopes: nonSelfScopes }, { permission: "payroll.run", scopes: nonSelfScopes }],

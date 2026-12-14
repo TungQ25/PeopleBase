@@ -10,8 +10,29 @@ import { Editor, Send } from "./Form";
 import "../schedules/schedule.css";
 import "../attendance/management.css";
 import "./ot.css";
-export default function Overtime() {
+import { EmployeePicker } from "../schedules/EmployeePicker";
+import { nonSelfScopes } from "../../routes/permissions";
+export default function Overtime({
+  management = false,
+}: {
+  management?: boolean;
+}) {
   const { account } = useAuth();
+  if (management)
+    return (
+      <div
+        className="ot"
+        key={JSON.stringify([account?.accountId, account?.grants])}
+      >
+        <PageHeader
+          title="Quản lý tăng ca"
+          description="Chọn nhân viên để theo dõi đơn và xử lý tăng ca theo quyền."
+        />
+        <EmployeePicker>
+          {(employee) => <List key={employee} employee={employee} management />}
+        </EmployeePicker>
+      </div>
+    );
   return (
     <div className="ot">
       <PageHeader
@@ -35,7 +56,7 @@ function List({
   employee: number;
   management: boolean;
 }) {
-  const { can } = useAuth(),
+  const { can, account } = useAuth(),
     url = "/api/overtime/employees/" + employee + "/requests";
   const [status, filter] = useState(""),
     [pages, page] = useState<number[]>([]),
@@ -65,7 +86,10 @@ function List({
       reload((n) => n + 1);
     },
   };
-  const write = can("overtime.create", ["SELF"]);
+  const write = management
+    ? account?.employeeId !== employee &&
+      can("overtime.create_for_others", nonSelfScopes)
+    : can("overtime.create", ["SELF"]);
   return (
     <section className="panel ws-panel">
       <div className="ws-tools">
@@ -169,6 +193,7 @@ function Detail({
   ctx: Context;
   write: boolean;
 }) {
+  const { account } = useAuth();
   const { data: r, state } = useData<Order>(ctx.url + "/" + id);
   const [mode, set] = useState("");
   if (r && mode === "edit") return <Editor ctx={ctx} order={r} />;
@@ -211,22 +236,24 @@ function Detail({
               )}
             </div>
           ))}
-          {write && r.status === "DRAFT" && (
-            <div className="ws-tools">
-              <button
-                className="button button-secondary"
-                onClick={() => set("edit")}
-              >
-                Sửa nháp
-              </button>
-              <button
-                className="button button-primary"
-                onClick={() => set("send")}
-              >
-                Gửi duyệt
-              </button>
-            </div>
-          )}
+          {write &&
+            (!ctx.management || account?.accountId === r.requesterId) &&
+            r.status === "DRAFT" && (
+              <div className="ws-tools">
+                <button
+                  className="button button-secondary"
+                  onClick={() => set("edit")}
+                >
+                  Sửa nháp
+                </button>
+                <button
+                  className="button button-primary"
+                  onClick={() => set("send")}
+                >
+                  Gửi duyệt
+                </button>
+              </div>
+            )}
         </div>
       )}
     </Modal>

@@ -47,6 +47,7 @@ function App() {
           >
             <Route index element={<Navigate to="/dashboard" replace />} />
             <Route path="leave-approvals" element={<NavigationRoute id="leave-approvals"><Suspense fallback={<LoadingState label="Đang tải hàng đợi…" />}><Approvals /></Suspense></NavigationRoute>} />
+            <Route path="overtime" element={<NavigationRoute id="overtime-management"><Suspense fallback={<LoadingState label="Đang tải tăng ca…" />}><Overtime management /></Suspense></NavigationRoute>} />
             <Route path="my-overtime" element={<NavigationRoute id="my-overtime"><Suspense fallback={<LoadingState label="Đang tải tăng ca…" />}><Overtime /></Suspense></NavigationRoute>} />
             <Route path="my-leave" element={<NavigationRoute id="my-leave"><Suspense fallback={<LoadingState label="Đang tải đơn nghỉ…" />}><LeavePage /></Suspense></NavigationRoute>} />
             <Route path="leave-balances" element={<NavigationRoute id="leave-balances"><Suspense fallback={<LoadingState label="Đang tải quỹ nghỉ…" />}><LeaveBalances /></Suspense></NavigationRoute>} />
