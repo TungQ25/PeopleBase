@@ -1,0 +1,29 @@
+# Standalone CI services. Never inherit developer volumes or credentials.
+x-test-db: &test-db
+  image: postgres:18.4
+  tmpfs:
+    - /var/lib/postgresql
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+    interval: 2s
+    timeout: 3s
+    retries: 30
+
+services:
+  postgres:
+    <<: *test-db
+    ports: !override
+      - "127.0.0.1:55463:5432"
+    environment: !override
+      POSTGRES_DB: peoplebase_er01_c1cde0000001
+      POSTGRES_USER: er01_test
+      POSTGRES_HOST_AUTH_METHOD: trust
+
+  upgrade:
+    <<: *test-db
+    ports:
+      - "127.0.0.1:55441:5432"
+    environment:
+      POSTGRES_DB: peoplebase_declarations_upgrade_ci
+      POSTGRES_USER: entity_declarations
+      POSTGRES_HOST_AUTH_METHOD: trust

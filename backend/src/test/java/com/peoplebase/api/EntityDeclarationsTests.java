@@ -17,9 +17,12 @@ import com.peoplebase.api.workflow.entity.WorkflowRequest;
 import com.peoplebase.api.workflow.enums.WorkflowRequestStatus;
 import com.peoplebase.api.workflow.enums.WorkflowRequestType;
 import jakarta.persistence.*;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
@@ -36,20 +39,12 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /** Mapping checks only; no new workflow, payroll or authorization service is exercised. */
-@SpringBootTest(classes = {PeoplebaseApiApplication.class, EntityDeclarationsTests.class}, properties = {
-        "spring.datasource.url=${declarations.test.url:jdbc:h2:mem:entity-declarations;MODE=PostgreSQL;DB_CLOSE_DELAY=-1}",
-        "spring.datasource.username=${declarations.test.username:sa}",
-        "spring.datasource.password=",
-        "spring.datasource.driver-class-name=${declarations.test.driver:org.h2.Driver}",
-        "spring.jpa.hibernate.ddl-auto=${declarations.test.ddl:create-drop}",
-        "spring.flyway.enabled=${declarations.test.flyway:false}",
-        "spring.flyway.target=5",
-        "spring.jpa.show-sql=false",
-        "app.security.jwt.secret=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-        "logging.level.org.hibernate.SQL=WARN",
-        "app.bootstrap.admin.username=",
-        "app.bootstrap.admin.password="
-})
+@Tag("integration")
+@Tag("persistence")
+@ActiveProfiles("test")
+@TestPropertySource("classpath:h2-integration.properties")
+@SpringBootTest(classes = {PeoplebaseApiApplication.class, EntityDeclarationsTests.class},
+        properties = "spring.datasource.url=jdbc:h2:mem:entity-declarations;MODE=PostgreSQL")
 @Import(EntityDeclarationsTests.AllSourceDeclarations.class)
 @Transactional
 class EntityDeclarationsTests {

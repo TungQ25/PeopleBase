@@ -1,0 +1,228 @@
+name: PeopleBase CI/CD
+
+on:
+  push:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backend-unit:
+    name: Backend unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+      - name: Run JUnit unit tests with JaCoCo
+        run: sh ./mvnw -B -ntp -Punit clean test
+      - name: Verify unit reports and summarize coverage
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          import os
+
+          required = {"com.peoplebase.api.auth.service.AuthorizationServiceTests": 7}
+          for path in Path("target/surefire-unit").glob("TEST-*.xml"):
+              suite = ET.parse(path).getroot()
+              name = suite.attrib["name"]
+              if int(suite.attrib["tests"]) < required.pop(name, 1) or any(
+                  int(suite.attrib[key]) for key in ("errors", "failures", "skipped")
+              ):
+                  raise SystemExit(f"Incomplete unit suite: {name}")
+          if required:
+              raise SystemExit(f"Missing unit suites: {list(required)}")
+
+          site = Path("target/site/jacoco-unit")
+          if not (site / "index.html").stat().st_size:
+              raise SystemExit("Empty JaCoCo HTML report")
+          coverage = ET.parse(site / "jacoco.xml").getroot()
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              for metric in ("LINE", "BRANCH"):
+                  counts = coverage.find(f"counter[@type='{metric}']").attrib
+                  covered = int(counts["covered"])
+                  total = covered + int(counts["missed"])
+                  if not total:
+                      raise SystemExit(f"Missing {metric} data")
+                  print(f"- {metric}: {covered}/{total} ({covered / total:.2%})", file=summary)
+          PY
+      - name: Upload unit test and coverage reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: backend-unit-${{ github.run_attempt }}
+          path: |
+            backend/target/surefire-unit/TEST-*.xml
+            backend/target/surefire-unit/*.txt
+            backend/target/site/jacoco-unit/
+          if-no-files-found: error
+          retention-days: 14
+
+  backend:
+    name: Backend CI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      COMPOSE_PROJECT_NAME: peoplebase-ci-${{ github.run_id }}-${{ github.run_attempt }}
+      COMPOSE_FILE: compose.ci.yaml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+      - name: Start disposable PostgreSQL databases
+        id: databases
+        run: |
+          docker compose up -d --wait --wait-timeout 120 postgres upgrade
+          docker compose exec -T postgres createdb -U er01_test peoplebase_api_ci
+      - name: Verify backend with H2, PostgreSQL and Flyway
+        working-directory: backend
+        run: |
+          sh ./mvnw -B -ntp "-Dgroups=integration | api" -Dapi.test=true -DfailIfNoTests=true \
+            -Der01.test.url=jdbc:postgresql://127.0.0.1:55463/peoplebase_er01_c1cde0000001 \
+            -Ddeclarations.test.upgrade.url=jdbc:postgresql://127.0.0.1:55441/peoplebase_declarations_upgrade_ci \
+            clean verify
+      - name: Verify integration and API suites and reject skipped tests
+        if: always() && steps.databases.outcome == 'success'
+        working-directory: backend/target/surefire-reports
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree
+
+          import os
+
+          api = "PeopleBaseApiTests"
+          expected = {
+              api: 20,
+              "PeoplebaseApiApplicationTests": 1,
+              "EntityDeclarationsTests": 4,
+              "FoundationPersistenceTests": 8,
+              "EntityDeclarationMigrationTests": 1,
+          }
+          totals = {"Integration": 0, "API": 0}
+          for report in Path(".").glob("TEST-*.xml"):
+              suite = ElementTree.parse(report).getroot()
+              name = suite.attrib["name"].removeprefix("com.peoplebase.api.")
+              if name not in expected:
+                  raise SystemExit(f"Unexpected backend suite: {name}")
+              minimum = expected.pop(name)
+              tests = int(suite.attrib["tests"])
+              totals["API" if name == api else "Integration"] += tests
+              print(f"{name}: {tests} tests")
+              if tests < minimum or tests != len(suite.findall("testcase")) or any(
+                  int(suite.attrib[key]) for key in ("failures", "errors", "skipped")
+              ):
+                  raise SystemExit(f"{name} did not pass in full (expected at least {minimum} tests)")
+          if expected:
+              raise SystemExit(f"Missing backend suites: {list(expected)}")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              print("### Backend CI", file=summary)
+              for group, count in totals.items():
+                  print(f"- {group} — {count}/{count} passed, 0 skipped", file=summary)
+          PY
+      - name: Upload Surefire reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: surefire-${{ github.run_attempt }}
+          path: |
+            backend/target/surefire-reports/TEST-*.xml
+            backend/target/surefire-reports/*.txt
+          if-no-files-found: error
+          retention-days: 14
+      - name: Remove test databases
+        if: always() && steps.databases.outcome != 'skipped'
+        run: docker compose down -v
+
+  frontend:
+    name: Frontend CI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Run frontend unit tests
+        env:
+          TZ: UTC
+        run: |
+          node --test --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=junit --test-reporter-destination="$RUNNER_TEMP/frontend-unit.xml" \
+            "tests/*.test.mjs"
+          python3 - <<'PY'
+          from collections import Counter
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          import os
+
+          report = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "frontend-unit.xml")
+          cases = report.findall(".//testcase")
+          if any(case.find(tag) is not None for case in cases for tag in ("failure", "error", "skipped")):
+              raise SystemExit("Incomplete frontend unit run")
+          counts = Counter(Path(case.attrib["file"]).name for case in cases)
+          required = {"dashboard.test.mjs": 6, "permissions.test.mjs": 11, "session.test.mjs": 9}
+          for name, minimum in required.items():
+              if counts[name] < minimum:
+                  raise SystemExit(f"{name}: expected at least {minimum} tests, got {counts[name]}")
+          PY
+      - name: Upload frontend unit report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: frontend-unit-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/frontend-unit.xml
+          if-no-files-found: error
+          retention-days: 14
+      - run: npm ci
+      - run: npm run lint
+      - name: Type-check and build with Vite
+        run: npm run build
+
+  images:
+    name: Docker images
+    needs: [backend-unit, backend, frontend]
+    if: >-
+      success() && (github.ref == 'refs/heads/main' ||
+      github.ref == 'refs/heads/chore/cicd-testing' ||
+      github.event_name == 'pull_request')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build SHA-tagged images locally on the runner
+        run: |
+          docker build --tag "peoplebase-backend:$GITHUB_SHA" ./backend
+          docker build --tag "peoplebase-frontend:$GITHUB_SHA" ./frontend
+      - name: Check runtime layers, migrations and sensitive files
+        run: python3 .github/scripts/verify-images.py "$GITHUB_SHA"
