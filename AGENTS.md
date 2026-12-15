@@ -56,18 +56,13 @@ Không yêu cầu Owner phê duyệt từng quyết định kỹ thuật thông 
 - Bảo toàn công việc ngoài phạm vi và các thay đổi của developer khác.
 - Không stage, commit, push, merge hoặc thay đổi branch nếu chưa được yêu cầu.
 
-### Kiểm thử và báo cáo
+## Kiểm thử và CI/CD
 
-- Kiểm thử tương ứng với phạm vi thay đổi và rủi ro.
-- Tái sử dụng evidence còn hiệu lực, không chạy lại toàn bộ suite không liên quan.
-- Tạo một báo cáo tổng hợp cho task nếu được yêu cầu.
-- Ghi nhận các quyết định kỹ thuật quan trọng, discrepancy, blocker, test results và remaining risks.
-- Dừng khi đạt mục tiêu và tiêu chí nghiệm thu của task.
-
-## Kiểm thử và bàn giao
-
-- Chọn kiểm thử theo thay đổi thực tế. Đối chiếu diff với phạm vi trước khi bàn giao.
-- Báo ngắn gọn phạm vi thay đổi, hành vi đạt được, kiểm thử đã chạy và kết quả, phần skip hoặc chưa xác minh, blocker và công việc còn phụ thuộc. Chỉ kết luận hoàn thành trong phạm vi đã xác minh và dừng ở ranh giới task.
+- Tận dụng nền tảng CI/CD, cấu hình kiểm thử và kết quả còn hiệu lực. Viết hoặc cập nhật test tương ứng với thay đổi nghiệp vụ và rủi ro phát sinh.
+- Khi phát triển, chỉ chạy cục bộ các nhóm test liên quan đến thay đổi và các dependency trực tiếp. Ưu tiên chạy theo batch. Chỉ chạy toàn bộ suite khi cần thiết. Không tự mở rộng phạm vi sang các test tồn đọng không liên quan.
+- Tích hợp test mới vào nhóm CI phù hợp. Đối chiếu tên và số ca trong kết quả chạy để xác nhận CI thực sự thực thi các test mới.
+- Ưu tiên đọc kết quả tổng hợp. Chỉ phân tích log chi tiết khi có lỗi.
+- Không sửa assertion, vô hiệu hóa hoặc bỏ qua test chỉ để đạt PASS. Không tự ý thay đổi migration, schema hoặc chính sách RBAC để test đạt PASS.
 
 ## Git và dữ liệu làm việc
 
@@ -75,4 +70,13 @@ Không yêu cầu Owner phê duyệt từng quyết định kỹ thuật thông 
 - Bảo toàn công việc của developer khác, gồm file chưa track và staging. Không tự rollback hàng loạt.
 - Không dùng `git clean`, `git reset --hard` hoặc force push.
 - Chỉ commit, push hoặc stage khi được yêu cầu. Không tự stage toàn bộ repository.
+- Khi được yêu cầu commit, chia thay đổi thành từng nhóm logic. Mỗi commit nghiệp vụ bao gồm cả test, helper và fixture tương ứng.
+- Không để test chưa commit tích lũy qua nhiều giai đoạn. Nếu chưa được phép commit hoặc còn blocker, ghi rõ các file đang chờ và lý do khi bàn giao giai đoạn.
+- Sau khi push, kiểm tra GitHub Actions theo đúng nhánh và commit SHA vừa đẩy. Nếu workflow không chạy hoặc chưa hoàn tất, ghi rõ trạng thái chưa xác minh.
 - Giữ credential, secret, dữ liệu nhạy cảm và build artifact ngoài Git. Dùng cấu hình môi trường theo convention hiện có và che giá trị nhạy cảm khi báo cáo.
+
+## Báo cáo và bàn giao
+
+- Đối chiếu Git diff với phạm vi task trước khi bàn giao. Báo ngắn gọn thay đổi, hành vi đạt được, kết quả kiểm thử cục bộ và CI, lỗi, phần bị bỏ qua hoặc chưa xác minh, blocker và giới hạn còn lại.
+- Nếu được yêu cầu lập báo cáo, tổng hợp các nội dung trên vào báo cáo của task hiện tại cùng các quyết định kỹ thuật quan trọng, điểm chưa thống nhất, rủi ro và công việc còn phụ thuộc.
+- Chỉ kết luận hoàn thành trong phạm vi đã xác minh. Dừng khi đạt mục tiêu và tiêu chí nghiệm thu của task.
