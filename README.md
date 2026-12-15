@@ -1,5 +1,7 @@
 # PeopleBase
 
+**develop** [![PeopleBase CI/CD trên develop](https://github.com/TungQ25/PeopleBase/actions/workflows/ci-cd.yml/badge.svg?branch=develop&event=push)](https://github.com/TungQ25/PeopleBase/actions/workflows/ci-cd.yml?query=branch%3Adevelop+event%3Apush)
+
 Modular Monolith: Spring Boot/Java 21, React/TypeScript/Vite, PostgreSQL 18.4 và Flyway.
 Development chạy Backend/Frontend local; Docker chỉ chạy PostgreSQL. Production chạy cả ba service bằng Docker.
 
