@@ -8,6 +8,14 @@
 - Giữ phạm vi sản phẩm một công ty, một địa điểm làm việc. Chỉ triển khai mục tiêu và chức năng thuộc task; được thay đổi các thành phần kỹ thuật cần thiết theo quy tắc tự chủ bên dưới. Tái sử dụng thành phần phù hợp, giữ convention và tránh code, abstraction, dependency hoặc tài liệu dư thừa. Mọi thay đổi kiến trúc, công nghệ, cấu hình hoặc Business Rule phải nằm trong phạm vi được giao.
 - Tuân thủ điều kiện phê duyệt trong backlog đối với quyết định, cấu hình và Technical HOLD còn mở. Không tự chọn giá trị để làm luồng chạy được.
 
+## Theo dõi tiến độ
+
+- Đọc [PROJECT_STATUS.md](PROJECT_STATUS.md) khi bắt đầu mỗi nhiệm vụ. Kiểm tra nhánh, Git status và bằng chứng liên quan trước khi dùng lại kết luận. Chỉ mở báo cáo chi tiết khi còn thiếu thông tin.
+- Sau mỗi nhiệm vụ, chỉ sửa các mục liên quan và thêm hoặc gộp một dòng nhật ký theo ngày, thành viên hoặc nhánh. Ghi kết quả, việc tiếp theo, blocker và tham chiếu commit, PR, CI hoặc báo cáo nếu có. Nếu nhiệm vụ chỉ cho phép đọc, nêu phần chờ cập nhật khi bàn giao.
+- Phân biệt chưa triển khai, chưa xác minh, đang làm local, đã commit trên nhánh và đã tích hợp vào develop. Chỉ chuyển sang đã tích hợp khi xác minh commit trên develop hoặc PR đã merge đúng đích. Ghi phạm vi nghiệm thu riêng. Không suy đoán, chép báo cáo, viết lại cả file hoặc tự đổi roadmap của Owner.
+- Mỗi nhánh cập nhật phần mình phụ trách, ghi rõ nhánh và mốc kiểm tra. Khi được phép merge, đối chiếu cả hai phía với develop mới nhất, giữ công việc và nhật ký của mọi thành viên, chỉ gộp mục trùng có cùng bằng chứng. Nếu trạng thái mâu thuẫn, ghi rõ điểm chờ xác minh. Không lấy nguyên một phía để ghi đè file.
+- Quy định cập nhật tiến độ không cấp quyền tự stage, commit, push hoặc merge.
+
 ## Agent Autonomy & Decision Authority
 
 ### Nguyên tắc
