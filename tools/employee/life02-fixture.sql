@@ -6,7 +6,7 @@ DO $$
 BEGIN
   IF current_database()<>'life01' OR current_user<>'lifelab' OR inet_server_port() IS DISTINCT FROM 55451
      OR inet_server_addr() IS DISTINCT FROM inet '127.0.0.1'
-     OR NOT EXISTS (SELECT FROM flyway_schema_history WHERE version='37.3' AND success AND checksum=836534639)
+     OR NOT EXISTS (SELECT FROM flyway_schema_history WHERE version='57' AND success AND checksum=836534639)
      OR NOT EXISTS (SELECT FROM user_accounts WHERE username='lifefixture' AND account_type='SYSTEM_OWNER')
      OR (SELECT count(*) FROM employees WHERE company_email LIKE 'actor%@example.test')<>12
      OR (SELECT count(*) FROM employees)<>12 OR EXISTS (SELECT FROM roles WHERE code LIKE 'LAB_WF_%')

@@ -5,7 +5,7 @@ const check=(ok,msg)=>{if(!ok)throw Error(msg)};
 check(lab && require('node:path').isAbsolute(lab),'LIFE01_LAB');
 const marker=cp.execFileSync(process.env.LIFE01_PSQL||'D:/PostgreSQL/18/bin/psql.exe',
   ['-X','-qAt','-w','-h','127.0.0.1','-p','55451','-U','lifelab','-d','life01','-c',
-   "select count(*) from employees where id=9003 and company_email='actor3@example.test' and exists(select from user_accounts where username='lifefixture' and account_type='SYSTEM_OWNER') and exists(select from flyway_schema_history where version='37.2' and success)"],
+   "select count(*) from employees where id=9003 and company_email='actor3@example.test' and exists(select from user_accounts where username='lifefixture' and account_type='SYSTEM_OWNER') and exists(select from flyway_schema_history where version='56' and success)"],
   {env:{...process.env,PGPASSWORD:fs.readFileSync(lab+'/lab.secret','utf8')},encoding:'utf8',windowsHide:true});
 check(marker.trim()==='1','synthetic target');
 const password='A!9'+fs.readFileSync(lab+'/bootstrap.secret','utf8'),username=n=>n?'actor'+n+'@example.test':'lifefixture';

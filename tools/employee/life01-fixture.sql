@@ -6,7 +6,7 @@ DO $$
 BEGIN
     IF current_database() <> 'life01' OR current_user <> 'lifelab' OR inet_server_port() IS DISTINCT FROM 55451
        OR inet_server_addr() IS DISTINCT FROM inet '127.0.0.1' OR EXISTS (SELECT FROM employees)
-       OR NOT EXISTS (SELECT FROM flyway_schema_history WHERE version='37.2' AND success AND checksum=-164264480)
+       OR NOT EXISTS (SELECT FROM flyway_schema_history WHERE version='56' AND success AND checksum=-164264480)
        OR EXISTS (SELECT FROM organization_settings) OR (SELECT count(*) FROM user_accounts) <> 1
        OR NOT EXISTS (SELECT FROM user_accounts WHERE username='lifefixture' AND account_type='SYSTEM_OWNER')
     THEN RAISE EXCEPTION 'Expected empty LIFE-01 fixture'; END IF;

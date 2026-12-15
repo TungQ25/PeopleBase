@@ -4,11 +4,11 @@
 
 The executable template is now `ORG-02/approved-defaults-v3`: 41 approved links, HR_SPECIALIST/9 and HR_MANAGER/20. Only `team.create` and `team.update` were added to HR_MANAGER/ORGANIZATION; existing approved defaults remain intact. CB_SPECIALIST/FINANCE stay inactive without permissions. Team read uses `organization.view`; deactivation uses the corresponding update capability.
 
-`V36__team_management_permissions.sql` inserts missing Team codes without modifying existing codes/activation. Only proven unused, pristine BASE-initialized policy receives default links: no Accounts/RoleGrants/audit history, exact seeded Role metadata and link history. Existing/customized/revoked runtime Role policy is preserved. No startup reconciler restores permissions.
+`V53__team_management_permissions.sql` inserts missing Team codes without modifying existing codes/activation. Only proven unused, pristine BASE-initialized policy receives default links: no Accounts/RoleGrants/audit history, exact seeded Role metadata and link history. Existing/customized/revoked runtime Role policy is preserved. No startup reconciler restores permissions.
 
 After catalog integration, an unchanged existing approved39 runtime has an expected reviewed IAM delta of two HR_MANAGER links. Inspect customized/revoked configurations explicitly; never apply a plan just to force defaults. Extra legitimate permissions and metadata remain preserved. Changed template hashes invalidate old plans/receipts; keep historical receipts with their original template version.
 
-The source keeps V20 for Schedule Generation and V32–V34 for Attendance, Leave and Overtime. For a new database, `V35__default_authorization_policy.sql` initializes the 39 approved links before V36 adds the two Team links.
+The source keeps V20 for Schedule Generation and V32–V34 for Attendance, Leave and Overtime. For new databases, V1–V51 follow develop. V52__default_authorization_policy.sql initializes the 39 approved links before V53 adds the two Team links. V54–V57 add settings, leadership and personnel change permissions. Do not start this baseline against an Account Management database already using V35–V37.3 for these scripts. Preserve that database until its upgrade plan is approved.
 
 Check Flyway history before upgrading an existing database. Earlier environments recorded Default Policy at V20 or V32, and the Organization fixture used V33 for Team. Those versions now identify different migrations. Such databases need a separate upgrade plan before startup. Do not edit applied history or checksums. The earlier V1–V33 fixture results do not cover the V1–V36 sequence.
 

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "ORG-02/default-role-initialization-v2",
   "permissionTemplate": "ORG-02/approved-defaults-v3",
-  "migration": "V36__team_management_permissions.sql",
+  "migration": "V53__team_management_permissions.sql",
   "roles": [
     {
       "code": "HR_SPECIALIST",

@@ -5,7 +5,7 @@ function sql(body){
  or inet_server_addr() is distinct from inet '127.0.0.1' or not exists(select from user_accounts where account_type='SYSTEM_OWNER' and username='lifefixture')
  or not exists(select from employees where id=9003 and company_email='actor3@example.test')
  or not exists(select from roles where code='LAB_WF_HEAD')
- or not exists(select from flyway_schema_history where version='37.3' and success and checksum=836534639)
+ or not exists(select from flyway_schema_history where version='57' and success and checksum=836534639)
  or (select count(*) from employees where company_email like 'actor%@example.test')<>12
  then raise exception 'Wrong fixture';end if;end $$;`;
  const result=cp.spawnSync(process.env.LIFE01_PSQL||'D:/PostgreSQL/18/bin/psql.exe',
