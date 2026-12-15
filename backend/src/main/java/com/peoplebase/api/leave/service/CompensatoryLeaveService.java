@@ -1,5 +1,7 @@
 package com.peoplebase.api.leave.service;
 
+import com.peoplebase.api.leave.dto.BalanceEntry;
+
 import com.peoplebase.api.auth.service.AuthorizationService;
 import com.peoplebase.api.common.exception.*;
 import com.peoplebase.api.employee.entity.Employee;
@@ -117,14 +119,7 @@ public class CompensatoryLeaveService {
         String key = "leave:comp:credit:"+input.requestKey();
         var replay = journal.replay(employee,actorId,input,key);
         if (replay.isPresent()) return replay.get();
-        var target = em.find(Employee.class,employee);
-        em.refresh(target);
-        if (ctx.type().getStatus()!=LeaveType.Status.ACTIVE || target.getActualJoinDate()==null
-                || date.isBefore(target.getActualJoinDate())
-                || target.getTerminationDate()!=null && date.isAfter(target.getTerminationDate())
-                || "CONTRACTOR".equals(target.getEmployeeType().getCode())
-                || assignments.findEffective(employee,date).map(a -> a.getManagementLevel()==ManagementLevel.CEO).orElse(true))
-            throw new ConflictException("Không đủ căn cứ hưởng nghỉ bù tại ngày OT.");
+        requireEligible(employee,date,ctx);
         if (!evidence.evidence(input.evidenceAssetId(),actorId))
             throw new BusinessRuleException("Cần chứng từ xác nhận của người thực hiện.");
         var source = journal.lockSource(employee,input.confirmationId());
@@ -148,6 +143,17 @@ public class CompensatoryLeaveService {
         return new Receipt(posting,source.confirmation(),head.number()+1,delta,after);
     }
 
+    void requireEligible(long employee, java.time.LocalDate date, LeavePolicyGuard.Command ctx) {
+        var target = em.find(Employee.class,employee);
+        em.refresh(target);
+        if (ctx.type().getStatus()!=LeaveType.Status.ACTIVE || target.getActualJoinDate()==null
+                || date.isBefore(target.getActualJoinDate())
+                || target.getTerminationDate()!=null && date.isAfter(target.getTerminationDate())
+                || "CONTRACTOR".equals(target.getEmployeeType().getCode())
+                || assignments.findEffective(employee,date).map(a -> a.getManagementLevel()==ManagementLevel.CEO).orElse(true))
+            throw new ConflictException("Không đủ căn cứ hưởng nghỉ bù tại ngày OT.");
+    }
+
     @Transactional(propagation=Propagation.MANDATORY)
     public void reserve(long request, long employee, long actor, String reason) {
         var head = journal.lock(employee,null);
@@ -164,5 +170,17 @@ public class CompensatoryLeaveService {
         var amount = kind==LeaveSettlementService.Kind.CONSUME ? BigDecimal.ZERO : reservation.get();
         journal.append(head,new Entry(employee,actor,kind.name(),amount,command.reason().trim(),clock.instant(),
                 "leave:comp:"+command.requestKey(),request,command.requestKey(),null,null,null));
+    }
+
+    @Transactional(readOnly=true, isolation=Isolation.REPEATABLE_READ)
+    public java.util.List<BalanceEntry> history(Long employee, String username) {
+        var actor = guard.access(username, VIEW);
+        if (!auth.canEmployee(actor, VIEW, LeaveBalanceService.PROTECTED, employee, actor.date()))
+            throw AuthorizationService.denied();
+        var rows = journal.history(employee);
+        for (var date : rows.stream().map(BalanceEntry::businessDate).distinct().toList())
+            if (date == null || !auth.canEmployee(actor, VIEW, LeaveBalanceService.PROTECTED, employee, date))
+                throw AuthorizationService.denied();
+        return rows;
     }
 }

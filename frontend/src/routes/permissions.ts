@@ -32,18 +32,25 @@ const routePermissions = {
     { permission: "personnel_change.decide_major_ceo", scopes: nonSelfScopes },
   ],
   myAttendance: [{ permission: "attendance.view" }],
-  myLeave: [{ permission: "leave.create", scopes: ["SELF"] }, { permission: "leave.view", scopes: ["SELF"] }],
-  myOvertime: [{ permission: "overtime.create", scopes: ["SELF"] }, { permission: "overtime.view", scopes: ["SELF"] }],
+  myLeave: [{ permission: "leave.view", scopes: ["SELF"] }],
+  myOvertime: [{ permission: "overtime.view", scopes: ["SELF"] }],
   myContracts: [{ permission: "contract.view" }],
   myPayslips: [{ permission: "payslip.view_self", scopes: ["SELF"] }],
   myPerformance: [{ permission: "kpi.view" }],
   myResignation: [{ permission: "lifecycle.view" }],
   contracts: [{ permission: "contract.view", scopes: nonSelfScopes }],
   attendance: [{ permission: "attendance.view", scopes: nonSelfScopes }],
-  schedules: [{ permission: "attendance.view", scopes: nonSelfScopes }, { permission: "attendance.finalize", scopes: nonSelfScopes }],
-  leaveApprovals: [{ permission: "leave.approve", scopes: nonSelfScopes }, { permission: "leave.reject", scopes: nonSelfScopes }],
-  leaveBalances: [{ permission: "leave.view", scopes: nonSelfScopes }],
-  overtime: [{ permission: "overtime.view", scopes: nonSelfScopes }, { permission: "overtime.approve", scopes: nonSelfScopes }],
+  schedules: [
+    { permission: "attendance.manage_cycle", scopes: organizationScope },
+    { permission: "attendance.manage_schedule", scopes: organizationScope },
+    { permission: "attendance.manage_assignment", scopes: organizationScope },
+    { permission: "attendance.manage_calendar", scopes: organizationScope },
+    { permission: "attendance.preview_schedule", scopes: organizationScope },
+    { permission: "attendance.view_schedule_source", scopes: nonSelfScopes },
+  ],
+  leaveApprovals: ["approve_hr","approve_manager","reroute","reject","cancel_approve","correct_request","create_for_others"].map(k=>({permission:"leave."+k,scopes:nonSelfScopes})),
+  leaveBalances: [{ permission: "leave.view_compensatory", scopes: organizationScope }, { permission: "leave.administer_balance", scopes: organizationScope }, { permission: "leave.manage_assignment", scopes: organizationScope }, { permission: "leave.manage_policy", scopes: organizationScope }],
+  overtime: [{ permission: "overtime.view", scopes: nonSelfScopes }],
   personnel: [{ permission: "lifecycle.view", scopes: nonSelfScopes }],
   personnelChanges: [
     { permission: "lifecycle.view", scopes: nonSelfScopes },
@@ -51,8 +58,9 @@ const routePermissions = {
   ],
   kpi: [{ permission: "kpi.view", scopes: nonSelfScopes }],
   kpiBonus: [{ permission: "kpi.approve", scopes: nonSelfScopes }, { permission: "payroll.run", scopes: nonSelfScopes }],
-  payroll: [{ permission: "payroll.view", scopes: nonSelfScopes }],
-  reports: ["employee.view", "attendance.view", "leave.view", "kpi.view", "payroll.view"].map(permission => ({ permission, scopes: nonSelfScopes })),
+  payrollPolicies: [{ permission: "payroll.view", scopes: organizationScope }, { permission: "payroll.view_plan_assignment", scopes: nonSelfScopes }, { permission: "payroll.view_compensation", scopes: nonSelfScopes }, { permission: "payroll.manage_pay_component", scopes: organizationScope }],
+  payroll: [{ permission: "payroll.view", scopes: organizationScope }],
+  reports: ["attendance.view", "leave.view", "overtime.view"].map(permission => ({ permission, scopes: nonSelfScopes })),
 } satisfies Record<string, readonly RequiredGrant[]>;
 
 export type RouteWithPermission = keyof typeof routePermissions;
@@ -61,11 +69,27 @@ export function hasGrant(grants: readonly EffectiveGrant[] | undefined, permissi
   return grants?.some((grant) => grant.permission === permission && (!scopes || scopes.includes(grant.scope))) ?? false;
 }
 
+export function canReadPayrollReport(grants: readonly EffectiveGrant[] | undefined) {
+  return ["payroll.view", "payroll.view_report", "payroll.view_payslip"].every(p => hasGrant(grants, p, nonSelfScopes));
+}
+
+export function canExportPayrollReport(grants: readonly EffectiveGrant[] | undefined) {
+  return canReadPayrollReport(grants) && hasGrant(grants, "payroll.export", nonSelfScopes);
+}
+
 export function canOpenRoute(grants: readonly EffectiveGrant[] | undefined, route: RouteWithPermission) {
   if (!grants) return false;
+  if (route === "schedules" && canViewPeriods(grants)) return true;
+  if (route === "leaveApprovals" && !hasGrant(grants,"leave.view",nonSelfScopes)) return false;
+  if (route === "reports" && canReadPayrollReport(grants)) return true;
   if (route === "overview") return true;
   const requirements: readonly RequiredGrant[] = routePermissions[route];
   if (route === "tasks" && !canOpenRoute(grants, "personnelChanges")) return false;
   if (route === "personnelChanges") return requirements.every(({permission, scopes}) => hasGrant(grants, permission, scopes));
   return requirements?.some(({ permission, scopes }) => hasGrant(grants, permission, scopes)) ?? false;
+}
+
+export function canViewPeriods(grants: readonly EffectiveGrant[] | undefined) {
+  return hasGrant(grants, "attendance.view", nonSelfScopes) &&
+    ["manage_period", "finalize_period", "reopen_period", "calculate", "manage_cycle"].some(p => hasGrant(grants, "attendance." + p, nonSelfScopes));
 }

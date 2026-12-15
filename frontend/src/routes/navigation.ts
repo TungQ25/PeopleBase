@@ -40,11 +40,11 @@ export const navigationCatalog: readonly NavigationSection[] = [
   ] },
   { id: "personal", label: "Cá nhân", items: [
     ready("profile", "UI-04", vi.access.myProfile, "/profile", "profile", "profile"),
-    pending("my-attendance", "UI-05", "Chấm công của tôi", "/my-attendance", "clock", "myAttendance", "VERIFIED", "linkedEmployee"),
-    pending("my-leave", "UI-06", "Nghỉ phép của tôi", "/my-leave", "calendar", "myLeave", "PREVIEW", "personalWorkflowsSupported"),
-    pending("my-overtime", "UI-07", "Làm thêm giờ của tôi", "/my-overtime", "calendar", "myOvertime", "PREVIEW", "personalWorkflowsSupported"),
+    { ...ready("my-attendance", "UI-05", "Chấm công của tôi", "/my-attendance", "clock", "myAttendance"), eligibility: "linkedEmployee" },
+    { ...ready("my-leave", "UI-06", "Nghỉ phép của tôi", "/my-leave", "calendar", "myLeave"), eligibility: "personalWorkflowsSupported" },
+    { ...ready("my-overtime", "UI-07", "Làm thêm giờ của tôi", "/my-overtime", "calendar", "myOvertime"), eligibility: "personalWorkflowsSupported" },
     pending("my-contracts", "UI-08", "Hợp đồng của tôi", "/my-contracts", "document", "myContracts", "VERIFIED", "linkedEmployee"),
-    pending("my-payslips", "UI-09", "Phiếu lương của tôi", "/my-payslips", "wallet", "myPayslips", "PREVIEW", "personalWorkflowsSupported"),
+    { ...ready("my-payslips", "UI-09", "Phiếu lương của tôi", "/my-payslips", "wallet", "myPayslips"), eligibility: "personalWorkflowsSupported" },
     pending("my-performance", "UI-10", "Đánh giá của tôi", "/my-performance", "target", "myPerformance", "PREVIEW", "personalWorkflowsSupported"),
     pending("my-resignation", "UI-11", "Đơn nghỉ việc của tôi", "/my-resignation", "logout", "myResignation", "PREVIEW", "personalWorkflowsSupported"),
   ] },
@@ -58,14 +58,14 @@ export const navigationCatalog: readonly NavigationSection[] = [
   ] },
   { id: "hr", label: "Nghiệp vụ HR", items: [
     { id: "attendance", label: vi.navigation.attendance, icon: "calendar", children: [
-      pending("attendance-management", "UI-20", "Quản lý chấm công", "/attendance", "calendar", "attendance"),
-      pending("work-schedules", "UI-21", vi.navigation.workScheduleAndClosing, "/work-schedules", "clock", "schedules", "PREVIEW"),
+      ready("attendance-management", "UI-20", "Quản lý chấm công", "/attendance", "calendar", "attendance"),
+      ready("work-schedules", "UI-21", vi.navigation.workScheduleAndClosing, "/work-schedules", "clock", "schedules"),
     ] },
     { id: "leave-management", label: vi.navigation.leaveManagement, icon: "calendar", children: [
-      pending("leave-approvals", "UI-22", "Duyệt nghỉ phép", "/leave-approvals", "positions", "leaveApprovals", "PREVIEW"),
-      pending("leave-balances", "UI-23", "Loại phép và số ngày còn lại", "/leave-balances", "calendar", "leaveBalances", "PREVIEW"),
+      ready("leave-approvals", "UI-22", "Duyệt nghỉ phép", "/leave-approvals", "positions", "leaveApprovals"),
+      ready("leave-balances", "UI-23", "Loại phép và số ngày còn lại", "/leave-balances", "calendar", "leaveBalances"),
     ] },
-    pending("overtime-management", "UI-24", vi.navigation.overtimeManagement, "/overtime", "clock", "overtime"),
+    ready("overtime-management", "UI-24", vi.navigation.overtimeManagement, "/overtime", "clock", "overtime"),
     { id: "personnel", label: "Đề nghị nhân sự", icon: "employees", children: [
       ready("personnel-changes", "UI-25", vi.navigation.personnelChanges, "/personnel-changes", "transfer", "personnelChanges"),
       pending("temporary-inactive", "UI-26", "Tạm ngừng làm việc", "/temporary-inactive", "user", "personnel"),
@@ -79,12 +79,12 @@ export const navigationCatalog: readonly NavigationSection[] = [
       pending("kpi-bonus", null, "Quản lý thưởng KPI", "/kpi-bonus", "wallet", "kpiBonus", "PREVIEW"),
     ] },
     { id: "payroll", label: vi.navigation.payroll, icon: "briefcase", children: [
-      pending("payroll-policies", null, "Chính sách lương và phúc lợi", "/payroll-policies", "wallet", "payroll", "PREVIEW"),
-      pending("payroll-management", "UI-32", "Quản lý bảng lương", "/payroll", "document", "payroll"),
+      ready("payroll-policies", "UI-31", "Chính sách lương và phúc lợi", "/payroll-policies", "wallet", "payrollPolicies"),
+      ready("payroll-management", "UI-32", "Quản lý bảng lương", "/payroll", "document", "payroll"),
     ] },
   ] },
   { id: "system", label: "Hệ thống", items: [
-    pending("reports", null, "Báo cáo và phân tích", "/reports", "chart", "reports", "PREVIEW"),
+    ready("reports", "UI-33", "Báo cáo và phân tích", "/reports", "chart", "reports"),
     { id: "access-management", label: "Quản lý truy cập", icon: "shield", children: [
       ready("accounts", "UI-34", vi.access.accounts, "/accounts", "accounts", "accounts"),
       ready("management-levels", "UI-35", vi.people.managementLevel, "/management-levels", "positions", "access"),
@@ -98,7 +98,8 @@ export const navigationItems = navigationCatalog.flatMap(section => section.item
 export function navigationState(grants: readonly EffectiveGrant[] | undefined, item: NavigationItem, permission: RouteWithPermission | undefined = item.route,
   context?: NavigationContext | null, preview = developmentNavigationPreview): "enabled" | "hidden" {
   if (item.availability === "hold" || item.bindingStatus === "UNMAPPED_DO_NOT_GRANT" ||
-      item.bindingStatus === "PREVIEW" && !preview || !item.route || !permission || !canOpenRoute(grants, permission)) return "hidden";
+      (item.bindingStatus === "PREVIEW" && (!preview || item.availability !== "unimplemented")) ||
+      !item.route || !permission || !canOpenRoute(grants, permission)) return "hidden";
   if (item.eligibility && context?.[item.eligibility] !== true) return "hidden";
   return "enabled";
 }

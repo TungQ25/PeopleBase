@@ -115,7 +115,7 @@ public class OvertimeConfirmationService {
         if (!jdbc.queryForObject("""
                 select exists(select from overtime_confirmation_versions v
                 where v.detail_id=? and v.version_no=? and v.calculation_id=?
-                and not exists(select from overtime_postings p where p.confirmation_id=v.id and p.posting_kind='GRANT'
+                and not exists(select from overtime_postings p where p.confirmation_id=v.id and p.posting_kind='GRANT' and p.compensation_type='PAID'
                     and not exists(select from overtime_postings r where r.reverses_posting_id=p.id))
                 and not exists(select from payroll_source_references where ot_confirmation_id=v.id)
                 and not exists(select from kpi_evidence where overtime_confirmation_id=v.id))
@@ -168,10 +168,11 @@ public class OvertimeConfirmationService {
                 from overtime_confirmation_versions v where v.detail_id=d.id and d.id=? and v.version_no=?
                 """,d.id(),version);
         jdbc.update("""
-                update overtime_issues i set resolved_at=?,resolved_by_id=?,resolution_reason=?
-                where detail_id=? and resolved_at is null and code='CONFIRMATION_EXCEPTION'
-                and exists(select from overtime_calculations where issue_id=i.id)
-                """,Timestamp.from(now),user,input.reason().trim(),d.id());
+                update overtime_issues i set resolved_at=clock_timestamp(),resolved_by_id=?,resolution_reason=?
+                where detail_id=? and resolved_at is null and (
+                  (code='CONFIRMATION_EXCEPTION' and exists(select from overtime_calculations where issue_id=i.id))
+                  or (code='OVERDUE_CONFIRMATION' and exists(select from overtime_deadline_events e where e.issue_id=i.id)))
+                """,user,input.reason().trim(),d.id());
         Long issue = zero ? null : limitIssue(d.id(),user);
         return new Result(d.id(),version,status,!now.isBefore(d.deadline()),issue);
     }

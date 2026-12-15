@@ -1,0 +1,42 @@
+.lr .ws-panel {
+  display: grid;
+  gap: 16px;
+}
+.lr .ws-tools {
+  align-items: end;
+}
+.lr-days {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  gap: 10px;
+}
+.lr-days > div {
+  background: #f4f7fc;
+  border-radius: 10px;
+  padding: 14px;
+}
+.lr-days p {
+  margin: 6px 0;
+}
+.lr .am-line {
+  overflow-wrap: anywhere;
+}
+.lr .am-stats strong {
+  font-size: 19px;
+}
+.lr .ws-panel h2 {
+  margin: 0;
+}
+.lr .ws-tools > * {
+  max-width: 100%;
+}
+.lr .am-line button {
+  white-space: normal;
+}
+.am-detail fieldset {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}

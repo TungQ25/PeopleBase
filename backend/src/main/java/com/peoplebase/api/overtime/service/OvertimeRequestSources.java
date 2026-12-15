@@ -59,15 +59,25 @@ class OvertimeRequestSources {
         return resolve(employee,request,type,details,now,true,true);
     }
 
+    Resolved reviewCompensation(Long employee, Long request, OvertimeCompensationType type, List<Detail> details,
+                               BusinessDateContext now) {
+        return resolve(employee,request,type,details,now,true,true,true);
+    }
+
     private Resolved resolve(Long employee, Long request, OvertimeCompensationType type, List<Detail> details,
                              BusinessDateContext now, boolean submitting, boolean reviewing) {
+        return resolve(employee,request,type,details,now,submitting,reviewing,false);
+    }
+
+    private Resolved resolve(Long employee, Long request, OvertimeCompensationType type, List<Detail> details,
+                             BusinessDateContext now, boolean submitting, boolean reviewing, boolean historical) {
         var target = em.find(Employee.class,employee);
         em.refresh(target);
-        if (target.getStatus()!=EmployeeStatus.ACTIVE || target.getActualJoinDate()==null
+        if (!historical && target.getStatus()!=EmployeeStatus.ACTIVE || target.getActualJoinDate()==null
                 || target.getActualJoinDate().isAfter(now.date()) || target.getOnboardingClosedAt()!=null
                 || "CONTRACTOR".equals(target.getEmployeeType().getCode()))
             throw new Ineligible("Nhân viên chưa đủ điều kiện đăng ký làm thêm.");
-        placement(employee,now.date());
+        if (!historical) placement(employee,now.date());
         var last = lifecycle.approvedLastWorkingDates(employee);
         var assignments = new TreeMap<LocalDate,Assignment>();
         for (var d : details) {
@@ -82,6 +92,8 @@ class OvertimeRequestSources {
         for (var date : assignments.keySet()) {
             dates.lock(date);
             if (date.isBefore(target.getActualJoinDate()) || last.size()>1
+                    || target.getTerminationDate()!=null && date.isAfter(target.getTerminationDate())
+                    || historical && target.getStatus()==EmployeeStatus.RESIGNED && last.isEmpty()
                     || last.stream().anyMatch(x -> x.getLastWorkingDate()==null || date.isAfter(x.getLastWorkingDate()))
                     || lifecycle.hasUnpublishedPlan(employee,date))
                 throw new Ineligible("Ngày OT nằm ngoài thời gian làm việc hợp lệ hoặc còn biến động nhân sự.");

@@ -1,31 +1,33 @@
 import assert from "node:assert/strict";
-import { after, afterEach, test } from "node:test";
+import { beforeEach, test } from "node:test";
 import { ApiRequestError, errorMessage, request, setUnauthorizedHandler } from "../src/api/client.ts";
 import { authApi } from "../src/api/peoplebase.ts";
-import { readSession, removeSession, saveSession } from "../src/api/session.ts";
+import { readSession, removeSession, saveSession, SESSION_KEY } from "../src/api/session.ts";
+import { postLoginPath } from "../src/routes/navigation.ts";
 
-const storageDescriptor = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
-const storage = new Map();
-Object.defineProperty(globalThis, "localStorage", {
-  configurable: true,
-  value: {
-    getItem: (key) => storage.get(key) ?? null,
-    setItem: (key, value) => storage.set(key, value),
-    removeItem: (key) => storage.delete(key),
-  },
+const now = Date.parse("2026-12-14T00:00:00Z");
+
+beforeEach((context) => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const storage = new Map();
+  context.mock.method(Date, "now", () => now);
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (key) => storage.get(key) ?? null,
+      setItem: (key, value) => storage.set(key, value),
+      removeItem: (key) => storage.delete(key),
+    },
+  });
+  setUnauthorizedHandler(removeSession);
+  context.after(() => {
+    setUnauthorizedHandler(undefined);
+    if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+    else delete globalThis.localStorage;
+  });
 });
 
-afterEach(() => {
-  storage.clear();
-  setUnauthorizedHandler(undefined);
-});
-
-after(() => {
-  if (storageDescriptor) Object.defineProperty(globalThis, "localStorage", storageDescriptor);
-  else delete globalThis.localStorage;
-});
-
-function session(accessToken, expiresAt = new Date(Date.now() + 60_000).toISOString()) {
+function session(accessToken, expiresAt = new Date(now + 60_000).toISOString()) {
   return { accessToken, expiresAt, account: { accountId: 88 } };
 }
 
@@ -64,47 +66,49 @@ test("invalid Retry-After metadata is ignored and generic Forgot 202 remains emp
   assert.equal(await authApi.requestReset("unknown@peoplebase.test"), undefined);
 });
 
-test("a delayed unauthorized response cannot remove a newer session", async (context) => {
+test("a delayed 401 cannot remove the replacement session", async (context) => {
   saveSession(session("previous"));
-  setUnauthorizedHandler(removeSession);
-  let finishRequest;
-  context.mock.method(globalThis, "fetch", (_url, { headers }) => {
-    assert.equal(headers.get("Authorization"), "Bearer previous");
-    return new Promise((resolve) => { finishRequest = resolve; });
-  });
+  const response = Promise.withResolvers();
+  const fetch = context.mock.method(globalThis, "fetch", () => response.promise);
 
   const pending = request("/api/employees");
   saveSession(session("replacement"));
-  finishRequest(new Response(null, { status: 401 }));
+  response.resolve(new Response(null, { status: 401 }));
 
   await assert.rejects(pending, (error) => error instanceof ApiRequestError && error.status === 401);
+  assert.equal(fetch.mock.calls[0].arguments[1].headers.get("Authorization"), "Bearer previous");
   assert.equal(readSession().accessToken, "replacement");
 });
 
-test("a current unauthorized request removes its session and an expired session is never sent", async (context) => {
-  const tokens = [];
-  context.mock.method(globalThis, "fetch", async (_url, { headers }) => {
-    tokens.push(headers.get("Authorization"));
-    return new Response(null, { status: 401 });
-  });
+test("a 401 clears the matching session", async (context) => {
   saveSession(session("current"));
-  setUnauthorizedHandler(removeSession);
-  await assert.rejects(request("/api/accounts"), { status: 401 });
-  assert.equal(readSession(), null);
+  const fetch = context.mock.method(globalThis, "fetch", async () => new Response(null, { status: 401 }));
 
-  saveSession(session("expired", new Date(Date.now() - 1_000).toISOString()));
+  await assert.rejects(request("/api/accounts"), { status: 401 });
+
+  assert.equal(fetch.mock.calls[0].arguments[1].headers.get("Authorization"), "Bearer current");
+  assert.equal(readSession(), null);
+});
+
+test("an expired session is never sent or cleared by an anonymous 401", async (context) => {
+  saveSession(session("expired", new Date(now - 1_000).toISOString()));
+  const fetch = context.mock.method(globalThis, "fetch", async () => new Response(null, { status: 401 }));
+
   assert.equal(readSession(), null);
   await assert.rejects(request("/api/accounts"), { status: 401 });
-  assert.deepEqual(tokens, ["Bearer current", null]);
+
+  assert.equal(fetch.mock.calls[0].arguments[1].headers.get("Authorization"), null);
   assert.equal(removeSession("expired"), true);
+});
 
+test("a malformed expiry invalidates the session", () => {
   saveSession(session("bad-format", "invalid-date"));
+
   assert.equal(readSession(), null);
 });
 
 test("public authentication calls never attach an existing bearer token", async (context) => {
   saveSession(session("current"));
-  setUnauthorizedHandler(removeSession);
   const calls = [];
   context.mock.method(globalThis, "fetch", async (url, { headers }) => {
     calls.push([new URL(url).pathname, headers.get("Authorization")]);
@@ -125,16 +129,42 @@ test("public authentication calls never attach an existing bearer token", async 
   assert.equal(readSession().accessToken, "current");
 });
 
-test("change password uses the M01 endpoint, preserves spaces and keeps a valid session on input error", async (context) => {
+test("change password preserves spaces and the current session on input error", async (context) => {
   saveSession(session("current"));
-  setUnauthorizedHandler(removeSession);
-  context.mock.method(globalThis, "fetch", async (url, options) => {
-    assert.equal(new URL(url).pathname, "/api/auth/change-password");
-    assert.equal(options.method, "POST");
-    assert.equal(options.headers.get("Authorization"), "Bearer current");
-    assert.deepEqual(JSON.parse(options.body), { currentPassword: " old password ", password: " new password " });
-    return Response.json({ message: "Current password is incorrect." }, { status: 400 });
-  });
+  const fetch = context.mock.method(globalThis, "fetch", async () =>
+    Response.json({ message: "Current password is incorrect." }, { status: 400 }));
+
   await assert.rejects(authApi.changePassword("current", " old password ", " new password "), { status: 400 });
+
+  const [url, options] = fetch.mock.calls[0].arguments;
+  assert.equal(new URL(url).pathname, "/api/auth/change-password");
+  assert.equal(options.method, "POST");
+  assert.equal(options.headers.get("Authorization"), "Bearer current");
+  assert.deepEqual(JSON.parse(options.body), { currentPassword: " old password ", password: " new password " });
   assert.equal(readSession().accessToken, "current");
+});
+
+test("late rejection of the former token cannot log out a new session", () => {
+  saveSession(session("old"));
+  saveSession(session("current"));
+  assert.equal(removeSession("old"), false);
+  assert.equal(readSession().accessToken, "current");
+  assert.equal(removeSession("current"), true);
+  assert.equal(readSession(), null);
+});
+
+test("malformed and expired sessions are not restored", () => {
+  localStorage.setItem(SESSION_KEY, "{");
+  assert.equal(readSession(), null);
+  saveSession(session("old", new Date(0).toISOString()));
+  assert.equal(readSession(), null);
+});
+
+test("post-login redirects reject external, unknown and unauthorized destinations", () => {
+  const staff = [{ permission:"employee.view_self", scope:"SELF" }];
+  assert.equal(postLoginPath("/profile", staff), "/profile");
+  for (const path of ["/accounts", "/accounts/2", "//example.test", "/unknown", "/\\example.test"]) {
+    assert.equal(postLoginPath(path, staff), "/dashboard");
+  }
+  assert.equal(postLoginPath("/accounts/2", [{permission:"account.view",scope:"ORGANIZATION"}]), "/accounts/2");
 });

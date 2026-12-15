@@ -11,6 +11,30 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 public interface AttendancePeriodRepository extends JpaRepository<AttendancePeriod, Long> {
+    @Query("select v from AttendancePeriodVersion v where v.periodId=:id order by v.versionNo")
+    List<AttendancePeriodVersion> findVersions(@Param("id") long id);
+
+    List<AttendancePeriod> findByCycleIdAndStartDateLessThanEqualAndEndDateGreaterThanEqualOrderByStartDateDesc(
+            long cycleId, LocalDate to, LocalDate from);
+
+    // Read scalar values after the lock wait, even if a managed entity was loaded earlier.
+    @Query(value = """
+            SELECT id, cycle_id AS "cycleId", start_date AS "startDate", end_date AS "endDate",
+                   state, version, current_finalized_version_no AS "currentFinalizedVersionNo"
+            FROM attendance_periods WHERE id=:id FOR UPDATE
+            """, nativeQuery = true)
+    Optional<LockedPeriod> lockHeader(@Param("id") long id);
+
+    interface LockedPeriod {
+        long getId();
+        long getCycleId();
+        LocalDate getStartDate();
+        LocalDate getEndDate();
+        AttendancePeriod.State getState();
+        long getVersion();
+        Integer getCurrentFinalizedVersionNo();
+    }
+
     @Query("select v from AttendancePeriodVersion v where v.periodId=:period and v.versionNo=:version")
     Optional<AttendancePeriodVersion> findVersion(@Param("period") Long periodId, @Param("version") Integer versionNo);
 

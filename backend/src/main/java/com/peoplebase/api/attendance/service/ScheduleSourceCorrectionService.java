@@ -33,10 +33,12 @@ public class ScheduleSourceCorrectionService {
     private final SchedulePreviewSourceRepository sources;
     private final ScheduleCorrectionRepository corrections;
     private final ScheduleSourceInvalidationService invalidations;
+    private final ScheduleConsumerReconciliationService consumerReviews;
     private final WorkCalendarRepository calendar;
     private final WorkScheduleDayRepository patterns;
     private final ShiftRevisionRepository revisions;
     private final AssignmentSourceRepository assignmentSources;
+    private final AttendancePeriodCoverageRepository periods;
     private final ScheduleAssignmentEmployeeLock employeeLock;
     private final AttendanceCycleScheduleLock scheduleLock;
     private final WorkCalendarDateLock dateLock;
@@ -77,7 +79,6 @@ public class ScheduleSourceCorrectionService {
         if (revision != request.expectedRevisionNo()) throw stale();
         var business = businessTime.lockBusinessDate(clock);
         var day = checkedDay(employee, request.workDate(), username);
-        var impact = guardConsumers(employee, request.workDate(), day.settings().timezone());
         var slots = replacement(request.replacementScheduleId(), request.workDate());
         var inclusion =
                 assignmentSources
@@ -87,6 +88,10 @@ public class ScheduleSourceCorrectionService {
                                         new ConflictException(
                                                 "Schedule thay thế thiếu Cycle inclusion cho ngày"
                                                         + " correction."));
+        var reopened = reopenedDay(employee, request.workDate());
+        if (reopened == null || reopened.cycleId() != inclusion.getCycleId())
+            guardGlobalConsumers(request.workDate());
+        var impact = guardConsumers(employee, request.workDate(), day.settings().timezone(), SourceUse.CREATE_CORRECTION, reopened);
         var holiday = calendar.states(request.workDate(), request.workDate().plusDays(1));
         var active =
                 holiday.stream()
@@ -143,6 +148,14 @@ public class ScheduleSourceCorrectionService {
         return result;
     }
 
+    private enum SourceUse { SCHEDULE, CREATE_CORRECTION, BASE_EVIDENCE, REVISION, MISSING_APPLICATION }
+
+    void guardExceptionCorrection(Long employee, LocalDate date, String timezone, long period) {
+        if (hasConsumers(employee, date, SourceUse.REVISION) || locked(date, period, employee))
+            throw new ConflictException("Cần đối soát nguồn phụ thuộc trước khi điều chỉnh chấm công.");
+        invalidations.capture(employee, date, timezone);
+    }
+
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public CalendarCorrectionResponse correctCalendar(
             @NotNull @Valid CorrectCalendarRequest request, String username) {
@@ -169,7 +182,7 @@ public class ScheduleSourceCorrectionService {
         guardGlobalConsumers(date);
         Map<Long, ScheduleSourceInvalidationService.Impact> impacts = new LinkedHashMap<>();
         for (Long target : targets)
-            impacts.put(target, guardConsumers(target, date, settings.timezone()));
+            impacts.put(target, guardConsumers(target, date, settings.timezone(),SourceUse.CREATE_CORRECTION));
         var states = calendar.states(date, date.plusDays(1));
         var old = states.isEmpty() ? null : states.getFirst();
         if ((old == null ? -1 : old.getRevisionNo()) != request.expectedRevisionNo()) throw stale();
@@ -414,6 +427,7 @@ values (:id,:schedule,:date,:slot,:shift,:revision)
                     .setParameter("shift", slot.shiftId())
                     .setParameter("revision", slot.revision().id())
                     .executeUpdate();
+        consumerReviews.record(id,employee,date,actor);
         return new SourceCorrectionResponse(
                 id,
                 employee,
@@ -487,59 +501,117 @@ union select schedule_id from current_schedule_source_corrections where work_dat
 
     ScheduleSourceInvalidationService.Impact guardConsumers(
             Long employee, LocalDate date, String timezone) {
-        return guardConsumers(employee,date,timezone,false);
+        return guardConsumers(employee, date, timezone, SourceUse.SCHEDULE);
     }
 
     // A BASE punch is input to an approved OT detail. Revisions and schedule
     // corrections still use the strict guard, as do days with any confirmed history.
     void guardBaseEvidence(Long employee, LocalDate date, String timezone) {
-        guardConsumers(employee,date,timezone,true);
+        guardConsumers(employee, date, timezone, SourceUse.BASE_EVIDENCE);
+    }
+
+    void guardManualRevision(Long employee, LocalDate date, String timezone, boolean base) {
+        guardConsumers(employee, date, timezone, base ? SourceUse.REVISION : SourceUse.SCHEDULE);
     }
 
     private ScheduleSourceInvalidationService.Impact guardConsumers(
-            Long employee, LocalDate date, String timezone, boolean baseEvidence) {
-        boolean used =
-                (Boolean)
+            Long employee, LocalDate date, String timezone, SourceUse use) {
+        return guardConsumers(employee, date, timezone, use, reopenedDay(employee, date));
+    }
+
+    private AttendancePeriodCoverageRepository.ReopenedDay reopenedDay(Long employee, LocalDate date) {
+        var rows = periods.lockReopenedDay(employee, date);
+        if (rows.isEmpty()) return null;
+        if (rows.size() != 1) throw lockedSource();
+        var day = rows.getFirst();
+        if (periods.reopenBlocked(day.periodId(), day.versionId())) throw lockedSource();
+        return day;
+    }
+
+    private ScheduleSourceInvalidationService.Impact guardConsumers(
+            Long employee, LocalDate date, String timezone, SourceUse use,
+            AttendancePeriodCoverageRepository.ReopenedDay reopened) {
+        if (hasConsumers(employee, date, use))
+            throw new ConflictException(
+                    "Nguồn đã có Missing Attendance/Leave/OT/Payroll consumer; cần luồng"
+                        + " approval/đối soát tương ứng trước correction.");
+        if (locked(date, reopened == null ? null : reopened.periodId(), employee)) throw lockedSource();
+        return invalidations.capture(employee, date, timezone);
+    }
+
+    // Only the missing-request writer may process separate events on the same day.
+    boolean canApplyMissing(Long employee, LocalDate date, long period) {
+        return !hasConsumers(employee, date, SourceUse.MISSING_APPLICATION) && !locked(date, period, employee);
+    }
+
+    private boolean hasConsumers(Long employee, LocalDate date, SourceUse use) {
+        return (Boolean)
                         em.createNativeQuery(
                                         """
-select exists(select 1 from leave_schedule_dependencies where employee_id=:employee and work_date=:date)
+select (not :proposal and exists(select 1 from leave_current_days l join workflow_requests w on w.id=l.request_id
+        where l.employee_id=:employee and l.work_date=:date and w.status in ('DRAFT','PENDING','APPROVED'))
+        and (not :allowLeave or exists(select from current_schedule_source_corrections
+            where employee_id=:employee and work_date=:date)))
     or exists(select 1 from overtime_request_details d join workflow_requests w on w.id=d.request_id
         where d.employee_id=:employee and d.work_date=:date
-          and (not :baseEvidence or w.status<>'APPROVED' or d.approved_span is null
+          and ((not :proposal and w.status not in ('REJECTED','CANCELLED')
+                and (not :baseEvidence or w.status<>'APPROVED' or d.approved_span is null))
                or d.last_confirmation_no<>0 or exists(select from overtime_postings p where p.detail_id=d.id)))
     or exists(select 1 from payroll_work_credit_results where employee_id=:employee and work_date=:date)
     or exists(select 1 from missing_attendance_requests m join workflow_requests w on w.id=m.request_id
         join scheduled_shifts s on s.id=m.scheduled_shift_id
-        where w.target_employee_id=:employee and s.work_date=:date and w.status not in ('REJECTED','CANCELLED'))
+        where not :proposal and w.target_employee_id=:employee and s.work_date=:date and w.status not in ('REJECTED','CANCELLED')
+            and not (w.status='COMPLETED' and exists(select from attendance_logs l where l.missing_request_id=w.id and l.source='MANUAL'))
+            and not (:missing and w.status in ('PENDING','APPROVED','COMPLETED')))
 """,
                                         Boolean.class)
                                 .setParameter("employee", employee)
                                 .setParameter("date", date)
-                                .setParameter("baseEvidence", baseEvidence)
+                                .setParameter("baseEvidence", use == SourceUse.BASE_EVIDENCE || use == SourceUse.MISSING_APPLICATION)
+                                .setParameter("proposal",use==SourceUse.CREATE_CORRECTION)
+                                .setParameter("missing", use == SourceUse.MISSING_APPLICATION)
+                                .setParameter("allowLeave", use != SourceUse.SCHEDULE)
                                 .getSingleResult();
-        if (used)
-            throw new ConflictException(
-                    "Nguồn đã có Missing Attendance/Leave/OT/Payroll consumer; cần luồng"
-                        + " approval/đối soát tương ứng trước correction.");
-        guardGlobalConsumers(date);
-        return invalidations.capture(employee, date, timezone);
     }
 
     private void guardGlobalConsumers(LocalDate date) {
-        if ((Boolean)
+        if (locked(date, null, null)) throw lockedSource();
+    }
+
+    private ConflictException lockedSource() {
+        return new ConflictException(
+                    "Ngày nằm trong Attendance/Payroll đã khóa; cần reopen/đối soát trước"
+                            + " correction.");
+    }
+
+    boolean locked(LocalDate date, Long reopenedPeriod, Long employee) {
+        boolean correctionProtocol=(Boolean)em.createNativeQuery("select to_regprocedure('payroll_snapshot_is_binding(bigint)') is not null").getSingleResult();
+        return (Boolean)
                 em.createNativeQuery(
                                 """
 select exists(select 1 from attendance_periods p where p.period_span @> cast(:date as date)
-    and (p.state='FINALIZED' or exists(select 1 from attendance_period_versions v where v.period_id=p.id and v.sealed)))
+    and (cast(:employee as bigint) is null
+        or not exists(select from attendance_finalized_days d join attendance_period_versions v
+            on v.id=d.period_version_id where d.period_id=p.id and v.version_no=p.current_finalized_version_no)
+        or exists(select from attendance_finalized_days d where d.period_id=p.id
+            and d.employee_id=:employee and d.work_date=:date)
+        or not exists(select from employee_schedule_assignments a
+            left join current_schedule_source_corrections c on c.employee_id=a.employee_id and c.work_date=:date
+            join attendance_cycle_schedules s on s.schedule_id=coalesce(c.schedule_id,a.schedule_id)
+                and s.effective_period @> cast(:date as date)
+            where a.employee_id=:employee and a.effective_period @> cast(:date as date) and s.cycle_id<>p.cycle_id))
+    and (p.state='FINALIZED' or exists(select 1 from attendance_period_versions v where v.period_id=p.id and v.sealed
+        and not exists(select from attendance_period_reopens r where p.id=cast(:reopened as bigint)
+            and p.state in ('REOPENED','REVIEWING') and r.period_id=p.id
+            and r.version_no=v.version_no and r.reopened_at>=v.finalized_at))))
     or exists(select 1 from payroll_periods p where p.period_span @> cast(:date as date)
-        and (p.status<>'OPEN' or exists(select 1 from payroll_source_snapshots s where s.period_id=p.id and s.sealed)))
-""",
+        and (p.status<>'OPEN' or exists(select 1 from payroll_source_snapshots s where s.period_id=p.id and payroll_snapshot_is_binding(s.id))))
+""".replace("payroll_snapshot_is_binding(s.id)",correctionProtocol?"payroll_snapshot_is_binding(s.id)":"s.sealed"),
                                 Boolean.class)
                         .setParameter("date", date)
-                        .getSingleResult())
-            throw new ConflictException(
-                    "Ngày nằm trong Attendance/Payroll đã khóa; cần reopen/đối soát trước"
-                            + " correction.");
+                        .setParameter("reopened", reopenedPeriod)
+                        .setParameter("employee", employee)
+                        .getSingleResult();
     }
 
     private void revalidate(

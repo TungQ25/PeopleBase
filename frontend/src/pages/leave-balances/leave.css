@@ -1,0 +1,31 @@
+.leave small {
+  display: block;
+  color: var(--muted);
+  margin: 5px 0;
+}
+.leave .am-line {
+  overflow-wrap: anywhere;
+}
+.leave .ws-panel h2 {
+  margin: 0;
+}
+.leave .ws-tools {
+  align-items: end;
+}
+.leave .am-line b {
+  font-size: 13px;
+  color: var(--blue);
+}
+.leave details {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.leave summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.leave .am-stats strong {
+  overflow-wrap: anywhere;
+}

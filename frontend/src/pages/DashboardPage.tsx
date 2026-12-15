@@ -1,4 +1,5 @@
 import { formatNumber } from "../utils/format";
+import { useWorkWidgets } from "../dashboard/useWorkWidgets";
 import { Link } from "react-router-dom";
 import { PageHeader } from "../components/Common";
 import { Icon } from "../components/Icon";
@@ -12,7 +13,8 @@ export function DashboardPage({
   authorizedResults?: readonly AuthorizedDashboardResult[];
 }) {
   const { account } = useAuth();
-  const { summary, attention, actions } = selectDashboardWidgets(authorizedResults);
+  const work = useWorkWidgets();
+  const { summary, attention, actions } = selectDashboardWidgets([...authorizedResults, ...work]);
   const firstName = account?.fullName?.trim().split(/\s+/)[0];
   const today = new Intl.DateTimeFormat("vi-VN", {
     weekday: "long",

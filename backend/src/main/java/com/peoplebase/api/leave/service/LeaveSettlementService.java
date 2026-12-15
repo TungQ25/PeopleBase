@@ -47,7 +47,8 @@ class LeaveSettlementService {
                 var transfer = jdbc.query("""
                         select target_id,cap-transferred-coalesce((select sum(credited)
                             from leave_reservation_settlements s where s.source_id=t.source_id
-                            and s.credit_id=t.target_id),0)
+                            and s.credit_id=t.target_id),0)-coalesce((select sum(days)
+                            from leave_correction_carry_routes c where c.source_id=t.source_id),0)
                         from leave_year_transfers t where source_id=? for update
                         """,(rs,n) -> new Transfer(rs.getLong(1),rs.getBigDecimal(2)),reserve.year());
                 if (!transfer.isEmpty()) {

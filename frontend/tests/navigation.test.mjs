@@ -77,19 +77,24 @@ test("verified read navigation stays available while its business module is unfi
 });
 
 test("preview aliases require explicit development preview and never make HOLD accessible", () => {
-  const leave = navigationItems.find(i => i.id === "my-leave");
+  const performance = navigationItems.find(i => i.id === "my-performance");
   const context = { linkedEmployee: true, personalWorkflowsSupported: true };
-  const actor = [grant("leave.create", "SELF")];
-  assert.equal(leave.bindingStatus, "PREVIEW");
-  assert.equal(navigationState(actor, leave, undefined, context, false), "hidden");
-  assert.equal(navigationState(actor, leave, undefined, context, true), "enabled");
-  assert.equal(navigationState(actor, { ...leave, availability: "hold" }, undefined, context, true), "hidden");
-  assert.equal(postLoginPath("/my-leave", actor, context, true), "/my-leave");
-  assert.equal(postLoginPath("/my-leave", actor, context, false), "/dashboard");
+  const actor = [grant("kpi.view", "SELF")];
+  assert.equal(performance.bindingStatus, "PREVIEW");
+  assert.equal(navigationState(actor, performance, undefined, context, false), "hidden");
+  assert.equal(navigationState(actor, performance, undefined, context, true), "enabled");
+  assert.equal(navigationState(actor, { ...performance, availability: "hold" }, undefined, context, true), "hidden");
+  assert.equal(postLoginPath("/my-performance", actor, context, true), "/my-performance");
+  assert.equal(postLoginPath("/my-performance", actor, context, false), "/dashboard");
 });
 
-test("Backend navigation eligibility is required even when personal preview permissions exist", () => {
-  const actor = [grant("leave.create", "SELF"), grant("payslip.view_self", "SELF"), grant("kpi.view", "ORGANIZATION"), grant("lifecycle.view", "ORGANIZATION")];
+test("Backend eligibility is required for verified and preview personal workflows", () => {
+  const leave = navigationItems.find(i => i.id === "my-leave");
+  const eligible = { linkedEmployee: true, personalWorkflowsSupported: true };
+  assert.equal(leave.bindingStatus, "VERIFIED");
+  assert.equal(postLoginPath("/my-leave", [grant("leave.create", "SELF")], eligible, true), "/dashboard");
+  assert.equal(postLoginPath("/my-leave", [grant("leave.view", "SELF")], eligible, false), "/my-leave");
+  const actor = [grant("leave.view", "SELF"), grant("payslip.view_self", "SELF"), grant("kpi.view", "ORGANIZATION"), grant("lifecycle.view", "ORGANIZATION")];
   for (const id of ["my-leave", "my-payslips", "my-performance", "my-resignation"]) {
     const item = navigationItems.find(i => i.id === id);
     assert.equal(navigationState(actor, item, undefined, undefined, true), "hidden");
@@ -122,4 +127,24 @@ test("current catalog IDs/order, detail title and post-login Account URL are pre
   assert.equal(navigationTitle("/change-password", []), "Đổi mật khẩu");
   assert.equal(postLoginPath("/accounts/123", specialist), "/accounts/123");
   assert.equal(postLoginPath("/accounts/123", self), "/dashboard");
+});
+
+test("reports use source permissions with management scope", () => {
+  assert.equal(navigationItems.find(item => item.id === "reports").uiId, "UI-33");
+  for (const source of ["attendance", "leave", "overtime"]) {
+    assert.equal(postLoginPath("/reports", [grant(source + ".view","TEAM")], null, false), "/reports");
+    assert.equal(postLoginPath("/reports", [grant(source + ".view","SELF")], null, false), "/dashboard");
+  }
+  assert.equal(postLoginPath("/reports", [grant("payroll.view","ORGANIZATION")], null, false), "/dashboard");
+});
+
+test("self visibility requires linked employee, management needs scope on the same grant", () => {
+  const grants = [grant("attendance.view", "SELF"), grant("leave.view", "ORGANIZATION")];
+  assert.equal(postLoginPath("/my-attendance", grants), "/dashboard");
+  const context = {linkedEmployee:true, personalWorkflowsSupported:false};
+  assert.equal(postLoginPath("/my-attendance", grants, context), "/my-attendance");
+  assert.equal(postLoginPath("/attendance", grants, context), "/dashboard");
+  assert.equal(postLoginPath("/attendance", [grant("attendance.view","TEAM")]), "/attendance");
+  assert.equal(postLoginPath("/my-leave", [grant("leave.view", "SELF")], context, true), "/dashboard");
+  assert.equal(visibleNavigation([], context).some(section => section.items.some(i => i.id === "attendance")), false);
 });

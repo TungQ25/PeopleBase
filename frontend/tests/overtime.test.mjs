@@ -1,0 +1,55 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { checkLines, creditAction } from "../src/pages/overtime/model.ts";
+import { postLoginPath } from "../src/routes/navigation.ts";
+const line = (startTime, endTime, workDate = "2026-12-21") => ({
+  startTime,
+  endTime,
+  workDate,
+});
+test("OT rejects cross-midnight and overlap while allowing adjacent times", () => {
+  assert.throws(() => checkLines([line("20:00", "06:00")]));
+  assert.throws(() =>
+    checkLines([line("18:00", "20:00"), line("19:00", "21:00")]),
+  );
+  assert.equal(
+    checkLines([
+      line("18:00", "19:00"),
+      line("19:00", "21:00"),
+      line("18:00", "19:00", "2026-12-22"),
+    ]).length,
+    3,
+  );
+});
+test("OT credit checks delta, blocks repeats and separates reductions", () => {
+  assert.equal(creditAction(3600, 0, false, true, false), "credits");
+  assert.equal(creditAction(60, 300, false, true, false), "reconciliations");
+  assert.equal(creditAction(0, 3600, false, true, true), null);
+  assert.equal(creditAction(3600, 0, true, true, true), null);
+  assert.equal(creditAction(-3600, 3600, false, true, false), null);
+  assert.equal(
+    creditAction(-3600, 3600, false, false, true),
+    "reconciliations",
+  );
+});
+test("OT personal eligibility and management scope remain separate", () => {
+  const self = [{ permission: "overtime.view", scope: "SELF" }];
+  const context = { linkedEmployee: true, personalWorkflowsSupported: true };
+  assert.equal(postLoginPath("/my-overtime", self, context), "/my-overtime");
+  assert.equal(
+    postLoginPath("/my-overtime", self, {
+      ...context,
+      personalWorkflowsSupported: false,
+    }),
+    "/dashboard",
+  );
+  assert.equal(postLoginPath("/overtime", self, context), "/dashboard");
+  assert.equal(
+    postLoginPath(
+      "/overtime",
+      [{ permission: "overtime.view", scope: "TEAM" }],
+      context,
+    ),
+    "/overtime",
+  );
+});

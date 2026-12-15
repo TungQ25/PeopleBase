@@ -1,4 +1,7 @@
+import { lazy, Suspense } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { LoadingState } from "./components/Common";
+import { AttendancePage } from "./pages/my-attendance/AttendancePage";
 import "./App.css";
 import { navigationItems } from "./routes/navigation";
 import { UnderDevelopmentPage } from "./pages/UnderDevelopmentPage";
@@ -10,8 +13,6 @@ import { DashboardPage } from "./pages/DashboardPage";
 import { OrganizationPage } from "./pages/OrganizationPage";
 import { OrganizationDetailPage } from "./pages/OrganizationDetailPage";
 import { EmployeesPage } from "./pages/EmployeesPage";
-import { lazy, Suspense } from "react";
-import { LoadingState } from "./components/Common";
 import { EmployeeFormPage } from "./pages/EmployeeFormPage";
 import { EmployeeDetailPage } from "./pages/EmployeeDetailPage";
 import { AccountsPage } from "./pages/AccountsPage";
@@ -24,6 +25,16 @@ import { NotFoundPage } from "./pages/NotFoundPage";
 
 const MyTasksPage = lazy(() => import("./pages/PersonnelChangesPage").then(m => ({ default: m.MyTasksPage })));
 const PersonnelChangesPage = lazy(() => import("./pages/PersonnelChangesPage").then(m => ({ default: m.PersonnelChangesPage })));
+const Approvals = lazy(() => import("./pages/leave-requests/Approvals"));
+const MyPayslips = lazy(() => import("./pages/payroll/MyPayslips"));
+const Reports = lazy(() => import("./pages/reports/Reports"));
+const Payroll = lazy(() => import("./pages/payroll/Payroll"));
+const Policies = lazy(() => import("./pages/payroll-policies/Policies"));
+const Overtime = lazy(() => import("./pages/overtime/Overtime"));
+const LeavePage = lazy(() => import("./pages/leave-requests/LeavePage"));
+const LeaveBalances = lazy(() => import("./pages/leave-balances/LeaveBalances"));
+const Management = lazy(() => import("./pages/attendance/Management").then(m => ({ default: m.Management })));
+const SchedulePage = lazy(() => import("./pages/schedules/SchedulePage").then(m => ({ default: m.SchedulePage })));
 
 function App() {
   return (
@@ -42,6 +53,18 @@ function App() {
             }
           >
             <Route index element={<Navigate to="/dashboard" replace />} />
+            <Route path="leave-approvals" element={<NavigationRoute id="leave-approvals"><Suspense fallback={<LoadingState label="Đang tải hàng đợi…" />}><Approvals /></Suspense></NavigationRoute>} />
+            <Route path="my-payslips" element={<NavigationRoute id="my-payslips"><Suspense fallback={<LoadingState label="Đang tải phiếu lương…" />}><MyPayslips /></Suspense></NavigationRoute>} />
+            <Route path="reports" element={<NavigationRoute id="reports"><Suspense fallback={<LoadingState label="Đang tải báo cáo…" />}><Reports /></Suspense></NavigationRoute>} />
+            <Route path="payroll" element={<NavigationRoute id="payroll-management"><Suspense fallback={<LoadingState label="Đang tải kỳ lương…" />}><Payroll /></Suspense></NavigationRoute>} />
+            <Route path="payroll-policies" element={<NavigationRoute id="payroll-policies"><Suspense fallback={<LoadingState label="Đang tải chính sách…" />}><Policies /></Suspense></NavigationRoute>} />
+            <Route path="overtime" element={<NavigationRoute id="overtime-management"><Suspense fallback={<LoadingState label="Đang tải tăng ca…" />}><Overtime management /></Suspense></NavigationRoute>} />
+            <Route path="my-overtime" element={<NavigationRoute id="my-overtime"><Suspense fallback={<LoadingState label="Đang tải tăng ca…" />}><Overtime /></Suspense></NavigationRoute>} />
+            <Route path="my-leave" element={<NavigationRoute id="my-leave"><Suspense fallback={<LoadingState label="Đang tải đơn nghỉ…" />}><LeavePage /></Suspense></NavigationRoute>} />
+            <Route path="leave-balances" element={<NavigationRoute id="leave-balances"><Suspense fallback={<LoadingState label="Đang tải quỹ nghỉ…" />}><LeaveBalances /></Suspense></NavigationRoute>} />
+            <Route path="attendance" element={<NavigationRoute id="attendance-management"><Suspense fallback={<LoadingState label="Đang tải chấm công…" />}><Management /></Suspense></NavigationRoute>} />
+            <Route path="my-attendance" element={<NavigationRoute id="my-attendance"><AttendancePage /></NavigationRoute>} />
+            <Route path="work-schedules" element={<NavigationRoute id="work-schedules"><Suspense fallback={<LoadingState label="Đang tải lịch…" />}><SchedulePage /></Suspense></NavigationRoute>} />
             <Route path="dashboard" element={<NavigationRoute id="overview"><DashboardPage /></NavigationRoute>} />
             <Route
               path="departments"

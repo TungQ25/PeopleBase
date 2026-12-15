@@ -10,7 +10,7 @@ import lombok.Setter;
 import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.SourceType;
 
-/** V7 persistence facts; SQL owns generated ranges and composite/temporal integrity. */
+/** Attendance issue and its original source references, including V29 and V32 runs. */
 @Getter
 @Setter
 @NoArgsConstructor
@@ -37,6 +37,18 @@ public class AttendanceIssue {
 
     @Column(name = "result_id")
     private Long resultId;
+
+    @Column(name = "calculation_run_id", updatable = false)
+    private Long calculationRunId;
+
+    @Column(name = "calculation_result_id", updatable = false)
+    private Long calculationResultId;
+
+    @Column(name = "source_reconciliation_run_id", updatable = false)
+    private Long sourceReconciliationRunId;
+
+    @Column(name = "source_reconciliation_result_id", updatable = false)
+    private Long sourceReconciliationResultId;
 
     @Column(name = "missing_request_id")
     private Long missingRequestId;

@@ -1,0 +1,55 @@
+package com.peoplebase.api.payroll.dto;
+
+import com.fasterxml.jackson.annotation.JsonAnySetter;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.*;
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
+
+public final class CompensationDtos {
+    private CompensationDtos() {}
+
+    public enum AllowanceCode {
+        MEAL_ALLOWANCE, TRANSPORT_ALLOWANCE, PHONE_ALLOWANCE, POSITION_ALLOWANCE
+    }
+
+    public record Assign(@NotNull @Positive Long employeeId, @Positive Long contractId,
+                         @NotNull @PositiveOrZero BigDecimal rate,
+                         @NotNull LocalDate effectiveFrom, LocalDate effectiveTo,
+                         @NotNull @Positive Long decisionAssetId,
+                         @NotBlank @Size(max = 2000) String reason) {
+        @JsonAnySetter
+        public void rejectUnknown(String field, Object value) {
+            throw new IllegalArgumentException("Trường không được hỗ trợ: " + field);
+        }
+    }
+
+    public record End(@NotNull @Positive Long employeeId, @NotNull LocalDate expectedFrom,
+                      @NotNull LocalDate effectiveTo, @NotNull @Positive Long decisionAssetId,
+                      @NotBlank @Size(max = 2000) String reason) {
+        @JsonAnySetter
+        public void rejectUnknown(String field, Object value) {
+            throw new IllegalArgumentException("Trường không được hỗ trợ: " + field);
+        }
+    }
+
+    public record Revise(@NotNull LocalDate expectedFrom, @Valid @NotNull Assign replacement) {
+        @JsonAnySetter
+        public void rejectUnknown(String field, Object value) {
+            throw new IllegalArgumentException("Trường không được hỗ trợ: " + field);
+        }
+    }
+
+    public record Assigned(long id) {}
+
+    public record Assignment(long id, long employeeId, String componentCode, Long contractId, BigDecimal rate,
+                             LocalDate effectiveFrom, LocalDate effectiveTo, long decisionAssetId,
+                             long decidedById, Instant decidedAt) {}
+
+    public record Event(String action, Long actorId, Instant occurredAt, String reason,
+                        LocalDate effectiveTo, Long decisionAssetId, Long successorId) {}
+
+    public record History(Assignment assignment, List<Event> events) {}
+}

@@ -2,7 +2,8 @@ name: PeopleBase CI/CD
 
 on:
   push:
-    branches: [feature/account-management]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -36,6 +37,7 @@ jobs:
           import os
 
           required = {
+              "AuthorizationServiceTests": 7,
               "AttendanceCalculationEngineTests": 9,
               "AuthenticationRateLimiterTests": 21,
               "DevelopmentBaselineConfigurationTests": 7,
@@ -111,25 +113,24 @@ jobs:
       - name: Start disposable PostgreSQL databases
         id: databases
         run: |
-          docker compose up -d --wait --wait-timeout 120 postgres upgrade pii
+          docker compose up -d --wait --wait-timeout 120 postgres upgrade pii foundation
+          docker compose exec -T foundation createdb -U er01_test peoplebase_api_ci
           docker compose exec -T postgres createuser -U stage02_test entity_test
           docker compose exec -T postgres createdb -U stage02_test -O entity_test peoplebase_entity_upgrade_ci
       - name: Verify backend with H2, PostgreSQL and Flyway
         working-directory: backend
-        env:
-          SPRING_PROFILES_ACTIVE: test
         run: |
           export APP_EMPLOYEE_PII_KEY="$(openssl rand -base64 32)"
           export APP_AUTH_RATE_LIMIT_SECRET="$(openssl rand -base64 32)"
-          sh ./mvnw -B -ntp -Pci-integration \
+          sh ./mvnw -B -ntp -Pci-integration -Dapi.test=true \
             "-Demployee.test.pg=jdbc:postgresql://127.0.0.1:55439/peoplebase_employee_refactor_ci" \
             "-Dbase02.pii.pg=jdbc:postgresql://127.0.0.1:55443/peoplebase_base02_pii_c1" \
             "-Ddeclarations.test.upgrade.url=jdbc:postgresql://127.0.0.1:55441/peoplebase_declarations_upgrade_ci" \
             "-Dentity.test.upgrade.url=jdbc:postgresql://127.0.0.1:55439/peoplebase_entity_upgrade_ci" \
-            "-Ddeclarations.test.legacy.location=filesystem:$RUNNER_TEMP/legacy" \
+            "-Der01.test.url=jdbc:postgresql://127.0.0.1:55463/peoplebase_er01_c1cde0000001" \
             "-Dentity.test.legacy.location=filesystem:$RUNNER_TEMP/legacy" \
             clean verify
-      - name: Check integration suites and reject skipped tests
+      - name: Check integration and API suites and reject skipped tests
         if: always() && steps.databases.outcome == 'success'
         working-directory: backend/target/surefire-reports
         run: |
@@ -144,12 +145,14 @@ jobs:
               "EntityDeclarationsTests": (4, "H2"),
               "AccountLifecycleConcurrencyTests": (2, "H2"),
               "LifecycleSecurityIntegrationTests": (4, "H2"),
+              "PeopleBaseApiTests": (20, "API"),
+              "FoundationPersistenceTests": (8, "PostgreSQL"),
               "EmployeePostgresMigrationTests": (6, "PostgreSQL"),
               "EmployeePiiPostgresRoundTripTests": (3, "PostgreSQL"),
               "EntityDeclarationMigrationTests": (1, "PostgreSQL"),
               "PostgresMigrationTests": (1, "PostgreSQL"),
           }
-          totals = {"H2": 0, "PostgreSQL": 0}
+          totals = {"H2": 0, "PostgreSQL": 0, "API": 0}
           for report in Path(".").glob("TEST-*.xml"):
               suite = ElementTree.parse(report).getroot()
               name = suite.attrib["name"].split(".")[-1]
@@ -169,9 +172,7 @@ jobs:
               print("### Backend CI", file=summary)
               for group, count in totals.items():
                   print(f"- {group} — {count}/{count} passed, 0 skipped", file=summary)
-              print("Scope: selected committed suites only. Foundation (migration count), ORG-01, "
-                    "LIFE acceptance, browser and scheduling/attendance fixtures are outside this run. "
-                    "The chore API suite is absent on this branch.", file=summary)
+              print("Scope: selected suites only. ORG-01, LIFE acceptance, browser and dedicated scheduling/attendance fixtures are outside this run.", file=summary)
           PY
       - name: Upload Surefire reports
         if: always()
@@ -223,9 +224,30 @@ jobs:
               raise SystemExit("Incomplete frontend unit run")
           counts = Counter(Path(case.attrib["file"]).name for case in cases)
           required = {
-              "dashboard.test.mjs": 6, "permissions.test.mjs": 4, "session.test.mjs": 6,
-              "navigation.test.mjs": 11, "localization.test.mjs": 4, "managementLevelsNavigation.test.mjs": 2,
-              "organization-navigation.test.mjs": 2, "rolesNavigation.test.mjs": 2, "rollout.test.mjs": 18,
+              "attendance-device.test.mjs": 3,
+              "attendance-management.test.mjs": 2,
+              "attendance.test.mjs": 4,
+              "client.test.mjs": 4,
+              "dashboard.test.mjs": 6,
+              "dateTime.test.mjs": 3,
+              "leave-balances.test.mjs": 3,
+              "leave-requests.test.mjs": 1,
+              "localization.test.mjs": 4,
+              "managementLevelsNavigation.test.mjs": 2,
+              "navigation.test.mjs": 13,
+              "organization-navigation.test.mjs": 2,
+              "overtime.test.mjs": 3,
+              "payroll-policies.test.mjs": 4,
+              "payroll-runs.test.mjs": 3,
+              "payroll.test.mjs": 6,
+              "payslips.test.mjs": 3,
+              "periods.test.mjs": 4,
+              "permissions.test.mjs": 15,
+              "reports.test.mjs": 3,
+              "rolesNavigation.test.mjs": 2,
+              "rollout.test.mjs": 18,
+              "schedules.test.mjs": 2,
+              "session.test.mjs": 11,
           }
           for name, minimum in required.items():
               if counts[name] < minimum:
@@ -250,6 +272,11 @@ jobs:
   images:
     name: Docker images
     needs: [backend-unit, backend, frontend]
+    if: >-
+      success() && (github.ref == 'refs/heads/main' ||
+      github.ref == 'refs/heads/feature/account-management' ||
+      github.ref == 'refs/heads/chore/cicd-testing' ||
+      github.event_name == 'pull_request')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:

@@ -32,12 +32,29 @@ function definitions(...widgets) {
   return new Map(widgets.map((widget) => [widget.id, widget]));
 }
 
-test("all 105 production widgets stay hidden while their bindings are on hold", () => {
+test("only the six configured work widgets accept their approved permission and destination", () => {
+  const approved = new Map([
+    ["card.today-s-attendance.self", ["attendance.view", "/my-attendance"]],
+    ["action.my-attendance.self", ["attendance.view", "/my-attendance"]],
+    ["action.request-leave.self", ["leave.create", "/my-leave"]],
+    ["action.request-overtime.self", ["overtime.create", "/my-overtime"]],
+    ["task.assigned-leave-ot-approvals.team", ["leave.approve_manager", "/leave-approvals?assigned=me"]],
+    ["card.payroll-period.role_default_scope", ["payroll.view", "/payroll"]],
+  ]);
   assert.equal(catalog.widgets.length, 105);
   assert.equal(new Set(catalog.widgets.map(({ id }) => id)).size, 105);
-  assert.ok(catalog.widgets.every(({ binding }) => binding === null));
-  const candidates = catalog.widgets.map((widget) => result(widget));
-  assert.deepEqual(selectDashboardWidgets(candidates), { summary: [], attention: [], actions: [] });
+  const held = catalog.widgets.filter(({ binding }) => binding === null);
+  assert.equal(held.length, 99);
+  const empty = { summary: [], attention: [], actions: [] };
+  assert.deepEqual(selectDashboardWidgets(held.map((widget) => result(widget))), empty);
+  for (const [id, [permissionCode, to]] of approved) {
+    const widget = catalog.widgets.find((item) => item.id === id);
+    assert.deepEqual(Object.keys(widget.binding.destinations), ["source"]);
+    const candidate = result(widget, { destinationId: "source", permissionCode });
+    const visible = selectDashboardWidgets([candidate]);
+    assert.deepEqual(Object.values(visible).flat().map((item) => item.to), [to]);
+    assert.deepEqual(selectDashboardWidgets([{ ...candidate, permissionCode: "other" }]), empty);
+  }
 });
 
 test("a missing widget, mismatched permission, scope or destination cannot enable an item", () => {

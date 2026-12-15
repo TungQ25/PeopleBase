@@ -53,6 +53,13 @@ public class LeaveBalanceJournal {
                 "select exists(select from leave_year_transfers where source_id=?)", Boolean.class, id));
     }
 
+    public java.math.BigDecimal correctedUsage(long year) {
+        return jdbc.queryForObject("""
+                select coalesce(sum(case when target_id=? then 0.5 else 0 end
+                    -case when source_id=? then 0.5 else 0 end),0) from leave_correction_funding
+                """,java.math.BigDecimal.class,year,year);
+    }
+
     public void transfer(Long source, Long target, LeavePolicyAssignment assignment, LeavePolicy policy,
                          BigDecimal available, UUID key) {
         jdbc.update("""
