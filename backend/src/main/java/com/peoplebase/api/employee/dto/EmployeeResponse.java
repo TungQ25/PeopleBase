@@ -1,6 +1,7 @@
 package com.peoplebase.api.employee.dto;
 
 import com.peoplebase.api.auth.enums.AccountStatus;
+import com.peoplebase.api.employee.entity.Employee;
 import com.peoplebase.api.employee.enums.EmployeeStatus;
 import com.peoplebase.api.employee.enums.Gender;
 import com.peoplebase.api.organization.enums.ManagementLevel;
@@ -51,9 +52,27 @@ public record EmployeeResponse(
         Long accountId,
         AccountStatus accountStatus,
         String accountUsername,
+        boolean accountVisible,
+        boolean canViewDepartment,
+        boolean canViewTeam,
+        String employeeTypeName,
+        LocalDate assignmentFrom,
+        LocalDate assignmentTo,
+        boolean profileVisible,
+        LocalDate businessDate,
         boolean personalEmailEditable,
         List<Action> actions
 ) {
+    /** A command grant alone does not authorize reading an existing employee profile. */
+    public static EmployeeResponse receipt(Employee e, boolean created) {
+        return new EmployeeResponse(e.getId(), created ? e.getEmployeeCode() : null,
+                null, null, null, null, null, null, null, created ? e.getCompanyEmail() : null,
+                null, null, e.getActualJoinDate(), null, e.getOnboardingClosedAt(), e.getStatus(),
+                null, null, null, null, null, null, null, null, null, null, null, null,
+                null, null, null, null, null, null, null, e.getVersion(), null, null, null,
+                false, false, false, null, null, null, false, null, false, List.of());
+    }
+
     public enum Action { EDIT_PROFILE, CONFIRM_JOIN, CANCEL_ONBOARDING, PROVISION_ACCOUNT, RESEND_ACTIVATION }
 
     public record ReportingManager(Long id, String employeeCode, String fullName) {

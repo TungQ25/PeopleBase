@@ -14,12 +14,12 @@ export function ProtectedRoute({ children }: PropsWithChildren) {
     return (
       <div className="app-loading">
         <span className="brand-mark">P</span>
-        <LoadingState label="Restoring your session…" />
+        <LoadingState label="Đang khôi phục phiên đăng nhập…" />
       </div>
     );
   if (sessionError)
     return <div className="app-loading"><Alert>{sessionError}</Alert>
-      <button className="button button-primary" onClick={() => void retrySession()}>Retry session</button></div>;
+      <button className="button button-primary" onClick={() => void retrySession()}>Thử xác minh lại phiên đăng nhập</button></div>;
   if (!isAuthenticated)
     return <Navigate to="/login" state={{ from: location.pathname }} replace />;
   return children;

@@ -1,3 +1,4 @@
+import { vi } from "../locale/vi.ts";
 import { useEffect, useId, useRef } from "react";
 import { createPortal } from "react-dom";
 import type { PropsWithChildren, ReactNode } from "react";
@@ -49,7 +50,7 @@ export function Alert({
         <button
           className="icon-button alert-close"
           onClick={onClose}
-          aria-label="Dismiss"
+          aria-label={vi.common.dismiss}
         >
           <Icon name="close" />
         </button>
@@ -67,7 +68,7 @@ export function StatusBadge({ value }: { value: string }) {
   );
 }
 
-export function LoadingState({ label = "Loading data…" }: { label?: string }) {
+export function LoadingState({ label = vi.common.loadingData }: { label?: string }) {
   return (
     <div className="loading-state" role="status">
       <span className="spinner" aria-hidden="true" />
@@ -118,7 +119,7 @@ export function Modal({
     document.body.style.overflow = "hidden";
     const dialog = root.current?.querySelector<HTMLElement>("[role=dialog]");
     const initial = dialog && dialog.scrollHeight > dialog.clientHeight
-      ? root.current?.querySelector<HTMLElement>("button[aria-label=Close]")
+      ? root.current?.querySelector<HTMLElement>(".modal-header button")
       : root.current?.querySelector<HTMLElement>("[data-cancel]");
     (initial ?? root.current?.querySelector<HTMLElement>("button"))?.focus({preventScroll: true});
     if (dialog) dialog.scrollTop = 0;
@@ -154,7 +155,7 @@ export function Modal({
               <h2 id={titleId}>{title}</h2>
               {description && <p>{description}</p>}
             </div>
-            <button type="button" className="icon-button" onClick={onClose} aria-label="Close">
+            <button type="button" className="icon-button" onClick={onClose} aria-label={vi.common.close}>
               <Icon name="close" />
             </button>
           </div>

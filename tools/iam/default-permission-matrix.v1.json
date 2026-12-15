@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "version": "IAM-02/defaults-v2",
-  "catalogBaseline": "V1-V12 (59 Permission codes)",
+  "version": "ORG-02/defaults-v3",
+  "catalogBaseline": "Accepted IAM catalog plus Owner ORG-02 Team capabilities",
   "statusDefinitions": {
     "APPROVED": "Explicit Owner decision or accepted existing baseline; eligible for approved rollout only.",
     "PROPOSED": "Concrete recommended default with business basis; not approved and never applied by the tool.",
@@ -34,7 +34,8 @@
     "CAT_SCOPE_OVERLAP": "S01 §§5.3,6,7 permits a manager level without appointment; one Level-Permission has one scope and resolver requires appointment for TEAM/DEPARTMENT. Do not borrow scope or change schema here.",
     "OWNER_IAM02_D1": "Owner IAM-02 §1 D1: approved Employee & Organization defaults; HR_SPECIALIST/HR_MANAGER ORGANIZATION, plus HR_MANAGER department/position create/update. Prior HR Account & Access defaults preserved.",
     "OWNER_IAM02_D2": "Owner IAM-02 §1 D2: no protected Employee defaults for either HR Role; existing independent legitimate delegation must be preserved. Prior excluded Account/configuration defaults remain excluded.",
-    "OWNER_IAM02_D3": "Owner IAM-02 §1 D3: CEO employee.view and organization.view at ORGANIZATION; mandatory SELF retained; CEO is not SYSTEM_OWNER and has no Protected Target bypass."
+    "OWNER_IAM02_D3": "Owner IAM-02 §1 D3: CEO employee.view and organization.view at ORGANIZATION; mandatory SELF retained; CEO is not SYSTEM_OWNER and has no Protected Target bypass.",
+    "OWNER_ORG02": "Owner ORG-02 sections 1–3: team.create/update for HR_MANAGER/ORGANIZATION; lifecycle reuses update capabilities."
   },
   "rationales": {
     "NG_DEFAULT": [
@@ -178,6 +179,8 @@
     "role.assign",
     "role.configure",
     "role.view",
+    "team.create",
+    "team.update",
     "workflow.apply",
     "workflow.approve",
     "workflow.view"
@@ -569,6 +572,18 @@
         },
         {
           "permission": "workflow.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "team.create",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "team.update",
           "status": "NOT_GRANTED",
           "scopes": [],
           "basis": "NG_DEFAULT"
@@ -990,6 +1005,18 @@
           "candidateScopes": [
             "TEAM"
           ]
+        },
+        {
+          "permission": "team.create",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "team.update",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
         }
       ]
     },
@@ -1408,6 +1435,18 @@
           "candidateScopes": [
             "DEPARTMENT"
           ]
+        },
+        {
+          "permission": "team.create",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "team.update",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
         }
       ]
     },
@@ -1800,6 +1839,18 @@
           "candidateScopes": [
             "ORGANIZATION"
           ]
+        },
+        {
+          "permission": "team.create",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "team.update",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
         }
       ]
     },
@@ -2230,6 +2281,18 @@
           "candidateScopes": [
             "ORGANIZATION"
           ]
+        },
+        {
+          "permission": "team.create",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "team.update",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
         }
       ]
     },
@@ -2691,6 +2754,22 @@
           "candidateScopes": [
             "ORGANIZATION"
           ]
+        },
+        {
+          "permission": "team.create",
+          "status": "APPROVED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "OWNER_ORG02"
+        },
+        {
+          "permission": "team.update",
+          "status": "APPROVED",
+          "scopes": [
+            "ORGANIZATION"
+          ],
+          "basis": "OWNER_ORG02"
         }
       ]
     },
@@ -3085,6 +3164,18 @@
           "status": "NOT_GRANTED",
           "scopes": [],
           "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "team.create",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "team.update",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
         }
       ]
     },
@@ -3452,6 +3543,18 @@
         },
         {
           "permission": "workflow.view",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "team.create",
+          "status": "NOT_GRANTED",
+          "scopes": [],
+          "basis": "NG_DEFAULT"
+        },
+        {
+          "permission": "team.update",
           "status": "NOT_GRANTED",
           "scopes": [],
           "basis": "NG_DEFAULT"

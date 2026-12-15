@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "id": "IAM-02/approved-defaults-v2",
-  "catalogBaseline": "V1-V12 (59 Permission codes)",
+  "id": "ORG-02/approved-defaults-v3",
+  "catalogBaseline": "Accepted IAM catalog plus Owner ORG-02 team.create/team.update",
   "levels": [
     {
       "level": "EMPLOYEE",
@@ -134,9 +134,11 @@
         "organization.view",
         "position.create",
         "position.update",
-        "role.view"
+        "role.view",
+        "team.create",
+        "team.update"
       ],
-      "basis": "OWNER_IAM01 + OWNER_IAM02_D1"
+      "basis": "OWNER_IAM01 + OWNER_IAM02_D1 + OWNER_ORG02"
     }
   ]
 }

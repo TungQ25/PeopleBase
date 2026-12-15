@@ -11,6 +11,7 @@ import { ProtectedRoute, PermissionRoute, NavigationRoute } from "./routes/Guard
 import { LoginPage } from "./pages/LoginPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { OrganizationPage } from "./pages/OrganizationPage";
+import { OrganizationDetailPage } from "./pages/OrganizationDetailPage";
 import { EmployeesPage } from "./pages/EmployeesPage";
 import { EmployeeFormPage } from "./pages/EmployeeFormPage";
 import { EmployeeDetailPage } from "./pages/EmployeeDetailPage";
@@ -22,6 +23,8 @@ import { AccessPage } from "./pages/AccessPage";
 import { ManagementLevelsPage } from "./pages/ManagementLevelsPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
 
+const MyTasksPage = lazy(() => import("./pages/PersonnelChangesPage").then(m => ({ default: m.MyTasksPage })));
+const PersonnelChangesPage = lazy(() => import("./pages/PersonnelChangesPage").then(m => ({ default: m.PersonnelChangesPage })));
 const Approvals = lazy(() => import("./pages/leave-requests/Approvals"));
 const MyPayslips = lazy(() => import("./pages/payroll/MyPayslips"));
 const Reports = lazy(() => import("./pages/reports/Reports"));
@@ -72,6 +75,9 @@ function App() {
               element={<NavigationRoute id="positions"><OrganizationPage key="positions" kind="position" /></NavigationRoute>}
             />
             <Route path="profile" element={<NavigationRoute id="profile"><ProfilePage /></NavigationRoute>} />
+            <Route path="departments/:id" element={<NavigationRoute id="departments" permission="organizationDetail"><OrganizationDetailPage key="department-detail" kind="department" /></NavigationRoute>} />
+            <Route path="departments/:id/teams/:teamId" element={<NavigationRoute id="departments" permission="organizationDetail"><OrganizationDetailPage key="team-detail" kind="department" /></NavigationRoute>} />
+            <Route path="positions/:id" element={<NavigationRoute id="positions"><OrganizationDetailPage key="position-detail" kind="position" /></NavigationRoute>} />
             <Route path="change-password" element={<AccountPasswordPage mode="change" />} />
             <Route path="access" element={<NavigationRoute id="roles"><AccessPage /></NavigationRoute>} />
             {["new","catalog","matrix","scopes","audit",":id",":id/edit",":id/permissions"].map(path => <Route key={path} path={`access/${path}`} element={<NavigationRoute id="roles"><AccessPage /></NavigationRoute>} />)}
@@ -121,6 +127,13 @@ function App() {
               }
             />
             <Route path="accounts/:id" element={<NavigationRoute id="accounts"><AccountDetailPage /></NavigationRoute>} />
+            <Route path="my-tasks" element={<NavigationRoute id="my-tasks">
+              <Suspense fallback={<LoadingState />}><MyTasksPage /></Suspense>
+            </NavigationRoute>} />
+            {["personnel-changes", "personnel-changes/:id", "personnel-changes/history/:employeeId"].map(path =>
+              <Route key={path} path={path} element={<NavigationRoute id="personnel-changes">
+                <Suspense fallback={<LoadingState />}><PersonnelChangesPage /></Suspense>
+              </NavigationRoute>} />)}
             {navigationItems.filter((item) => item.availability !== "implemented").map((item) =>
               <Route key={item.id} path={item.to.slice(1)} element={<NavigationRoute id={item.id}><UnderDevelopmentPage id={item.id} /></NavigationRoute>} />)}
             <Route path="*" element={<NotFoundPage />} />

@@ -1,12 +1,136 @@
-import test from "node:test";
 import assert from "node:assert/strict";
-import { navigationItems, navigationState, postLoginPath, visibleNavigation } from "../src/routes/navigation.ts";
+import { test } from "node:test";
+import { visibleNavigation, navigationTitle, navigationItems, navigationCatalog, navigationState, postLoginPath } from "../src/routes/navigation.ts";
+import { canOpenRoute } from "../src/routes/permissions.ts";
 
-const item = id => navigationItems.find(entry => entry.id === id);
-const grant = (permission, scope = "SELF") => ({ permission, scope });
+const grant = (permission, scope = "ORGANIZATION", source = "ANY_CUSTOM_SOURCE") => ({ permission, scope, source });
+const leaves = grants => visibleNavigation(grants).flatMap(section => section.items.flatMap(item => item.children ?? [item]));
+const ids = grants => leaves(grants).map(item => item.id);
+const self = [grant("employee.view_self", "SELF", "EMPLOYEE")];
+const specialist = [...self, ...["account.view", "account.provision", "account.resend_activation"].map(p => grant(p, "ORGANIZATION", "HR_SPECIALIST"))];
+const manager = [...specialist, ...["account.lock", "account.unlock", "account.disable", "account.revoke_sessions", "role.view"].map(p => grant(p, "ORGANIZATION", "HR_MANAGER"))];
+
+test("approved HR defaults add Account & Access menus without granting unrelated modules", () => {
+  assert.deepEqual(ids(self), ["overview", "profile"]);
+  assert.deepEqual(ids(specialist), ["overview", "profile", "accounts"]);
+  assert.deepEqual(ids(manager), ["overview", "profile", "accounts", "management-levels", "roles"]);
+  const renamed = manager.map(g => ({ ...g, source: "LEGITIMATELY_DELEGATED_CUSTOM_ROLE" }));
+  assert.deepEqual(ids(renamed), ids(manager));
+});
+
+test("organization and access parent sections disappear when they have no authorized children", () => {
+  assert.deepEqual(visibleNavigation(undefined), []);
+  assert.deepEqual(visibleNavigation([]).map(s => s.id), ["workspace"]);
+  assert.deepEqual(visibleNavigation(self).map(s => s.id), ["workspace", "personal"]);
+  const scoped = [...self, grant("employee.view", "TEAM"), grant("role.view", "SELF")];
+  assert.deepEqual(ids(scoped), ["overview", "profile", "employees", "departments"]);
+  assert(!visibleNavigation(scoped).some(s => s.id === "system"));
+});
+
+test("each same-source permission/scope is checked without borrowing broader scope", () => {
+  const split = [grant("role.view", "SELF"), grant("account.view", "ORGANIZATION")];
+  assert.deepEqual(ids(split), ["overview", "accounts"]);
+  assert(!canOpenRoute(split, "access"));
+  assert(!canOpenRoute([grant("employee.view_self", "ORGANIZATION")], "profile"));
+  assert(canOpenRoute(self, "profile"));
+});
+
+test("implemented and unfinished destinations share guards; authorized Management Levels has a route", () => {
+  for (const grants of [[], self, specialist, manager, [grant("organization.view"), grant("role.view"), grant("account.view"), grant("employee.view")]]) {
+    for (const item of leaves(grants)) {
+      assert(canOpenRoute(grants, item.route));
+      if (item.availability === "implemented") assert.equal(postLoginPath(item.to, grants), item.to);
+    }
+  }
+  const unavailable = leaves(manager).find(item => item.id === "management-levels");
+  assert.equal(unavailable.uiId, "UI-35");
+  assert.equal(unavailable.to, "/management-levels");
+  assert.equal(navigationState(manager, unavailable), "enabled");
+  assert(!ids(specialist).includes("management-levels"));
+  assert(!ids(manager).includes("payroll"));
+});
+
+test("full navigation catalog keeps genuinely unmapped bindings and HOLD closed", () => {
+  assert.equal(navigationCatalog.length, 6);
+  assert.equal(navigationItems.length, 31);
+  assert.equal(new Set(navigationItems.map(i => i.id)).size, navigationItems.length);
+  assert.equal(new Set(navigationItems.map(i => i.to)).size, navigationItems.length);
+  for (const item of navigationItems.filter(i => i.bindingStatus === "UNMAPPED_DO_NOT_GRANT")) {
+    assert.equal(navigationState(manager, item), "hidden");
+    assert.equal(item.route, undefined);
+    assert.equal(postLoginPath(item.to, manager), "/dashboard");
+    assert.equal(navigationState(manager, { ...item, availability: "implemented", route: "accounts" }), "hidden");
+  }
+  assert.equal(navigationState(manager, { ...navigationItems.find(i => i.id === "accounts"), availability: "hold" }), "hidden");
+  assert.equal(navigationState(specialist, navigationItems.find(i => i.id === "management-levels")), "hidden");
+  const unknown = { ...navigationItems.find(i => i.id === "accounts"), bindingStatus: "UNMAPPED_DO_NOT_GRANT" };
+  assert.equal(navigationState(manager, unknown, undefined, undefined, true), "hidden");
+});
+
+test("verified read navigation stays available while its business module is unfinished", () => {
+  const contracts = navigationItems.find(i => i.id === "contracts");
+  const actor = [grant("contract.view", "ORGANIZATION")];
+  assert.equal(contracts.availability, "unimplemented");
+  assert.equal(navigationState(actor, contracts), "enabled");
+  assert.equal(postLoginPath("/contracts", actor), "/contracts");
+  assert.equal(navigationState([], contracts), "hidden");
+});
+
+test("preview aliases require explicit development preview and never make HOLD accessible", () => {
+  const performance = navigationItems.find(i => i.id === "my-performance");
+  const context = { linkedEmployee: true, personalWorkflowsSupported: true };
+  const actor = [grant("kpi.view", "SELF")];
+  assert.equal(performance.bindingStatus, "PREVIEW");
+  assert.equal(navigationState(actor, performance, undefined, context, false), "hidden");
+  assert.equal(navigationState(actor, performance, undefined, context, true), "enabled");
+  assert.equal(navigationState(actor, { ...performance, availability: "hold" }, undefined, context, true), "hidden");
+  assert.equal(postLoginPath("/my-performance", actor, context, true), "/my-performance");
+  assert.equal(postLoginPath("/my-performance", actor, context, false), "/dashboard");
+});
+
+test("Backend eligibility is required for verified and preview personal workflows", () => {
+  const leave = navigationItems.find(i => i.id === "my-leave");
+  const eligible = { linkedEmployee: true, personalWorkflowsSupported: true };
+  assert.equal(leave.bindingStatus, "VERIFIED");
+  assert.equal(postLoginPath("/my-leave", [grant("leave.create", "SELF")], eligible, true), "/dashboard");
+  assert.equal(postLoginPath("/my-leave", [grant("leave.view", "SELF")], eligible, false), "/my-leave");
+  const actor = [grant("leave.view", "SELF"), grant("payslip.view_self", "SELF"), grant("kpi.view", "ORGANIZATION"), grant("lifecycle.view", "ORGANIZATION")];
+  for (const id of ["my-leave", "my-payslips", "my-performance", "my-resignation"]) {
+    const item = navigationItems.find(i => i.id === id);
+    assert.equal(navigationState(actor, item, undefined, undefined, true), "hidden");
+    assert.equal(navigationState(actor, item, undefined, { linkedEmployee: true, personalWorkflowsSupported: false }, true), "hidden");
+    assert.equal(navigationState(actor, item, undefined, { linkedEmployee: true, personalWorkflowsSupported: true }, true), "enabled");
+  }
+});
+
+test("preview uses the matching grant scope and deduplicates overlapping sources", () => {
+  const item = navigationItems.find(i => i.id === "payroll-management");
+  assert.equal(navigationState([grant("payroll.view", "SELF"), grant("employee.view", "ORGANIZATION")], item, undefined, undefined, true), "hidden");
+  const actor = [grant("payroll.view", "ORGANIZATION", "CUSTOM_A"), grant("payroll.view", "ORGANIZATION", "CUSTOM_B")];
+  assert.equal(visibleNavigation(actor, undefined, true).flatMap(s => s.items.flatMap(i => i.children ?? [i])).filter(i => i.id === item.id).length, 1);
+});
+
+test("form routes respect module availability without requiring unrelated directory read permission", () => {
+  const employees = navigationItems.find(i => i.id === "employees");
+  const creator = [grant("employee.create", "DEPARTMENT")];
+  assert.equal(navigationState(creator, employees), "hidden");
+  assert.equal(navigationState(creator, employees, "addEmployee"), "enabled");
+  assert.equal(navigationState(creator, { ...employees, availability: "hold" }, "addEmployee"), "hidden");
+  assert.equal(navigationState(creator, { ...employees, availability: "unimplemented" }, "addEmployee"), "enabled");
+});
+
+test("current catalog IDs/order, detail title and post-login Account URL are preserved", () => {
+  const owner = ["organization.view", "role.view", "account.view", "employee.view"].map(p => grant(p));
+  assert.deepEqual(ids(owner), ["overview", "employees", "departments", "positions", "accounts", "management-levels", "roles"]);
+  assert.deepEqual(leaves(owner).map(i => i.uiId), ["UI-02", "UI-12", "UI-15", "UI-17", "UI-34", "UI-35", "UI-36"]);
+  assert.equal(navigationTitle("/accounts/123", manager), "Quản lý tài khoản");
+  assert.equal(navigationTitle("/change-password", []), "Đổi mật khẩu");
+  assert.equal(postLoginPath("/accounts/123", specialist), "/accounts/123");
+  assert.equal(postLoginPath("/accounts/123", self), "/dashboard");
+});
 
 test("reports use source permissions with management scope", () => {
-  assert.equal(item("reports").uiId, "UI-33");
+  assert.equal(navigationItems.find(item => item.id === "reports").uiId, "UI-33");
   for (const source of ["attendance", "leave", "overtime"]) {
     assert.equal(postLoginPath("/reports", [grant(source + ".view","TEAM")], null, false), "/reports");
     assert.equal(postLoginPath("/reports", [grant(source + ".view","SELF")], null, false), "/dashboard");
@@ -15,12 +139,12 @@ test("reports use source permissions with management scope", () => {
 });
 
 test("self visibility requires linked employee, management needs scope on the same grant", () => {
-  const grants = [grant("attendance.view"), grant("leave.view", "ORGANIZATION")];
+  const grants = [grant("attendance.view", "SELF"), grant("leave.view", "ORGANIZATION")];
   assert.equal(postLoginPath("/my-attendance", grants), "/dashboard");
   const context = {linkedEmployee:true, personalWorkflowsSupported:false};
   assert.equal(postLoginPath("/my-attendance", grants, context), "/my-attendance");
   assert.equal(postLoginPath("/attendance", grants, context), "/dashboard");
   assert.equal(postLoginPath("/attendance", [grant("attendance.view","TEAM")]), "/attendance");
-  assert.equal(postLoginPath("/my-leave", [grant("leave.view")], context, true), "/dashboard");
+  assert.equal(postLoginPath("/my-leave", [grant("leave.view", "SELF")], context, true), "/dashboard");
   assert.equal(visibleNavigation([], context).some(section => section.items.some(i => i.id === "attendance")), false);
 });

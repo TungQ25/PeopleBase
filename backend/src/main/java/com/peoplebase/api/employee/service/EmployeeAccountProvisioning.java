@@ -8,7 +8,7 @@ public interface EmployeeAccountProvisioning {
 
     EmployeeAccountSummary findForEmployee(Long employeeId);
 
-    void disableForEmployee(Long employeeId);
+    void disableForEmployee(Long employeeId, Long actorId, String reason);
 
     void revokeEmailTokens(Long employeeId);
 }

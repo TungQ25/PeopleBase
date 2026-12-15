@@ -252,7 +252,10 @@ class PeopleBaseApiTests extends ApiTestSupport {
         call(get(path + "/999999"), owner, null, 404);
         assertThat(call(get(path + "?active=true"), owner, null, 200).findValuesAsString("code")).containsOnlyOnce(code);
         call(put(item), owner, Map.of("code", code, "name", "Revised"), 200);
-        call(patch(item + "/status"), owner, Map.of("active", false), 200);
+        String lifecycle = "/api/organization/" + resource + "/" + created.required("id").asLong();
+        var check = call(get(lifecycle + "/deactivation-check"), owner, null, 200);
+        call(post(lifecycle + "/deactivate").header("If-Match", "\"" + check.required("revision").asString() + "\""),
+                owner, Map.of("reason", "End of catalog API test", "confirmed", true), 200);
         var saved = call(get(item), owner, null, 200);
         assertThat(saved.required("name").asString()).isEqualTo("Revised");
         assertThat(saved.required("active").asBoolean()).isFalse();
@@ -310,7 +313,7 @@ class PeopleBaseApiTests extends ApiTestSupport {
         long accountId = provisioned.required("accountId").asLong();
         var delivery = call(post("/api/accounts/" + accountId + "/resend-activation"), owner, null, 200);
         assertThat(delivery.required("delivery").asString()).isEqualTo("UNSENT");
-        var join = Map.of("actualJoinDate", today);
+        var join = Map.of("actualJoinDate", today, "version", provisioned.required("version").asLong());
         call(post(path + "/confirm-join"), owner, join, 200);
         call(post(path + "/confirm-join"), owner, join, 409);
         call(post(path + "/cancel-onboarding"), owner, Map.of("reason", "Closed", "evidenceAssetId", 1), 409);

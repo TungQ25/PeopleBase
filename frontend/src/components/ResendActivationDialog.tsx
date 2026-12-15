@@ -1,3 +1,4 @@
+import { vi } from "../locale/vi.ts";
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { accountApi } from "../api/peoplebase";
@@ -32,28 +33,28 @@ export function ResendActivationDialog({ account, onClose, onChanged }: {account
     submitting.current = true; setBusy(true); setError(""); setNotice("");
     try {
       const result = await accountApi.resend(account.accountId, reason.trim() || undefined);
-      setNotice(result.delivery === "SENT" ? "Activation instructions sent to the personal email shown above."
-        : result.delivery === "UNSENT" ? "The activation email could not be sent. You can try again."
-        : "An activation link is already available, or this account is no longer eligible.");
+      setNotice(result.delivery === "SENT" ? "Đã gửi hướng dẫn kích hoạt đến email cá nhân ở trên."
+        : result.delivery === "UNSENT" ? "Không gửi được email kích hoạt. Bạn có thể thử lại."
+        : "Đã có liên kết kích hoạt hoặc tài khoản không còn đủ điều kiện.");
       setRevision(value => value + 1); onChanged();
     } catch (failure) {
       setError(errorMessage(failure));
       if (failure instanceof ApiRequestError && [403, 404].includes(failure.status)) { setBlocked(true); onChanged(); }
     } finally { submitting.current = false; setBusy(false); }
   }
-  return <AccountDialog title="Resend Activation" busy={busy} onClose={onClose}>
+  return <AccountDialog title={vi.access.resendActivation} busy={busy} onClose={onClose}>
     <form className="modal-form" onSubmit={event => void submit(event)} aria-busy={busy}>
       <div className="lifecycle-target"><strong>{account.fullName || account.username}{account.employeeCode && ` · ${account.employeeCode}`}</strong><p>{account.username}</p></div>
-      <label><span>Expected result</span><output className="activation-result">Pending Activation → Pending Activation</output></label>
-      <p className="lifecycle-impact">Send activation instructions to the account's personal email. Account and employee status remain unchanged.</p>
-      {!current ? <LoadingState label="Checking activation availability…" /> : current.error ? <><Alert>{current.error}</Alert><button type="button" className="button button-secondary" onClick={() => setRevision(value => value + 1)}>Retry</button></>
-        : !options?.eligible ? <Alert type="info">This account is no longer eligible for activation. Close this dialog to review the account.</Alert>
-        : <label><span>Delivery destination</span><input readOnly value={options.destination ?? "Personal email unavailable"} /></label>}
-      <label><span>Reason (optional)</span><textarea name="reason" value={reason} maxLength={2000} disabled={busy || blocked} onChange={event => setReason(event.target.value)} placeholder="Enter reason" /></label>
+      <label><span>Kết quả dự kiến</span><output className="activation-result">Vẫn chờ kích hoạt</output></label>
+      <p className="lifecycle-impact">Gửi hướng dẫn kích hoạt đến email cá nhân của chủ tài khoản. Trạng thái tài khoản và nhân viên không thay đổi.</p>
+      {!current ? <LoadingState label="Đang kiểm tra điều kiện kích hoạt…" /> : current.error ? <><Alert>{current.error}</Alert><button type="button" className="button button-secondary" onClick={() => setRevision(value => value + 1)}>{vi.common.retry}</button></>
+        : !options?.eligible ? <Alert type="info">Tài khoản không còn đủ điều kiện kích hoạt. Hãy đóng hộp thoại để kiểm tra lại.</Alert>
+        : <label><span>Địa chỉ nhận email</span><input readOnly value={options.destination ?? "Chưa có email cá nhân"} /></label>}
+      <label><span>Lý do (không bắt buộc)</span><textarea name="reason" value={reason} maxLength={2000} disabled={busy || blocked} onChange={event => setReason(event.target.value)} placeholder={vi.common.enterReason} /></label>
       {notice && <Alert type="info">{notice}</Alert>}{error && <Alert>{error}</Alert>}
-      {seconds > 0 && <p role="status">You can resend in {seconds} seconds.</p>}
-      <div className="modal-footer"><button type="button" className="button button-secondary" data-cancel disabled={busy} onClick={onClose}>Close</button>
-        <button className="button button-primary" disabled={busy || blocked || !options?.eligible || !options.destination || seconds > 0}>{busy ? "Sending…" : "Resend Activation"}</button></div>
+      {seconds > 0 && <p role="status">Có thể gửi lại sau {seconds} giây.</p>}
+      <div className="modal-footer"><button type="button" className="button button-secondary" data-cancel disabled={busy} onClick={onClose}>{vi.common.close}</button>
+        <button className="button button-primary" disabled={busy || blocked || !options?.eligible || !options.destination || seconds > 0}>{busy ? vi.common.sending : vi.access.resendActivation}</button></div>
     </form>
   </AccountDialog>;
 }

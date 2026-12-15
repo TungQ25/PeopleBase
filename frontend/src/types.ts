@@ -66,7 +66,9 @@ export interface Department {
   description: string | null;
   active: boolean;
   hrDepartment: boolean;
+  canCreateEmployee: boolean;
   canUpdate: boolean;
+  revision: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -78,9 +80,18 @@ export interface Position {
   description: string | null;
   responsibilities: string | null;
   active: boolean;
+  revision: string;
   createdAt: string;
   updatedAt: string;
 }
+
+export interface OrganizationManager { state: "ASSIGNED" | "UNASSIGNED" | "NOT_AUTHORIZED"; employeeId: number | null; name: string | null }
+export interface OrganizationEmployee { id: number; code: string; name: string; position: string; managementLevel: string; status: string }
+export interface OrganizationTeam { id: number; code: string; name: string; description: string | null; active: boolean; departmentId: number; version: number; manager: OrganizationManager; employeeCount: number | null; revision: string; canUpdate: boolean }
+export interface OrganizationDepartmentEntry { department: Department; manager: OrganizationManager; employeeCount: number | null; teamCount: number }
+export interface OrganizationDepartmentDetail { department: Department; asOf: string; manager: OrganizationManager; employeeCount: number | null; teams: OrganizationTeam[]; employees: OrganizationEmployee[]; canCreateTeam: boolean }
+export interface OrganizationDeactivationCheck {kind: "DEPARTMENT" | "TEAM" | "POSITION"; id: number; name: string; active: boolean; revision: string; activeTeams: number; currentEmployees: number; futureEmployees: number; currentManagers: number; futureManagers: number; allowed: boolean}
+export interface OrganizationTeamDetail { team: OrganizationTeam; asOf: string; employees: OrganizationEmployee[] }
 
 export type ManagementLevel = "EMPLOYEE" | "TEAM_MANAGER" | "DEPARTMENT_MANAGER" | "CEO";
 export type ReportingProfile = "HR_SPECIALIST";
@@ -102,7 +113,24 @@ interface ReportingManager {
   fullName: string;
 }
 
+export interface EmployeeDirectory extends PageResult<Pick<Employee,
+  "id" | "employeeCode" | "fullName" | "companyEmail" | "departmentName" | "teamId" | "teamName" | "positionName" |
+  "managementLevel" | "employeeTypeCode" | "employeeTypeName" | "status"> & { canEdit: boolean }> {
+  counts: Partial<Record<EmployeeStatus, number>>;
+  units: { departmentId: number; departmentName: string; teamId: number | null; teamName: string | null }[];
+  types: { code: string; name: string }[];
+  levels: ManagementLevel[];
+}
+
 export interface Employee extends EmployeePersonal {
+  businessDate: string;
+  profileVisible: boolean;
+  accountVisible: boolean;
+  canViewDepartment: boolean;
+  canViewTeam: boolean;
+  employeeTypeName: string;
+  assignmentFrom: string | null;
+  assignmentTo: string | null;
   personalEmailEditable: boolean;
   actions: EmployeeAction[];
   id: number;
@@ -163,6 +191,7 @@ export interface EmployeeTypeOption {
 }
 
 export interface TeamOption {
+  canProvision: boolean;
   id: number;
   name: string;
 }

@@ -2,6 +2,14 @@
 
 Áp dụng cùng quy tắc chung tại [AGENTS.md của repository](../AGENTS.md).
 
+## Ngôn ngữ giao diện PeopleBase
+
+Viết tiếng Việt có dấu ngay từ đầu cho mọi phân hệ mới, gồm cả điều hướng, trạng thái, thông báo, lỗi, nhãn trợ năng và chú thích. Dùng đúng [thuật ngữ dùng chung](src/locale/vi.ts) của PeopleBase V1.1. Giữ nguyên PeopleBase, Dashboard, HR, C&B, CEO và KPI. Câu riêng cho một màn hình có thể đặt tại component. Đưa nhãn dùng lại vào nhóm tương ứng trong từ điển.
+
+Giữ mã kỹ thuật và log bằng tiếng Anh. Dùng [nhãn mã](src/locale/labels.ts) và [danh mục quyền](src/locale/permissions.ts) ở bước hiển thị. Luôn đặt giá trị gốc vào `option.value`, bộ lọc API và payload. Không dịch tên tùy chỉnh, mô tả hoặc nội dung do người dùng nhập. Định dạng số và ngày bằng `vi-VN`, giữ múi giờ gốc và giá trị biểu mẫu.
+
+Tận dụng [thông báo lỗi](src/locale/errors.ts), HTTP status, fieldErrors và Retry-After. Giữ chi tiết lỗi chưa có bản dịch. Không dùng nội dung thông báo để suy ra nghiệp vụ. Không thay đổi quyền, logic, hợp đồng API hay dữ liệu để phục vụ bản dịch. Ưu tiên selector ổn định theo name, role và thuộc tính trợ năng. Kiểm tra dấu tiếng Việt và khả năng xuống dòng ở cả desktop và mobile.
+
 ## Stack và cấu trúc hiện có
 
 [package.json](package.json) khai báo React/React DOM ^19.2.8, React Router DOM ^7.18.3, TypeScript ~6.0.2 và Vite ^8.2.0. Project dùng npm với [package-lock.json](package-lock.json). Kiểm lại package/lock trước khi thay dependency.
@@ -28,15 +36,15 @@
 
 ## Giao diện và visibility
 
-Tra cứu [UI Visibility V1.1](../docs/design/specifications/AGENT_UI_VISIBILITY_V1_1.md) cho màn hình cần kiểm visibility. Với Dashboard, chọn nguồn liên quan trong [Dashboard guide](../docs/design/specifications/AGENT_DASHBOARD_GUIDE.md), [widget registry](../docs/design/specifications/dashboard-widgets.v1.1.json), [Dashboard visibility](../docs/design/specifications/dashboard-visibility.v1.1.json) và [Sidebar visibility](../docs/design/specifications/sidebar-visibility.v1.1.json).
+Tra [UI Visibility V1.1](../docs/design/specifications/AGENT_UI_VISIBILITY_V1_1.md) khi cần kiểm visibility và [catalog Sidebar](src/routes/navigation.ts) khi làm điều hướng. Với Dashboard, chỉ đọc phần liên quan của [Guide UI-02](../docs/design/figma-export/UI-02_Dashboard/AGENT_DASHBOARD_GUIDE.md) và [Fields UI-02](../docs/design/figma-export/UI-02_Dashboard/dashboard-fields.v1.1.json). Tra ID widget và giới hạn hiển thị trong [catalog frontend](src/dashboard/widgetCatalog.json).
 
 Bảo toàn responsive behavior, keyboard/focus, semantic label và accessibility. Xử lý loading, empty, error và success phù hợp.
 
 UI visibility và route guard dùng grant để điều hướng và hiển thị. Dựa vào Backend để thực thi quyền và kiểm Protected Target, eligibility trên request. Không hardcode nhóm Role hoặc mở scope từ một nguồn quyền khác.
 
-Yêu cầu truy cập theo [S01–S10 V1.1](../docs/requirements/PeopleBase_Khao_sat_du_an_V1_1_Hybrid_RBAC.zip) và [changelog](../docs/requirements/CHANGELOG_V1_1.md). Một số phần README Frontend còn mô tả Role-only hoặc lifecycle cũ, khi khác nhau hãy đối chiếu yêu cầu V1.1, source và API đã xác minh rồi báo chênh lệch.
+Yêu cầu truy cập theo [S01–S10 V1.1](../docs/requirements/PeopleBase_Khao_sat_du_an_V1_1_Hybrid_RBAC.zip) và [changelog](../docs/requirements/CHANGELOG_V1_1.md). Khi tài liệu khác với implementation, đối chiếu yêu cầu V1.1, source và API đã xác minh rồi báo chênh lệch.
 
-Widget/quyền/route chưa có binding và data contract được duyệt cần giữ HOLD theo tài liệu thiết kế. Không thay dữ liệu chưa có bằng số 0 để coi tính năng đã hoạt động.
+Giữ đóng widget hoặc route khi chưa xác minh được quyền hay ý nghĩa dữ liệu. Phân biệt ghi chú thiết kế với Technical HOLD theo [hướng dẫn chung](../docs/design/specifications/README.md). Không thay dữ liệu chưa có bằng số 0.
 
 ## API integration và session
 

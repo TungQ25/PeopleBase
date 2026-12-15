@@ -20,12 +20,17 @@ const routePermissions = {
     { permission: "organization.view", scopes: organizationScope },
     { permission: "employee.create" },
   ],
+  organizationDetail: [{ permission: "organization.view", scopes: nonSelfScopes }],
   access: [{ permission: "role.view", scopes: organizationScope }],
   employees: [{ permission: "employee.view" }],
   addEmployee: [{ permission: "employee.create", scopes: nonSelfScopes }],
   editEmployee: [{ permission: "employee.update" }],
   accounts: [{ permission: "account.view" }],
-  tasks: [{ permission: "workflow.view" }],
+  tasks: [
+    { permission: "personnel_change.decide_minor", scopes: nonSelfScopes },
+    { permission: "personnel_change.decide_major_hr", scopes: nonSelfScopes },
+    { permission: "personnel_change.decide_major_ceo", scopes: nonSelfScopes },
+  ],
   myAttendance: [{ permission: "attendance.view" }],
   myLeave: [{ permission: "leave.view", scopes: ["SELF"] }],
   myOvertime: [{ permission: "overtime.view", scopes: ["SELF"] }],
@@ -47,6 +52,10 @@ const routePermissions = {
   leaveBalances: [{ permission: "leave.view_compensatory", scopes: organizationScope }, { permission: "leave.administer_balance", scopes: organizationScope }, { permission: "leave.manage_assignment", scopes: organizationScope }, { permission: "leave.manage_policy", scopes: organizationScope }],
   overtime: [{ permission: "overtime.view", scopes: nonSelfScopes }],
   personnel: [{ permission: "lifecycle.view", scopes: nonSelfScopes }],
+  personnelChanges: [
+    { permission: "lifecycle.view", scopes: nonSelfScopes },
+    { permission: "employee.view", scopes: nonSelfScopes },
+  ],
   kpi: [{ permission: "kpi.view", scopes: nonSelfScopes }],
   kpiBonus: [{ permission: "kpi.approve", scopes: nonSelfScopes }, { permission: "payroll.run", scopes: nonSelfScopes }],
   payrollPolicies: [{ permission: "payroll.view", scopes: organizationScope }, { permission: "payroll.view_plan_assignment", scopes: nonSelfScopes }, { permission: "payroll.view_compensation", scopes: nonSelfScopes }, { permission: "payroll.manage_pay_component", scopes: organizationScope }],
@@ -75,6 +84,8 @@ export function canOpenRoute(grants: readonly EffectiveGrant[] | undefined, rout
   if (route === "reports" && canReadPayrollReport(grants)) return true;
   if (route === "overview") return true;
   const requirements: readonly RequiredGrant[] = routePermissions[route];
+  if (route === "tasks" && !canOpenRoute(grants, "personnelChanges")) return false;
+  if (route === "personnelChanges") return requirements.every(({permission, scopes}) => hasGrant(grants, permission, scopes));
   return requirements?.some(({ permission, scopes }) => hasGrant(grants, permission, scopes)) ?? false;
 }
 

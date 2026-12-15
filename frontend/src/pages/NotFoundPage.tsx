@@ -5,10 +5,10 @@ export function NotFoundPage() {
   return (
     <div className="not-found">
       <span>404</span>
-      <h1>Page not found</h1>
-      <p>The page you’re looking for doesn’t exist in this workspace.</p>
+      <h1>Không tìm thấy trang</h1>
+      <p>Trang bạn tìm không tồn tại trong không gian làm việc này.</p>
       <Link to="/dashboard" className="button button-primary">
-        <Icon name="arrowLeft" /> Back to overview
+        <Icon name="arrowLeft" /> Quay lại Dashboard
       </Link>
     </div>
   );

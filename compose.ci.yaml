@@ -13,10 +13,10 @@ services:
   postgres:
     <<: *test-db
     ports: !override
-      - "127.0.0.1:55463:5432"
+      - "127.0.0.1:55439:5432"
     environment: !override
-      POSTGRES_DB: peoplebase_er01_c1cde0000001
-      POSTGRES_USER: er01_test
+      POSTGRES_DB: peoplebase_employee_refactor_ci
+      POSTGRES_USER: stage02_test
       POSTGRES_HOST_AUTH_METHOD: trust
 
   upgrade:
@@ -26,4 +26,22 @@ services:
     environment:
       POSTGRES_DB: peoplebase_declarations_upgrade_ci
       POSTGRES_USER: entity_declarations
+      POSTGRES_HOST_AUTH_METHOD: trust
+
+  pii:
+    <<: *test-db
+    ports:
+      - "127.0.0.1:55443:5432"
+    environment:
+      POSTGRES_DB: peoplebase_base02_pii_c1
+      POSTGRES_USER: base01_test
+      POSTGRES_HOST_AUTH_METHOD: trust
+
+  foundation:
+    <<: *test-db
+    ports:
+      - "127.0.0.1:55463:5432"
+    environment:
+      POSTGRES_DB: peoplebase_er01_c1cde0000001
+      POSTGRES_USER: er01_test
       POSTGRES_HOST_AUTH_METHOD: trust

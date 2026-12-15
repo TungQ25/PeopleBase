@@ -19,7 +19,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
+import org.springframework.transaction.annotation.Propagation;
 import java.util.*;
 
 @Service
@@ -77,6 +80,11 @@ public class RoleAdministrationService {
         }
         if (reservedCode(role.getCode())) throw new BusinessRuleException("Mã nhóm quyền trùng cấp quản lý hoặc loại tài khoản.");
         checkDelegation(access, role, permissions);
+        if (!active && AuthorizationService.HR_MANAGER.equals(role.getCode()) && em.createQuery("""
+                select count(g) from AccountRole g where g.role = :role
+                and (g.validTo is null or g.validTo > :now)
+                """, Long.class).setParameter("role", role).setParameter("now", Instant.now()).getSingleResult() > 0)
+            throw new ConflictException("Không thể ngừng vai trò HR_MANAGER trong nhiệm kỳ hiện tại hoặc tương lai.");
 
         Map<String, String> before = id == null ? Map.of() : roleSnapshot(view(role));
         role.setName(name.strip());
@@ -195,7 +203,8 @@ public class RoleAdministrationService {
 
         Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
         List<AccountRole> existing = accountGrants(target);
-        List<AccountRole> open = existing.stream().filter(grant -> revocable(grant, now)).toList();
+        List<AccountRole> open = existing.stream().filter(grant -> revocable(grant, now)
+                && !AuthorizationService.HR_MANAGER.equals(grant.getRole().getCode())).toList();
         boolean canAssign = eligibleForGrant(target);
         Instant start = from == null ? now : from.truncatedTo(ChronoUnit.MICROS);
         Instant end = to == null ? null : to.truncatedTo(ChronoUnit.MICROS);
@@ -204,18 +213,14 @@ public class RoleAdministrationService {
         if (canAssign && validPeriod(start, end, now)) {
             if (start.isAfter(now)) effective = authorization.accessAt(username, start);
             if (canManageGrants(effective, target)) {
-                var hrAppointment = authorization.hrHeadAppointment(target.getEmployee().getId(), effective.date()).orElse(null);
-                Instant cutoff = hrAppointmentEnd(hrAppointment, start);
-                boolean hrRoleAvailable = hrAppointment != null && withinAppointment(end, cutoff);
                 Set<Long> overlapping = new HashSet<>();
                 for (AccountRole grant : existing) {
-                    Instant candidateEnd = end == null && AuthorizationService.HR_MANAGER.equals(grant.getRole().getCode()) ? cutoff : end;
-                    if (overlaps(grant, start, candidateEnd)) overlapping.add(grant.getRole().getId());
+                    if (overlaps(grant, start, end)) overlapping.add(grant.getRole().getId());
                 }
                 candidates = em.createQuery("from Role r where r.active = true order by r.name, r.code", Role.class)
                         .getResultList().stream()
                         .filter(role -> !overlapping.contains(role.getId()))
-                        .filter(role -> hrRoleAvailable || !AuthorizationService.HR_MANAGER.equals(role.getCode())).toList();
+                        .filter(role -> !AuthorizationService.HR_MANAGER.equals(role.getCode())).toList();
             }
         }
 
@@ -245,13 +250,76 @@ public class RoleAdministrationService {
             accountService.authorizeMemberAction(scheduledAccess, "role.assign", target);
             checkDelegation(scheduledAccess, role, List.of());
         }
-        ManagerAssignment hrAppointment = AuthorizationService.HR_MANAGER.equals(role.getCode())
-                ? authorization.hrHeadAppointment(target.getEmployee().getId(), calendar.authorizationDate(start))
-                        .orElseThrow(() -> new BusinessRuleException("Chỉ Trưởng phòng Nhân sự có hiệu lực được cấp HR_MANAGER."))
-                : null;
-        Instant cutoff = hrAppointmentEnd(hrAppointment, start);
-        if (!withinAppointment(end, cutoff)) throw new BusinessRuleException("HR_MANAGER không thể có hiệu lực sau khi nhiệm kỳ kết thúc.");
-        Instant effectiveEnd = end == null ? cutoff : end;
+        if (AuthorizationService.HR_MANAGER.equals(role.getCode()))
+            throw new BusinessRuleException("Chỉ cấp HR_MANAGER trong quyết định bổ nhiệm Trưởng phòng Nhân sự.");
+        return persistGrant(access, target, role, null, start, end, reason);
+    }
+
+    // Only the independent appointment transaction can create or shorten an HR binding.
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Long decideHrGrant(String username, ManagerAssignment appointment, LocalDate endDate,
+                              boolean confirmed, String reason) {
+        boolean ending = endDate != null;
+        String permission = ending ? "manager_assignment.terminate" : "manager_assignment.appoint";
+        Access access = lockPolicy(username);
+        if (!confirmed || !access.owner() || !access.hasOrganization(permission)
+                || !access.hasOrganization("employee.update_protected")
+                || !access.hasOrganization("account.manage_protected")
+                || !access.hasOrganization("role.assign")) throw AuthorizationService.denied();
+        if (!em.contains(appointment) || appointment.getDepartment() == null
+                || !appointment.getDepartment().isHrDepartment()
+                || appointment.getManagementLevel() != ManagementLevel.DEPARTMENT_MANAGER)
+            throw new ConflictException("Nhiệm kỳ Trưởng phòng Nhân sự không hợp lệ.");
+        Long employeeId = appointment.getManager().getId();
+        if (authorization.hrHeadAppointment(employeeId, appointment.getEffectiveFrom())
+                .filter(found -> found.getId().equals(appointment.getId())).isEmpty())
+            throw new ConflictException("Không xác minh được nguồn bổ nhiệm Trưởng phòng Nhân sự.");
+        UserAccount target = accounts.findByEmployeeIdForUpdate(employeeId)
+                .orElseThrow(() -> new BusinessRuleException("Trưởng phòng Nhân sự cần tài khoản thành viên."));
+        if (!canManageGrants(access, target)) throw AuthorizationService.denied();
+        if (!ending && !eligibleForGrant(target)) throw new BusinessRuleException("Tài khoản chưa đủ điều kiện cấp vai trò.");
+        Role role = em.createQuery("from Role r where r.code = :code", Role.class)
+                .setParameter("code", AuthorizationService.HR_MANAGER).getResultStream().findFirst()
+                .orElseThrow(() -> new ConflictException("Thiếu vai trò HR_MANAGER."));
+        checkDelegation(access, role, List.of());
+        Instant now = Instant.now();
+        Instant start = grantDayStart(appointment.getEffectiveFrom(), now);
+        Instant cutoff = appointment.getEffectiveTo() == null ? null
+                : grantDayStart(appointment.getEffectiveTo(), now);
+        Instant decision = ending ? grantDayStart(endDate, now) : start;
+        Access scheduled = authorization.accessAt(username, decision);
+        if (!scheduled.owner() || !scheduled.hasOrganization(permission)
+                || !scheduled.hasOrganization("employee.update_protected")
+                || !scheduled.hasOrganization("account.manage_protected") || !canManageGrants(scheduled, target))
+            throw AuthorizationService.denied();
+        checkDelegation(scheduled, role, List.of());
+        if (!ending) {
+            if (!role.isActive() || appointment.getEffectiveFrom().isBefore(access.date()))
+                throw new BusinessRuleException("Không thể cấp HR_MANAGER cho nhiệm kỳ này.");
+            return persistGrant(access, target, role, appointment, start, cutoff, reason).id();
+        }
+        var linked = em.createQuery("from AccountRole g where g.hrAppointment = :term", AccountRole.class)
+                .setParameter("term", appointment).setLockMode(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+                .getResultList();
+        if (linked.size() != 1) throw new ConflictException("Nhiệm kỳ cần đúng một liên kết HR_MANAGER.");
+        var grant = linked.getFirst();
+        if (!target.getId().equals(grant.getAccount().getId()) || !role.getId().equals(grant.getRole().getId())
+                || !start.equals(grant.getValidFrom()) || !Objects.equals(cutoff, grant.getValidTo())
+                || grant.getRevokedBy() != null || !decision.isAfter(start) || (cutoff != null && !decision.isBefore(cutoff)))
+            throw new ConflictException("Thời hạn hoặc nguồn cấp HR_MANAGER không khớp nhiệm kỳ.");
+        closeGrant(access, target, grant, decision, reason);
+        return grant.getId();
+    }
+
+    private Instant grantDayStart(LocalDate date, Instant now) {
+        // Use the approved settings for the boundary, including an already scheduled successor.
+        var settings = calendar.settingsForDate(date, now);
+        return date.atStartOfDay(ZoneId.of(settings.getBusinessTimezone())).toInstant();
+    }
+
+    private GrantEntry persistGrant(Access access, UserAccount target, Role role, ManagerAssignment hrAppointment,
+                                    Instant start, Instant effectiveEnd, String reason) {
+        Long accountId = target.getId();
         boolean conflict = em.createQuery("""
                 from AccountRole g where g.account = :account and g.role = :role
                 """, AccountRole.class).setParameter("account", target).setParameter("role", role)
@@ -270,7 +338,7 @@ public class RoleAdministrationService {
         var snapshot = new LinkedHashMap<>(Map.of("role", role.getCode(), "grantId", grant.getId().toString(),
                 "effectiveFrom", start.toString(), "effectiveTo", effectiveEnd == null ? "OPEN" : effectiveEnd.toString()));
         if (hrAppointment != null) snapshot.put("hrAppointmentId", hrAppointment.getId().toString());
-        audit.record(actor(access), "ROLE_GRANTED", "UserAccount", accountId, Map.of(), snapshot, reason);
+        auditGrant(access, "ROLE_GRANTED", accountId, Map.of(), snapshot, reason);
         return grantEntry(grant);
     }
 
@@ -281,14 +349,32 @@ public class RoleAdministrationService {
         AccountRole grant = em.find(AccountRole.class, grantId);
         if (grant == null || !grant.getAccount().getId().equals(accountId)) throw missing();
         checkDelegation(access, grant.getRole(), List.of());
+        if (AuthorizationService.HR_MANAGER.equals(grant.getRole().getCode()) || grant.getHrAppointment() != null)
+            throw new ConflictException("Chỉ thu hồi HR_MANAGER cùng quyết định kết thúc nhiệm kỳ.");
         Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
         if (!revocable(grant, now)) return;
+        closeGrant(access, target, grant, now.isBefore(grant.getValidFrom()) ? grant.getValidFrom() : now, reason);
+    }
+
+    private void closeGrant(Access access, UserAccount target, AccountRole grant, Instant end, String reason) {
+        Long accountId = target.getId();
+        Long grantId = grant.getId();
         grant.setRevokedBy(actor(access));
-        grant.setValidTo(now.isBefore(grant.getValidFrom()) ? grant.getValidFrom() : now);
+        grant.setValidTo(end);
         target.revokeSessions();
-        audit.record(actor(access), "ROLE_REVOKED", "UserAccount", accountId,
+        auditGrant(access, "ROLE_REVOKED", accountId,
                 Map.of("role", grant.getRole().getCode(), "grantId", grantId.toString()),
                 Map.of("effectiveTo", grant.getValidTo().toString()), reason);
+    }
+
+    private void auditGrant(Access access, String action, Long accountId, Map<String, String> before,
+                            Map<String, String> after, String reason) {
+        try {
+            audit.record(actor(access), action, "UserAccount", accountId, before, after, reason);
+        } catch (org.hibernate.exception.ConstraintViolationException failure) {
+            // IDENTITY inserts can fail here, before Spring's repository exception translation.
+            throw new ConflictException("Không ghi được nhật ký thay đổi quyền. Giao dịch đã được hủy.");
+        }
     }
 
     private Access lockPolicy(String username) {
@@ -323,15 +409,6 @@ public class RoleAdministrationService {
 
     private boolean validPeriod(Instant start, Instant end, Instant now) {
         return !start.isBefore(now) && (end == null || end.isAfter(start));
-    }
-
-    private Instant hrAppointmentEnd(ManagerAssignment appointment, Instant start) {
-        return appointment == null || appointment.getEffectiveTo() == null ? null
-                : calendar.authorizationDayStart(appointment.getEffectiveTo(), start);
-    }
-
-    private boolean withinAppointment(Instant end, Instant cutoff) {
-        return end == null || cutoff == null || !end.isAfter(cutoff);
     }
 
     private boolean revocable(AccountRole grant, Instant now) {

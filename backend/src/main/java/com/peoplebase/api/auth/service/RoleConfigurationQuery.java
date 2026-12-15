@@ -47,7 +47,11 @@ public class RoleConfigurationQuery {
     Set<Long> delegatableRoleIds(Access actor,Collection<Role> roles) {
         Set<Long> allowed=new HashSet<>();roles.stream().map(Role::getId).forEach(allowed::add);
         if(actor.owner()||roles.isEmpty())return allowed;
-        allowed.removeAll(em.createQuery("select g.role.id from AccountRole g where g.account.id=:id and g.role in :roles and g.revokedBy is null and (g.validTo is null or (g.validTo>:time and g.validTo>g.validFrom))",Long.class)
+        // A scheduled HR end records its actor immediately. Guard the entire remaining grant window.
+        allowed.removeAll(em.createQuery("""
+                select g.role.id from AccountRole g where g.account.id = :id and g.role in :roles
+                and (g.validTo is null or (g.validTo > :time and g.validTo > g.validFrom))
+                """, Long.class)
                 .setParameter("id",actor.accountId()).setParameter("roles",roles).setParameter("time",Instant.now()).getResultList());
         em.createQuery("select rp.role.id,p.code from RolePermission rp join rp.permission p where rp.role in :roles",Object[].class).setParameter("roles",roles).getResultList().stream()
                 .filter(link->!actor.hasOrganization((String)link[1])).forEach(link->allowed.remove((Long)link[0]));return allowed;

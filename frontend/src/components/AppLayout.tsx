@@ -1,3 +1,5 @@
+import { errorMessage } from "../api/client";
+import { vi } from "../locale/vi.ts";
 import { useEffect, useState } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
@@ -49,7 +51,7 @@ export function AppLayout() {
     setSigningOut(true);
     setSignOutError("");
     try { await logout(); } catch (error) {
-      setSignOutError(error instanceof Error ? error.message : "Sign out failed. Please try again.");
+      setSignOutError(error instanceof Error ? errorMessage(error) : "Đăng xuất không thành công. Vui lòng thử lại.");
     } finally { setSigningOut(false); }
   }
 
@@ -62,9 +64,9 @@ export function AppLayout() {
     if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
     else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
   }}>
-    <aside id="workspace-sidebar" className={"sidebar" + (menuOpen ? " sidebar-open" : "")} aria-label="Sidebar">
+    <aside id="workspace-sidebar" className={"sidebar" + (menuOpen ? " sidebar-open" : "")} aria-label="Thanh điều hướng">
       <div className="brand"><span className="brand-mark">P</span><span>People<span>Base</span></span></div>
-      <nav className="main-nav" aria-label="Workspace">
+      <nav className="main-nav" aria-label="Không gian làm việc">
         {sections.map((section) => <section className="nav-section" key={section.id} aria-labelledby={"nav-" + section.id}>
           <h2 className="nav-label" id={"nav-" + section.id}>{section.label}</h2>
           {section.items.map((item) => "children" in item
@@ -73,24 +75,24 @@ export function AppLayout() {
         </section>)}
       </nav>
     </aside>
-    {menuOpen && <button className="sidebar-scrim" onClick={close} aria-label="Close navigation" />}
+    {menuOpen && <button className="sidebar-scrim" onClick={close} aria-label="Đóng thanh điều hướng" />}
     <div className="app-main" inert={menuOpen || undefined}>
       <header className="topbar">
-        <button className="icon-button mobile-menu" onClick={() => setMenuOpen(true)} aria-label="Open navigation"
+        <button className="icon-button mobile-menu" onClick={() => setMenuOpen(true)} aria-label="Mở thanh điều hướng"
           aria-expanded={menuOpen} aria-controls="workspace-sidebar"><Icon name="menu" /></button>
-        <div className="topbar-title"><span className="topbar-kicker">People operations</span>
+        <div className="topbar-title"><span className="topbar-kicker">Quản lý nhân sự</span>
           <strong>{navigationTitle(location.pathname, account?.grants, account?.navigationContext)}</strong></div>
         <div className="topbar-right">
-          {developmentNavigationPreview && <span className="navigation-preview-label">Navigation preview</span>}
+          {developmentNavigationPreview && <span className="navigation-preview-label">Xem trước điều hướng</span>}
           <details className="account-menu" onKeyDown={(event) => {
             if (event.key === "Escape") { event.currentTarget.open = false; event.currentTarget.querySelector("summary")?.focus(); }
           }}>
-            <summary aria-label="Account menu"><span className="avatar">{initials(account?.fullName || account?.username)}</span><Icon name="chevronRight" /></summary>
+            <summary aria-label="Menu tài khoản"><span className="avatar">{initials(account?.fullName || account?.username)}</span><Icon name="chevronRight" /></summary>
             <div className="account-menu-panel">
               <strong className="account-menu-identity">{account?.fullName || account?.username}</strong>
-              {canOpenRoute(account?.grants, "profile") && <Link to="/profile" onClick={(event) => closeAccountMenu(event.currentTarget)}>My Profile</Link>}
-              <Link to="/change-password" onClick={(event) => closeAccountMenu(event.currentTarget)}>Change Password</Link>
-              <button onClick={() => void signOut()} disabled={signingOut}><Icon name="logout" />{signingOut ? "Signing out…" : "Sign out"}</button>
+              {canOpenRoute(account?.grants, "profile") && <Link to="/profile" onClick={(event) => closeAccountMenu(event.currentTarget)}>{vi.access.myProfile}</Link>}
+              <Link to="/change-password" onClick={(event) => closeAccountMenu(event.currentTarget)}>{vi.access.changePassword}</Link>
+              <button onClick={() => void signOut()} disabled={signingOut}><Icon name="logout" />{signingOut ? "Đang đăng xuất…" : "Đăng xuất"}</button>
             </div>
           </details>
         </div>

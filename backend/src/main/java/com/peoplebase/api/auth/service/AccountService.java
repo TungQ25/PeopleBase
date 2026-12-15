@@ -282,12 +282,15 @@ public class AccountService implements EmployeeAccountProvisioning {
 
     @Override
     @Transactional(propagation = Propagation.MANDATORY)
-    public void disableForEmployee(Long employeeId) {
+    public void disableForEmployee(Long employeeId, Long actorId, String reason) {
         accounts.findByEmployeeIdForUpdate(employeeId).ifPresent(account -> {
-            if (account.getStatus() == AccountStatus.DISABLED) return;
-            account.setStatus(AccountStatus.DISABLED);
+            AccountStatus before = account.getStatus();
             revokeTokens(account.getId(), Instant.now());
-            audit.account(null, "ACCOUNT_DISABLED_BY_EMPLOYEE_LIFECYCLE", account);
+            if (before == AccountStatus.DISABLED) return;
+            account.setStatus(AccountStatus.DISABLED);
+            audit.record(em.getReference(UserAccount.class, actorId), "ACCOUNT_DISABLED_BY_EMPLOYEE_LIFECYCLE",
+                    "UserAccount", account.getId(), Map.of("status", before.name()),
+                    Map.of("status", account.getStatus().name()), reason);
         });
     }
 
