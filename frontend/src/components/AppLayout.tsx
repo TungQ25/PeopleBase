@@ -1,10 +1,11 @@
 import { errorMessage } from "../api/client";
+import { displayCode, roleLabel } from "../locale/labels";
 import { vi } from "../locale/vi.ts";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { canOpenRoute } from "../routes/permissions";
-import { developmentNavigationPreview, navigationTitle, visibleNavigation } from "../routes/navigation";
+import { developmentNavigationPreview, navigationHeading, visibleNavigation } from "../routes/navigation";
 import type { NavigationGroup, NavigationItem } from "../routes/navigation";
 import { Icon } from "./Icon";
 import { initials } from "../utils/format";
@@ -30,8 +31,15 @@ export function AppLayout() {
   const [signOutError, setSignOutError] = useState("");
   const [signingOut, setSigningOut] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const accountMenu = useRef<HTMLDetailsElement>(null);
   const location = useLocation();
   const sections = visibleNavigation(account?.grants, account?.navigationContext);
+  const { area, title } = navigationHeading(location.pathname, sections);
+  const accountName = account?.fullName || account?.username;
+  const roles = account?.roles.map(code => roleLabel(code)) ?? [];
+  const accountLabel = account?.accountType === "SYSTEM_OWNER" ? vi.access.systemOwner
+    : roles.length > 1 ? `${roles.length} vai trò`
+    : roles[0] ?? displayCode(account?.managementLevel ?? "MEMBER");
   const close = () => setMenuOpen(false);
   useEffect(() => {
     if (!menuOpen) return;
@@ -45,7 +53,17 @@ export function AppLayout() {
     desktop.addEventListener("change", resize);
     return () => desktop.removeEventListener("change", resize);
   }, []);
-  function closeAccountMenu(element: HTMLElement) { element.closest("details")?.removeAttribute("open"); }
+  useEffect(() => {
+    accountMenu.current?.removeAttribute("open");
+  }, [location.key]);
+  useEffect(() => {
+    function dismissOutside(event: PointerEvent) {
+      const menu = accountMenu.current;
+      if (menu?.open && event.target instanceof Node && !menu.contains(event.target)) menu.open = false;
+    }
+    document.addEventListener("pointerdown", dismissOutside);
+    return () => document.removeEventListener("pointerdown", dismissOutside);
+  }, []);
 
   async function signOut() {
     setSigningOut(true);
@@ -80,18 +98,33 @@ export function AppLayout() {
       <header className="topbar">
         <button className="icon-button mobile-menu" onClick={() => setMenuOpen(true)} aria-label="Mở thanh điều hướng"
           aria-expanded={menuOpen} aria-controls="workspace-sidebar"><Icon name="menu" /></button>
-        <div className="topbar-title"><span className="topbar-kicker">Quản lý nhân sự</span>
-          <strong>{navigationTitle(location.pathname, account?.grants, account?.navigationContext)}</strong></div>
+        <div className="topbar-title">
+          {area && <span className="topbar-kicker" title={area}>{area}</span>}
+          <strong title={title}>{title}</strong>
+        </div>
         <div className="topbar-right">
           {developmentNavigationPreview && <span className="navigation-preview-label">Xem trước điều hướng</span>}
-          <details className="account-menu" onKeyDown={(event) => {
-            if (event.key === "Escape") { event.currentTarget.open = false; event.currentTarget.querySelector("summary")?.focus(); }
-          }}>
-            <summary aria-label="Menu tài khoản"><span className="avatar">{initials(account?.fullName || account?.username)}</span><Icon name="chevronRight" /></summary>
+          <details ref={accountMenu} className="account-menu"
+            onBlur={(event) => {
+              if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+            }}
+            onKeyDown={(event) => {
+              if (event.key !== "Escape" || !event.currentTarget.open) return;
+              event.stopPropagation();
+              event.currentTarget.open = false;
+              event.currentTarget.querySelector("summary")?.focus();
+            }}>
+            <summary aria-label="Menu tài khoản">
+              <span className="role-chip" title={accountLabel}>{accountLabel}</span>
+              <span className="avatar">{initials(accountName)}</span>
+            </summary>
             <div className="account-menu-panel">
-              <strong className="account-menu-identity">{account?.fullName || account?.username}</strong>
-              {canOpenRoute(account?.grants, "profile") && <Link to="/profile" onClick={(event) => closeAccountMenu(event.currentTarget)}>{vi.access.myProfile}</Link>}
-              <Link to="/change-password" onClick={(event) => closeAccountMenu(event.currentTarget)}>{vi.access.changePassword}</Link>
+              <div className="account-menu-identity">
+                <strong>{accountName}</strong>
+                <span>{roles.length > 1 ? roles.join(", ") : accountLabel}</span>
+              </div>
+              {canOpenRoute(account?.grants, "profile") && <Link to="/profile">{vi.access.myProfile}</Link>}
+              <Link to="/change-password">{vi.access.changePassword}</Link>
               <button onClick={() => void signOut()} disabled={signingOut}><Icon name="logout" />{signingOut ? "Đang đăng xuất…" : "Đăng xuất"}</button>
             </div>
           </details>

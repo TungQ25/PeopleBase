@@ -759,24 +759,10 @@ textarea:focus {
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
+  gap: 12px;
   color: var(--text);
   background: rgba(255, 255, 255, .92);
   backdrop-filter: blur(10px);
-}
-
-.topbar>div:first-of-type {
-  display: grid;
-  gap: 2px;
-}
-
-.topbar strong {
-  color: #2d384d;
-  font-size: var(--font-body);
-}
-
-.topbar-kicker {
-  color: #8a94a5;
-  font-size: var(--font-caption);
 }
 
 .topbar-right {
@@ -786,19 +772,8 @@ textarea:focus {
   gap: 12px;
 }
 
-.role-chip {
-  padding: 5px 9px;
-  border: 1px solid #dce5f4;
-  border-radius: 99px;
-  color: #526684;
-  background: #f7f9fc;
-  font-size: var(--font-caption);
-  font-weight: 750;
-}
-
 .mobile-menu {
   display: none;
-  margin-right: 8px;
 }
 
 .content {
@@ -1991,10 +1966,6 @@ tbody tr:hover {
     padding: 0 18px;
   }
 
-  .topbar-kicker {
-    display: none;
-  }
-
   .content {
     padding: 25px 20px 40px;
   }
@@ -2048,10 +2019,6 @@ tbody tr:hover {
 
   .topbar {
     padding: 0 12px;
-  }
-
-  .role-chip {
-    display: none;
   }
 
   .page-header {

@@ -16,16 +16,25 @@
 .main-nav a:focus-visible, .nav-group summary:focus-visible { outline: 2px solid #8ab0ff; outline-offset: 2px; }
 .account-menu { position: relative; }
 .navigation-preview-label { color: var(--muted); font-size: var(--font-caption); }
-.topbar-title { min-width: 0; flex: 1; }
-.topbar-title strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.topbar-title { display: grid; gap: 2px; min-width: 0; flex: 1; }
+.topbar-title > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.topbar-kicker { color: var(--muted); font-size: var(--font-caption); }
+.topbar-title strong { color: var(--navy); font-size: var(--font-body); }
 .topbar-right, .mobile-menu { flex-shrink: 0; }
-@media (max-width: 560px) { .navigation-preview-label { max-width: 78px; font-size: .6875rem; line-height: 1.25; } }
-.account-menu > summary { list-style: none; display: flex; align-items: center; gap: 8px; cursor: pointer; border-radius: 8px; }
+.account-menu > summary { list-style: none; display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; border-radius: 8px; }
 .account-menu > summary::-webkit-details-marker { display: none; }
-.account-menu > summary > svg { width: 14px; transform: rotate(90deg); }
+.account-menu .avatar { width: 34px; height: 34px; margin-inline: 5px; border: 1px solid var(--border); border-radius: 7px; }
+.account-menu > summary:hover .avatar, .account-menu[open] > summary .avatar { border-color: var(--blue); }
+.role-chip { max-width: 12rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 3px 9px; border: 1px solid var(--border); border-radius: 6px; font-size: var(--font-caption); }
 .account-menu-panel { position: absolute; top: calc(100% + 12px); right: 0; z-index: 40; width: min(270px, calc(100vw - 28px)); padding: 8px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow); }
-.account-menu-identity { display: block; overflow-wrap: anywhere; padding: 8px 10px 12px; font-size: var(--font-small); }
+.account-menu-identity { display: grid; gap: 2px; overflow-wrap: anywhere; padding: 8px 10px 12px; font-size: var(--font-small); }
+.account-menu-identity span { color: var(--muted); font-size: var(--font-caption); }
 .account-menu-panel a, .account-menu-panel button { display: flex; align-items: center; gap: 8px; padding: 10px; border: 0; border-radius: 7px; width: 100%; background: transparent; text-decoration: none; text-align: left; color: var(--text); font-size: var(--font-small); }
 .account-menu-panel a:hover, .account-menu-panel button:hover { background: var(--blue-soft); }
 .account-menu-panel button:disabled { opacity: .58; cursor: wait; }
 .account-menu summary:focus-visible, .account-menu-panel a:focus-visible, .account-menu-panel button:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+
+@media (max-width: 560px) {
+  .navigation-preview-label { max-width: 78px; font-size: .6875rem; line-height: 1.25; }
+  .role-chip { display: none; }
+}

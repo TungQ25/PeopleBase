@@ -115,14 +115,21 @@ export function visibleNavigation(grants: readonly EffectiveGrant[] | undefined,
   });
 }
 
-export function navigationTitle(pathname: string, grants: readonly EffectiveGrant[] | undefined, context?: NavigationContext | null) {
-  if (pathname === "/change-password") return vi.access.changePassword;
-  const item = navigationItems.filter(item => navigationState(grants, item, undefined, context) === "enabled" &&
-      (pathname === item.to || pathname.startsWith(item.to + "/")))
-    .sort((a, b) => b.to.length - a.to.length)[0];
-  if (item?.id === "departments" && /^\/departments\/\d+/.test(pathname)) return "Chi tiết phòng ban và nhóm";
-  if (item?.id === "positions" && /^\/positions\/\d+$/.test(pathname)) return "Chi tiết chức danh";
-  return item?.label ?? "PeopleBase";
+export function navigationHeading(pathname: string, sections: readonly NavigationSection[]) {
+  const path = pathname.toLowerCase().replace(/\/+$/, "");
+  if (path === "/change-password") return { area: vi.access.account, title: vi.access.changePassword };
+
+  const match = sections.flatMap(section => section.items.flatMap(entry => "children" in entry
+    ? entry.children.map(item => ({ area: entry.label, item }))
+    : [{ area: section.label, item: entry }]))
+    .filter(({ item }) => path === item.to || path.startsWith(item.to + "/"))
+    .sort((a, b) => b.item.to.length - a.item.to.length)[0];
+  if (!match) return { area: null, title: "PeopleBase" };
+
+  const { area, item } = match;
+  if (item.id === "departments" && /^\/departments\/\d+/.test(path)) return { area, title: "Chi tiết phòng ban và nhóm" };
+  if (item.id === "positions" && /^\/positions\/\d+$/.test(path)) return { area, title: "Chi tiết chức danh" };
+  return { area, title: item.label };
 }
 
 export function navigationBreadcrumb(id: string): string[] {

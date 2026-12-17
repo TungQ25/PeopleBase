@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { visibleNavigation, navigationTitle, navigationItems, navigationCatalog, navigationState, postLoginPath } from "../src/routes/navigation.ts";
+import { visibleNavigation, navigationHeading, navigationItems, navigationCatalog, navigationState, postLoginPath } from "../src/routes/navigation.ts";
 import { canOpenRoute } from "../src/routes/permissions.ts";
 
 const grant = (permission, scope = "ORGANIZATION", source = "ANY_CUSTOM_SOURCE") => ({ permission, scope, source });
@@ -138,10 +138,24 @@ test("current catalog IDs/order, detail title and post-login Account URL are pre
   const owner = ["organization.view", "role.view", "account.view", "employee.view"].map(p => grant(p));
   assert.deepEqual(ids(owner), ["overview", "employees", "departments", "positions", "accounts", "management-levels", "roles"]);
   assert.deepEqual(leaves(owner).map(i => i.uiId), ["UI-02", "UI-12", "UI-15", "UI-17", "UI-34", "UI-35", "UI-36"]);
-  assert.equal(navigationTitle("/accounts/123", manager), "Quản lý tài khoản");
-  assert.equal(navigationTitle("/change-password", []), "Đổi mật khẩu");
+  assert.deepEqual(navigationHeading("/accounts/123", visibleNavigation(manager)), {
+    area: "Quản lý truy cập", title: "Quản lý tài khoản",
+  });
+  assert.deepEqual(navigationHeading("/change-password", visibleNavigation([])), {
+    area: "Tài khoản", title: "Đổi mật khẩu",
+  });
   assert.equal(postLoginPath("/accounts/123", specialist), "/accounts/123");
   assert.equal(postLoginPath("/accounts/123", self), "/dashboard");
+});
+
+test("header derives the area and title from enabled navigation", () => {
+  const actor = [...self, grant("attendance.view", "SELF"), grant("payroll.view")];
+  const linked = visibleNavigation(actor, { linkedEmployee: true });
+  assert.deepEqual(navigationHeading("/MY-ATTENDANCE/", linked), { area: "Cá nhân", title: "Chấm công của tôi" });
+  assert.deepEqual(navigationHeading("/payroll", linked), { area: "Lương & Phúc lợi", title: "Quản lý bảng lương" });
+  assert.deepEqual(navigationHeading("/my-attendance", visibleNavigation(actor)), { area: null, title: "PeopleBase" });
+  assert.deepEqual(navigationHeading("/payroll", visibleNavigation(self)), { area: null, title: "PeopleBase" });
+  assert.deepEqual(navigationHeading("/payroll-unknown", linked), { area: null, title: "PeopleBase" });
 });
 
 test("reports use source permissions with management scope", () => {
