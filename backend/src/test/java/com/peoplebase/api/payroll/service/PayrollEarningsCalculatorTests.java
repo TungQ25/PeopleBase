@@ -10,8 +10,10 @@ import com.peoplebase.api.payroll.dto.PayrollInputDtos.*;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.*;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
+@Tag("legacy")
 class PayrollEarningsCalculatorTests {
     final PayrollEarningsCalculator calculator=new PayrollEarningsCalculator();
 

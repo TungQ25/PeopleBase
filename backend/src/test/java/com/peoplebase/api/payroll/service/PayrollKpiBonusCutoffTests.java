@@ -6,8 +6,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.peoplebase.api.payroll.repository.PayrollKpiBonusSourceStore.Cutoff;
 import java.time.Instant;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
+@Tag("legacy")
 class PayrollKpiBonusCutoffTests {
     @Test
     void onlyStrictlyEarlierApprovalMeetsKnownCutoff() {

@@ -163,6 +163,7 @@ import java.util.concurrent.atomic.AtomicReference;
         })
 @AutoConfigureMockMvc
 @Import(ManualAttendanceIntegrationTests.TestTime.class)
+@Tag("lab")
 class ManualAttendanceIntegrationTests {
     static final String URL = "jdbc:postgresql://localhost:55442/peoplebase_manual_entry_test";
     static final String OWNER = "manual.owner@peoplebase.test";

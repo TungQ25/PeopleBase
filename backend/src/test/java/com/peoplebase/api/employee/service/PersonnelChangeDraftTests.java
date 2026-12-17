@@ -5,6 +5,7 @@ import com.peoplebase.api.auth.service.AuthorizationService;
 import com.peoplebase.api.common.exception.*;
 import com.peoplebase.api.employee.dto.PersonnelChange.*;
 import com.peoplebase.api.organization.service.LeadershipGuard;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -26,6 +27,7 @@ import static org.mockito.Mockito.*;
         "spring.datasource.username=lifelab","spring.flyway.enabled=false",
         "app.bootstrap.admin.username=","app.bootstrap.admin.password=","spring.mail.host=127.0.0.1","spring.mail.port=1"})
 @EnabledIfEnvironmentVariable(named="LIFE01_ISOLATED",matches="true")
+@Tag("acceptance")
 class PersonnelChangeDraftTests {
     @Autowired JdbcTemplate sql;
     @Autowired NamedParameterJdbcTemplate db;

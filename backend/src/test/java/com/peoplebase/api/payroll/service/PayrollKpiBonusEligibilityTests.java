@@ -10,8 +10,10 @@ import com.peoplebase.api.payroll.service.PayrollPlanEligibilityService.*;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
+@Tag("legacy")
 class PayrollKpiBonusEligibilityTests {
     private Source source(boolean policy, boolean tier) {
         return new Source(1, 2, 3, 1, 4, 5, 1, 6, 1, 7, 8, Instant.EPOCH, true, false, policy, tier);

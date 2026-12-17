@@ -10,11 +10,13 @@ import com.peoplebase.api.payroll.dto.PayrollInputDtos.*;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.*;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /** Projection arithmetic only; PostgreSQL acceptance separately proves real calculation and approval. */
+@Tag("legacy")
 class PayrollCorrectionProjectionTests {
     final PayrollOfficialWorkCreditService work=mock(PayrollOfficialWorkCreditService.class);
     final PayrollOvertimeSourceStore overtime=mock(PayrollOvertimeSourceStore.class);

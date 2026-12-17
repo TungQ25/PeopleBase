@@ -42,6 +42,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 })
 @AutoConfigureMockMvc
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@Tag("lab")
 class ScheduleCatalogIntegrationTests {
     private static final LocalDate START = LocalDate.of(2030, 1, 1);
     private static final String OWNER = "schedule.owner@peoplebase.test";

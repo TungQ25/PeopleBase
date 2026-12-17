@@ -10,6 +10,7 @@ import org.springframework.test.context.ActiveProfiles;
 @TestPropertySource("classpath:h2-integration.properties")
 @SpringBootTest(properties = "spring.datasource.url=jdbc:h2:mem:peoplebase-context;MODE=PostgreSQL")
 @ActiveProfiles("test")
+@Tag("h2")
 class PeoplebaseApiApplicationTests {
 
     @Test

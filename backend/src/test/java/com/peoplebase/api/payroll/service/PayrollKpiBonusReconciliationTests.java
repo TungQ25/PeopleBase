@@ -5,8 +5,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.peoplebase.api.payroll.repository.PayrollKpiBonusSourceStore.Evidence;
 import java.util.List;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
+@Tag("legacy")
 class PayrollKpiBonusReconciliationTests {
     private final Candidate current = new Candidate(1, 10, 2, List.of());
 

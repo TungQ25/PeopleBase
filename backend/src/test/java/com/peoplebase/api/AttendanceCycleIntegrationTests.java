@@ -44,6 +44,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @Import(AttendanceCycleIntegrationTests.TestTime.class)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@Tag("lab")
 class AttendanceCycleIntegrationTests {
     private static final String OWNER = "cycle.owner@peoplebase.test";
     private static final Instant NOW = Instant.parse("2030-01-01T17:00:00Z");

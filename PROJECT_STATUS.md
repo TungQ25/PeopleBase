@@ -2,7 +2,7 @@
 
 **16/12/2026 · Mốc tích hợp [develop @ 70adc8b](https://github.com/TungQ25/PeopleBase/commit/70adc8b)** · [PR #61](https://github.com/TungQ25/PeopleBase/pull/61) đã merge. `main` ở `cf1382a`.
 
-**Tiếp tục LIFE-03 trên `feature/account-management`.** Đã có phần tra cứu local. Chưa có lệnh áp dụng quyết định nhân sự. Chưa chuyển sang LIFE-04.
+**17/12/2026 · [PR #64](https://github.com/TungQ25/PeopleBase/pull/64) chuẩn hóa CI đang chờ Dev2 review.** Ưu tiên tích hợp [PR tài liệu #62](https://github.com/TungQ25/PeopleBase/pull/62) trước. Cả hai chưa merge vào develop.
 
 ## Baseline và quyết định
 
@@ -32,7 +32,8 @@
 
 | Người và nhánh | Mốc có thể lấy mã | Việc tiếp theo |
 |---|---|---|
-| Dev1 · Nguyễn Quang Tùng (`TungQ25`) · `feature/account-management` | Remote ở `70adc8b`. Hai commit tài liệu được dùng lại trên `docs/project-status-ci`. LIFE-03 **chưa commit** gồm 5 file nghiệp vụ và 3 file `tools/employee/life03-*`. | Đối chiếu phần đọc trên V57. Hoàn thiện và kiểm chứng lệnh ghi theo S03 trong phạm vi được phép. |
+| Dev1 · Nguyễn Quang Tùng (`TungQ25`) · `feature/account-management` | HEAD local `7b9b559` có LIFE-03 và cấu hình chọn test cũ. WIP riêng vẫn đang thay đổi. | Chỉ đồng bộ sau khi #64 merge hợp lệ. Bảo toàn WIP, gắn tag unit và acceptance rồi kiểm tra 10 ca unit bổ sung. |
+| `chore/ci-test-discovery` | Đã push `a943cb3` trên `a553df6` của #62. Owner đã duyệt cơ chế và bằng chứng local. [PR #64](https://github.com/TungQ25/PeopleBase/pull/64) nhắm develop V57. | Chờ Dev2 review. Sau #62, đối chiếu lại develop, bốn check và approval trên SHA mới nhất trước khi tích hợp. |
 | Dev2 · Pham Van Huy · các nhánh remote `fix/*` | Đã commit ngoài develop. `fix/my-attendance-layout` → `6bf61cd`, `fix/frontend-navigation` → `1cda306`, `fix/frontend-figma-alignment` → `15818a7`. Nhánh cuối chứa cả 5 commit. | Đối chiếu UI-05, UI-21 và điều hướng với develop trước khi lập PR. Tránh tích hợp lặp. |
 
 ## Điều kiện còn thiếu và nợ kỹ thuật
@@ -48,7 +49,7 @@
 | Postman | [Collection và environment](backend/src/test/postman/) có 50 request về xác thực, tài khoản, tổ chức và nhận việc. Chưa chạy trong CI. Cần kiểm tra trên dữ liệu mẫu và rà phần API còn thiếu. |
 | Load Testing | Chưa có kết quả kiểm thử tải được xác minh. Cần thống nhất kịch bản, môi trường riêng và ngưỡng đánh giá. |
 | Migration consolidation | Giữ V1–V57. Chỉ gộp sau khi Owner duyệt phương án cho DB mới và DB có lịch sử, kèm đối chiếu schema và dữ liệu. |
-| Test backlog | Dev1 có 80 file đang làm, gồm LIFE-03, `FoundationPersistenceTests` và fixture. Cần xác minh lại 3 lớp H2 từng lỗi trên baseline cũ. CI chưa bao phủ hết trình duyệt và SQL nhiều phiên. |
+| Test backlog | Trên nhánh CI, 25 lớp legacy, 15 lab và 3 acceptance vẫn ngoài tập mặc định. Giữ WIP của feature gồm `FoundationPersistenceTests` và fixture riêng. Cần xác minh lại 3 lớp H2 từng lỗi trên baseline cũ. CI chưa bao phủ hết trình duyệt và SQL nhiều phiên. |
 | Docker Registry | CI mới build và kiểm tra image. Chưa publish. Cần xác định registry, quyền và cách gắn phiên bản. |
 | CD (triển khai tự động) | Chưa triển khai. Cần xác định môi trường, phê duyệt, kiểm tra sau triển khai và cách quay lui. |
 | Required checks cho [main](https://github.com/TungQ25/PeopleBase/rules/26017801) | Chưa bật. Trước khi bật phải xác minh PR vào main chạy thành công `Backend unit tests`, `Backend CI`, `Frontend CI` và `Docker images` trên cùng SHA. |
@@ -66,5 +67,6 @@
 | 16/12/2026 | Dev1 · `feature/account-management` | Thêm badge `30cf4bb` và khởi tạo bảng tiến độ cùng quy định cập nhật `17c1cb4`. |
 | 16/12/2026 | `develop` và `main` | Owner đã duyệt. Tạo Protect develop và cập nhật Protect main. Đã xác minh quy tắc hiệu lực qua GitHub API. Xem `ci-governance-report.md`. |
 | 16/12/2026 | Dev1 · `docs/project-status-ci` | Tập hợp tài liệu để review vào develop, đối chiếu 37 mã và ghi 8 hạng mục kỹ thuật đang hoãn. |
+| 17/12/2026 | `chore/ci-test-discovery` | [CI PR #64 tại a943cb3](https://github.com/TungQ25/PeopleBase/actions/runs/50055349668) có đủ ba artifact. Khớp từng ca 225/225 và JaCoCo với local. Đã thử tự nhận diện, lỗi, skip và nhóm rỗng. Chờ review và tích hợp trước khi đồng bộ LIFE-03. |
 
 **Tra cứu khi cần** · [Quy tắc cập nhật](AGENTS.md#theo-dõi-tiến-độ) · [Workflow](.github/workflows/ci-cd.yml). Thư mục `docs/` không đi kèm bản clone. Nếu có bản tài liệu nội bộ, tra `PeopleBase_UseCase_Tong_Chot_NoRecruitment.puml`, `requirements/CHANGELOG_V1_1.md`, `database/backend_contract/{TWO_DEVELOPER_MODULE_OWNERSHIP,DATABASE_REFACTOR_BACKLOG}.md` và các báo cáo trong `reports/` gồm `develop-integration-report.md`, `LIFE-03_PERSONNEL_CHANGE_APPLICATION_REPORT.md`, `test-backlog-commit-report.md`, `ci-governance-report.md`.

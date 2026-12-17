@@ -12,8 +12,10 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
+@Tag("legacy")
 class PayrollOvertimeReconciliationTests {
     private Evaluation paid(long id) {
         var current = new Confirmation(id, 2, "CONFIRMED", "PAID", 4, 5, 6L, null, null, null,

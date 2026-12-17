@@ -12,11 +12,13 @@ import com.peoplebase.api.reports.WorkReportService.*;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.security.access.AccessDeniedException;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
+@Tag("legacy")
 class WorkReportTests {
     final LocalDate day = LocalDate.of(2031,2,1);
     final AuthorizationService auth = mock(AuthorizationService.class);

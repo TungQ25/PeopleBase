@@ -9,8 +9,10 @@ import com.peoplebase.api.payroll.service.WorkCreditScheduleResolver.Pattern;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.List;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
+@Tag("legacy")
 class StandardWorkMinutesTests {
     private static final LocalDate START = LocalDate.of(2032, 2, 1);
     private static final LocalDate END = START.plusMonths(1);

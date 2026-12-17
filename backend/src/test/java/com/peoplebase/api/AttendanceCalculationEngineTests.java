@@ -10,12 +10,14 @@ import com.peoplebase.api.attendance.service.AttendanceCalculationEngine;
 import com.peoplebase.api.attendance.service.AttendanceCalculationEngine.Input;
 import com.peoplebase.api.common.exception.ConflictException;
 
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import java.time.*;
 import java.util.*;
 
 /** Rule-level tests only; committed source/provenance is verified by PostgreSQL integration. */
+@Tag("unit")
 class AttendanceCalculationEngineTests {
     private final AttendanceCalculationEngine engine = new AttendanceCalculationEngine();
     private final LocalDate date = LocalDate.of(2030, 1, 2);
