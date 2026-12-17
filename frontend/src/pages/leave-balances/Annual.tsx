@@ -105,7 +105,7 @@ function Account({
       </h3>
       {balance ? (
         <>
-          <div className="am-stats">
+          <div className="summary-grid">
             {Object.entries({
               "Được hưởng": balance.entitled,
               "Chuyển sang": balance.carryForward,

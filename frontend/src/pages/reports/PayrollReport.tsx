@@ -207,7 +207,7 @@ function Results({ q }: { q: Criteria }) {
 }
 function Amounts({ t }: { t: Totals }) {
   return (
-    <div className="am-stats">
+    <div className="summary-grid">
       <div>
         Thu nhập<strong>{money(t.gross)}</strong>
       </div>

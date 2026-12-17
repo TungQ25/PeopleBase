@@ -36,7 +36,7 @@ export function Schedules({
   const count = (slot: Slot) => shifts.filter((s) => s.slot === slot).length;
   return (
     <>
-      <div className="ws-stats">
+      <div className="summary-grid">
         {[
           ["Tổng số ca", shifts.length],
           ["Ca sáng", count("MORNING_SHIFT")],

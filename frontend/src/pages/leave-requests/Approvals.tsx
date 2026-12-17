@@ -1,6 +1,6 @@
 import { useSearchParams } from "react-router-dom";
 import { useState } from "react";
-import { PageHeader, Alert } from "../../components/Common";
+import { PageHeader, Alert, Pagination } from "../../components/Common";
 import { useAuth } from "../../context/AuthContext";
 import { nonSelfScopes } from "../../routes/permissions";
 import { useData } from "../my-attendance/data";
@@ -40,7 +40,7 @@ function Workspace() {
         title="Duyệt nghỉ phép"
         description="Kiểm tra ca nghỉ, bước xử lý và người được phân công."
       />
-      <nav>
+      <nav className="page-tabs" aria-label="Duyệt nghỉ phép">
         {[...(review ? ["Chờ duyệt", "Yêu cầu hủy"] : []), "Tra cứu"].map(
           (t) => (
             <button
@@ -108,6 +108,7 @@ function Queue({
       (cursor ? "beforeId=" + cursor : ""),
     revision,
   );
+  const next = data?.nextBeforeId;
   const visible = data?.items.filter((i) =>
     mode === "mine"
       ? i.step.assigned === account?.accountId
@@ -166,24 +167,13 @@ function Queue({
           </button>
         </div>
       ))}
-      <div className="ws-tools">
-        {cursor && (
-          <button
-            className="text-button"
-            onClick={() => turn(pages.slice(0, -1))}
-          >
-            Trước
-          </button>
-        )}
-        {data?.nextBeforeId && (
-          <button
-            className="text-button"
-            onClick={() => turn([...pages, data.nextBeforeId!])}
-          >
-            Sau
-          </button>
-        )}
-      </div>
+      {(pages.length > 0 || next != null) && (
+        <Pagination label="Phân trang hàng đợi nghỉ phép"
+          onPrevious={pages.length > 0 ? () => turn(pages.slice(0, -1)) : undefined}
+          onNext={next != null ? () => turn([...pages, next]) : undefined}>
+          Trang {pages.length + 1}
+        </Pagination>
+      )}
       {item && (
         <Detail
           employee={item.employeeId}

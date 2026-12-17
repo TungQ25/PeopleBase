@@ -76,7 +76,7 @@ export function Slip({
       <p>
         Hạn trả gốc {date(v.originalDueDate)} · {d.currency}
       </p>
-      <div className="am-stats">
+      <div className="summary-grid">
         <div>
           Thu nhập<strong>{money(v.gross)}</strong>
         </div>

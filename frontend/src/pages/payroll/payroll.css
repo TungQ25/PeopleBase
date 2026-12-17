@@ -4,7 +4,7 @@
 .pr .ws-tools > * {
   max-width: 100%;
 }
-.pr .am-stats strong {
+.pr .summary-grid > * > strong {
   font-size: 16px;
 }
 .pr .ws-panel {

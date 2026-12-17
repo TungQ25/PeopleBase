@@ -40,7 +40,7 @@ export function Compensatory({ id, revision, done }: EmployeeProps) {
       {data && (
         <>
           <h3>Quỹ nghỉ bù</h3>
-          <div className="am-stats">
+          <div className="summary-grid">
             {Object.entries({
               "Khả dụng": data.availableSeconds,
               "Đang giữ chỗ": data.pendingSeconds,

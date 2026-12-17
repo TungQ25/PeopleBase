@@ -5,7 +5,7 @@ import { Action, Buttons, type Choice } from "./Actions";
 import { Draft, Submit } from "./Draft";
 import { useAuth } from "../../context/AuthContext";
 import { useState } from "react";
-import { Alert, Modal } from "../../components/Common";
+import { Alert, Modal, Pagination } from "../../components/Common";
 import { DateTimeField } from "../../components/DateTimeField";
 import { timestamp } from "../../utils/localDateTime";
 import { date } from "../my-attendance/format";
@@ -42,6 +42,7 @@ export function Requests(ctx: Context & { available?: string[] }) {
       (cursor ? "&beforeId=" + cursor : ""),
     ctx.revision,
   );
+  const next = data?.nextBeforeId;
   return (
     <div className="panel ws-panel">
       {mayDraft && (
@@ -116,24 +117,13 @@ export function Requests(ctx: Context & { available?: string[] }) {
           </button>
         </div>
       ))}
-      <div className="ws-tools">
-        {cursor && (
-          <button
-            className="text-button"
-            onClick={() => turn(pages.slice(0, -1))}
-          >
-            Trước
-          </button>
-        )}
-        {data?.nextBeforeId && (
-          <button
-            className="text-button"
-            onClick={() => turn([...pages, data.nextBeforeId!])}
-          >
-            Sau
-          </button>
-        )}
-      </div>
+      {(pages.length > 0 || next != null) && (
+        <Pagination label="Phân trang đơn nghỉ"
+          onPrevious={pages.length > 0 ? () => turn(pages.slice(0, -1)) : undefined}
+          onNext={next != null ? () => turn([...pages, next]) : undefined}>
+          Trang {pages.length + 1}
+        </Pagination>
+      )}
       {id > 0 && <Detail {...ctx} id={id} close={() => select(0)} />}
     </div>
   );

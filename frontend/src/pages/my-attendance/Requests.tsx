@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { Alert, EmptyState, Modal } from "../../components/Common";
+import { Alert, EmptyState, Modal, Pagination } from "../../components/Common";
 import { DateTimeField } from "../../components/DateTimeField";
 import { timestamp } from "../../utils/localDateTime";
 import { date, label, nextDate, range } from "./format";
@@ -201,25 +201,11 @@ export function Requests({ today, revision, saved }: Props) {
                 description="Thử thay đổi khoảng ngày tạo hoặc bộ lọc."
               />
             )}
-            <div className="ma-toolbar ma-pager">
-              <span>
-                {rows.total} đơn · Trang {page + 1}
-              </span>
-              <button
-                className="button button-secondary"
-                disabled={!page}
-                onClick={() => go(page - 1)}
-              >
-                Trước
-              </button>
-              <button
-                className="button button-secondary"
-                disabled={(page + 1) * 10 >= rows.total}
-                onClick={() => go(page + 1)}
-              >
-                Sau
-              </button>
-            </div>
+            <Pagination label="Phân trang đơn chấm công"
+              onPrevious={page > 0 ? () => go(page - 1) : undefined}
+              onNext={(page + 1) * 10 < rows.total ? () => go(page + 1) : undefined}>
+              {rows.total} đơn · Trang {page + 1}
+            </Pagination>
             <p>
               Đơn bổ sung được duyệt trong kỳ đã chốt cần chờ mở lại kỳ trước
               khi áp dụng.
