@@ -44,6 +44,7 @@ jobs:
               "ForgotPasswordDispatcherTests": 3,
               "TeamScopeAuthorizationTests": 3,
               "OvertimeEvidenceTests": 4,
+              "PersonnelApplicationPolicyTests": 10,
           }
           unit_count = 0
           for path in Path("target/surefire-unit").glob("TEST-*.xml"):

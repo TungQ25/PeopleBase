@@ -32,6 +32,7 @@ public class OrganizationLifecycleService {
         BaseEntity entity=entity(kind,id,departmentId);mutations.refresh(entity,revision);
         var checked=check(kind,entity,access.date());
         if(!checked.active()) throw new ConflictException("The record is already inactive. Reactivation is unavailable.");
+        if(checked.approvedChanges()>0) throw new ConflictException("Đơn vị còn đề xuất biến động nhân sự đã duyệt chưa áp dụng.");
         if(!checked.allowed()) throw new ConflictException("Deactivation is blocked by active teams or current/future assignments. No records were changed.");
         var before=OrganizationMutationSupport.snapshot(entity);
         if(entity instanceof Department d)d.setActive(false);else if(entity instanceof Team t)t.setActive(false);else ((Position)entity).setActive(false);
@@ -62,7 +63,14 @@ public class OrganizationLifecycleService {
         long teams=kind==Kind.DEPARTMENT?em.createQuery("select count(t) from Team t where t.department.id=:id and t.active=true",Long.class).setParameter("id",id).getSingleResult():0;
         long current=employees(field,id,date,false),future=employees(field,id,date,true);
         long managers=kind==Kind.POSITION?0:managers(kind,id,date,false),futureManagers=kind==Kind.POSITION?0:managers(kind,id,date,true);
-        return new DeactivationCheck(kind,id,name,active,OrganizationMutationSupport.revision(entity),teams,current,future,managers,futureManagers);
+        long plans=kind==Kind.POSITION ? 0 : ((Number)em.createNativeQuery("""
+                select count(distinct w.id) from workflow_requests w
+                join personnel_change_requests p on p.request_id=w.id
+                join personnel_change_actions a on a.request_id=w.id
+                where w.status='APPROVED' and w.request_type='PERSONNEL_CHANGE'
+                and (:id=p.old_%1$s_id or :id=a.new_%1$s_id)
+                """.formatted(field)).setParameter("id",id).getSingleResult()).longValue();
+        return new DeactivationCheck(kind,id,name,active,OrganizationMutationSupport.revision(entity),teams,current,future,managers,futureManagers,plans);
     }
     private long employees(String field,Long id,LocalDate date,boolean future) {
         return em.createQuery("select count(a) from EmployeeAssignment a where a."+field+".id=:id and (a.effectiveTo is null or a.effectiveTo>:date) and a.effectiveFrom "+(future?">":"<=")+" :date",Long.class)

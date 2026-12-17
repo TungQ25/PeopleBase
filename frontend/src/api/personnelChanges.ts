@@ -31,6 +31,13 @@ export interface Detail {
   steps: { number: number; code: string; status: string; decision: string | null; actorId: number | null; decidedAt: string | null; reason: string | null }[];
   issues: { code: string; state: string; blocking: boolean; createdAt: string; resolvedAt: string | null }[];
 }
+export interface ApplicationStatus {
+  approvalEvidenceComplete: boolean;
+  canApply: boolean; canRetry: boolean; canRecover: boolean; confirmHrManagerEnd: boolean;
+  problem: string | null;
+  version: number; businessDate: string; state: "SCHEDULED" | "DUE" | "DATE_PASSED" | "BLOCKED" | "APPLIED";
+  receipt: {key:string; businessDate:string; appliedAt:string; actorId:number; assignmentId:number; reason:string} | null;
+}
 interface History {
   employee: Person; businessDate: string; assignments: Assignment[];
   appointments: (Interval & { department: string; team: string | null })[];
@@ -53,6 +60,12 @@ interface Inbox { items: InboxItem[]; total: number; page: number; size: number 
 
 const base = "/api/personnel-changes";
 export const personnelApi = {
+  execute: (id: number, action: "apply" | "recover", version: number, reason: string, confirmHrManagerEnd?: boolean) =>
+    request<{status: ChangeStatus; version: number}>(base + "/" + id + "/" + action, {
+      method: "POST", body: JSON.stringify({version, confirmed: true, reason, confirmHrManagerEnd}),
+    }),
+  applicationStatus: (id: number, version: number) =>
+    request<ApplicationStatus>(base + "/" + id + "/application-status?version=" + version),
   inbox: (filters: string) => request<Inbox>(base + "/my-tasks?" + filters),
   commands: (id: number, version: number) => request<Commands>(base + "/" + id + "/workflow?version=" + version),
   command: (id: number, action: WorkflowAction, current: Commands, reason: string) => {

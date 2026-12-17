@@ -163,6 +163,8 @@ public class PersonnelChangeWorkflow {
                 where request_type='PERSONNEL_CHANGE' and id=? for update
                 """,(r,n)->new Header(r.getLong(1),r.getString(2),r.getLong(3),r.getLong(4)),id)
                 .stream().findFirst().orElseThrow(PersonnelChangeQuery::missing);
+        // Different requests for one employee must serialize before inspecting the reservation.
+        if (header.status().equals("PENDING")) PersonnelChangeApplication.lockPlans(sql,header.employee());
         var date=calendar.lockBusinessDate(clock).date();
         // Acquire source and role locks before resolving access, including after waiting for a competing decision.
         sql.queryForList("select id from user_accounts where username=? for share",username);
@@ -312,6 +314,9 @@ public class PersonnelChangeWorkflow {
             return block(c,"AUTHORITY_CHANGED");
         }
         boolean advance=approve && p.twoSteps() && t.step()==1;
+        // The source and destination locks also exclude deactivation until this decision commits.
+        if (approve && !advance && PersonnelChangeApplication.reserved(sql,p.target(),id))
+            throw new ConflictException("Nhân viên còn đề xuất đã duyệt chưa áp dụng. Đề xuất này vẫn chờ duyệt.");
         if (advance && routing.candidates(p,2,t.route().candidates(2)).size()!=1)
             return block(c,"AUTHORITY_CHANGED");
         var evidence=routing.evidence(a,p,t.permission());
