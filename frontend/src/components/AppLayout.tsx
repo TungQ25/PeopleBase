@@ -2,7 +2,7 @@ import { errorMessage } from "../api/client";
 import { displayCode, roleLabel } from "../locale/labels";
 import { vi } from "../locale/vi.ts";
 import { useEffect, useRef, useState } from "react";
-import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
+import { Link, NavLink, Outlet, matchPath, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { canOpenRoute } from "../routes/permissions";
 import { developmentNavigationPreview, navigationHeading, visibleNavigation } from "../routes/navigation";
@@ -19,7 +19,7 @@ function NavigationEntry({ item, close }: { item: NavigationItem; close: () => v
 
 function NavigationBranch({ group, pathname, close }: { group: NavigationGroup; pathname: string; close: () => void }) {
   const [expanded, setExpanded] = useState(group.children.some((child) =>
-    (pathname === child.to || pathname.startsWith(child.to + "/"))));
+    matchPath({ path: child.to, end: false }, pathname) !== null));
   return <details className="nav-group" open={expanded} onToggle={(event) => setExpanded(event.currentTarget.open)}>
     <summary><Icon name={group.icon} /><span>{group.label}</span><Icon className="nav-chevron" name="chevronRight" /></summary>
     <div className="nav-children">{group.children.map((item) => <NavigationEntry key={item.id} item={item} close={close} />)}</div>
@@ -31,7 +31,10 @@ export function AppLayout() {
   const [signOutError, setSignOutError] = useState("");
   const [signingOut, setSigningOut] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const menuTrigger = useRef<HTMLButtonElement>(null);
+  const drawerClose = useRef<HTMLButtonElement>(null);
   const accountMenu = useRef<HTMLDetailsElement>(null);
+  const mainContent = useRef<HTMLElement>(null);
   const location = useLocation();
   const sections = visibleNavigation(account?.grants, account?.navigationContext);
   const { area, title } = navigationHeading(location.pathname, sections);
@@ -43,15 +46,17 @@ export function AppLayout() {
   const close = () => setMenuOpen(false);
   useEffect(() => {
     if (!menuOpen) return;
-    const first = document.querySelector<HTMLElement>(".sidebar a, .sidebar summary");
-    first?.focus();
-    return () => document.querySelector<HTMLButtonElement>(".mobile-menu")?.focus();
+    const trigger = menuTrigger.current;
+    drawerClose.current?.focus();
+    return () => {
+      if (trigger?.getClientRects().length) trigger.focus();
+    };
   }, [menuOpen]);
   useEffect(() => {
-    const desktop = window.matchMedia("(min-width: 821px)");
-    const resize = () => { if (desktop.matches) setMenuOpen(false); };
-    desktop.addEventListener("change", resize);
-    return () => desktop.removeEventListener("change", resize);
+    const mobile = window.matchMedia("(max-width: 820px)");
+    const resize = () => { if (!mobile.matches) setMenuOpen(false); };
+    mobile.addEventListener("change", resize);
+    return () => mobile.removeEventListener("change", resize);
   }, []);
   useEffect(() => {
     accountMenu.current?.removeAttribute("open");
@@ -73,17 +78,31 @@ export function AppLayout() {
     } finally { setSigningOut(false); }
   }
 
-  return <div className="app-shell" onKeyDown={(event) => {
-    if (event.key === "Escape") close();
-    if (!menuOpen || event.key !== "Tab") return;
-    const controls = Array.from(document.querySelectorAll<HTMLElement>(".sidebar a, .sidebar summary, .sidebar-scrim"))
-      .filter((element) => element.getClientRects().length > 0);
-    const first = controls[0], last = controls.at(-1);
-    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
-    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
-  }}>
-    <aside id="workspace-sidebar" className={"sidebar" + (menuOpen ? " sidebar-open" : "")} aria-label="Thanh điều hướng">
-      <div className="brand"><span className="brand-mark">P</span><span>People<span>Base</span></span></div>
+  return <div className="app-shell">
+    <a href="#main-content" className="skip-link" inert={menuOpen || undefined} onClick={(event) => {
+      event.preventDefault();
+      mainContent.current?.focus();
+    }}>Đến nội dung chính</a>
+    <div id="workspace-sidebar" className={"sidebar" + (menuOpen ? " sidebar-open" : "")} aria-label="Thanh điều hướng"
+      role={menuOpen ? "dialog" : "complementary"} aria-modal={menuOpen || undefined} onKeyDown={(event) => {
+        if (!menuOpen) return;
+        if (event.key === "Escape") {
+          event.stopPropagation();
+          close();
+        }
+        if (event.key !== "Tab") return;
+        const controls = event.currentTarget.querySelectorAll<HTMLElement>(
+          ".sidebar-close, .nav-section > a[href], .nav-group > summary, .nav-group[open] a[href]",
+        );
+        const first = controls[0], last = controls[controls.length - 1];
+        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+      }}>
+      <div className="sidebar-heading">
+        <div className="brand"><span className="brand-mark">P</span><span>People<span>Base</span></span></div>
+        {menuOpen && <button ref={drawerClose} type="button" className="icon-button sidebar-close"
+          aria-label="Đóng thanh điều hướng" onClick={close}><Icon name="close" /></button>}
+      </div>
       <nav className="main-nav" aria-label="Không gian làm việc">
         {sections.map((section) => <section className="nav-section" key={section.id} aria-labelledby={"nav-" + section.id}>
           <h2 className="nav-label" id={"nav-" + section.id}>{section.label}</h2>
@@ -92,11 +111,11 @@ export function AppLayout() {
             : <NavigationEntry key={item.id} item={item} close={close} />)}
         </section>)}
       </nav>
-    </aside>
-    {menuOpen && <button className="sidebar-scrim" onClick={close} aria-label="Đóng thanh điều hướng" />}
+    </div>
+    {menuOpen && <div className="sidebar-scrim" onClick={close} aria-hidden="true" />}
     <div className="app-main" inert={menuOpen || undefined}>
       <header className="topbar">
-        <button className="icon-button mobile-menu" onClick={() => setMenuOpen(true)} aria-label="Mở thanh điều hướng"
+        <button ref={menuTrigger} type="button" className="icon-button mobile-menu" onClick={() => setMenuOpen(true)} aria-label="Mở thanh điều hướng"
           aria-expanded={menuOpen} aria-controls="workspace-sidebar"><Icon name="menu" /></button>
         <div className="topbar-title">
           {area && <span className="topbar-kicker" title={area}>{area}</span>}
@@ -130,7 +149,9 @@ export function AppLayout() {
           </details>
         </div>
       </header>
-      <main className="content">{signOutError && <p role="alert">{signOutError}</p>}<Outlet /></main>
+      <main ref={mainContent} id="main-content" className="content" tabIndex={-1}>
+        {signOutError && <p role="alert">{signOutError}</p>}<Outlet />
+      </main>
     </div>
   </div>;
 }

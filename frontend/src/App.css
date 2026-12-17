@@ -585,7 +585,7 @@ textarea:focus {
 }
 
 .sidebar .brand {
-  margin: 0 10px 38px;
+  margin: 0 10px;
   color: #fff;
 }
 
@@ -2077,11 +2077,13 @@ tbody tr:hover {
 
   .sidebar {
     transform: translateX(-100%);
+    visibility: hidden;
     transition: transform .22s ease;
   }
 
   .sidebar-open {
     transform: translateX(0);
+    visibility: visible;
     box-shadow: 20px 0 50px rgba(4, 13, 28, .22);
   }
 
@@ -2089,7 +2091,7 @@ tbody tr:hover {
     position: fixed;
     z-index: 25;
     inset: 0;
-    border: 0;
+    touch-action: none;
     background: rgba(9, 17, 31, .45);
   }
 
