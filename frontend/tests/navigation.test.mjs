@@ -10,6 +10,21 @@ const self = [grant("employee.view_self", "SELF", "EMPLOYEE")];
 const specialist = [...self, ...["account.view", "account.provision", "account.resend_activation"].map(p => grant(p, "ORGANIZATION", "HR_SPECIALIST"))];
 const manager = [...specialist, ...["account.lock", "account.unlock", "account.disable", "account.revoke_sessions", "role.view"].map(p => grant(p, "ORGANIZATION", "HR_MANAGER"))];
 
+test("attendance, leave and payroll groups show only authorized links with distinct icons", () => {
+  const grants = [grant("attendance.view", "TEAM"), grant("leave.view", "TEAM"),
+    grant("leave.approve_manager", "TEAM"), grant("payroll.view_plan_assignment", "TEAM")];
+  const groups = visibleNavigation(grants).flatMap(section => section.items)
+    .filter(item => ["attendance", "leave-management", "payroll"].includes(item.id));
+  assert.deepEqual(groups.map(group => [group.icon, group.children.map(child => [child.to, child.icon])]), [
+    ["calendarDays", [["/attendance", "calendar"]]],
+    ["clipboardCheck", [["/leave-approvals", "tasks"]]],
+    ["wallet", [["/payroll-policies", "wallet"]]],
+  ]);
+  assert.equal(postLoginPath("/payroll", grants), "/dashboard");
+  assert.equal(postLoginPath("/work-schedules", grants), "/dashboard");
+  assert.equal(postLoginPath("/leave-balances", grants), "/dashboard");
+});
+
 test("approved HR defaults add Account & Access menus without granting unrelated modules", () => {
   assert.deepEqual(ids(self), ["overview", "profile"]);
   assert.deepEqual(ids(specialist), ["overview", "profile", "accounts"]);
