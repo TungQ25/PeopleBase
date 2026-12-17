@@ -2,11 +2,13 @@ package com.peoplebase.api.overtime.service;
 
 import java.time.Instant;
 import java.util.List;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import static com.peoplebase.api.overtime.service.OvertimeEvidence.*;
 import static org.assertj.core.api.Assertions.assertThat;
 
+@Tag("unit")
 class OvertimeEvidenceTests {
     private final Instant start = Instant.parse("2026-12-11T11:00:00Z");
     private final Instant end = start.plusSeconds(7200);

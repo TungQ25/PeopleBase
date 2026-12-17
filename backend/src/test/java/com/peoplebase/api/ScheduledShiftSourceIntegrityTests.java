@@ -17,6 +17,7 @@ import static org.assertj.core.api.Assertions.*;
 @EnabledIfSystemProperty(named = "schedule.source.test.url",
         matches = "jdbc:postgresql://(localhost:55444|peoplebase-schedule-source-test:5432)/peoplebase_schedule_source_test")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@Tag("lab")
 class ScheduledShiftSourceIntegrityTests {
     private static final String URL = System.getProperty("schedule.source.test.url");
     private static final String USER = "schedule_source_test";

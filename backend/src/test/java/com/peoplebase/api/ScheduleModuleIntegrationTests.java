@@ -65,6 +65,7 @@ import java.util.concurrent.atomic.*;
 @AutoConfigureMockMvc
 @Import(ScheduleModuleIntegrationTests.TestTime.class)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@Tag("lab")
 class ScheduleModuleIntegrationTests {
     private static final String OWNER = "schedule.module.owner@peoplebase.test";
     private static final Instant NOW = Instant.parse("2030-01-01T17:00:00Z");

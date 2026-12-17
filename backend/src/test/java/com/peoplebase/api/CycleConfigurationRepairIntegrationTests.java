@@ -44,6 +44,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Import(CycleConfigurationRepairIntegrationTests.TestTime.class)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.MethodName.class)
+@Tag("lab")
 class CycleConfigurationRepairIntegrationTests {
     private static final String OWNER = "repair.owner@peoplebase.test";
     private static final String REPAIR = CycleConfigurationRepairService.REPAIR;

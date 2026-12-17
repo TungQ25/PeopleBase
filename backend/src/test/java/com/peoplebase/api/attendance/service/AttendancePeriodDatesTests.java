@@ -5,8 +5,10 @@ import static org.assertj.core.api.Assertions.*;
 import com.peoplebase.api.attendance.entity.AttendanceCycle;
 import com.peoplebase.api.common.exception.BusinessRuleException;
 import java.time.LocalDate;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
+@Tag("legacy")
 class AttendancePeriodDatesTests {
     private final AttendanceCycle cycle = new AttendanceCycle();
     private final LocalDate start = LocalDate.of(2032, 1, 26);

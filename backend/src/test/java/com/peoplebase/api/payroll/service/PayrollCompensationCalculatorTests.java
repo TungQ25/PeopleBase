@@ -10,8 +10,10 @@ import com.peoplebase.api.payroll.repository.WorkCreditSourceStore.Attendance;
 import java.math.BigDecimal;
 import java.time.*;
 import java.util.*;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
+@Tag("legacy")
 class PayrollCompensationCalculatorTests {
     static final LocalDate START=LocalDate.of(2032,2,1);
     final PayrollCompensationCalculator calculator=new PayrollCompensationCalculator();

@@ -8,8 +8,10 @@ import java.math.BigDecimal;
 import java.util.List;
 import org.apache.poi.ss.usermodel.CellType;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
+@Tag("legacy")
 class PayrollReportExporterTests {
     @Test void exportsExactLargeAmountsAndTreatsFormulaLikeLabelsAsText() throws Exception {
         var amount=new BigDecimal("9007199254740993");

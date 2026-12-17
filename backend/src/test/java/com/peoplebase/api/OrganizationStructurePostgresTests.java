@@ -40,6 +40,7 @@ import static org.assertj.core.api.Assertions.*;
 @EnabledIfSystemProperty(named="org01.test.pg", matches="jdbc:postgresql://127\\.0\\.0\\.1:55443/peoplebase_org01_acceptance_[a-f0-9]+")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
+@Tag("acceptance")
 class OrganizationStructurePostgresTests {
     /** Production Organization/Auth/Employee services and security, with only their managed entity graph.
      * The unrelated Attendance source currently requires post-V20 schema. No relevant service is mocked.

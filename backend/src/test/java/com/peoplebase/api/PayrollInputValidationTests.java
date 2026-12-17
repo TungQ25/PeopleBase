@@ -4,11 +4,13 @@ import com.peoplebase.api.common.exception.BusinessRuleException;
 import com.peoplebase.api.payroll.service.PayrollInputValidation;
 import com.peoplebase.api.payroll.service.PayrollInputValidation.*;
 import java.math.BigDecimal;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import static java.math.BigDecimal.*;
 import static org.assertj.core.api.Assertions.*;
 
+@Tag("legacy")
 class PayrollInputValidationTests {
     @Test
     void amountsRequireAllFourValuesAndRetainExplicitZeroForConfirmation() {

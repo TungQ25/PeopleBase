@@ -72,6 +72,24 @@ Không yêu cầu Owner phê duyệt từng quyết định kỹ thuật thông 
 - Ưu tiên đọc kết quả tổng hợp. Chỉ phân tích log chi tiết khi có lỗi.
 - Không sửa assertion, vô hiệu hóa hoặc bỏ qua test chỉ để đạt PASS. Không tự ý thay đổi migration, schema hoặc chính sách RBAC để test đạt PASS.
 
+### Tự động nhận diện test
+
+- Chỉ đưa vào CI mặc định các test độc lập, lặp lại được trên runner với fixture đã có, không cần dữ liệu Development, thao tác tay hay dịch vụ ngoài cấu hình CI. Không sửa POM hoặc workflow để đăng ký lớp hay tệp mới. Chỉ đổi CI khi có yêu cầu về hạ tầng, runner hoặc môi trường thực thi.
+- Java dùng một lớp cấp cao nhất mỗi tệp `backend/src/test/java/<package>/*Tests.java`, đúng package và tên tệp. Đặt từng `@Tag("...")` trên dòng riêng ở lớp, không gắn tag ở phương thức. Chọn đúng một nhóm bên dưới. Có thể bổ sung tag mô tả như `concurrency` cho tranh chấp, nhưng vẫn phải chọn nhóm theo môi trường.
+
+| Nhóm | Tag bắt buộc | Cách chạy từ `backend/` |
+|---|---|---|
+| Unit độc lập | `unit` | `./mvnw -Punit clean test` gồm JaCoCo |
+| Integration H2 | `integration` và `h2` | `./mvnw -Dgroups=h2 test` hoặc chạy cả job Backend CI |
+| Integration PostgreSQL | `integration` và `postgres` | `./mvnw -Dgroups=postgres test` kèm tham số DB và fixture nâng cấp của Backend CI |
+| API | `api` | `./mvnw -Dgroups=api -Dapi.test=true test` sau khi tạo DB API riêng như Backend CI |
+| Ngoài CI mặc định | `acceptance`, `lab`, `e2e` hoặc `legacy` | Chuẩn bị lab theo tài liệu của test, dùng `./mvnw -Dtest=TenLopTests test` kèm điều kiện bảo vệ và tham số riêng |
+
+- Trên Windows dùng `mvnw.cmd`. Chạy đủ integration và API theo [Backend CI](.github/workflows/ci-cd.yml) từ bước lấy V1–V6 đến dọn Compose. Giữ nguyên các URL tạm, khóa ngẫu nhiên và tham số của `-Pci-integration clean verify`. Không trỏ tới DB Development. Tag không cách ly lỗi `testCompile`.
+- Node 24 nhận `frontend/tests/*.test.mjs` và `tools/iam/*.test.mjs` trực tiếp ở hai thư mục. Từ `frontend/` chạy `npm test` hoặc `node --test "../tools/iam/*.test.mjs"` theo nhóm, đặt `TZ=UTC` như CI. Browser, E2E, SQL nhiều phiên và fixture chuyên biệt dùng lab riêng. Test Node riêng đặt trong thư mục con `lab/`, `acceptance/`, `e2e/` hoặc `legacy/` dưới gốc nhóm.
+- Chạy `python3 .github/scripts/verify-tests.py classify` từ gốc để kiểm tra phân loại Java. Đối chiếu báo cáo ngay sau mỗi lượt bằng script này với `unit`, `ci-integration` hoặc `node <đường-dẫn-XML>`. Nhóm trống, sai phân loại, thiếu báo cáo, lỗi hoặc skip đều chặn CI.
+- Ghi lý do, fixture, bằng chứng và điều kiện đưa lại vào CI khi tách test. Không chuyển test đã được CI xác minh sang backlog để né lỗi. Không bỏ qua hoặc quarantine khi thiếu căn cứ. Chỉ đổi sang nhóm mặc định sau khi kiểm chứng trên đúng baseline và môi trường.
+
 ## Git và dữ liệu làm việc
 
 - Kiểm tra Git status trước khi thay đổi, phân biệt thay đổi có sẵn với thay đổi của task.

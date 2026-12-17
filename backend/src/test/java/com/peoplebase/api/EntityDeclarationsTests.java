@@ -47,6 +47,7 @@ import static org.assertj.core.api.Assertions.assertThat;
         properties = "spring.datasource.url=jdbc:h2:mem:entity-declarations;MODE=PostgreSQL")
 @Import(EntityDeclarationsTests.AllSourceDeclarations.class)
 @Transactional
+@Tag("h2")
 class EntityDeclarationsTests {
     @TestConfiguration(proxyBeanMethods = false)
     static class AllSourceDeclarations {

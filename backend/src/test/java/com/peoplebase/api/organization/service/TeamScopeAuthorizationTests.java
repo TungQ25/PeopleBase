@@ -5,6 +5,7 @@ import com.peoplebase.api.auth.enums.DataScopeType;
 import com.peoplebase.api.organization.dto.OrganizationCommands.*;
 import com.peoplebase.api.organization.enums.ManagementLevel;
 import jakarta.persistence.EntityManager;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import java.time.LocalDate;
 import java.util.List;
@@ -12,6 +13,7 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 /** Pre-resolved Access boundaries only; no additional Role/Level grants are inserted for testing. */
+@Tag("unit")
 class TeamScopeAuthorizationTests {
     AuthorizationService authorization=mock(AuthorizationService.class);
     EntityManager em=mock(EntityManager.class);

@@ -6,9 +6,11 @@ import com.peoplebase.api.common.exception.ConflictException;
 import com.peoplebase.api.payroll.repository.PayrollCalculationStore;
 import java.security.MessageDigest;
 import java.util.List;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
 
+@Tag("legacy")
 class PayrollCalculationSnapshotCompatibilityTests {
     @Test
     void readsOriginalFormatOneWithoutInventingMealPolicyAndRejectsTamperedBytes() throws Exception {

@@ -4,9 +4,11 @@ import static org.assertj.core.api.Assertions.*;
 import com.peoplebase.api.auth.security.TransportPeerResolver;
 import com.peoplebase.api.common.exception.*;
 import java.util.Base64;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 
+@Tag("legacy")
 class AttendanceDeviceSecurityTests {
  private AttendanceDeviceSecurity security(boolean enabled,String secret){return new AttendanceDeviceSecurity(new TransportPeerResolver(),enabled,secret,"","","");}
  @Test void proofIsCanonicalAndNeverUsesForwardedAddress() {

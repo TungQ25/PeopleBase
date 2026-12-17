@@ -10,12 +10,14 @@ import com.peoplebase.api.employee.service.EmployeeIdentityService;
 import java.math.BigDecimal;
 import java.time.*;
 import java.util.*;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.access.AccessDeniedException;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
+@Tag("legacy")
 class MyAttendanceTests {
     @Test void unavailableDaysAreNotZeroAndStaleRunsDoNotContribute() {
         var day = day("STALE", List.of(result("ATTENDED", "COMPLETE", true, true, "14400")));

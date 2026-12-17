@@ -13,8 +13,10 @@ import com.peoplebase.api.payroll.service.PayrollPlanEligibilityService.*;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
+@Tag("legacy")
 class PayrollOvertimeEligibilityTests {
     private static final LocalDate DATE = LocalDate.of(2031, 2, 3);
 

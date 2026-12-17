@@ -1,5 +1,6 @@
 package com.peoplebase.api;
 
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -21,6 +22,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "app.security.jwt.secret=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
         "app.auth.rate-limit.secret=AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="})
 @AutoConfigureMockMvc
+@Tag("lab")
 class LeaveConsoleIntegrationTests {
     @DynamicPropertySource static void database(DynamicPropertyRegistry r) {
         String url=System.getProperty("leave.console.test.url");

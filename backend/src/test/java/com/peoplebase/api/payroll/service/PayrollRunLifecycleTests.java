@@ -6,8 +6,10 @@ import com.peoplebase.api.payroll.dto.PayrollRunDtos.*;
 import com.peoplebase.api.common.exception.ConflictException;
 import java.math.BigDecimal;
 import java.time.Instant;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
+@Tag("legacy")
 class PayrollRunLifecycleTests {
     private Period period(String state) { return new Period(1,state,4,"INPUT_LOCKED".equals(state)?null:10L,null,2L,3,1); }
     private Run run(String state,int workflow) { return new Run(10,1,2,3,state,workflow,"M01/1",7,Instant.EPOCH,null,null,null,null,
