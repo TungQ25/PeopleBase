@@ -6,7 +6,7 @@ import { nonSelfScopes } from "../../routes/permissions";
 import { Missing } from "./Missing";
 import { Manual } from "./Manual";
 import { useState } from "react";
-import { Alert, Modal, PageHeader } from "../../components/Common";
+import { Alert, Modal, PageHeader, Pagination } from "../../components/Common";
 import { DateTimeField } from "../../components/DateTimeField";
 import { EmployeePicker } from "../schedules/EmployeePicker";
 import { useData, message } from "../my-attendance/data";
@@ -118,25 +118,13 @@ export function Pager({
   change: (p: number) => void;
 }) {
   return (
-    <div className="ws-tools">
-      <span>
-        {data.total} mục · Trang {page + 1}
-      </span>
-      <button
-        className="text-button"
-        disabled={!page}
-        onClick={() => change(page - 1)}
-      >
-        Trước
-      </button>
-      <button
-        className="text-button"
-        disabled={(page + 1) * data.size >= data.total}
-        onClick={() => change(page + 1)}
-      >
-        Sau
-      </button>
-    </div>
+    <Pagination
+      label="Phân trang quản lý chấm công"
+      onPrevious={page > 0 ? () => change(page - 1) : undefined}
+      onNext={(page + 1) * data.size < data.total ? () => change(page + 1) : undefined}
+    >
+      {data.total} mục · Trang {page + 1}
+    </Pagination>
   );
 }
 function Workspace({ id }: { id: number }) {

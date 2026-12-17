@@ -136,7 +136,7 @@
     padding: 14px;
   }
   .ws-dialog .modal-backdrop {
-    padding: 10px;
+    --modal-gutter: 10px;
   }
 }
 .ws-week {

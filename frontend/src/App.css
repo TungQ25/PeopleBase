@@ -910,7 +910,7 @@ textarea:focus {
 .alert {
   position: relative;
   margin-bottom: 16px;
-  padding: 12px 42px 12px 13px;
+  padding: 12px 13px;
   border: 1px solid;
   border-radius: 10px;
   display: flex;
@@ -918,6 +918,11 @@ textarea:focus {
   gap: 10px;
   font-size: var(--font-small);
   line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.alert:has(.alert-close) {
+  padding-right: 42px;
 }
 
 .alert p {
@@ -1208,6 +1213,36 @@ textarea:focus {
 .table-wrap {
   width: 100%;
   overflow-x: auto;
+}
+
+.data-table {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+
+.data-table th {
+  background: var(--canvas);
+  color: #52617a;
+}
+
+.data-table:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+.pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.pagination-summary {
+  margin-right: auto;
+  color: var(--muted);
+  font-size: var(--font-small);
 }
 
 table {
@@ -1516,10 +1551,11 @@ tbody tr:hover {
 }
 
 .modal-backdrop {
+  --modal-gutter: 20px;
   position: fixed;
   z-index: 100;
   inset: 0;
-  padding: 20px;
+  padding: var(--modal-gutter);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1529,9 +1565,11 @@ tbody tr:hover {
 
 .modal {
   width: min(540px, 100%);
-  max-height: calc(100vh - 40px);
+  max-height: calc(100vh - 2 * var(--modal-gutter));
+  max-height: calc(100dvh - 2 * var(--modal-gutter));
   border-radius: 15px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   background: #fff;
   box-shadow: 0 24px 65px rgba(5, 16, 36, .28);
 }
@@ -1549,6 +1587,15 @@ tbody tr:hover {
   margin: 0 0 5px;
 }
 
+.modal-header > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.modal-header > .icon-button {
+  flex: none;
+}
+
 .modal-header p {
   margin: 0;
   font-size: var(--font-small);
@@ -1562,7 +1609,7 @@ tbody tr:hover {
 
 .form-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
 }
 
@@ -1576,6 +1623,10 @@ tbody tr:hover {
   font-weight: 600;
 }
 
+.date-time-input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
 .field-hint {
   color: #8a94a6;
   font-size: var(--font-caption);
@@ -1586,6 +1637,7 @@ tbody tr:hover {
 .modal-footer {
   padding-top: 3px;
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
 }
@@ -2259,11 +2311,7 @@ tbody tr:hover {
   }
 
   .modal-backdrop {
-    padding: 10px;
-  }
-
-  .modal {
-    max-height: calc(100vh - 20px);
+    --modal-gutter: 10px;
   }
 
   .modal-header,
