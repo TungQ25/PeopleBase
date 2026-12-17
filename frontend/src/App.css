@@ -795,6 +795,7 @@ textarea:focus {
 
 .page-header>div:first-child {
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .page-header h1 {
@@ -809,14 +810,101 @@ textarea:focus {
 
 .page-actions {
   flex: none;
+  max-width: 100%;
   padding-bottom: 3px;
 }
 
-.panel {
+.panel,
+.summary-grid > * {
   border: 1px solid var(--border);
   border-radius: 13px;
   background: var(--surface);
   box-shadow: 0 4px 18px rgba(30, 44, 73, .025);
+}
+
+.summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  gap: 12px;
+}
+
+.summary-grid > * {
+  min-width: 0;
+  padding: 12px 14px;
+  color: var(--muted);
+  font-size: var(--font-small);
+  overflow-wrap: anywhere;
+}
+
+.summary-grid > * > strong {
+  display: block;
+  margin: 4px 0 0;
+  color: var(--navy);
+  font-size: 1.375rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+}
+
+.summary-grid > * > small {
+  display: block;
+  margin-top: 4px;
+  font-size: var(--font-caption);
+}
+
+.page-header:has(+ .page-tabs) {
+  margin-bottom: 12px;
+}
+
+.page-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.page-tabs > button {
+  min-height: 40px;
+  max-width: 100%;
+  padding: 8px 2px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--font-small);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.page-tabs > button:hover {
+  color: var(--blue-dark);
+}
+
+.page-tabs > button:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+.page-tabs > :is([aria-current="page"], [aria-pressed="true"]) {
+  border-color: currentColor;
+  color: var(--blue-dark);
+}
+
+.page-tabs-filled {
+  gap: 6px 8px;
+  border: 0;
+}
+
+.page-tabs-filled > button {
+  padding-inline: 12px;
+  border: 0;
+  border-radius: 8px;
+}
+
+.page-tabs-filled > button[aria-current="page"] {
+  background: var(--blue);
+  color: #fff;
 }
 
 .alert {

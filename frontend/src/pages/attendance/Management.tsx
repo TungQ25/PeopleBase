@@ -26,30 +26,26 @@ export function Management() {
   const [devices, set] = useState(false);
   const approve = can("attendance.approve_device_change", nonSelfScopes);
   return (
-    <div className="am">
+    <div className="page am">
       <PageHeader
         title="Quản lý chấm công"
         description="Chọn nhân viên để đối chiếu kết quả theo ca với dữ liệu chấm công."
       />
       {approve && (
-        <div className="ws-tools">
+        <nav className="page-tabs" aria-label="Quản lý chấm công">
           <button
-            className={
-              "button " + (devices ? "button-secondary" : "button-primary")
-            }
+            aria-current={!devices ? "page" : undefined}
             onClick={() => set(false)}
           >
             Công nhân viên
           </button>
           <button
-            className={
-              "button " + (devices ? "button-primary" : "button-secondary")
-            }
+            aria-current={devices ? "page" : undefined}
             onClick={() => set(true)}
           >
             Đổi thiết bị
           </button>
-        </div>
+        </nav>
       )}
       {approve && devices ? (
         <Devices />
@@ -205,19 +201,17 @@ function Workspace({ id }: { id: number }) {
           {notice}
         </Alert>
       )}
-      <div className="ws-tools">
+      <nav className="page-tabs" aria-label="Công nhân viên">
         {["Tra cứu công", "Đơn quên công", "Ngoại lệ"].map((t) => (
           <button
             key={t}
-            className={
-              "button " + (t === tab ? "button-primary" : "button-secondary")
-            }
+            aria-current={t === tab ? "page" : undefined}
             onClick={() => go(t)}
           >
             {t}
           </button>
         ))}
-      </div>
+      </nav>
       <section key={period + revision}>
         {tab === "Ngoại lệ" ? (
           <Exceptions {...ctx} />
@@ -259,7 +253,7 @@ function Overview(ctx: Context) {
       {state}
       {data && (
         <>
-          <div className="am-stats">
+          <div className="summary-grid">
             {[
               ["Ngày tra cứu", data.days.length],
               ["Ca đã tính", rows.filter((x) => x.s).length],

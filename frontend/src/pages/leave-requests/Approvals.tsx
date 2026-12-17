@@ -40,7 +40,7 @@ function Workspace() {
         title="Duyệt nghỉ phép"
         description="Kiểm tra ca nghỉ, bước xử lý và người được phân công."
       />
-      <nav>
+      <nav className="page-tabs" aria-label="Duyệt nghỉ phép">
         {[...(review ? ["Chờ duyệt", "Yêu cầu hủy"] : []), "Tra cứu"].map(
           (t) => (
             <button

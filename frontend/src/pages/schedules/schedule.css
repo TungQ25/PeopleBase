@@ -3,7 +3,6 @@
 .ws-panel {
   min-width: 0;
 }
-.ws nav,
 .ws-bar,
 .ws-tools,
 .ws-dialog footer {
@@ -11,23 +10,6 @@
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
-}
-.ws nav {
-  border-bottom: 1px solid var(--border);
-  margin-bottom: 20px;
-  gap: 6px 20px;
-}
-.ws nav button {
-  padding: 12px 2px;
-  background: none;
-  color: var(--muted);
-  font-weight: 600;
-  border: 0;
-  border-bottom: 3px solid transparent;
-}
-.ws nav [aria-current] {
-  color: var(--blue);
-  border-color: currentColor;
 }
 .ws-panel {
   padding: 22px;
@@ -156,12 +138,6 @@
   .ws-dialog .modal-backdrop {
     padding: 10px;
   }
-  .ws nav {
-    gap: 4px 12px;
-  }
-  .ws nav button {
-    font-size: 13px;
-  }
 }
 .ws-week {
   display: grid;
@@ -174,25 +150,6 @@
 .ws-week select {
   min-width: 0;
   padding: 8px;
-}
-.ws-stats {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(145px, 45%), 1fr));
-  gap: 12px;
-}
-.ws-stats div {
-  background: white;
-  padding: 16px;
-  border-radius: 12px;
-  border: 1px solid var(--border);
-  font-size: var(--font-small);
-  color: var(--muted);
-}
-.ws-stats strong {
-  display: block;
-  font-size: 24px;
-  color: var(--text);
-  margin-top: 8px;
 }
 .ws-note {
   font-size: var(--font-small);

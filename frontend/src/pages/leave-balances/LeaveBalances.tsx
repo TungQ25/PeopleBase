@@ -44,7 +44,7 @@ export default function LeaveBalances() {
         title="Loại nghỉ và quỹ phép"
         description="Quản lý chính sách nghỉ và đối chiếu số dư theo nhân viên."
       />
-      <nav aria-label="Quản lý nghỉ phép">
+      <nav className="page-tabs" aria-label="Quản lý nghỉ phép">
         {tabs.map((t) => (
           <button
             key={t.name}

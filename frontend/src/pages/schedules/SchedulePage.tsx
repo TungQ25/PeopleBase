@@ -69,7 +69,7 @@ export function SchedulePage() {
         title="Lịch làm việc"
         description="Thiết lập ca và quản lý lịch theo ngày hiệu lực."
       />
-      <nav aria-label="Quản lý lịch">
+      <nav className="page-tabs" aria-label="Quản lý lịch">
         {tabs.map((t) => (
           <button
             key={t.id}
