@@ -64,7 +64,7 @@ function Personal({ employee }: { employee: number }) {
         title="Nghỉ phép của tôi"
         description="Theo dõi đơn nghỉ, lịch theo ca và quyền lợi đang áp dụng."
       />
-      <nav>
+      <nav className="page-tabs page-tabs-filled" aria-label="Nghỉ phép cá nhân">
         {["Đơn của tôi", "Lịch nghỉ", "Chính sách"].map((t) => (
           <button
             key={t}
@@ -83,7 +83,7 @@ function Personal({ employee }: { employee: number }) {
       {state}
       {data && (
         <>
-          <div className="am-stats">
+          <div className="summary-grid">
             {Object.entries({
               "Phép khả dụng": data.annual?.available,
               "Đang giữ chỗ": data.annual?.pending,

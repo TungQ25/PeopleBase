@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, type ReactNode } from "react";
 import { ApiRequestError, errorMessage } from "../../api/client";
-import { Alert, Modal, EmptyState } from "../../components/Common";
+import { Alert, Modal, EmptyState, Pagination, TableScroll } from "../../components/Common";
 import { Icon } from "../../components/Icon";
 export type Saved = (message: string) => void;
 export function Add({
@@ -48,6 +48,7 @@ export function Editor({
       }}
     >
       <form
+        aria-busy={busy}
         onSubmit={async (e) => {
           e.preventDefault();
           if (lock.current || disabled) return;
@@ -100,6 +101,7 @@ export function Editor({
         <footer>
           <button
             type="button"
+            data-cancel
             className="button button-secondary"
             disabled={busy}
             onClick={close}
@@ -135,28 +137,26 @@ export function Table({
     );
   return (
     <>
-      <div className="ws-scroll">
+      <TableScroll className="ws-scroll" label="Kết quả danh mục lịch làm việc">
         <table>
           <thead>
             <tr>
               {heads.map((h) => (
-                <th key={h}>{h}</th>
+                <th key={h} scope="col">{h}</th>
               ))}
             </tr>
           </thead>
           <tbody>{rows.slice(page * 10, page * 10 + 10)}</tbody>
         </table>
-      </div>
+      </TableScroll>
       {pages > 1 && (
-        <div className="ws-bar">
-          <button disabled={!page} onClick={() => set(page - 1)}>
-            Trước
-          </button>
+        <Pagination
+          label="Phân trang danh mục lịch làm việc"
+          onPrevious={page > 0 ? () => set(page - 1) : undefined}
+          onNext={page < pages - 1 ? () => set(page + 1) : undefined}
+        >
           Trang {page + 1} / {pages}
-          <button disabled={page === pages - 1} onClick={() => set(page + 1)}>
-            Sau
-          </button>
-        </div>
+        </Pagination>
       )}
     </>
   );

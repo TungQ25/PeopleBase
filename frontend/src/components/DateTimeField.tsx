@@ -52,6 +52,7 @@ export function DateTimeField({
   return (
     <>
       <input
+        className="date-time-input"
         type="text"
         inputMode="numeric"
         autoComplete="off"
@@ -88,6 +89,7 @@ export function DateTimeField({
         <input
           type="hidden"
           name={name}
+          disabled={disabled}
           value={kind === "time" && text === initial ? defaultValue : value}
         />
       )}

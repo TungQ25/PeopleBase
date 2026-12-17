@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {canOpenRoute} from '../src/routes/permissions.ts';
-import {postLoginPath, navigationTitle} from '../src/routes/navigation.ts';
+import {postLoginPath, navigationHeading, visibleNavigation} from '../src/routes/navigation.ts';
 
 const organization=[{permission:'organization.view',scope:'ORGANIZATION',source:'Approved organization reader'}];
 test('Organization detail requires its own catalog grant, independent of employee read scope',()=>{
@@ -14,6 +14,7 @@ test('Approved Organization details restore after login and retain catalog sideb
     assert.equal(postLoginPath(path,organization),path);
     assert.equal(postLoginPath(path,[]),'/dashboard');
   }
-  assert.equal(navigationTitle('/departments/2',organization),'Chi tiết phòng ban và nhóm');
-  assert.equal(navigationTitle('/positions/4',organization),'Chi tiết chức danh');
+  const sections = visibleNavigation(organization);
+  assert.equal(navigationHeading('/departments/2', sections).title, 'Chi tiết phòng ban và nhóm');
+  assert.equal(navigationHeading('/positions/4', sections).title, 'Chi tiết chức danh');
 });

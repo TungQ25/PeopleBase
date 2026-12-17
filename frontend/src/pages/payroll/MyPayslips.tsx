@@ -53,7 +53,7 @@ function List({ employee }: { employee: number }) {
       .includes(filter.trim().toLowerCase()),
   );
   return (
-    <div className="am pr">
+    <div className="page am pr">
       <PageHeader
         title="Phiếu lương của tôi"
         description="Các phiếu đã phát hành còn hiệu lực. Chọn một kỳ để xem công, thu nhập và khấu trừ."
@@ -101,7 +101,7 @@ function List({ employee }: { employee: number }) {
                     <p>
                       Phát hành {timestamp(d.publishedAt)} · Phiên {d.revision}
                     </p>
-                    <div className="am-stats">
+                    <div className="summary-grid">
                       <div>
                         Thu nhập<strong>{money(v.gross)}</strong>
                       </div>
@@ -177,7 +177,7 @@ function Personal({
   if (!visible(data.payslip.version, employee, id))
     return <Alert>Không xác minh được phiếu.</Alert>;
   return (
-    <div className="am pr">
+    <div className="page am pr">
       <p>
         Phiên {data.document.revision} · Phát hành{" "}
         {timestamp(data.document.publishedAt)}

@@ -26,7 +26,7 @@ export default function Reports() {
   const [chosen, set] = useState<Kind>();
   const kind = chosen && allowed.includes(chosen) ? chosen : allowed[0];
   return (
-    <div className="am pr">
+    <div className="page am pr">
       <PageHeader
         title="Báo cáo"
         description="Tra cứu theo phạm vi được cấp quyền. Số liệu được lấy trực tiếp từ từng phân hệ."

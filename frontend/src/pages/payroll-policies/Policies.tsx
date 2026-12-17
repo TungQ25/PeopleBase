@@ -38,18 +38,15 @@ function Workspace() {
   const [tab, select] = useState(tabs[0]);
 
   return (
-    <div className="am pp">
+    <div className="page am pp">
       <PageHeader
         title="Lương và chính sách"
         description="Tra cứu cấu hình, mức hưởng và thời gian áp dụng."
       />
-      <nav aria-label="Cấu hình lương">
+      <nav className="page-tabs" aria-label="Cấu hình lương">
         {tabs.map((t) => (
           <button
             key={t}
-            className={
-              "button " + (tab === t ? "button-primary" : "button-secondary")
-            }
             aria-pressed={tab === t}
             onClick={() => {
               select(t);
@@ -109,7 +106,7 @@ function Catalog() {
       {state}
       {rows && (
         <>
-          <div className="am-stats">
+          <div className="summary-grid">
             {["EARNING", "DEDUCTION", "RATE"].map((k, i) => (
               <div key={k}>
                 {["Thu nhập", "Khấu trừ", "Gán mức theo nhân viên"][i]}

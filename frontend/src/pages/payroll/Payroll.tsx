@@ -50,7 +50,7 @@ function List() {
     refresh((n) => n + 1);
   }
   return (
-    <div className="am pr">
+    <div className="page am pr">
       <PageHeader
         title="Quản lý kỳ lương"
         description="Kiểm tra đầu vào, nguồn dữ liệu và phiên bản khóa theo kỳ."
@@ -171,7 +171,7 @@ function Detail({ ctx }: { ctx: Context }) {
       <h2>
         {r.displayName || r.code} · {labels[r.status]}
       </h2>
-      <div className="am-stats">
+      <div className="summary-grid">
         <div>
           Kỳ #{r.id}
           <strong>{r.code}</strong>
@@ -192,14 +192,11 @@ function Detail({ ctx }: { ctx: Context }) {
           Dự kiến trả<strong>{date(r.payoutTargetDate)}</strong>
         </div>
       </div>
-      <nav className="ws-tools">
+      <nav className="page-tabs" aria-label="Chi tiết kỳ lương">
         {tabs.map((t) => (
           <button
             key={t}
             aria-pressed={t === tab}
-            className={
-              "button " + (t === tab ? "button-primary" : "button-secondary")
-            }
             onClick={() => choose(t)}
           >
             {t}
