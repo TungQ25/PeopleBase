@@ -1,263 +1,212 @@
+import { useRef, useState } from "react";
+import { Alert } from "../../components/Common";
 import { DateTimeField } from "../../components/DateTimeField";
 import { useAuth } from "../../context/AuthContext";
-import { useState } from "react";
-import { root, post, useList, date } from "./data";
-import { Table, Add, Editor } from "./common";
+import { timestamp } from "../../utils/localDateTime";
+import { adjacentMonth, calendarMonth, holidayTypes } from "./calendarMonth";
+import { Add, Table } from "./common";
+import { date, root, useList } from "./data";
+import {
+  HolidayEditor,
+  type Holiday,
+  type HolidayEdit,
+  type HolidayReceipt,
+} from "./HolidayEditor";
 
-import { Alert } from "../../components/Common";
-const kinds = { PUBLIC_HOLIDAY: "Ngày lễ", COMPANY_DAY_OFF: "Công ty nghỉ" };
-type Holiday = {
-  id: number;
-  date: string;
-  name: string;
-  dayType: keyof typeof kinds;
-  revisionNo: number;
-  active: boolean;
-};
+const weekdays = [
+  ["T2", "Thứ Hai"], ["T3", "Thứ Ba"], ["T4", "Thứ Tư"], ["T5", "Thứ Năm"],
+  ["T6", "Thứ Sáu"], ["T7", "Thứ Bảy"], ["CN", "Chủ nhật"],
+];
+
+const businessMonth = () => new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Ho_Chi_Minh" })
+  .format(new Date()).slice(0, 7);
+
 export function Calendar() {
   const { can } = useAuth();
-  const [lookup, find] = useState("");
-  const [month, change] = useState(() =>
-    new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Ho_Chi_Minh" })
-      .format(new Date())
-      .slice(0, 7),
-  );
-  const [edit, set] = useState<{ item?: Holiday; day?: string }>();
-  const [revision, reload] = useState(0),
-    [notice, message] = useState("");
-  const start = month + "-01",
-    first = new Date(start + "T00:00:00Z");
-  const length = new Date(
-    Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0),
-  ).getUTCDate();
-  const path = "calendar-days";
-  const found = useList<Holiday>(
-    lookup ? root + path + "/" + lookup : null,
-    revision,
-  );
-  const days = useList<Holiday[]>(
-    month
-      ? root + path + "?from=" + start + "&to=" + month + "-" + length
-      : null,
-    revision,
-  );
+  const canCorrect = can("attendance.correct_schedule_source", ["ORGANIZATION"]);
+  const [month, setMonth] = useState(businessMonth);
+  const [monthKey, refreshField] = useState(0);
+  const [showInactive, toggleInactive] = useState(false);
+  const [selected, select] = useState<number>();
+  const [edit, setEdit] = useState<HolidayEdit>();
+  const [revision, reload] = useState(0);
+  const [notice, setNotice] = useState<HolidayReceipt>();
+  const historyHeading = useRef<HTMLHeadingElement>(null);
+  const range = month ? calendarMonth(month) : null;
+  const path = root + "calendar-days";
+  const listed = useList<Holiday[]>(range
+    ? path + "?" + new URLSearchParams({ from: range.from, to: range.to, includeInactive: "true" })
+    : null, revision);
+  const history = useList<Holiday[]>(selected ? path + "/" + selected + "/revisions" : null, revision);
+  const current = history.data?.[0];
+  const byDate = new Map(listed.data?.map((item) => [item.date, item]));
+  const visible = listed.data?.filter((item) => item.active || showInactive);
+
+  function navigate(value: string) {
+    setMonth(value);
+    select(undefined);
+    setNotice(undefined);
+  }
+
+  function openHistory(id: number) {
+    select(id);
+    historyHeading.current?.focus();
+  }
+
   return (
-    <div className="panel ws-panel">
+    <div className="ws-calendar">
       <div className="ws-bar">
-        <h2>Lịch nghỉ cả ngày</h2>
-        <Add click={() => set({})}>Thêm ngày nghỉ</Add>
+        <h2>Lịch ngày nghỉ và ngày lễ</h2>
+        <Add click={() => setEdit({})}>Thêm ngày nghỉ</Add>
       </div>
-      <div className="ws-tools">
+      <div className="ws-calendar-month">
         <label>
           Tháng
-          <DateTimeField
-            kind="month"
-            required
-            key={revision}
-            defaultValue={month}
-            onValue={(value) => {
-              change(value);
-              message("");
-            }}
-          />
+          <DateTimeField key={monthKey} kind="month" defaultValue={month} onValue={navigate} />
         </label>
+        <button type="button" className="button button-secondary" onClick={() => {
+          navigate(adjacentMonth(month || businessMonth(), -1));
+          refreshField((n) => n + 1);
+        }}>
+          Tháng trước
+        </button>
+        <button type="button" className="button button-secondary" onClick={() => {
+          navigate(adjacentMonth(month || businessMonth(), 1));
+          refreshField((n) => n + 1);
+        }}>
+          Tháng sau
+        </button>
       </div>
       {notice && (
-        <Alert type="success" onClose={() => message("")}>
-          {notice}
+        <Alert type={notice.warning ? "warning" : "success"} onClose={() => setNotice(undefined)}>
+          {notice.text}
         </Alert>
       )}
-      {days.state}
-      {days.data && (
+      {listed.state}
+      {range && listed.data && (
+        <section className="panel ws-panel ws-calendar-panel" aria-label="Lịch theo tháng">
+          <table className="ws-calendar-grid" aria-label={"Lịch tháng " + month.slice(5) + "/" + month.slice(0, 4)}>
+            <thead>
+              <tr>{weekdays.map(([short, label]) => (
+                <th key={short} scope="col" aria-label={label}>{short}</th>
+              ))}</tr>
+            </thead>
+            <tbody>
+              {range.weeks.map((week, index) => (
+                <tr key={index}>
+                  {week.map((day, column) => {
+                    const item = day ? byDate.get(day) : undefined;
+                    return <td key={column}>
+                      {day && (
+                        <button
+                          type="button"
+                          className={item?.active ? "special" : undefined}
+                          aria-label={item
+                            ? date(day) + " · " + item.name + (item.active ? "" : " · Ngừng áp dụng")
+                            : date(day) + " · Thêm ngày nghỉ"}
+                          onClick={() => item ? openHistory(item.id) : setEdit({ day })}
+                        >
+                          {Number(day.slice(8))}
+                          {item?.active && <small>{item.name}</small>}
+                        </button>
+                      )}
+                    </td>;
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      )}
+      {visible && (
         <>
-          <div className="ws-grid">
-            {["T2", "T3", "T4", "T5", "T6", "T7", "CN"].map((d) => (
-              <strong key={d}>{d}</strong>
-            ))}
-            {Array.from({ length }, (_, i) => {
-              const day = month + "-" + String(i + 1).padStart(2, "0");
-              const item = days.data?.find((x) => x.date === day);
-              return (
-                <button
-                  key={day}
-                  style={
-                    i === 0
-                      ? { gridColumnStart: ((first.getUTCDay() + 6) % 7) + 1 }
-                      : undefined
-                  }
-                  aria-label={
-                    date(day) + " " + (item?.name ?? "Thêm ngày nghỉ")
-                  }
-                  className={item ? "special" : ""}
-                  onClick={() => set({ item, day })}
-                >
-                  {i + 1}
-                  {item && <small>{item.name}</small>}
-                </button>
-              );
-            })}
+          <div className="ws-bar">
+            <h2>Ngày nghỉ trong tháng</h2>
+            <label className="ws-calendar-toggle">
+              <input type="checkbox" checked={showInactive} onChange={(event) => toggleInactive(event.target.checked)} />
+              Hiện ngày đã ngừng áp dụng
+            </label>
           </div>
           <Table
-            heads={["Ngày", "Tên", "Loại", "Phiên bản", "Thao tác"]}
-            empty="Tháng này chưa có ngày nghỉ đặc biệt"
-            rows={days.data.map((h) => (
-              <tr key={h.id}>
-                <td>{date(h.date)}</td>
+            label="Danh sách ngày nghỉ"
+            empty={showInactive ? "Tháng này chưa có cấu hình ngày nghỉ" : "Tháng này chưa có ngày nghỉ đang áp dụng"}
+            heads={["Ngày", "Tên ngày nghỉ", "Thời lượng", "Thao tác"]}
+            rows={visible.map((item) => (
+              <tr key={item.id}>
+                <td>{date(item.date)}</td>
                 <td>
-                  {h.name}
-                  <small>ID {h.id}</small>
+                  <strong>{item.name}</strong>
+                  <small>{holidayTypes[item.dayType]} · v{item.revisionNo}{!item.active && " · Ngừng áp dụng"}</small>
                 </td>
-                <td>{kinds[h.dayType]}</td>
-                <td>v{h.revisionNo}</td>
+                <td>Cả ngày</td>
                 <td>
-                  <button
-                    className="text-button"
-                    onClick={() => set({ item: h, day: h.date })}
-                  >
-                    Điều chỉnh
-                  </button>
+                  <button className="text-button" aria-label={"Xem " + item.name}
+                    onClick={() => openHistory(item.id)}>Xem</button>
+                  <button className="text-button" aria-label={"Điều chỉnh " + item.name}
+                    onClick={() => setEdit({ item })}>Điều chỉnh</button>
                 </td>
               </tr>
             ))}
           />
         </>
       )}
-      <details>
-        <summary>Tra cứu theo ID, kể cả ngày đã ngừng áp dụng</summary>
-        <form
-          className="ws-tools"
-          onSubmit={(e) => {
-            e.preventDefault();
-            find(String(new FormData(e.currentTarget).get("id")));
-          }}
-        >
-          <label>
-            ID ngày nghỉ
-            <input name="id" required type="number" min="1" />
-          </label>
-          <button className="button button-secondary">Tra cứu</button>
-        </form>
-        {found.state}
-        {found.data && (
-          <div className="ws-bar">
-            {date(found.data.date)} · {found.data.name} ·{" "}
-            {found.data.active ? "Đang áp dụng" : "Ngừng áp dụng"}
-            <button
-              className="text-button"
-              onClick={() => set({ item: found.data, day: found.data?.date })}
-            >
-              Điều chỉnh ngày này
-            </button>
-          </div>
-        )}
-      </details>
-      {edit && (
-        <Editor
-          title={edit.item ? "Điều chỉnh ngày nghỉ" : "Thêm ngày nghỉ"}
-          close={() => set(undefined)}
-          save={async (v) => {
-            const h = edit.item;
-            const body = { name: v.name, dayType: v.dayType, reason: v.reason };
-            if (v.mode === "correct") {
-              const corrected = await post<{
-                calendarId: number;
-                corrections: unknown[];
-              }>(path + "/corrections", {
-                ...body,
-                workDate: v.date,
-                expectedRevisionNo: h?.revisionNo ?? -1,
-                active: h ? v.active === "true" : true,
-              });
-              change(v.date.slice(0, 7));
-              reload((n) => n + 1);
-              message(
-                "Đã hiệu chỉnh ngày #" +
-                  corrected.calendarId +
-                  " · " +
-                  corrected.corrections.length +
-                  " thay đổi nguồn lịch. Kiểm tra lịch sử từng nhân viên.",
-              );
-              set(undefined);
-              return;
-            }
-            const result = await post<Holiday>(
-              h ? path + "/" + h.id + "/adjustments" : path,
-              h
-                ? {
-                    ...body,
-                    expectedRevisionNo: h.revisionNo,
-                    active: v.active === "true",
-                  }
-                : { ...body, date: v.date },
-            );
-            change(result.date.slice(0, 7));
-            reload((n) => n + 1);
-            message(
-              (result.active ? "Đã lưu " : "Đã ngừng áp dụng ") +
-                result.name +
-                " · " +
-                date(result.date) +
-                " · ID " +
-                result.id,
-            );
-            set(undefined);
-          }}
-        >
-          <label>
-            Ngày
-            <DateTimeField
-              kind="date"
-              required
-              name="date"
-              readOnly={!!edit.item}
-              defaultValue={edit.day}
-            />
-          </label>
-          <label>
-            Loại ngày
-            <select name="dayType" defaultValue={edit.item?.dayType}>
-              {Object.entries(kinds).map(([id, label]) => (
-                <option key={id} value={id}>
-                  {label}
-                </option>
+      <p className="ws-note">
+        <strong>Bảo toàn nguồn chấm công. </strong>
+        Ngày nghỉ áp dụng cả ngày. Ca đã lưu vẫn được giữ để đối chiếu, Chủ nhật vẫn là ngày nghỉ thường.
+      </p>
+      <section className="panel ws-panel" aria-labelledby="ws-calendar-history">
+        <div className="ws-bar">
+          <h2 id="ws-calendar-history" tabIndex={-1} ref={historyHeading}>Lịch sử phiên bản ngày nghỉ</h2>
+          {selected && <button className="text-button" onClick={() => select(undefined)}>Đóng chi tiết</button>}
+        </div>
+        {!selected && <p>Chọn ngày nghỉ trên lịch hoặc trong danh sách để xem lịch sử.</p>}
+        {history.state}
+        {current && history.data && (
+          <>
+            <div className="ws-bar">
+              <strong>{date(current.date)} · {current.name} · #{current.id}</strong>
+              <div>
+                <button className="text-button" onClick={() => setEdit({ item: current })}>Điều chỉnh</button>
+                {canCorrect && <button className="text-button" onClick={() => setEdit({ item: current, correction: true })}>
+                  Hiệu chỉnh nguồn
+                </button>}
+              </div>
+            </div>
+            <Table label="Bảng lịch sử phiên bản ngày nghỉ"
+              heads={["Phiên bản", "Tên và loại ngày", "Trạng thái", "Thời điểm lưu", "Tài khoản"]}
+              rows={history.data.map((item) => (
+                <tr key={item.revisionNo}>
+                  <td>v{item.revisionNo}</td>
+                  <td>{item.name}<small>{holidayTypes[item.dayType]}</small></td>
+                  <td>{item.active ? "Đang áp dụng" : "Ngừng áp dụng"}</td>
+                  <td>{item.createdAt ? timestamp(item.createdAt) : "—"}</td>
+                  <td>{item.createdById === null ? "—" : "#" + item.createdById}</td>
+                </tr>
               ))}
-            </select>
-          </label>
-          <label>
-            Tên ngày nghỉ
-            <input
-              required
-              name="name"
-              maxLength={150}
-              defaultValue={edit.item?.name}
             />
-          </label>
-          {edit.item && (
-            <label>
-              Trạng thái
-              <select name="active" defaultValue={String(edit.item.active)}>
-                <option value="true">Áp dụng</option>
-                <option value="false">Ngừng áp dụng</option>
-              </select>
-            </label>
-          )}
-          {can("attendance.correct_schedule_source", ["ORGANIZATION"]) && (
-            <label className="wide">
-              Cách ghi
-              <select name="mode">
-                <option value="normal">Cập nhật thông thường</option>
-                <option value="correct">
-                  Hiệu chỉnh nguồn đã sử dụng cho toàn công ty
-                </option>
-              </select>
-            </label>
-          )}
-          <small className="wide">
-            Áp dụng cho toàn công ty. Ngày đã sử dụng hoặc đã khóa cần đối soát
-            riêng. Ngày ngừng áp dụng sẽ ẩn khỏi lịch.
-          </small>
-        </Editor>
-      )}
+          </>
+        )}
+        <details>
+          <summary>Tra cứu theo ID ngày nghỉ</summary>
+          <form className="ws-tools" onSubmit={(event) => {
+            event.preventDefault();
+            const id = Number(new FormData(event.currentTarget).get("id"));
+            if (Number.isSafeInteger(id) && id > 0) openHistory(id);
+          }}>
+            <label>ID ngày nghỉ<input name="id" required type="number" min="1" max={Number.MAX_SAFE_INTEGER} /></label>
+            <button className="button button-secondary">Tra cứu</button>
+          </form>
+        </details>
+      </section>
+      {edit && <HolidayEditor edit={edit} canCorrect={canCorrect} close={() => setEdit(undefined)}
+        saved={(receipt) => {
+          setEdit(undefined);
+          setMonth(receipt.day.slice(0, 7));
+          refreshField((n) => n + 1);
+          select(receipt.id);
+          setNotice(receipt);
+          reload((n) => n + 1);
+        }} />}
     </div>
   );
 }

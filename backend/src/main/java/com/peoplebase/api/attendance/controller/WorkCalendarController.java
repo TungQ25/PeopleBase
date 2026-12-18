@@ -30,13 +30,19 @@ public class WorkCalendarController {
     public List<CalendarDayResponse> list(
             @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
             @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
-            @RequestParam(required = false) CalendarDayType type, Authentication actor) {
-        return calendar.list(from, to, type, actor.getName());
+            @RequestParam(required = false) CalendarDayType type,
+            @RequestParam(defaultValue = "false") boolean includeInactive, Authentication actor) {
+        return calendar.list(from, to, type, includeInactive, actor.getName());
     }
 
     @GetMapping("/{id}")
     public CalendarDayResponse get(@PathVariable Long id, Authentication actor) {
         return calendar.get(id, actor.getName());
+    }
+
+    @GetMapping("/{id}/revisions")
+    public List<CalendarDayResponse> revisions(@PathVariable Long id, Authentication actor) {
+        return calendar.revisions(id, actor.getName());
     }
 
     @PostMapping

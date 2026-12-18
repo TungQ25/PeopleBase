@@ -21,6 +21,19 @@ public interface WorkCalendarRepository extends JpaRepository<WorkCalendarDay, L
             """,nativeQuery=true)
     List<CalendarState> states(@Param("from") LocalDate from,@Param("to") LocalDate to);
 
+    @Query(value = """
+            select d.id, d.calendar_date as "date", d.day_type as "dayType", d.name,
+                   d.created_by_id as "createdById", d.created_at as "createdAt", true as active, 0 as "revisionNo"
+            from work_calendar_days d where d.id=:id
+            union all
+            select d.id, d.calendar_date, a.day_type, a.name,
+                   a.created_by_id, a.created_at, a.active, a.revision_no
+            from work_calendar_days d join work_calendar_adjustments a on a.calendar_day_id=d.id
+            where d.id=:id
+            order by "revisionNo" desc
+            """, nativeQuery = true)
+    List<CalendarState> revisions(@Param("id") Long id);
+
     interface CalendarState {
         Long getId(); LocalDate getDate(); String getDayType(); String getName(); Long getCreatedById();
         Instant getCreatedAt(); boolean getActive(); int getRevisionNo();
