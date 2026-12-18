@@ -10787,6 +10787,76 @@ from attendance_manual_revision_days where revision_id=?
     }
 
     @Test
+    void dailyOverviewGuardsRowsAndCountsAndUsesPinnedResults() throws Exception {
+        Fixture f = fixture(true, true, false);
+        manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        manual.create(f.employee(), input(CHECK_OUT, 12, 0, 0), OWNER);
+        long period = reviewOneDay(f.schedule());
+        periodService.finalizePeriod(period, new FinalizeRequest(1L, "Overview fixture"), OWNER);
+        var path = "/api/attendance/daily-overview";
+        String viewer = member();
+        grant(viewer, "SELF", AttendanceReadService.VIEW);
+        mvc.perform(get(path).with(user(viewer)).param("workDate", DAY.toString())).andExpect(status().isForbidden());
+        grant(viewer, "ORGANIZATION", AttendanceReadService.VIEW);
+        mvc.perform(get(path).with(user(viewer)).param("workDate", DAY.toString()).param("size", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.summary.scheduledShifts").value(1))
+                .andExpect(jsonPath("$.summary.attended").value(1))
+                .andExpect(jsonPath("$.shifts.items[0].completion").value("COMPLETE"))
+                .andExpect(jsonPath("$.shifts.items[0].resultSource").value("FINALIZED"));
+        var appointmentDate = LocalDate.of(2020, 1, 2);
+        long teamManager = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        jdbc.update("update employee_assignments set effective_to=? where employee_id=?", appointmentDate, teamManager);
+        placement(teamManager, "TEAM_MANAGER", departmentId, teamId, appointmentDate, null);
+        jdbc.update("""
+                insert into manager_assignments(manager_id,team_id,management_level,effective_from)
+                values (?,?,'TEAM_MANAGER',?)
+                """, teamManager, teamId, appointmentDate);
+        String teamViewer = account(teamManager);
+        grant(teamViewer, "TEAM", AttendanceReadService.VIEW);
+        mvc.perform(get(path).with(user(teamViewer)).param("workDate", DAY.toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.shifts.total").value(1));
+        long otherTeam = id("insert into teams(code,name,department_id) values (?,?,?) returning id",code(),code(),departmentId);
+        long otherManager = joined(LocalDate.of(2020, 1, 1), departmentId, otherTeam);
+        jdbc.update("update employee_assignments set effective_to=? where employee_id=?", appointmentDate, otherManager);
+        placement(otherManager, "TEAM_MANAGER", departmentId, otherTeam, appointmentDate, null);
+        jdbc.update("""
+                insert into manager_assignments(manager_id,team_id,management_level,effective_from)
+                values (?,?,'TEAM_MANAGER',?)
+                """, otherManager, otherTeam, appointmentDate);
+        String otherTeamViewer = account(otherManager);
+        grant(otherTeamViewer, "TEAM", AttendanceReadService.VIEW);
+        mvc.perform(get(path).with(user(otherTeamViewer)).param("workDate", DAY.toString()).param("departmentId", String.valueOf(departmentId)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.shifts.total").value(0))
+                .andExpect(jsonPath("$.summary.scheduledShifts").value(0));
+        long departmentManager = joined(LocalDate.of(2020, 1, 1), departmentId, otherTeam);
+        jdbc.update("update employee_assignments set effective_to=? where employee_id=?", appointmentDate, departmentManager);
+        placement(departmentManager, "DEPARTMENT_MANAGER", departmentId, otherTeam, appointmentDate, null);
+        jdbc.update("""
+                insert into manager_assignments(manager_id,department_id,management_level,effective_from)
+                values (?,?,'DEPARTMENT_MANAGER',?)
+                """, departmentManager, departmentId, appointmentDate);
+        String departmentViewer = account(departmentManager);
+        grant(departmentViewer, "DEPARTMENT", AttendanceReadService.VIEW);
+        mvc.perform(get(path).with(user(departmentViewer)).param("workDate", DAY.toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.shifts.total").value(1));
+        jdbc.update("update employee_assignments set effective_to=? where employee_id=?", DAY, f.employee());
+        placement(f.employee(), "CEO", null, null, DAY, DAY.plusDays(1));
+        placement(f.employee(), "EMPLOYEE", departmentId, teamId, DAY.plusDays(1), null);
+        mvc.perform(get(path).with(user(viewer)).param("workDate", DAY.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.summary.scheduledShifts").value(0))
+                .andExpect(jsonPath("$.summary.blockingIssues").value(0))
+                .andExpect(jsonPath("$.shifts.total").value(0));
+        grant(viewer, "ORGANIZATION", AttendanceReadService.PROTECTED);
+        mvc.perform(get(path).with(user(viewer)).param("workDate", DAY.toString()).param("page", "1").param("size", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.summary.attended").value(1))
+                .andExpect(jsonPath("$.shifts.total").value(1))
+                .andExpect(jsonPath("$.shifts.items").isEmpty());
+    }
+
+    @Test
     void readerChecksCurrentProtectedTargetEvenWhenHistoricalDayIsOrdinary() {
         Fixture f = fixture(true, true, false);
         var raw = manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
