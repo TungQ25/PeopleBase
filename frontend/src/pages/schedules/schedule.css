@@ -15,6 +15,27 @@
   padding: 22px;
   margin: 16px 0;
 }
+.ws-overview {
+  margin-top: 16px;
+}
+.ws-overview .ws-scroll {
+  background: var(--surface);
+}
+.ws-overview .ws-note strong {
+  display: block;
+  margin-bottom: 4px;
+}
+.ws-overview-summary {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+@media (max-width: 1100px) {
+  .ws-overview-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.ws .ws-assignment-view {
+  justify-content: flex-end;
+}
 .ws-bar {
   justify-content: space-between;
   margin: 12px 0;

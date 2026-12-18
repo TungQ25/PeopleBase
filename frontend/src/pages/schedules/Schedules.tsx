@@ -1,5 +1,13 @@
 import { DateTimeField } from "../../components/DateTimeField";
-import { scheduleName, post, date, slots, type Slot } from "./data";
+import {
+  date,
+  post,
+  root,
+  scheduleName,
+  slots,
+  useList,
+  type Slot,
+} from "./data";
 import { useState } from "react";
 import { Modal } from "../../components/Common";
 import { Add, Table, Editor, type Saved } from "./common";
@@ -17,91 +25,117 @@ export type Schedule = {
 };
 const week = [1, 2, 3, 4, 5, 6];
 const halves = Object.keys(slots) as Slot[];
-export function Schedules({
-  items,
-  shifts,
-  saved,
-}: {
-  items: Schedule[];
-  shifts: Shift[];
-  saved: Saved;
-}) {
+export function Schedules({ saved }: { saved: Saved }) {
+  const catalog = useList<Schedule[]>(root + "work-schedules");
+  const shiftCatalog = useList<Shift[]>(root + "shifts");
+  const shifts = shiftCatalog.data ?? [];
   const [query, search] = useState(""),
     [edit, set] = useState<Schedule | null>(),
     [detail, show] = useState<Schedule>();
-  const filtered = items.filter((s) =>
-    (s.code + " " + s.name).toLowerCase().includes(query.trim().toLowerCase()),
+  const term = query.trim().toLowerCase();
+  const filtered = catalog.data?.filter((s) =>
+    (s.code + " " + s.name).toLowerCase().includes(term),
   );
   const names = new Map(shifts.map((s) => [s.id, s.name + " · " + s.code]));
-  const count = (slot: Slot) => shifts.filter((s) => s.slot === slot).length;
+  const scheduleCount = catalog.data
+    ? new Set(catalog.data.map((s) => s.code)).size
+    : undefined;
+  const summary = [
+    { label: "Ca trong danh mục", value: shiftCatalog.data?.length },
+    { label: "Lịch làm việc", value: scheduleCount },
+    { label: "Nhân viên đã phân công", unavailable: true },
+    { label: "Vấn đề chặn chốt công", unavailable: true },
+  ];
   return (
     <>
-      <div className="summary-grid">
-        {[
-          ["Tổng số ca", shifts.length],
-          ["Ca sáng", count("MORNING_SHIFT")],
-          ["Ca chiều", count("AFTERNOON_SHIFT")],
-          ["Phiên bản lịch", items.length],
-        ].map(([label, n]) => (
+      <div className="summary-grid ws-overview-summary">
+        {summary.map(({ label, value, unavailable }) => (
           <div key={label}>
             {label}
-            <strong>{n}</strong>
+            <strong>{value ?? "—"}</strong>
+            {unavailable && <small>Chưa có số liệu tổng hợp</small>}
           </div>
         ))}
       </div>
-      <div className="panel ws-panel">
+      <div className="ws-overview">
         <div className="ws-bar">
-          <h2>Lịch tuần</h2>
-          <Add click={() => set(null)}>Tạo lịch</Add>
+          <h2>Danh sách lịch làm việc</h2>
+          {catalog.data && shiftCatalog.data && (
+            <Add click={() => set(null)}>Tạo lịch</Add>
+          )}
         </div>
-        <label>
-          Tìm lịch
-          <input
-            type="search"
-            placeholder="Tên hoặc mã lịch"
-            value={query}
-            onChange={(e) => search(e.target.value)}
-          />
-        </label>
-        <Table
-          key={query}
-          heads={[
-            "Lịch làm việc",
-            "Ngày có ca",
-            "Số ca / tuần",
-            "Dùng từ",
-            "Thao tác",
-          ]}
-          rows={filtered.map((s) => (
-            <tr key={s.id}>
-              <td>
-                <strong>{s.name}</strong>
-                <small>
-                  {s.code} · v{s.revisionNo} · ID {s.id}
-                </small>
-              </td>
-              <td>
-                {week
-                  .filter((d) => s.days.some((a) => a.weekday === d))
-                  .map((d) => "T" + (d + 1))
-                  .join(" · ") || "Nghỉ cả tuần"}
-              </td>
-              <td>{s.days.length}</td>
-              <td>{s.availableFrom ? date(s.availableFrom) : "—"}</td>
-              <td>
-                <button className="text-button" onClick={() => show(s)}>
-                  Chi tiết
-                </button>
-                <button className="text-button" onClick={() => set(s)}>
-                  Phiên bản mới
-                </button>
-              </td>
-            </tr>
-          ))}
-        />
+        {shiftCatalog.state}
+        {catalog.state}
+        {filtered && (
+          <>
+            <label>
+              Tìm kiếm
+              <input
+                type="search"
+                placeholder="Tên hoặc mã lịch"
+                value={query}
+                onChange={(e) => search(e.target.value)}
+              />
+            </label>
+            <Table
+              key={term}
+              empty={term ? "Không tìm thấy lịch phù hợp" : "Chưa có lịch làm việc"}
+              heads={[
+                "Lịch làm việc",
+                "Lịch tuần",
+                "Ca làm việc",
+                "Phiên bản",
+                "Thao tác",
+              ]}
+              rows={filtered.map((s) => (
+                <tr key={s.id}>
+                  <td>
+                    <strong>{s.name}</strong>
+                    <small>{s.code}</small>
+                  </td>
+                  <td>
+                    {week
+                      .filter((d) => s.days.some((a) => a.weekday === d))
+                      .map((d) => "T" + (d + 1))
+                      .join(" · ") || "Nghỉ cả tuần"}
+                  </td>
+                  <td>
+                    {halves
+                      .filter((slot) => s.days.some((day) => day.slot === slot))
+                      .map((slot) => slots[slot])
+                      .join(" / ") || "Không có ca"}
+                  </td>
+                  <td>
+                    v{s.revisionNo}
+                    {s.availableFrom && <small>Từ {date(s.availableFrom)}</small>}
+                  </td>
+                  <td>
+                    <button
+                      className="text-button"
+                      aria-label={"Xem " + scheduleName(s)}
+                      onClick={() => show(s)}
+                    >
+                      Xem
+                    </button>
+                    {shiftCatalog.data && (
+                      <button
+                        className="text-button"
+                        aria-label={"Tạo phiên bản từ " + scheduleName(s)}
+                        onClick={() => set(s)}
+                      >
+                        Tạo phiên bản
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            />
+          </>
+        )}
         <p className="ws-note">
-          Chủ nhật nghỉ cố định. Khi đổi lịch, hãy kiểm tra phiên bản đã phân
-          công cho nhân viên.
+          <strong>Bảo toàn cấu hình lịch</strong>
+          Lịch tuần dùng ca trong danh mục. Chủ nhật luôn là ngày nghỉ thường.
+          Thay đổi lịch tạo phiên bản mới và giữ lịch sử.
         </p>
       </div>
       {detail && (

@@ -1,20 +1,24 @@
+import { useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import { Alert, PageHeader } from "../../components/Common";
+import { useAuth } from "../../context/AuthContext";
+import { vi } from "../../locale/vi";
+import { navigationItems, navigationState } from "../../routes/navigation";
+import { canViewPeriods } from "../../routes/permissions";
 import { Cycles } from "../attendance/Cycles";
 import { Periods } from "../attendance/Periods";
-import { canViewPeriods } from "../../routes/permissions";
-import { WorkDays } from "./WorkDays";
-import { Calendar } from "./Calendar";
 import { Assignments } from "./Assignments";
-import { useState } from "react";
-import { useSearchParams } from "react-router-dom";
-import { useAuth } from "../../context/AuthContext";
-import { PageHeader, Alert } from "../../components/Common";
+import { Calendar } from "./Calendar";
+import { Schedules } from "./Schedules";
+import { Shifts, type Shift } from "./Shifts";
+import { WorkDays } from "./WorkDays";
 import { root, useList } from "./data";
 
-import { Shifts, type Shift } from "./Shifts";
-
-import { Schedules, type Schedule } from "./Schedules";
-
 import "./schedule.css";
+
+const attendanceRecords = navigationItems.find(
+  (item) => item.id === "attendance-management",
+);
 
 export function SchedulePage() {
   const { account, can } = useAuth();
@@ -22,29 +26,26 @@ export function SchedulePage() {
   const [notice, set] = useState<{ tab: string; message: string }>();
   const [revision, refresh] = useState(0);
   const manage = can("attendance.manage_schedule", ["ORGANIZATION"]);
+  const canAssign = can("attendance.manage_assignment", ["ORGANIZATION"]);
+  const canSeeDays =
+    can("attendance.preview_schedule", ["ORGANIZATION"]) ||
+    can("attendance.view_schedule_source", [
+      "TEAM",
+      "DEPARTMENT",
+      "ORGANIZATION",
+    ]);
   const tabs = [
-    { id: "week", label: "Lịch tuần", allowed: manage },
+    { id: "week", label: "Lịch làm việc", allowed: manage },
     { id: "shifts", label: "Ca làm việc", allowed: manage },
     {
       id: "assign",
       label: "Phân công",
-      allowed: can("attendance.manage_assignment", ["ORGANIZATION"]),
+      allowed: canAssign || canSeeDays,
     },
     {
       id: "calendar",
       label: "Ngày nghỉ",
       allowed: can("attendance.manage_calendar", ["ORGANIZATION"]),
-    },
-    {
-      id: "days",
-      label: "Lịch nhân viên",
-      allowed:
-        can("attendance.preview_schedule", ["ORGANIZATION"]) ||
-        can("attendance.view_schedule_source", [
-          "TEAM",
-          "DEPARTMENT",
-          "ORGANIZATION",
-        ]),
     },
     {
       id: "cycles",
@@ -57,17 +58,39 @@ export function SchedulePage() {
       allowed: canViewPeriods(account?.grants),
     },
   ].filter((t) => t.allowed);
-  const active = tabs.find((t) => t.id === params.get("tab")) ?? tabs[0];
+  const tab = params.get("tab");
+  const active =
+    tabs.find((t) => t.id === (tab === "days" && canSeeDays ? "assign" : tab)) ??
+    tabs[0];
+  if (!active) return null;
+  const showDays =
+    canSeeDays &&
+    (!canAssign || tab === "days" || params.get("view") === "employee-schedule");
+  const canOpenRecords =
+    attendanceRecords &&
+    navigationState(
+      account?.grants,
+      attendanceRecords,
+      undefined,
+      account?.navigationContext,
+    ) === "enabled";
+
   function saved(message: string) {
     set({ tab: active.id, message });
     refresh((n) => n + 1);
   }
-  if (!active) return null;
   return (
     <div className="page ws">
       <PageHeader
-        title="Lịch làm việc"
-        description="Thiết lập ca và quản lý lịch theo ngày hiệu lực."
+        title={vi.navigation.workScheduleAndClosing}
+        description="Quản lý lịch làm việc dùng chung và kỳ công."
+        action={
+          canOpenRecords && (
+            <Link className="button button-secondary" to={attendanceRecords.to}>
+              {attendanceRecords.label}
+            </Link>
+          )
+        }
       />
       <nav className="page-tabs" aria-label="Quản lý lịch">
         {tabs.map((t) => (
@@ -96,38 +119,39 @@ export function SchedulePage() {
           revision,
         ])}
       >
-        {(active.id === "week" || active.id === "shifts") && (
-          <Catalog saved={saved} week={active.id === "week"} />
+        {active.id === "week" && <Schedules saved={saved} />}
+        {active.id === "shifts" && <ShiftCatalog saved={saved} />}
+        {active.id === "assign" && (
+          <>
+            {canAssign && canSeeDays && (
+              <div className="ws-bar ws-assignment-view">
+                <button
+                  type="button"
+                  className="button button-secondary"
+                  onClick={() =>
+                    change(
+                      showDays
+                        ? { tab: "assign" }
+                        : { tab: "assign", view: "employee-schedule" },
+                    )
+                  }
+                >
+                  {showDays ? "Về phân công" : "Xem lịch nhân viên"}
+                </button>
+              </div>
+            )}
+            {showDays ? <WorkDays /> : <Assignments />}
+          </>
         )}
-        {active.id === "assign" && <Assignments />}
         {active.id === "calendar" && <Calendar />}
         {active.id === "cycles" && <Cycles />}
         {active.id === "periods" && <Periods />}
-        {active.id === "days" && <WorkDays />}
       </section>
     </div>
   );
 }
-function Catalog({
-  saved,
-  week,
-}: {
-  week: boolean;
-  saved: (m: string) => void;
-}) {
+function ShiftCatalog({ saved }: { saved: (message: string) => void }) {
   const shifts = useList<Shift[]>(root + "shifts");
-  const schedules = useList<Schedule[]>(week ? root + "work-schedules" : null);
-  if (week)
-    return (
-      shifts.state ??
-      schedules.state ?? (
-        <Schedules
-          shifts={shifts.data ?? []}
-          items={schedules.data ?? []}
-          saved={saved}
-        />
-      )
-    );
   return (
     <div className="panel ws-panel">
       {shifts.state ?? <Shifts saved={saved} items={shifts.data ?? []} />}
