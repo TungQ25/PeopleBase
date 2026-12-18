@@ -4,6 +4,7 @@ import com.peoplebase.api.attendance.dto.AttendancePeriodDtos.*;
 import com.peoplebase.api.attendance.dto.AttendanceReadDtos.Page;
 import com.peoplebase.api.attendance.entity.AttendanceCycle;
 import com.peoplebase.api.attendance.entity.AttendancePeriod;
+import com.peoplebase.api.attendance.entity.AttendancePeriodVersion;
 import com.peoplebase.api.attendance.repository.*;
 import com.peoplebase.api.attendance.service.AttendancePeriodFoundation.*;
 import com.peoplebase.api.auth.service.AuthorizationService;
@@ -31,6 +32,7 @@ public class AttendancePeriodQueryService {
     private final Clock clock;
     private final AttendancePeriodService commands;
     private final JdbcTemplate jdbc;
+    private final AttendancePublicationRepository publications;
 
     public PeriodWorkspace workspace(Long cycleId, AttendancePeriod.State state, LocalDate from, LocalDate to,
                                      int page, int size, String username) {
@@ -60,6 +62,43 @@ public class AttendancePeriodQueryService {
         var period = requirePeriod(id);
         var scope = viewScope(actor,period);
         return workspaceItem(actor,period,cycleOption(period.getCycleId()),scope);
+    }
+
+    public PublishedResults publishedResults(long id,int sequence,int page,int size,String username) {
+        publishedPage(page,size);
+        var actor = manager(username);
+        var period = requirePeriod(id);
+        viewScope(actor,period);
+        var version = sealedVersion(id,sequence);
+        var summary = publications.summary(version.periodVersionId());
+        var rows = publications.results(version.periodVersionId(),size,(long)page*size);
+        return new PublishedResults(id,version,summary,new Page<>(page,size,summary.resultCount(),rows));
+    }
+
+    public PublicationComparison compare(long id,int fromVersion,int toVersion,int page,int size,String username) {
+        publishedPage(page,size);
+        if (fromVersion<=0 || fromVersion>=toVersion)
+            throw new BusinessRuleException("Chọn hai phiên đã chốt theo thứ tự trước và sau.");
+        var actor = manager(username);
+        var period = requirePeriod(id);
+        viewScope(actor,period);
+        var before = sealedVersion(id,fromVersion);
+        var after = sealedVersion(id,toVersion);
+        long left=before.periodVersionId(), right=after.periodVersionId();
+        var counts = publications.counts(left,right);
+        return new PublicationComparison(id,before,after,publications.summary(left),publications.summary(right),
+                counts.added(),counts.removed(),counts.resultChanged(),counts.sourceOnly(),counts.employees(),counts.sourceDays(),
+                new Page<>(page,size,counts.total(),publications.changes(left,right,size,(long)page*size)));
+    }
+
+    private void publishedPage(int page,int size) {
+        if (page<0 || size<1 || size>100) throw new BusinessRuleException("Cần page không âm và size từ 1 đến 100.");
+    }
+
+    private PeriodRevision sealedVersion(long id,int number) {
+        if (number<=0) throw new BusinessRuleException("Số phiên đã chốt phải lớn hơn 0.");
+        return periods.findVersion(id,number).filter(v -> v.getSealed()).map(this::revision)
+                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy phiên đã chốt của kỳ công."));
     }
 
     public ReconciliationPreview preview(long id,long expectedVersion,LocalDate from,LocalDate to,String username) {
@@ -148,9 +187,22 @@ public class AttendancePeriodQueryService {
         boolean finalized = state==AttendancePeriod.State.FINALIZED;
         boolean canReview = (state==AttendancePeriod.State.OPEN || state==AttendancePeriod.State.REOPENED)
                 && foundation.canAccess(actor,Action.MANAGE,scope.targets());
+        boolean reopenAuthority = finalized && foundation.canAccess(actor,Action.REOPEN,scope.targets());
+        String reopenBlocker = reopenAuthority ? reopenBlocker(period) : null;
         return new PeriodItem(toSummary(period),cycle,finalized ? 0 : coverage.blockingIssueIds(period.getId()).size(),
                 canReview,!finalized && foundation.canAccess(actor,Action.RECONCILE,scope.targets()),
-                state==AttendancePeriod.State.REVIEWING && foundation.canAccess(actor,Action.FINALIZE,scope.targets()));
+                state==AttendancePeriod.State.REVIEWING && foundation.canAccess(actor,Action.FINALIZE,scope.targets()),
+                reopenAuthority && reopenBlocker==null,reopenBlocker);
+    }
+
+    private String reopenBlocker(AttendancePeriod period) {
+        var number=period.getCurrentFinalizedVersionNo();
+        if(number==null) return "Chưa xác minh được phiên đã chốt để mở lại.";
+        var sealed=periods.findVersion(period.getId(),number)
+                .filter(v->v.getSealed() && !v.getFinalizedAt().isAfter(clock.instant()));
+        if (sealed.isEmpty()) return "Chưa xác minh được phiên đã chốt để mở lại.";
+        return coverage.reopenBlocked(period.getId(),sealed.get().getId())
+                ? "Cần đối soát nguồn đã chốt và dữ liệu phụ thuộc trước khi mở lại kỳ." : null;
     }
 
     public List<PeriodSummary> list(long cycleId, LocalDate from, LocalDate to, String username) {
@@ -175,12 +227,15 @@ public class AttendancePeriodQueryService {
 
     public PeriodHistory history(long id, String username) {
         var header = detail(id, username);
-        var versions = periods.findVersions(id).stream().map(v -> new PeriodRevision(
-                v.getId(), v.getVersionNo(), v.getSealed(), v.getReviewedById(), v.getReviewedAt(),
-                v.getFinalizedById(), v.getFinalizedAt())).toList();
+        var versions = periods.findVersions(id).stream().map(this::revision).toList();
         var reopens = periods.findReopens(id).stream().map(r -> new ReopenEvent(r.getVersionNo(),
                 r.getReopenedById(), r.getReopenedAt(), r.getReason())).toList();
         return new PeriodHistory(header, versions, reopens, coverage.events(id));
+    }
+
+    private PeriodRevision revision(AttendancePeriodVersion v) {
+        return new PeriodRevision(v.getId(),v.getVersionNo(),v.getSealed(),v.getReviewedById(),v.getReviewedAt(),
+                v.getFinalizedById(),v.getFinalizedAt());
     }
 
     private long viewer(String username) {

@@ -63,6 +63,18 @@ public class AttendancePeriodController {
         return queries.history(id, actor.getName());
     }
 
+    @GetMapping("/{id}/versions/{sequence}/results")
+    public PublishedResults results(@PathVariable long id,@PathVariable int sequence,
+            @RequestParam(defaultValue="0") int page,@RequestParam(defaultValue="20") int size,Authentication actor) {
+        return queries.publishedResults(id,sequence,page,size,actor.getName());
+    }
+
+    @GetMapping("/{id}/version-comparison")
+    public PublicationComparison compare(@PathVariable long id,@RequestParam int fromVersion,@RequestParam int toVersion,
+            @RequestParam(defaultValue="0") int page,@RequestParam(defaultValue="20") int size,Authentication actor) {
+        return queries.compare(id,fromVersion,toVersion,page,size,actor.getName());
+    }
+
     @GetMapping("/{id}/finalization-readiness")
     public Readiness readiness(@PathVariable long id, Authentication actor) {
         return readiness.read(id, actor.getName());

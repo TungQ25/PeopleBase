@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {cycleEnd,reconcileDates} from "../src/pages/attendance/periodRules.ts";
 import {postLoginPath} from "../src/routes/navigation.ts";
 import {currentReadiness} from "../src/pages/attendance/periodData.ts";
+import {latestPublications,validPublicationPair} from "../src/pages/attendance/publishedPeriodData.ts";
 test("period end uses configured month and exclusive coverage",()=>{
  const c={startDay:26,endDay:25,endMonthOffset:1,effectiveFrom:"2027-12-01",effectiveTo:"2028-03-01"};
  assert.equal(cycleEnd(c,"2027-12-26"),"2028-01-25");
@@ -41,4 +42,13 @@ test("the period workspace discards readiness for a different state or version",
  assert.equal(currentReadiness({...period,version:3},check),undefined);
  assert.equal(currentReadiness({...period,id:5},check),undefined);
  assert.equal(currentReadiness({...period,state:"FINALIZED"},check),undefined);
+});
+
+test("comparison selects distinct sealed versions in chronological order",()=>{
+ const versions=[{versionNo:1,sealed:true},{versionNo:2,sealed:true},{versionNo:3,sealed:false}];
+ assert.deepEqual(latestPublications(versions).map(version=>version.versionNo),[2,1]);
+ assert.equal(validPublicationPair(1,2,versions),true);
+ assert.equal(validPublicationPair(1,3,versions),false);
+ assert.equal(validPublicationPair(2,1,versions),false);
+ assert.equal(validPublicationPair(2,2,versions),false);
 });

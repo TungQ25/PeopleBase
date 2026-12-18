@@ -3,7 +3,8 @@ import type { Period } from "./periodRules";
 
 export const periodRoot = "/api/attendance/periods";
 export type CycleOption = {id:number;code:string;revisionNo:number};
-export type PeriodItem = {period:Period;cycle:CycleOption;openPeriodIssues:number;canReview:boolean;canReconcile:boolean;canFinalize:boolean};
+export type PeriodItem = {period:Period;cycle:CycleOption;openPeriodIssues:number;canReview:boolean;canReconcile:boolean;canFinalize:boolean;
+  canReopen:boolean;reopenBlocker:string|null};
 export type PeriodWorkspace = {businessDate:string;timezone:string;cycles:CycleOption[];periods:Page<PeriodItem>};
 export type BlockedDay = {workDate:string;issueIds:number[];reasons:string[]};
 export type Readiness = {

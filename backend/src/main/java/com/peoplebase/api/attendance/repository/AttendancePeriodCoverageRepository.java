@@ -20,14 +20,17 @@ public class AttendancePeriodCoverageRepository {
 
     public List<PeriodEvent> events(long id) {
         return jdbc.query("""
-                select action,actor_id,occurred_at,reason,(after_data->'values'->>'periodVersionId')::bigint
+                select action,actor_id,occurred_at,reason,(after_data->'values'->>'periodVersionId')::bigint,
+                    after_data->'values'->>'previousState',after_data->'values'->>'state',
+                    after_data->'values'->>'previousVersion',after_data->'values'->>'version'
                 from audit_logs where entity_type='AttendancePeriod' and entity_id=?
                 and action in ('ATTENDANCE_PERIOD_CREATED','ATTENDANCE_PERIOD_REVIEW_STARTED',
                                'ATTENDANCE_PERIOD_FINALIZED','ATTENDANCE_PERIOD_REOPENED','ATTENDANCE_PERIOD_RECONCILIATION_QUEUED')
                 order by id
                 """, (rs, i) -> new PeriodEvent(rs.getString(1), rs.getLong(2),
                 rs.getObject(3, java.time.LocalDateTime.class).toInstant(java.time.ZoneOffset.UTC),
-                rs.getString(4), rs.getObject(5, Long.class)), id);
+                rs.getString(4), rs.getObject(5, Long.class),rs.getString(6),rs.getString(7),
+                rs.getString(8),rs.getString(9)), id);
     }
 
     public record Day(long employeeId, LocalDate date, long scheduleId, Long assignmentId,

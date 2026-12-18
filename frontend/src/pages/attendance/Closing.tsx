@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState,type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { Alert,TableScroll } from "../../components/Common";
 import { useAuth } from "../../context/AuthContext";
@@ -8,6 +8,9 @@ import { date,nextDate } from "../my-attendance/format";
 import { post,useData } from "../my-attendance/data";
 import { Command } from "./Command";
 import { BulkPeriod } from "./BulkPeriod";
+import { PeriodDecision } from "./PeriodDecision";
+import { PeriodAudit } from "./PeriodHistory";
+import type { History } from "./publishedPeriodData";
 import { canPublish } from "./periodRules";
 import { currentReadiness,periodRoot,type PeriodItem,type Readiness,type ReconciliationProgress } from "./periodData";
 
@@ -29,17 +32,12 @@ const issueGroups = {
   PENDING_CORRECTION:"Hiệu chỉnh công đang chờ",
   ATTENDANCE_CALCULATION_PENDING:"Tính công đang chờ nguồn",
 };
-const eventNames:Record<string,string> = {
-  ATTENDANCE_PERIOD_CREATED:"Tạo kỳ",
-  ATTENDANCE_PERIOD_REVIEW_STARTED:"Bắt đầu rà soát",
-  ATTENDANCE_PERIOD_RECONCILIATION_QUEUED:"Xếp lịch tính lại",
-};
-type PeriodAudit = {events:{action:string;actorId:number;occurredAt:string;reason:string;periodVersionId:number|null}[]};
 const explain = (code:string) => causes[code] ?? code;
 
-export function Closing({item,businessDate,timezone,startReview,done,revision,reload,requestKey,setRequestKey}:{
+export function Closing({item,businessDate,timezone,startReview,done,revision,reload,requestKey,setRequestKey,history,historyState}:{
   item:PeriodItem;businessDate:string;timezone:string;startReview:boolean;done:(text:string)=>void;revision:number;
   reload:()=>void;requestKey?:string;setRequestKey:(key:string)=>void;
+  history?:History;historyState:ReactNode;
 }) {
   const {account} = useAuth();
   const p = item.period;
@@ -50,12 +48,10 @@ export function Closing({item,businessDate,timezone,startReview,done,revision,re
   const live = currentReadiness(p,readiness.data);
   const progress = useData<ReconciliationProgress|null>(root+"/reconciliation-progress" +
     (requestKey ? "?"+new URLSearchParams({requestKey}) : ""),revision);
-  const audit = useData<PeriodAudit>(root+"/history",revision);
   const canReconcile = item.canReconcile && p.startDate <= businessDate;
   const canFinalize = !!live && item.canFinalize && canPublish(p,live);
   const canOpenAttendance = canOpenRoute(account?.grants,"attendance");
   const canOpenOvertime = canOpenRoute(account?.grants,"overtime");
-  const eventList = (audit.data?.events ?? []).filter(e => eventNames[e.action]).slice(-8).reverse();
   return <>
     <section className="panel" aria-label="Điều kiện chốt công">
       <h3>Điều kiện chốt công</h3>
@@ -115,16 +111,8 @@ export function Closing({item,businessDate,timezone,startReview,done,revision,re
         </dl>
       </div>}
     </section>
-    <section className="panel" aria-label="Lịch sử xử lý kỳ">
-      <h3>Lịch sử xử lý kỳ</h3>
-      {audit.state}
-      {audit.data && (eventList.length ? <ol className="am-log-history">{eventList.map((event,index) => <li key={event.occurredAt+index}>
-        <strong>{eventNames[event.action]}</strong>
-        <p>{timestamp(event.occurredAt,timezone)} · Tài khoản #{event.actorId}
-          {event.periodVersionId && " · Bản ghi phiên #"+event.periodVersionId}</p>
-        <p>{event.reason}</p>
-      </li>)}</ol> : <p>Chưa có sự kiện rà soát hoặc tính lại.</p>)}
-    </section>
+    {historyState}
+    {history && <PeriodAudit events={history.events.slice(-8)} timezone={timezone} />}
     {action === "review" && item.canReview && <Command title={"Bắt đầu rà soát kỳ #"+p.id} containerClassName="am-manual-dialog"
       close={() => select(undefined)} done={done} submit={async (_,__,reason) => {
         const receipt = await post<{reviewVersionNo:number}>(root+"/review",{reason,expectedVersion:p.version});
@@ -136,12 +124,7 @@ export function Closing({item,businessDate,timezone,startReview,done,revision,re
         select(undefined);
         done(`Đã xếp hàng ${receipt.taskCount} tác vụ cho ${receipt.employeeCount} nhân viên.`);
       }} />}
-    {action === "finalize" && canFinalize && <Command title={"Chốt kỳ #"+p.id} close={() => select(undefined)} done={done}
-      submit={async (_,__,reason) => {
-        const result = await post<{currentFinalizedVersionNo:number;employeeCount:number}>(root+"/finalize",{reason,expectedVersion:p.version});
-        return `Đã chốt kỳ #${p.id} · Phiên ${result.currentFinalizedVersionNo} · ${result.employeeCount} nhân viên.`;
-      }}>
-      <p>{date(p.startDate)} – {date(p.endDate)} · Ghi chính thức phiên {(p.currentFinalizedVersionNo ?? 0)+1}.</p>
-    </Command>}
+    {action === "finalize" && canFinalize && <PeriodDecision item={item} action="finalize" timezone={timezone}
+      close={() => select(undefined)} refresh={() => {select(undefined);reload();}} saved={text => {select(undefined);done(text);}} />}
   </>;
 }

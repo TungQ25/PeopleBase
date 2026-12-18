@@ -3,6 +3,7 @@ package com.peoplebase.api.attendance.dto;
 import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.peoplebase.api.attendance.entity.AttendancePeriod.State;
 import jakarta.validation.constraints.*;
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
@@ -16,7 +17,8 @@ public final class AttendancePeriodDtos {
                                 long version, Integer currentFinalizedVersionNo, long createdById, Instant createdAt) {}
     public record CycleOption(long id, String code, int revisionNo) {}
     public record PeriodItem(PeriodSummary period, CycleOption cycle, long openPeriodIssues,
-                             boolean canReview, boolean canReconcile, boolean canFinalize) {}
+                             boolean canReview, boolean canReconcile, boolean canFinalize,
+                             boolean canReopen, String reopenBlocker) {}
     public record PeriodWorkspace(LocalDate businessDate, String timezone, List<CycleOption> cycles,
                                   AttendanceReadDtos.Page<PeriodItem> periods) {}
     public record ScheduleRef(long id, String name) {}
@@ -32,9 +34,29 @@ public final class AttendancePeriodDtos {
     public record PeriodRevision(long periodVersionId, int versionNo, boolean sealed, Long reviewedById,
                                  Instant reviewedAt, Long finalizedById, Instant finalizedAt) {}
     public record ReopenEvent(int versionNo, long reopenedById, Instant reopenedAt, String reason) {}
-    public record PeriodEvent(String action, long actorId, Instant occurredAt, String reason, Long periodVersionId) {}
+    public record PeriodEvent(String action, long actorId, Instant occurredAt, String reason, Long periodVersionId,
+                              String previousState, String state, String previousVersion, String version) {}
     public record PeriodHistory(PeriodSummary period, List<PeriodRevision> versions, List<ReopenEvent> reopens,
                                 List<PeriodEvent> events) {}
+
+    public record PublishedSummary(long employeeCount, Long employeeDayCount, long resultCount) {}
+    public record PublishedOutcome(String requirement, String completion, String presence, String coveringReason,
+                                   Instant checkIn, Instant checkOut, BigDecimal workingSeconds,
+                                   BigDecimal lateSeconds, BigDecimal earlyLeaveSeconds, boolean late, boolean early,
+                                   String timezone) {}
+    public record PublishedSource(String type, Long runId, Long correctionId, long scheduleId, long revisionId,
+                                  Long scheduledShiftId, long resultId) {}
+    public record PublishedResult(long employeeId, String employeeCode, String employeeName, LocalDate workDate,
+                                  String slot, PublishedOutcome outcome, PublishedSource source) {}
+    public record PublishedResults(long periodId, PeriodRevision version, PublishedSummary summary,
+                                   AttendanceReadDtos.Page<PublishedResult> results) {}
+    public enum PublicationChange { ADDED, REMOVED, RESULT_CHANGED, SOURCE_CHANGED }
+    public record PublishedChange(long employeeId, String employeeCode, String employeeName, LocalDate workDate,
+                                  String slot, PublicationChange change, PublishedResult before, PublishedResult after) {}
+    public record PublicationComparison(long periodId, PeriodRevision before, PeriodRevision after,
+                                        PublishedSummary beforeSummary, PublishedSummary afterSummary,
+                                        long added, long removed, long resultChanged, long sourceOnly, long affectedEmployees,
+                                        long changedSourceDays, AttendanceReadDtos.Page<PublishedChange> changes) {}
 
     public record CreateRequest(@NotNull @Positive Long cycleId, @NotNull LocalDate startDate,
                                 @NotBlank @Size(max = 2000) String reason) {

@@ -8,13 +8,15 @@ import { message,post,useData } from "../my-attendance/data";
 import { Command } from "./Command";
 import { field } from "./field";
 import { Closing } from "./Closing";
-import { PeriodHistory } from "./PeriodHistory";
+import { PeriodAudit,PeriodHistory } from "./PeriodHistory";
+import { PeriodDecision } from "./PeriodDecision";
+import { PublishedPeriod } from "./PublishedPeriod";
+import type { History } from "./publishedPeriodData";
 import { cycleEnd,type Cycle,type Period } from "./periodRules";
 import { periodRoot,type PeriodItem,type PeriodWorkspace } from "./periodData";
 import "./management.css";
 import "../schedules/periods.css";
 
-export type PeriodProps = {p:Period;done:(message:string)=>void};
 type Selection = {id:number;businessDate:string;timezone:string;startReview:boolean};
 
 export function Periods() {
@@ -107,22 +109,46 @@ function PeriodDetail({id,revision,businessDate,timezone,startReview,done,back,r
   revision:number;done:(text:string)=>void;back:()=>void;reload:()=>void;
 }) {
   const [requestKey,setRequestKey] = useState<string>();
+  const [view,showView] = useState<"main"|"history"|"published">("main");
+  const [selectedSequence,selectSequence] = useState<number>();
+  const [reopen,showReopen] = useState(false);
   const result = useData<PeriodItem>(periodRoot+"/"+id+"/workspace",revision);
+  const history = useData<History>(periodRoot+"/"+id+"/history",revision);
   const item = result.data;
   const period = item?.period;
+  const finalized = period?.state === "FINALIZED";
+  const sequence = view === "published" ? selectedSequence : finalized ? period.currentFinalizedVersionNo : null;
+  const title = view === "history" ? "Lịch sử phiên bản đã chốt" : sequence ? "Kết quả kỳ công đã chốt" : "Rà soát kỳ công";
   return <div className="ws-periods">
-    <div className="ws-period-heading"><h2>{period?.state === "FINALIZED" ? "Kỳ công đã chốt" : "Rà soát kỳ công"}</h2>
-      <button className="button button-secondary" onClick={back}>Về danh sách kỳ</button></div>
+    <div className="ws-period-heading"><h2>{title}</h2>
+      <button className="button button-secondary" onClick={view==="main" ? back : () => showView("main")}>
+        {view==="main" ? "Về danh sách kỳ" : "Về kỳ công"}
+      </button></div>
     {result.state}
     {item && period && <>
       <dl className="ws-period-facts">
         <div><dt>Kỳ công</dt><dd>#{id} · {item.cycle.code}</dd></div>
         <div><dt>Khoảng ngày</dt><dd>{date(period.startDate)} – {date(period.endDate)}</dd></div>
-        <div><dt>Phiên bản kỳ</dt><dd>{period.version} · {label(period.state)}</dd></div>
+        <div><dt>Trạng thái kỳ</dt><dd>{label(period.state)}{period.currentFinalizedVersionNo!=null
+          ? ` · Công bố gần nhất phiên ${period.currentFinalizedVersionNo}` : ` · Phiên bản dữ liệu ${period.version}`}</dd></div>
       </dl>
-      {period.state !== "FINALIZED" && <Closing item={item} businessDate={businessDate} timezone={timezone}
-        startReview={startReview} done={done} revision={revision} reload={reload} requestKey={requestKey} setRequestKey={setRequestKey} />}
-      <PeriodHistory p={period} done={done} />
+      {view==="history" ? <PeriodHistory history={history.data} state={history.state} period={period} timezone={timezone}
+        view={number => {selectSequence(number);showView("published");}} /> : <>
+        {sequence ? <PublishedPeriod key={sequence} period={period} sequence={sequence} timezone={timezone} revision={revision} />
+          : finalized ? <Alert type="warning">Chưa xác minh được phiên đã chốt của kỳ.</Alert>
+          : <Closing item={item} businessDate={businessDate} timezone={timezone} startReview={startReview} done={done}
+              revision={revision} reload={reload} requestKey={requestKey} setRequestKey={setRequestKey} history={history.data} historyState={history.state} />}
+        <div className="ws-tools">
+          <button className="button button-secondary" onClick={() => showView("history")}>Lịch sử phiên bản</button>
+          {finalized && item.canReopen && sequence===period.currentFinalizedVersionNo &&
+            <button className="button button-secondary" onClick={() => showReopen(true)}>Mở lại kỳ</button>}
+        </div>
+        {finalized && item.reopenBlocker && <Alert type="warning">{item.reopenBlocker}</Alert>}
+        {sequence && <>{history.state}{history.data && <PeriodAudit events={history.data.events} timezone={timezone} />}</>}
+      </>}
+      {reopen && item.canReopen && <PeriodDecision item={item} action="reopen" timezone={timezone}
+        close={() => showReopen(false)} refresh={() => {showReopen(false);reload();}}
+        saved={text => {showReopen(false);showView("main");done(text);}} />}
     </>}
   </div>;
 }
