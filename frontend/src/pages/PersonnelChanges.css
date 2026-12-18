@@ -35,6 +35,9 @@
 .pc-form { padding: 18px 22px; }
 .pc-form fieldset { display: grid; gap: 14px; border: 0; margin: 0; padding: 0; min-width: 0; }
 .pc-mobile { display: none; }
+.pc-form label.pc-end-head { display: flex; align-items: flex-start; gap: 10px; }
+.pc-form .pc-end-head input { width: auto; flex: none; }
+.pc-application p { overflow-wrap: anywhere; }
 @media (max-width: 680px) {
   .pc-list table.employee-table, .pc-list tbody, .pc-list tr, .pc-list td {
     display: block; min-width: 0; width: 100%;

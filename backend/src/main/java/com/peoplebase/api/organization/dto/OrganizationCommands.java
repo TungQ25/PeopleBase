@@ -21,9 +21,10 @@ public final class OrganizationCommands {
     }
     public enum Kind { DEPARTMENT, TEAM, POSITION }
     public record DeactivationCheck(Kind kind, Long id, String name, boolean active, String revision,
-            long activeTeams, long currentEmployees, long futureEmployees, long currentManagers, long futureManagers) {
+            long activeTeams, long currentEmployees, long futureEmployees, long currentManagers, long futureManagers,
+            long approvedChanges) {
         @com.fasterxml.jackson.annotation.JsonProperty("allowed")
-        public boolean allowed() {return active && activeTeams+currentEmployees+futureEmployees+currentManagers+futureManagers==0;}
+        public boolean allowed() {return active && activeTeams+currentEmployees+futureEmployees+currentManagers+futureManagers+approvedChanges==0;}
     }
     public record Deactivated(Long id, boolean active, String revision) {}
     public static String requireRevision(String revision) {

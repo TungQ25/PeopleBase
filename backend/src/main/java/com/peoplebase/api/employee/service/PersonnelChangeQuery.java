@@ -126,6 +126,94 @@ public class PersonnelChangeQuery {
         return detail(reader(authorization.access(username)), id);
     }
 
+    Receipt receipt(Entry entry) {
+        return db.query("""
+                    select x.application_key,x.business_date,x.applied_at,x.actor_id,a.id,a.reason
+                    from workflow_applications x join employee_assignments a
+                      on a.source_request_id=x.request_id and a.employee_id=x.target_employee_id
+                    where x.request_type='PERSONNEL_CHANGE' and x.request_id=:id and x.target_employee_id=:employee
+                    """,new MapSqlParameterSource("id",entry.id()).addValue("employee",entry.employee().employeeId()),
+                    (r,n) -> new Receipt(r.getString(1),r.getObject(2,LocalDate.class),instant(r,"applied_at"),
+                            r.getLong(4),r.getLong(5),r.getString(6))).stream().findFirst().orElseThrow(PersonnelChangeQuery::missing);
+    }
+
+    // V4 pins the actor, request, permission, outcome and timestamp through deferred foreign keys.
+    // Compare the immutable events, decisions and audit, never the approver's present-day grants.
+    boolean approvalEvidenceComplete(Detail detail) {
+        if (detail.steps().isEmpty() || detail.steps().size()>2
+                || !detail.entry().proposedEffectiveDate().equals(detail.entry().effectiveDate())) return false;
+        return Boolean.TRUE.equals(db.queryForObject("""
+                with root as (
+                    select w.*, w.routing_snapshot route, w.routing_snapshot->>'kind' kind,
+                           w.routing_snapshot->>'kind'='MAJOR' two_steps
+                    from workflow_requests w join personnel_change_requests p on p.request_id=w.id
+                    where w.id=:id and w.request_type='PERSONNEL_CHANGE' and w.status in ('APPROVED','APPLIED')
+                      and w.routing_snapshot->'source'=to_jsonb(p.from_assignment_id)
+                      and w.routing_snapshot->'proposedDate'=to_jsonb(w.effective_date)
+                      and w.routing_snapshot#>'{submittedBy,account}'=to_jsonb(w.requester_id)
+                      and w.routing_snapshot#>>'{submittedBy,permission}'='personnel_change.submit'
+                      and (w.routing_snapshot->>'kind'=:kind and w.routing_snapshot->>'reason'='STANDARD'
+                           or w.routing_snapshot->>'kind'=concat('ESCALATED_',cast(:kind as text))
+                           and w.routing_snapshot->>'reason'='HR_HEAD_REQUESTER_OR_TARGET'
+                           and w.routing_snapshot->>'replacedStep'=concat(cast(:kind as text),'_HR')
+                           and w.routing_snapshot#>'{submittedBy,head}' in
+                               (to_jsonb(w.target_employee_id),(select to_jsonb(u.employee_id) from user_accounts u where u.id=w.requester_id)))
+                ), evidence as (
+                    select w.*, t.step_no, t.step_code, t.id task, t.version task_version,
+                           d.actor_id, d.business_date, d.idempotency_key, d.decided_at decision_time,
+                           d.authorization_snapshot snap, p.code permission, d.authority_source, d.authority_scope,
+                           d.role_grant_id, d.role_id, d.level_assignment_id, d.management_level, d.protected_permission_id,
+                           lag(d.authorization_snapshot) over (order by t.step_no) previous_snapshot,
+                           lag(d.decided_at) over (order by t.step_no) previous_time
+                    from root w join approval_tasks t on t.request_id=w.id
+                    join approval_decisions d on d.task_id=t.id and d.request_id=w.id
+                    join permissions p on p.id=d.permission_id
+                    where t.status='APPROVED' and d.decision='APPROVE'
+                )
+                select count(*)=:steps and count(distinct actor_id)=:steps and bool_and((
+                    :steps=case when two_steps then 2 else 1 end and step_no between 1 and :steps
+                    and snap->'route'=route and snap->>'step'=step_code
+                    and case when jsonb_typeof(route->'draftVersion')='number' then
+                        snap->'version'=to_jsonb((route->>'draftVersion')::numeric+step_no)
+                        and (route->>'draftVersion')::numeric+step_no<version else false end
+                    and snap->'taskVersion'=to_jsonb(task_version-1)
+                    and snap#>'{authority,account}'=to_jsonb(actor_id)
+                    and snap#>'{authority,day}'=to_jsonb(business_date)
+                    and snap#>>'{authority,permission}'=permission
+                    and snap#>>'{authority,lifecycleRead,permission}'='lifecycle.view'
+                    and snap#>>'{authority,employeeRead,permission}'='employee.view'
+                    and (protected_permission_id is null or
+                         (snap#>>'{authority,protectedRead,permission}'='employee.view_protected' and
+                          snap#>>'{authority,protectedWrite,permission}'='employee.update_protected'))
+                    and snap#>'{authority,authority}'=jsonb_build_object(
+                        'scope',authority_scope,'source',authority_source,'grantId',role_grant_id,'roleId',role_id,
+                        'assignmentId',level_assignment_id,'level',management_level)
+                    and (snap#>>'{authority,protectedPermissionId}') is not distinct from protected_permission_id::text
+                    and idempotency_key=concat('PC:',id,':',task,':',snap->>'version')
+                    and decision_time>=coalesce(previous_time,submitted_at)
+                    and (step_no<>:steps or decision_time=decided_at)
+                    and case when step_no=1 then route->'first' @> jsonb_build_array(actor_id)
+                             else route->'ceo'=to_jsonb(actor_id) end
+                    and case when kind='MINOR' then step_code='MINOR_HR' and permission=:minor
+                             when kind like 'ESCALATED_%' then step_code='CEO_ESCALATION' and permission=:ceo
+                             when step_no=1 then step_code='MAJOR_HR' and permission=:hr
+                             else step_code='MAJOR_CEO' and permission=:ceo end
+                    and exists(select from approval_routing_events r where r.request_id=e.id and r.task_id=e.task
+                        and r.authorization_snapshot=coalesce(e.previous_snapshot,e.route))
+                    and exists(select from audit_logs l where l.entity_type='PersonnelChange' and l.entity_id=e.id
+                        and l.actor_id=e.actor_id and l.after_data#>>'{values,route}'=e.kind
+                        and case when jsonb_typeof(e.snap->'version')='number' then
+                            l.after_data#>>'{values,version}'=((e.snap->>'version')::numeric+1)::text else false end
+                        and l.after_data#>>'{values,step}'=e.step_no::text
+                        and l.action=case when e.step_no=:steps then 'PERSONNEL_CHANGE_APPROVED'
+                                          else 'PERSONNEL_CHANGE_STEP_APPROVED' end)
+                ) is true) from evidence e
+                """,new MapSqlParameterSource("id",detail.entry().id()).addValue("steps",detail.steps().size())
+                .addValue("kind",PersonnelChangeRouting.major(detail)?"MAJOR":"MINOR")
+                .addValue("minor",PersonnelChangeRouting.MINOR).addValue("hr",PersonnelChangeRouting.HR)
+                .addValue("ceo",PersonnelChangeRouting.CEO_STEP),Boolean.class));
+    }
+
     boolean canRead(Access actor, long employee) {
         return has(actor, VIEW) && has(actor, PROFILE) && Boolean.TRUE.equals(db.queryForObject(
                 "select exists(" + PEOPLE + visible(actor) + " and e.id=:employee)",

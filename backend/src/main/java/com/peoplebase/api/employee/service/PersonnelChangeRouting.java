@@ -59,10 +59,13 @@ class PersonnelChangeRouting {
                 """, (r,n)->r.getLong(1),day).stream().findFirst().orElse(null);
         boolean escalation = head != null && (head == target || Boolean.TRUE.equals(sql.queryForObject(
                 "select employee_id=? from user_accounts where id=?",Boolean.class,head,d.requesterId())));
-        boolean major = d.actions().stream().anyMatch(a -> a.type()==DEPARTMENT_TRANSFER ||
-                a.level()==DEPARTMENT_MANAGER || d.source().level()==DEPARTMENT_MANAGER && a.level()!=null);
-        String kind = (escalation ? "ESCALATED_" : "") + (major ? "MAJOR" : "MINOR");
+        String kind = (escalation ? "ESCALATED_" : "") + (major(d) ? "MAJOR" : "MINOR");
         return new Plan(d,day,head,auth.protectedEmployees(day).contains(target),kind,invalidPlan(d,day,target));
+    }
+
+    static boolean major(Detail d) {
+        return d.actions().stream().anyMatch(a -> a.type()==DEPARTMENT_TRANSFER ||
+                a.level()==DEPARTMENT_MANAGER || d.source().level()==DEPARTMENT_MANAGER && a.level()!=null);
     }
 
     private String invalidPlan(Detail d, LocalDate day, long target) {

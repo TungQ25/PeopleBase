@@ -4,6 +4,7 @@ import com.peoplebase.api.employee.dto.PersonnelChange.*;
 import com.peoplebase.api.employee.service.PersonnelChangeDrafts;
 import com.peoplebase.api.employee.service.PersonnelChangeQuery;
 import com.peoplebase.api.employee.service.PersonnelChangeWorkflow;
+import com.peoplebase.api.employee.service.PersonnelChangeApplication;
 import com.peoplebase.api.common.exception.ConflictException;
 import com.peoplebase.api.workflow.enums.WorkflowRequestStatus;
 import jakarta.validation.Valid;
@@ -21,6 +22,22 @@ public class PersonnelChangeController {
     private final PersonnelChangeQuery query;
     private final PersonnelChangeDrafts drafts;
     private final PersonnelChangeWorkflow workflow;
+    private final PersonnelChangeApplication application;
+
+    @GetMapping("/personnel-changes/{id}/application-status")
+    public ApplicationStatus applicationStatus(Authentication actor, @PathVariable long id, @RequestParam long version) {
+        return application.status(actor.getName(),id,version);
+    }
+
+    @PostMapping("/personnel-changes/{id}/apply")
+    public Outcome apply(Authentication actor, @PathVariable long id, @Valid @RequestBody Apply input) {
+        return checked(application.apply(actor.getName(),id,input));
+    }
+
+    @PostMapping("/personnel-changes/{id}/recover")
+    public Outcome recover(Authentication actor, @PathVariable long id, @Valid @RequestBody Recovery input) {
+        return application.recover(actor.getName(),id,input);
+    }
 
     @GetMapping("/personnel-changes/my-tasks")
     public Inbox inbox(Authentication actor, @RequestParam(required = false) String search,

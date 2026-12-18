@@ -95,6 +95,11 @@ public class LeadershipGuard {
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
+    public void lockPersonnelHierarchy() {
+        mutations.lockHierarchy();
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
     public void audit(Access actor, String action, String type, Long id, Map<String, String> before,
                       Map<String, String> after, String reason) {
         mutations.auditDecision(actor, action, type, id, before, after, reason.strip());
