@@ -17,6 +17,8 @@ public interface AttendancePeriodRepository extends JpaRepository<AttendancePeri
     List<AttendancePeriod> findByCycleIdAndStartDateLessThanEqualAndEndDateGreaterThanEqualOrderByStartDateDesc(
             long cycleId, LocalDate to, LocalDate from);
 
+    List<AttendancePeriod> findAllByOrderByStartDateDescIdDesc();
+
     // Read scalar values after the lock wait, even if a managed entity was loaded earlier.
     @Query(value = """
             SELECT id, cycle_id AS "cycleId", start_date AS "startDate", end_date AS "endDate",

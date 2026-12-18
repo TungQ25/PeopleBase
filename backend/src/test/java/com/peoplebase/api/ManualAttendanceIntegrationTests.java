@@ -5845,6 +5845,16 @@ class ManualAttendanceIntegrationTests {
         String actor=member();grant(actor,"SELF","attendance.calculate");
         assertThatThrownBy(()->periodService.reconcile(period,request,actor)).isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
         grant(actor,"ORGANIZATION","attendance.calculate");
+        String workspace = "/api/attendance/periods/"+period;
+        String preview = workspace+"/reconciliation-preview?from="+DAY+"&to="+DAY.plusDays(1)+"&expectedVersion=";
+        mvc.perform(get(preview+"1").with(user(actor))).andExpect(status().isForbidden());
+        grant(actor,"ORGANIZATION",AttendanceReadService.VIEW);
+        mvc.perform(get(preview+"0").with(user(actor))).andExpect(status().isConflict());
+        mvc.perform(get(preview+"1").with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.employeeCount").value(1)).andExpect(jsonPath("$.employeeDayCount").value(1))
+                .andExpect(jsonPath("$.schedules[0].id").value(f.schedule()));
+        mvc.perform(get(workspace+"/reconciliation-progress").with(user(actor))).andExpect(status().isNoContent());
+        assertThat(count("select count(*) from attendance_automation_tasks")).isZero();
         if(mode.equals("ROLLBACK")) {
             jdbc.execute("create function fail_period_reconcile() returns trigger language plpgsql as $$ begin if NEW.action='ATTENDANCE_PERIOD_RECONCILIATION_QUEUED' then raise exception 'period queue commit rollback'; end if; return null; end $$");
             jdbc.execute("create constraint trigger fail_period_reconcile after insert on audit_logs deferrable initially deferred for each row execute function fail_period_reconcile()");
@@ -5859,6 +5869,14 @@ class ManualAttendanceIntegrationTests {
         var result=periodService.reconcile(period,request,actor);assertThat(result.taskCount()).isOne();assertThat(result.status()).isEqualTo("QUEUED");
         assertThat(periodService.reconcile(period,request,actor)).isEqualTo(result);assertThat(count("select count(*) from attendance_automation_tasks")).isOne();
         mvc.perform(post("/api/attendance/periods/"+period+"/reconcile").with(user(actor)).contentType("application/json").content(json.writeValueAsString(request))).andExpect(status().isOk());
+        String progress = workspace+"/reconciliation-progress?requestKey="+request.requestKey();
+        mvc.perform(get(progress).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.ready").value(1)).andExpect(jsonPath("$.done").value(0));
+        if(mode.equals("NORMAL")) {
+            assertThat(automation.drain(10,OWNER).calculated()).isOne();
+            mvc.perform(get(progress).with(user(actor))).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.ready").value(0)).andExpect(jsonPath("$.done").value(1));
+        }
         assertThatThrownBy(()->periodService.reconcile(period,new com.peoplebase.api.attendance.dto.AttendancePeriodDtos.ReconciliationRequest(UUID.randomUUID(),0L,DAY,DAY.plusDays(1),"Stale period"),actor)).isInstanceOf(ConflictException.class);
     }
 
@@ -7497,9 +7515,14 @@ class ManualAttendanceIntegrationTests {
         mvc.perform(get(detail).with(user(actor))).andExpect(status().isForbidden());
         grant(actor, "SELF", AttendanceReadService.VIEW);
         mvc.perform(get(list).with(user(actor))).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        String workspace = root+"/workspace?state=REVIEWING&from="+DAY+"&to="+DAY+"&size=1";
+        mvc.perform(get(workspace).with(user(actor))).andExpect(status().isForbidden());
         mvc.perform(get(detail + "/history").with(user(actor))).andExpect(status().isForbidden());
         grant(actor, "ORGANIZATION", AttendanceReadService.VIEW);
         mvc.perform(get(list).with(user(actor))).andExpect(status().isOk()).andExpect(jsonPath("$[0].id").value(period));
+        mvc.perform(get(workspace).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.periods.total").value(1)).andExpect(jsonPath("$.periods.items[0].period.id").value(period))
+                .andExpect(jsonPath("$.periods.items[0].canReconcile").value(false));
         mvc.perform(get(detail).with(user(actor))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.state").value("REVIEWING")).andExpect(jsonPath("$.version").value(1));
         mvc.perform(get(detail + "/history").with(user(actor))).andExpect(status().isOk())
@@ -7511,6 +7534,8 @@ class ManualAttendanceIntegrationTests {
         jdbc.update("update employee_assignments set management_level='CEO',department_id=null,team_id=null where employee_id=?",
                 f.employee());
         mvc.perform(get(list).with(user(actor))).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        mvc.perform(get(workspace).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.periods.total").value(0)).andExpect(jsonPath("$.cycles").isEmpty());
         mvc.perform(get(detail + "/history").with(user(actor))).andExpect(status().isForbidden());
         grant(actor, "ORGANIZATION", AttendanceReadService.PROTECTED);
         mvc.perform(get(detail + "/history").with(user(actor))).andExpect(status().isOk());
@@ -7938,6 +7963,7 @@ class ManualAttendanceIntegrationTests {
         assertThat(report.ready()).isFalse();
         assertThat(report.reasons()).contains("OPEN_ISSUES");
         assertThat(report.blockedEmployees().getFirst().days().getFirst().issueIds()).containsExactly(issue);
+        assertThat(report.blockingIssuesByCode()).containsEntry("PENDING_CORRECTION",1L);
     }
 
     @Test

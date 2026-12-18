@@ -10,7 +10,7 @@ export function useRequestMutation() {
   const [conflict,markConflict] = useState(false);
   const [retryOnly,markRetry] = useState(false);
 
-  async function send<T>(url:string,body:Record<string,unknown>,saved:(receipt:T)=>void,keyInRequest=false) {
+  async function send<T>(url:string,body:Record<string,unknown>,saved:(receipt:T,key:string)=>void,keyInRequest=false) {
     if (lock.current || conflict) return;
     const signature = JSON.stringify([url,body]);
     if (retryOnly && last.current?.signature !== signature) return;
@@ -24,7 +24,7 @@ export function useRequestMutation() {
       const receipt = await post<T>(url,payload);
       last.current = undefined;
       markRetry(false);
-      saved(receipt);
+      saved(receipt,requestKey);
     } catch (error) {
       const status = error instanceof ApiRequestError ? error.status : 0;
       markConflict(status === 409);
@@ -36,7 +36,7 @@ export function useRequestMutation() {
     }
   }
 
-  function retry<T>(saved:(receipt:T)=>void) {
+  function retry<T>(saved:(receipt:T,key:string)=>void) {
     if (last.current) return send(last.current.url,last.current.body,saved,last.current.keyInRequest);
   }
   function reset() {fail("");markConflict(false);markRetry(false);}

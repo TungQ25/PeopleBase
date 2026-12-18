@@ -46,8 +46,7 @@ public class AttendancePeriodService {
 
     @Transactional(isolation=Isolation.READ_COMMITTED)
     public ReconciliationQueued reconcile(long id,@Valid @NotNull ReconciliationRequest request,String username) {
-        if(id<1 || request.from().getYear()<1 || request.to().getYear()>9999 || !request.to().isAfter(request.from())
-                || request.from().plusDays(366).isBefore(request.to()))throw new BusinessRuleException("Khoảng đối soát không hợp lệ.");
+        validateReconciliationDates(id,request.from(),request.to());
         long actor=foundation.lockActor(username,Action.RECONCILE);
         var initial=periods.findById(id).orElseThrow(()->new ResourceNotFoundException("Không tìm thấy kỳ công."));
         var scope=lockCoverage(initial.getCycleId(),initial.getStartDate(),initial.getEndDate(),id,username,actor,Action.RECONCILE);
@@ -58,12 +57,7 @@ public class AttendancePeriodService {
             return json.readValue((String)old.get("result"),ReconciliationQueued.class);
         }
         var header=scope.header();AttendancePeriodFoundation.requireVersion(header,request.expectedVersion());
-        if(header.getState()==AttendancePeriod.State.FINALIZED)throw new ConflictException("Phải REOPEN hợp lệ trước khi tính lại kỳ đã chốt.");
-        if(request.from().isBefore(initial.getStartDate()) || request.to().isAfter(initial.getEndDate().plusDays(1)) || request.to().minusDays(1).isAfter(scope.business().date()))
-            throw new BusinessRuleException("Phạm vi phải nằm trong kỳ và không gồm ngày tương lai.");
-        var days=scope.days().stream().filter(d->!d.date().isBefore(request.from()) && d.date().isBefore(request.to())).toList();
-        if(days.isEmpty() || days.size()>5000)throw new ConflictException("Phạm vi rỗng hoặc quá lớn; cần chia khoảng đối soát.");
-        for(var day:days)if(corrections.locked(day.date(),id,day.employeeId()))throw new ConflictException("Nguồn Payroll/KPI hoặc kỳ liên quan đã khóa; cần đối soát tại module sở hữu.");
+        var days=reconciliationDays(initial,header.getState(),scope.days(),request.from(),request.to(),scope.business().date());
         var tasks=new ArrayList<Long>();
         for(var day:days)tasks.addAll(automation.enqueue(day.employeeId(),day.date(),day.date().plusDays(1),
                 UUID.nameUUIDFromBytes((request.requestKey()+"/"+day.employeeId()+"/"+day.date()).getBytes(java.nio.charset.StandardCharsets.UTF_8)),request.reason(),username));
@@ -72,6 +66,23 @@ public class AttendancePeriodService {
                 request.requestKey(),id,header.getVersion(),actor,payload,tasks.toString().replace('[','{').replace(']','}'),json.writeValueAsString(result));
         var period=periods.findById(id).orElseThrow();audit(period,scope,"ATTENDANCE_PERIOD_RECONCILIATION_QUEUED",request.reason(),Map.of("from",request.from().toString(),"to",request.to().toString(),"taskCount",Integer.toString(tasks.size())));
         return result;
+    }
+
+    static void validateReconciliationDates(long id,LocalDate from,LocalDate to) {
+        if(id<1 || from.getYear()<1 || to.getYear()>9999 || !to.isAfter(from) || from.plusDays(366).isBefore(to))
+            throw new BusinessRuleException("Khoảng đối soát không hợp lệ.");
+    }
+
+    List<Day> reconciliationDays(AttendancePeriod period,AttendancePeriod.State state,List<Day> coverage,
+                                 LocalDate from,LocalDate to,LocalDate today) {
+        if(state==AttendancePeriod.State.FINALIZED)throw new ConflictException("Phải mở lại hợp lệ trước khi tính lại kỳ đã chốt.");
+        if(from.isBefore(period.getStartDate()) || to.isAfter(period.getEndDate().plusDays(1)) || to.minusDays(1).isAfter(today))
+            throw new BusinessRuleException("Phạm vi phải nằm trong kỳ và không gồm ngày tương lai.");
+        var days=coverage.stream().filter(d->!d.date().isBefore(from) && d.date().isBefore(to)).toList();
+        if(days.isEmpty() || days.size()>5000)throw new ConflictException("Phạm vi rỗng hoặc quá lớn; cần chia khoảng đối soát.");
+        for(var day:days)if(corrections.locked(day.date(),period.getId(),day.employeeId()))
+            throw new ConflictException("Nguồn Payroll/KPI hoặc kỳ liên quan đã khóa; cần đối soát tại module sở hữu.");
+        return days;
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)

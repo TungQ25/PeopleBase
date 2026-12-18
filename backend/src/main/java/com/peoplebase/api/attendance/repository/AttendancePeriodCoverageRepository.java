@@ -1,11 +1,14 @@
 package com.peoplebase.api.attendance.repository;
 
 import com.peoplebase.api.attendance.dto.AttendancePeriodDtos.PeriodEvent;
+import com.peoplebase.api.attendance.dto.AttendancePeriodDtos.ScheduleRef;
 
 import java.time.LocalDate;
 import java.time.Instant;
 import java.sql.Timestamp;
 import java.util.List;
+import java.util.Map;
+import java.util.Collection;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
@@ -20,7 +23,7 @@ public class AttendancePeriodCoverageRepository {
                 select action,actor_id,occurred_at,reason,(after_data->'values'->>'periodVersionId')::bigint
                 from audit_logs where entity_type='AttendancePeriod' and entity_id=?
                 and action in ('ATTENDANCE_PERIOD_CREATED','ATTENDANCE_PERIOD_REVIEW_STARTED',
-                               'ATTENDANCE_PERIOD_FINALIZED','ATTENDANCE_PERIOD_REOPENED')
+                               'ATTENDANCE_PERIOD_FINALIZED','ATTENDANCE_PERIOD_REOPENED','ATTENDANCE_PERIOD_RECONCILIATION_QUEUED')
                 order by id
                 """, (rs, i) -> new PeriodEvent(rs.getString(1), rs.getLong(2),
                 rs.getObject(3, java.time.LocalDateTime.class).toInstant(java.time.ZoneOffset.UTC),
@@ -174,5 +177,26 @@ public class AttendancePeriodCoverageRepository {
         return jdbc.queryForList("""
                 select id from attendance_issues where period_id=? and state='OPEN' and blocking order by id
                 """, Long.class, period);
+    }
+
+    public List<ScheduleRef> schedules(Collection<Long> ids) {
+        return jdbc.query("select id,name from work_schedules where id=any(cast(? as bigint[])) order by name,id",
+                (rs,n)->new ScheduleRef(rs.getLong(1),rs.getString(2)),array(ids));
+    }
+
+    public Map<String,Long> blockingIssuesByCode(long period,Collection<Long> ids) {
+        return jdbc.query("""
+                select code,count(*) total from attendance_issues
+                where state='OPEN' and blocking and (period_id=? or id=any(cast(? as bigint[])))
+                group by code
+                """,rs -> {
+            var counts = new java.util.HashMap<String,Long>();
+            while (rs.next()) counts.put(rs.getString("code"),rs.getLong("total"));
+            return Map.copyOf(counts);
+        },period,array(ids));
+    }
+
+    private String array(Collection<Long> ids) {
+        return ids.stream().map(Object::toString).collect(java.util.stream.Collectors.joining(",","{","}"));
     }
 }
