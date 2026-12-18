@@ -4,6 +4,7 @@ import com.peoplebase.api.auth.enums.DataScopeType;
 import com.peoplebase.api.auth.service.AuthorizationService.Access;
 import com.peoplebase.api.auth.service.AuthorizationService.Grant;
 import com.peoplebase.api.employee.dto.PersonnelChange.Proposal;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import java.time.LocalDate;
@@ -15,6 +16,7 @@ import static com.peoplebase.api.employee.service.PersonnelApplicationPolicy.Pro
 import static com.peoplebase.api.organization.enums.ManagementLevel.*;
 import static org.assertj.core.api.Assertions.assertThat;
 
+@Tag("unit")
 class PersonnelApplicationPolicyTests {
     private static final LocalDate DAY=LocalDate.of(2026,12,17);
 

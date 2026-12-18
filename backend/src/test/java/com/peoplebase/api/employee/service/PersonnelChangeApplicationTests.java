@@ -6,6 +6,7 @@ import com.peoplebase.api.employee.dto.PersonnelChange.*;
 import com.peoplebase.api.organization.service.LeadershipGuard;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -25,6 +26,7 @@ import static org.mockito.Mockito.*;
 @SpringBootTest(properties={"spring.datasource.url=jdbc:postgresql://127.0.0.1:55451/life01",
         "spring.datasource.username=lifelab","spring.flyway.enabled=false",
         "app.bootstrap.admin.username=","app.bootstrap.admin.password=","spring.mail.host=127.0.0.1","spring.mail.port=1"})
+@Tag("acceptance")
 @EnabledIfEnvironmentVariable(named="LIFE03_ISOLATED", matches="true")
 class PersonnelChangeApplicationTests {
     private static final String OWNER="lifefixture";
