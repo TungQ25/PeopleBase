@@ -13,6 +13,7 @@ export interface Attendance { status: string; calculation: Calculation | null; l
 export interface Day {
   workDate: string; scheduleName: string | null; assignedFrom: string | null; sourceCorrectionId: number | null;
   shifts: Shift[]; contexts: string[]; diagnostics: string[]; attendance: Attendance | null;
+  patternContext?: string;
 }
 export interface Overview {
   employeeId: number; businessDate: string; timezone: string; observedAt: string; from: string; to: string; periods: Period[];
@@ -20,3 +21,11 @@ export interface Overview {
   days: Day[]; today: Day;
 }
 export interface Readiness { ready: boolean; blockers: string[]; activeDeviceId: number | null }
+export type CheckinEvent = "CHECK_IN" | "CHECK_OUT";
+export interface CheckinReceipt {
+  logId: number;
+  eventType: CheckinEvent;
+  eventAt: string;
+  workDate: string;
+  status: string;
+}

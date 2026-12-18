@@ -14,7 +14,8 @@ const labels: Record<string, string> = {
   VOIDED: "Đã hủy hiệu lực", OUT_OF_DAY: "Ngoài ngày công", NOT_MATCHED: "Chưa khớp ca",
   SCHEDULED: "Cần chấm công", EXCUSED: "Được miễn theo nguồn hợp lệ",
   LEAVE_ATTENDANCE_CONFLICT: "Xung đột nghỉ và chấm công", HOLIDAY: "Ngày nghỉ công ty",
-  TEMPORARILY_INACTIVE: "Tạm ngừng làm việc", BEFORE_ACTUAL_JOIN: "Chưa đến ngày vào làm",
+  SOURCE_CORRECTED: "Đã hiệu chỉnh lịch", TEMPORARILY_INACTIVE: "Tạm ngừng làm việc", BEFORE_ACTUAL_JOIN: "Chưa đến ngày vào làm",
+  ACTUAL_JOIN_UNCONFIRMED: "Chưa xác nhận ngày vào làm", ONBOARDING_CLOSED: "Hồ sơ nhận việc đã đóng",
   AFTER_LAST_WORKING_DATE: "Sau ngày làm việc cuối", SUNDAY_OFF: "Nghỉ Chủ nhật", PATTERN_OFF: "Không có ca theo lịch",
   ASSIGNMENT_MISSING: "Chưa có lịch được gán", ASSIGNMENT_UNRESOLVED: "Chưa xác định được lịch",
   CYCLE_COVERAGE_MISSING: "Lịch chưa được chu kỳ bao phủ", SHIFT_REVISION_MISSING: "Thiếu phiên bản ca hiệu lực",
@@ -26,7 +27,7 @@ const labels: Record<string, string> = {
 export const label = (value?: string | null) => value ? labels[value] ?? `Cần kiểm tra (${value})` : "Chưa có kết quả";
 export const date = (value?: string | null) => value ? value.split("-").reverse().join("/") : "—";
 export const time = (value?: string | null) => value ? value.slice(0, 5) : "—";
-export const eventTime = (value?: string | null) => value ? timestamp(value).slice(-5) : "—";
+export const eventTime = (value?: string | null, timezone?: string) => value ? timestamp(value, timezone).slice(-5) : "—";
 export function duration(seconds?: number | null) {
   if (seconds == null) return "Chưa có dữ liệu";
   const minutes = Math.floor(seconds / 60);

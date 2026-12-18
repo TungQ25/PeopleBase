@@ -8,7 +8,9 @@ import { label } from "./format";
 
 export interface Device {id:number;employeeId:number;label:string;status:string;createdAt:string;activatedAt:string|null;revokedAt:string|null;proofReady:boolean}
 export interface Change {id:number;employeeId:number;requesterId:number;oldDeviceId:number|null;newDeviceId:number;status:string;version:number;submittedAt:string|null;decidedAt:string|null}
-export function Devices({revision,saved}:{revision:number;saved:(m:string)=>void}) {
+export function Devices({revision,saved,companyNetwork,verifiedDeviceId}:{
+  revision:number;saved:(m:string)=>void;companyNetwork:string;verifiedDeviceId?:number|null;
+}) {
   const {account,can}=useAuth();
   const active=useData<Device[]>(root+"devices?status=ACTIVE&limit=1",revision);
   const changes=useData<Change[]>(can("attendance.create_device_change",["SELF"]) ? root+"device-change-requests?limit=20" : null,revision);
@@ -19,8 +21,15 @@ export function Devices({revision,saved}:{revision:number;saved:(m:string)=>void
   const current=active.data?.[0];
   const proof=readCredential(account!.accountId,account!.employeeId!,current?.id);
   const unfinished=changes.data?.find(c=>c.status==="DRAFT"||c.status==="PENDING");
-  return <section className="panel ma-panel"><h2>Thiết bị chấm công</h2>
-    {active.state ?? <><dl className="ma-detail"><dt>Thiết bị hoạt động</dt><dd>{current ? current.label : "Chưa có thiết bị hoạt động"}</dd><dt>Trình duyệt này</dt><dd>{current && proof?.deviceId===current.id ? "Đã lưu thông tin xác thực cho thiết bị hiện hành" : candidate ? "Đã đăng ký ứng viên, chờ được duyệt" : "Chưa đăng ký trên trình duyệt này"}</dd></dl>
+  return <section className="panel ma-panel ma-today" aria-label="Thiết bị chấm công"><h2>Thiết bị chấm công</h2>
+    {active.state ?? <><dl className="ma-today-facts">
+      <dt>Thiết bị hiện hành</dt><dd>{current?.label ?? "Chưa có"}</dd>
+      {current && <><dt>Trạng thái thiết bị</dt><dd>{label(current.status)}</dd></>}
+      <dt>Trình duyệt này</dt><dd>{current && current.id === verifiedDeviceId
+        ? "Đã xác thực" : proof ? "Đã lưu thông tin xác thực"
+        : candidate ? "Có yêu cầu hoặc ứng viên đã đăng ký" : "Chưa có thông tin xác thực"}</dd>
+      <dt>Mạng công ty</dt><dd>{companyNetwork}</dd>
+    </dl>
       {candidate && candidate.deviceId!==current?.id && <p>Ứng viên trên trình duyệt này: {candidate.label} · {candidateRecord.data ? label(candidateRecord.data.status) : "Đang xác minh"}. Chưa được phép chấm công bằng ứng viên.</p>}
       <div className="ma-toolbar">{can("attendance.register_device",["SELF"]) && <button className="button button-secondary" disabled={!!unfinished || !!candidate && candidate.deviceId!==current?.id && candidateRecord.data?.status!=="REVOKED" && !readRegistration(account!.accountId,account!.employeeId!)} onClick={()=>setModal("register")}>{readRegistration(account!.accountId,account!.employeeId!) ? "Tiếp tục đăng ký trình duyệt" : "Đăng ký trình duyệt này"}</button>}
         {can("attendance.create_device_change",["SELF"]) && <button className="button button-primary" disabled={candidateRecord.data?.status!=="PENDING"||candidate?.deviceId===current?.id||!!unfinished} onClick={()=>setModal("change")}>Yêu cầu đổi thiết bị</button>}

@@ -15,8 +15,15 @@
 .ma-panel { padding: 20px; min-width: 0; }
 .ma-shift { border: 1px solid var(--border); border-radius: 9px; padding: 14px; margin: 12px 0; }
 .ma-shift > div { display: flex; gap: 12px; justify-content: space-between; flex-wrap: wrap; }
-.ma-shift p { margin: 8px 0; }
-.ma-checkin { display: grid; gap: 12px; margin-top: 16px; }
+.ma-shift p { margin: 5px 0; font-size: var(--font-small); }
+.ma-shift-times { font-size: var(--font-small); font-variant-numeric: tabular-nums; }
+.ma-checkin { display: grid; gap: 8px; margin-top: 12px; }
+.ma-checkin .ma-toolbar { align-items: center; }
+.ma-checkin-blockers { margin: 0; padding-left: 18px; font-size: var(--font-small); }
+.ma-today h2 { margin-bottom: 6px; }
+.ma-today-date, .ma-today-context { margin: 0 0 8px; font-size: var(--font-small); }
+.ma-today dl.ma-today-facts { grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 6px 10px; margin: 8px 0; font-size: var(--font-small); }
+.ma-today-facts dt { color: var(--muted); }
 .ma-blocker { margin: 0; }
 .ma dl { display: grid; grid-template-columns: auto 1fr; gap: 12px; }
 .ma dd { margin: 0; overflow-wrap: anywhere; }
