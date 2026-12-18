@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { rangeForApi } from '../src/pages/schedules/dates.ts'
 import { firstWorkHoursConflict, shiftRevisionOn, weeklyHours } from '../src/pages/schedules/weekly.ts'
+import { assignmentOn } from '../src/pages/schedules/assignment.ts'
 import { postLoginPath } from '../src/routes/navigation.ts'
 
 test('inclusive selection becomes a half-open API interval across leap days and years',()=>{
@@ -61,4 +62,12 @@ test('work-hour validation checks later revisions and the scheduled weekday', ()
   assert.equal(firstWorkHoursConflict(days, revisions, '2027-01-04'), null)
   const reversed = new Map([[1, [{ ...morning, startTime: '18:00', endTime: '20:00' }]], [2, [afternoon]]])
   assert.equal(firstWorkHoursConflict(days, reversed)?.workDate, '2026-12-21')
+})
+
+test('the predecessor schedule changes on the exclusive end date', () => {
+  const prior = { id: 12, effectiveFrom: '2026-12-18', effectiveTo: '2026-12-29' }
+  const next = { id: 13, effectiveFrom: '2026-12-29', effectiveTo: null }
+  assert.equal(assignmentOn([prior, next], '2026-12-17'), undefined)
+  assert.equal(assignmentOn([prior, next], '2026-12-28'), prior)
+  assert.equal(assignmentOn([prior, next], '2026-12-29'), next)
 })

@@ -24,4 +24,10 @@ public final class ScheduleAssignmentDtos {
     public record AssignmentResponse(Long id, Long employeeId, Long scheduleId, LocalDate effectiveFrom,
                                      LocalDate effectiveTo, String reason, Long createdById, Instant createdAt,
                                      List<ConfigurationIssueResponse> configurationIssues) {}
+
+    public record RosterEntry(Long employeeId, String employeeCode, String fullName,
+                              Long scheduleId, LocalDate effectiveFrom, LocalDate effectiveTo) {}
+
+    public record RosterPage(List<RosterEntry> items, int total, int page, int size,
+                             LocalDate businessDate, LocalDate effectiveOn) {}
 }

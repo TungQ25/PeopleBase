@@ -31,7 +31,8 @@ export type WorkDay = {
 };
 type Projection = { days: WorkDay[]; checkedAt: string };
 type Generated = { shifts: { created: boolean }[] };
-export function WorkDays() {
+export function WorkDays({ employeeId }: { employeeId?: number }) {
+  if (employeeId !== undefined) return <Days key={employeeId} id={employeeId} />;
   return <EmployeePicker>{(id) => <Days id={id} />}</EmployeePicker>;
 }
 function Days({ id }: { id: number }) {
@@ -162,6 +163,7 @@ function Days({ id }: { id: number }) {
             </Alert>
           )}
           <Table
+            label="Lịch theo ngày của nhân viên"
             heads={[
               "Ngày",
               "Nguồn",

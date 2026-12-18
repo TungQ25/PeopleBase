@@ -25,6 +25,7 @@ export function Editor({
   submit = "Lưu",
   disabled = false,
   hint,
+  afterReason,
 }: {
   title: string;
   children: ReactNode;
@@ -33,6 +34,7 @@ export function Editor({
   submit?: string;
   disabled?: boolean;
   hint?: ReactNode;
+  afterReason?: ReactNode;
 }) {
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
@@ -94,6 +96,7 @@ export function Editor({
               }
             />
           </label>
+          {afterReason}
           {hint && <p className="wide ws-note">{hint}</p>}
         </fieldset>
         {error && (

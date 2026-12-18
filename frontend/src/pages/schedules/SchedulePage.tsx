@@ -86,7 +86,9 @@ export function SchedulePage() {
         description={
           active.id === "shifts"
             ? "Thiết lập giờ ca, cửa sổ nhận diện chấm công và số phút cho phép."
-            : "Quản lý lịch làm việc dùng chung và kỳ công."
+            : active.id === "assign"
+              ? "Theo dõi lịch làm việc của nhân viên theo ngày hiệu lực."
+              : "Quản lý lịch làm việc dùng chung và kỳ công."
         }
         action={
           canOpenRecords && (
@@ -144,7 +146,7 @@ export function SchedulePage() {
                 </button>
               </div>
             )}
-            {showDays ? <WorkDays /> : <Assignments />}
+            {showDays ? <WorkDays /> : <Assignments canSeeDays={canSeeDays} />}
           </>
         )}
         {active.id === "calendar" && <Calendar />}
