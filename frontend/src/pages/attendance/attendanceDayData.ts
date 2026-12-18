@@ -67,6 +67,7 @@ export type ManagementDay = {
   canCreate: boolean;
   canEdit: boolean;
   canVoid: boolean;
+  incompleteIssues: Record<string,number>;
 };
 
 export function employeePath(id: number) { return "/api/attendance/employees/" + id; }

@@ -67,7 +67,8 @@ function ManagementWorkspace() {
 
   return (
     <div className="page am">
-      <PageHeader title="Quản lý chấm công" description="Theo dõi ca làm việc, kết quả chấm công và ngoại lệ."
+      <PageHeader title="Quản lý chấm công" description={tab === "exceptions" ? "Rà soát ngoại lệ trước khi chốt kỳ công."
+        : "Theo dõi ca làm việc, kết quả chấm công và ngoại lệ."}
         action={dailyTab && canEnter && workDate && (
           <button className="button button-secondary" onClick={() => showManual(true)}>
             + Nhập thủ công
@@ -96,8 +97,10 @@ function ManagementWorkspace() {
         </>
       ) : tab === "devices" && canApprove ? (
         <Devices />
-      ) : tab === "exceptions" || tab === "missing" ? (
-        <EmployeePicker>{id => <EmployeeWorkspace id={id} day={workDate ?? ""} mode={tab} />}</EmployeePicker>
+      ) : tab === "exceptions" ? (
+        <Exceptions initialDate={workDate ?? ""} revision={revision} saved={done} />
+      ) : tab === "missing" ? (
+        <EmployeePicker>{id => <EmployeeWorkspace id={id} day={workDate ?? ""} />}</EmployeePicker>
       ) : null}
       {manual && workDate && <ManualLogDialog initialDate={workDate} businessDate={daily.data?.businessDate ?? workDate}
         mode="create" close={() => showManual(false)} refresh={() => {showManual(false);refresh(n => n + 1);}}
@@ -159,8 +162,8 @@ export function Pager({
     </Pagination>
   );
 }
-function EmployeeWorkspace({ id, day, mode }: {
-  id: number; day: string; mode: "exceptions" | "missing";
+function EmployeeWorkspace({ id, day }: {
+  id: number; day: string;
 }) {
   const today = day || new Intl.DateTimeFormat("sv-SE", {timeZone: "Asia/Ho_Chi_Minh"}).format(new Date());
   const [period, set] = useState(() => new URLSearchParams(range(today, today)).toString());
@@ -193,7 +196,7 @@ function EmployeeWorkspace({ id, day, mode }: {
       {error && <Alert>{error}</Alert>}
       {notice && <Alert type="success" onClose={() => show("")}>{notice}</Alert>}
       <section key={period + revision}>
-        {mode === "exceptions" ? <Exceptions {...ctx} /> : <Missing {...ctx} />}
+        <Missing {...ctx} />
       </section>
     </>
   );

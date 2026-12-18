@@ -2,6 +2,7 @@ package com.peoplebase.api.attendance.service;
 
 import com.peoplebase.api.attendance.dto.AttendanceReadDtos.*;
 import com.peoplebase.api.attendance.dto.AttendanceExceptionDtos.*;
+import com.peoplebase.api.attendance.dto.AttendanceOverviewDtos.EmployeeRef;
 import com.peoplebase.api.attendance.entity.AttendanceIssue.Code;
 import com.peoplebase.api.attendance.entity.AttendanceIssue.Resolution;
 import com.peoplebase.api.attendance.entity.AttendanceIssue.State;
@@ -13,6 +14,7 @@ import com.peoplebase.api.attendance.repository.AttendanceReadRepository;
 import com.peoplebase.api.auth.service.AuthorizationService;
 import com.peoplebase.api.common.exception.*;
 import com.peoplebase.api.employee.repository.EmployeeRepository;
+import com.peoplebase.api.employee.service.EmployeeIdentityService;
 
 import lombok.RequiredArgsConstructor;
 
@@ -41,6 +43,32 @@ public class AttendanceReadService {
     private final ScheduleSourceReconciliationService reconciliations;
     private final Clock clock;
     private final ScheduledShiftPreviewService schedules;
+    private final EmployeeIdentityService businessTime;
+
+    public DailyExceptions dailyExceptions(LocalDate workDate, Code code, Boolean blocking, int page, int size, String username) {
+        paging(page,size);
+        var actor = authorization.access(username).withoutSelfGrants();
+        if (!actor.has(VIEW)) throw AuthorizationService.denied();
+        var time = businessTime.businessDateContext(clock);
+        var day = workDate == null ? time.date() : workDate;
+        if (day.getYear() < 1 || day.getYear() > 9999) throw new BusinessRuleException("Ngày công không hợp lệ.");
+        var scope = authorization.employeeScope(actor,VIEW,PROTECTED);
+        if (!day.equals(actor.date())) scope = scope.and(authorization.employeeScope(actor,VIEW,PROTECTED,day));
+        var ids = employees.findAll(scope).stream().map(e -> e.getId()).toList();
+        if (ids.isEmpty()) return new DailyExceptions(day,time.timezone(),new Page<>(page,size,0,List.of()));
+        var args = new HashMap<String,Object>();
+        args.put("employees",ids);
+        args.put("day",day);
+        args.put("code",code == null ? null : code.name());
+        args.put("blocking",blocking);
+        args.put("now",Timestamp.from(time.checkedAt()));
+        args.put("limit",size);
+        args.put("offset",(long)page*size);
+        var rows = exceptions.dailySearch(args).stream().map(row -> new DailyException(
+                new EmployeeRef(number(row.get("employee_id")),(String)row.get("employee_code"),(String)row.get("employee_name"),null,null),
+                summary(row),(String)row.get("slot"))).toList();
+        return new DailyExceptions(day,time.timezone(),new Page<>(page,size,exceptions.dailyCount(args),rows));
+    }
 
     public ExceptionSearch exceptions(Long employee, LocalDate from, LocalDate to, Code code, State state,
                                       int page, int size, String username) {
@@ -71,7 +99,17 @@ public class AttendanceReadService {
     }
 
     public ExceptionHistory exceptionHistory(Long employee, long issue, LocalDate day, String username) {
-        var ctx = context(employee, username);
+        return exceptionHistory(context(employee, username),issue,day);
+    }
+
+    @Transactional(readOnly = true, propagation = Propagation.MANDATORY)
+    public ExceptionHistory exceptionHistoryForManagement(Long employee, long issue, LocalDate day, AuthorizationService.Access actor) {
+        if (!actor.has(VIEW)) throw AuthorizationService.denied();
+        return exceptionHistory(new Context(employee,actor,clock.instant()),issue,day);
+    }
+
+    private ExceptionHistory exceptionHistory(Context ctx, long issue, LocalDate day) {
+        var employee = ctx.employee;
         ctx.allow(ctx.access.date());
         var params = new HashMap<String,Object>();
         params.put("employee", employee);
@@ -258,7 +296,8 @@ public class AttendanceReadService {
                 schedule == null ? null : repository.scheduleName(schedule),period,shifts,status,calculation,blockers,evidence,
                 writable && authorization.canEmployee(access,ManualAttendanceService.ENTRY,ManualAttendanceService.PROTECTED,employee,date),
                 writable && authorization.canEmployee(access,ManualAttendanceRevisionService.EDIT,ManualAttendanceRevisionService.EDIT_PROTECTED,employee,date),
-                writable && authorization.canEmployee(access,ManualAttendanceRevisionService.VOID,ManualAttendanceRevisionService.VOID_PROTECTED,employee,date));
+                writable && authorization.canEmployee(access,ManualAttendanceRevisionService.VOID,ManualAttendanceRevisionService.VOID_PROTECTED,employee,date),
+                locked ? Map.of() : exceptions.incompleteIssues(employee,date));
     }
 
     /** Compose a SELF projection in the caller's consistent read snapshot; never a writer. */

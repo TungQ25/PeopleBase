@@ -7,6 +7,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.List;
+import java.util.Map;
 
 public final class AttendanceReadDtos {
     private AttendanceReadDtos() {}
@@ -115,7 +116,8 @@ public final class AttendanceReadDtos {
     public record ManagementDay(Long employeeId, LocalDate workDate, LocalDate businessDate, String timezone,
                                 String scheduleName, ManagementPeriod period, List<ManagementShift> shifts,
                                 String resultStatus, CalculationVersion calculation, List<Issue> openBlockingIssues,
-                                boolean evidenceRequired, boolean canCreate, boolean canEdit, boolean canVoid) {}
+                                boolean evidenceRequired, boolean canCreate, boolean canEdit, boolean canVoid,
+                                Map<String,Long> incompleteIssues) {}
 
     public record CalculationHistory(
             Long employeeId,

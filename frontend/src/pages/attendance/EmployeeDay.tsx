@@ -5,6 +5,9 @@ import { attendanceResult, date, duration, eventTime, label, nextDate, time } fr
 import { useData } from "../my-attendance/data";
 import { employeePath, managementDayPath, periodText, type Log, type LogHistory, type LogVersion, type ManagementDay, type Page, type WorkSelection } from "./attendanceDayData";
 import { ManualLogDialog } from "./Manual";
+import { IssueReview } from "./IssueReview";
+import { reviewPath, type ReviewContext } from "./exceptionData";
+import { reviewAllowed } from "./rules";
 
 export function EmployeeDay({selection, revision, saved, back, refresh}: {
   selection: WorkSelection; revision: number; saved: (text:string) => void; back: () => void; refresh: () => void;
@@ -15,6 +18,7 @@ export function EmployeeDay({selection, revision, saved, back, refresh}: {
   const [logPage, turn] = useState(0);
   const [historyId, openHistory] = useState<number>();
   const [action, command] = useState<{mode:"create" | "edit" | "void";log?:Log}>();
+  const [accept, openAcceptance] = useState(false);
   const [notice, setNotice] = useState("");
   const heading = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -23,6 +27,9 @@ export function EmployeeDay({selection, revision, saved, back, refresh}: {
   const query = new URLSearchParams({from:day,to:nextDate(day),size:"10",page:String(logPage)});
   const results = useData<{logs:Page<Log>}>(context.data ? base + "/logs?" + query : null,revision);
   const data = context.data;
+  const issueId = selection.slot && data?.incompleteIssues?.[selection.slot];
+  const review = useData<ReviewContext>(issueId ? reviewPath(employee.id,issueId,day) : null,revision);
+  const acceptance = review.data?.options.find(option => option.action === "ACCEPT_AS_INCOMPLETE");
   const historyPanel = useRef<HTMLHeadingElement>(null);
   function showHistory(id:number) {
     openHistory(id);
@@ -80,9 +87,12 @@ export function EmployeeDay({selection, revision, saved, back, refresh}: {
             ) : <EmptyState title="Chưa có lượt chấm công trong ngày" description="Các lượt đã lưu của nhân viên sẽ xuất hiện tại đây." />)}
             <small>Giờ gốc và các phiên hiệu chỉnh được lưu trong lịch sử từng lượt. Lượt tự chấm công và lượt đã hủy chỉ đọc.</small>
           </section>
-          {data.canCreate && <div className="am-navigation">
-            <button className="button button-secondary" onClick={() => command({mode:"create"})}>Nhập thủ công</button>
+          {(data.canCreate || reviewAllowed(review.data?.options,"ACCEPT_AS_INCOMPLETE")) && <div className="am-navigation">
+            {data.canCreate && <button className="button button-secondary" onClick={() => command({mode:"create"})}>Nhập thủ công</button>}
+            {reviewAllowed(review.data?.options,"ACCEPT_AS_INCOMPLETE") &&
+              <button className="button button-secondary" onClick={() => openAcceptance(true)}>Chấp nhận thiếu lượt</button>}
           </div>}
+          {acceptance && !acceptance.allowed && <p className="am-coverage">{acceptance.blocker}</p>}
           <section className="panel am-evidence" aria-label="Lịch sử xử lý chấm công">
             <h2 ref={historyPanel} tabIndex={-1}>Lịch sử xử lý</h2>
             {historyId ? <History key={historyId} id={historyId} base={base} revision={revision} close={() => openHistory(undefined)} />
@@ -108,6 +118,8 @@ export function EmployeeDay({selection, revision, saved, back, refresh}: {
             saved(text);
           }} />
       )}
+      {accept && issueId && <IssueReview id={issueId} employee={employee.id} name={employee.name} day={day} accept
+        close={() => openAcceptance(false)} saved={text => {openAcceptance(false);setNotice(text);saved(text);}} />}
     </>
   );
 }

@@ -7599,6 +7599,46 @@ class ManualAttendanceIntegrationTests {
     }
 
     @Test
+    void acceptIncompleteRequiresReviewAndClearSourcesAndKeepsResult() throws Exception {
+        Fixture f = fixture(true, true, false);
+        manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        long issue = id("""
+                select id from attendance_issues where employee_id=? and code='INCOMPLETE' and state='OPEN'
+                """,f.employee());
+        long period = id("""
+                insert into attendance_periods(cycle_id,start_date,end_date,created_by_id)
+                select cycle_id,?,?,? from attendance_cycle_schedules where schedule_id=? returning id
+                """,DAY,DAY,ownerId,f.schedule());
+        String path = "/api/attendance/employees/" + f.employee() + "/exceptions/" + issue;
+        var preview = get(path + "/review-context").with(user(OWNER)).param("workDate",DAY.toString());
+        var accept = new ReviewRequest(ReviewAction.ACCEPT_AS_INCOMPLETE,"Missing punch could not be recovered");
+        mvc.perform(preview).andExpect(status().isOk()).andExpect(jsonPath("$.periodState").value("OPEN"))
+                .andExpect(jsonPath("$.options[0].allowed").value(false));
+        assertThatThrownBy(() -> reviews.review(f.employee(),issue,accept,OWNER)).isInstanceOf(ConflictException.class);
+        periodService.review(period,new StartReview(0L,"Inspect incomplete fixture"),OWNER);
+        String sender = account(f.employee());
+        grant(sender,"SELF",MissingAttendanceService.CREATE);
+        var pending = missing.submitSelf(new SelfRequest(UUID.randomUUID(),f.base(),CHECK_OUT,
+                at(DAY,12,0,0),"Original evidence may still be recovered"),sender);
+        mvc.perform(preview).andExpect(status().isOk()).andExpect(jsonPath("$.periodState").value("REVIEWING"))
+                .andExpect(jsonPath("$.options[0].allowed").value(false));
+        assertThatThrownBy(() -> reviews.review(f.employee(),issue,accept,OWNER)).isInstanceOf(ConflictException.class);
+        missingWorkflow.act(pending.requestId(),workflowCommand(pending,Operation.WITHDRAW),sender);
+        mvc.perform(preview).andExpect(status().isOk()).andExpect(jsonPath("$.options[0].allowed").value(true));
+        long beforeLogs = count("select count(*) from attendance_logs");
+        long beforeRuns = count("select count(*) from attendance_calculation_runs");
+        assertThat(reviews.review(f.employee(),issue,accept,OWNER).resolution()).isEqualTo(ReviewAction.ACCEPT_AS_INCOMPLETE);
+        assertThat(count("select count(*) from attendance_logs")).isEqualTo(beforeLogs);
+        assertThat(count("select count(*) from attendance_calculation_runs")).isEqualTo(beforeRuns);
+        assertThat(reader.current(f.employee(),DAY,DAY.plusDays(1),OWNER).days().getFirst().calculation().results().getFirst().completion())
+                .isEqualTo("INCOMPLETE");
+        mvc.perform(preview).andExpect(status().isOk()).andExpect(jsonPath("$.history.issue.blocking").value(false))
+                .andExpect(jsonPath("$.options").isEmpty());
+        assertThat(count("select count(*) from audit_logs where entity_type='AttendanceIssue' and entity_id=? and action='ACCEPT_AS_INCOMPLETE'",issue))
+                .isOne();
+    }
+
+    @Test
     void exceptionReviewAcknowledgesUnmatchedOnceUnderContention() throws Exception {
         var f = fixture(true, true, false);
         missingPeriod(f);
@@ -7978,7 +8018,7 @@ class ManualAttendanceIntegrationTests {
     }
 
     @Test
-    void exceptionQuerySeparatesCorrectedHistoryFromStaleBaseAndRequiresProtectedView() {
+    void exceptionQuerySeparatesCorrectedHistoryFromStaleBaseAndRequiresProtectedView() throws Exception {
         var f = fixture(true, true, false);
         var raw = manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
         long original = id("select id from attendance_issues where calculation_run_id=?", raw.calculation().runId());
@@ -7999,6 +8039,14 @@ class ManualAttendanceIntegrationTests {
                 .issue().sourceType()).isEqualTo(SourceType.CORRECTED);
         var actor = member();
         grant(actor, "ORGANIZATION", AttendanceReadService.VIEW);
+        String daily = "/api/attendance/exceptions?workDate=" + DAY + "&code=INCOMPLETE&blocking=true&size=1";
+        String context = "/api/attendance/employees/" + f.employee() + "/exceptions/"
+                + corrected.blockingIssueIds().getFirst() + "/review-context?workDate=" + DAY;
+        mvc.perform(get(daily).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.issues.total").value(1))
+                .andExpect(jsonPath("$.issues.items[0].employee.id").value(f.employee()));
+        mvc.perform(get(context).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.options").isEmpty());
         jdbc.update("""
                 update employee_assignments set management_level='CEO',department_id=null,team_id=null where employee_id=?
                 """, f.employee());
@@ -8006,6 +8054,9 @@ class ManualAttendanceIntegrationTests {
                 .isInstanceOf(AccessDeniedException.class);
         assertThatThrownBy(() -> reader.readiness(f.employee(), period, actor))
                 .isInstanceOf(AccessDeniedException.class);
+        mvc.perform(get(daily).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.issues.total").value(0)).andExpect(jsonPath("$.issues.items").isEmpty());
+        mvc.perform(get(context).with(user(actor))).andExpect(status().isForbidden());
     }
 
     @ParameterizedTest

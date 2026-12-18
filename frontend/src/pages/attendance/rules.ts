@@ -5,25 +5,8 @@ export const resolutions = {
   MATCHED_TO_OVERTIME: "Đối chiếu với tăng ca đã duyệt",
 };
 export type Resolution = keyof typeof resolutions;
-export function reviewOptions(issue: {
-  code: string;
-  blocking: boolean;
-  state: string;
-}): Resolution[] {
-  if (issue.state !== "OPEN" || !issue.blocking) return [];
-  switch (issue.code) {
-    case "INCOMPLETE":
-      return ["ACCEPT_AS_INCOMPLETE"];
-    case "LEAVE_ATTENDANCE_CONFLICT":
-      return ["ATTENDANCE_CORRECTION"];
-    case "UNMATCHED":
-    case "UNSCHEDULED_ATTENDANCE":
-      return [
-        "ACKNOWLEDGED_NO_ACTION",
-        "ATTENDANCE_CORRECTION",
-        "MATCHED_TO_OVERTIME",
-      ];
-    default:
-      return [];
-  }
+export type ReviewOption = {action: Resolution; allowed: boolean; blocker: string | null};
+
+export function reviewAllowed(options: ReviewOption[] | undefined, action: Resolution) {
+  return options?.some(option => option.action === action && option.allowed) === true;
 }
