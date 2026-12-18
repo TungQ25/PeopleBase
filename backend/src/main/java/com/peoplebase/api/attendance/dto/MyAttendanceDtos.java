@@ -13,7 +13,7 @@ public final class MyAttendanceDtos {
                         LocalTime startTime, LocalTime endTime) {}
     public record Day(LocalDate workDate, String scheduleName, LocalDate assignedFrom,
                       Long sourceCorrectionId, List<Shift> shifts, List<String> contexts,
-                      List<String> diagnostics, DayResult attendance) {}
+                      List<String> diagnostics, DayResult attendance, String patternContext) {}
     /** Metrics describe current calculated shifts only, never payable work credit. */
     public record Summary(long calculatedDays, long unavailableDays, Long attendedShifts,
                           BigDecimal normalWorkingSeconds, Long violationShifts, Long incompleteShifts) {}

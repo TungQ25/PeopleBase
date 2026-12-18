@@ -55,6 +55,6 @@ class MyAttendanceTests {
     private Day day(String status,List<Result> results) {
         var date=LocalDate.of(2026,12,14);
         var calculation=new CalculationVersion(SourceType.BASE,1L,null,0,2L,date,1,1L,"Asia/Ho_Chi_Minh",1L,1L,1L,"Test",Instant.EPOCH,Instant.EPOCH,true,List.of(),results,List.of(),List.of());
-        return new Day(date,"Test",date,null,List.of(),List.of(),List.of(),new DayResult(date,1L,"Asia/Ho_Chi_Minh",status,null,calculation,null,List.of()));
+        return new Day(date,"Test",date,null,List.of(),List.of(),List.of(),new DayResult(date,1L,"Asia/Ho_Chi_Minh",status,null,calculation,null,List.of()),"CONFIGURED_PATTERN");
     }
 }

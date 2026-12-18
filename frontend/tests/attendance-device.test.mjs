@@ -15,6 +15,8 @@ test('pending replacement preserves old proof and uses candidate only when serve
   saveCredential(10,20,old);saveCandidate(10,20,candidate);
   assert.equal(readCredential(10,20,1).deviceId,1);
   assert.equal(readCredential(10,20,2).deviceId,2);
+  assert.equal(readCredential(10,20,3),null);
+  assert.equal(readCredential(10,20,null),null);
   assert.equal(readCredential(11,20,2),null);assert.equal(readCandidate(10,21),null);
   assert.deepEqual(readCredential(10,20),old);
 });

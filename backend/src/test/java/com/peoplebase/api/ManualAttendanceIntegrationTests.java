@@ -8785,16 +8785,29 @@ class ManualAttendanceIntegrationTests {
     }
 
     @Test
-    void missingApplicationRespectsSealAndRequiresExplicitRetryAfterAuthorizedReopen() {
+    void missingApplicationRespectsSealAndRequiresExplicitRetryAfterAuthorizedReopen() throws Exception {
         Fixture f = fixture(true, true, false);
         long period = reviewOneDay(f.schedule());
         calculations.calculate(f.employee(), new CalculateRequest(DAY, "No punches"), OWNER);
         periodService.finalizePeriod(period, new FinalizeRequest(1L, "Before cutoff"), OWNER);
         String sender = account(f.employee());
         grant(sender, "SELF", MissingAttendanceService.CREATE);
+        grant(sender, "SELF", AttendanceReadService.VIEW);
         var r = missing.submitSelf(missingInput(f, 8), sender);
+        LocalDate created = LocalDate.parse(jdbc.queryForObject("""
+                select (created_at at time zone 'Asia/Ho_Chi_Minh')::date::text
+                from workflow_requests where id=?
+                """, String.class, r.requestId()));
+        var personal = get("/api/me/attendance/requests").with(user(sender))
+                .param("from", created.toString()).param("to", created.plusDays(1).toString())
+                .param("approvalStatus", "APPROVED");
         var approved = missingWorkflow.act(r.requestId(), workflowCommand(r, Operation.APPROVE), OWNER);
         assertThat(approved.status()).isEqualTo("APPROVED");
+        mvc.perform(personal).andExpect(status().isOk())
+                .andExpect(jsonPath("$.requests.total").value(1))
+                .andExpect(jsonPath("$.requests.items[0].approvalStatus").value("APPROVED"))
+                .andExpect(jsonPath("$.requests.items[0].applicationStatus").value("AWAITING_REOPEN"))
+                .andExpect(jsonPath("$.requests.items[0].applied").value(false));
         var apply = new WorkflowCommand(UUID.randomUUID(), approved.version(), Operation.APPLY, "Apply after reopen");
         assertThat(count("""
                 select count(*) from attendance_issues where missing_request_id=? and period_id=?
@@ -8805,11 +8818,21 @@ class ManualAttendanceIntegrationTests {
         assertThat(count("select count(*) from attendance_logs")).isZero();
         assertThat(count("select count(*) from attendance_calculation_runs")).isOne();
         periodService.reopen(period, new ReopenRequest(2L, "Apply approved request"), OWNER);
+        mvc.perform(personal).andExpect(status().isOk())
+                .andExpect(jsonPath("$.requests.items[0].applicationStatus").value("PENDING_APPLICATION"));
         assertThatThrownBy(() -> missingWorkflow.act(r.requestId(), apply, sender))
                 .isInstanceOf(AccessDeniedException.class);
         var result = missingWorkflow.act(r.requestId(), apply, OWNER);
         assertThat(result.status()).isEqualTo("COMPLETED");
         assertThat(result.decisionId()).isEqualTo(approved.decisionId());
+        mvc.perform(personal).andExpect(status().isOk())
+                .andExpect(jsonPath("$.requests.total").value(1))
+                .andExpect(jsonPath("$.requests.items[0].status").value("COMPLETED"))
+                .andExpect(jsonPath("$.requests.items[0].approvalStatus").value("APPROVED"))
+                .andExpect(jsonPath("$.requests.items[0].applicationStatus").value("APPLIED"));
+        mvc.perform(get("/api/me/attendance/requests").with(user(sender))
+                .param("from", created.toString()).param("to", created.plusDays(1).toString()).param("status", "APPROVED"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.requests.total").value(0));
         assertThat(count("""
                 select count(*) from attendance_issues where missing_request_id=? and state='RESOLVED'
                 and resolution='SOURCE_RESOLVED' and resolved_by_id=?
