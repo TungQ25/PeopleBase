@@ -3,6 +3,7 @@ package com.peoplebase.api.attendance.dto;
 import com.fasterxml.jackson.annotation.JsonAnySetter;
 import jakarta.validation.constraints.*;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 public final class AttendanceDeviceDtos {
@@ -25,7 +26,8 @@ public final class AttendanceDeviceDtos {
  public enum ChangeAction { SUBMIT,APPROVE,REJECT,CANCEL }
  public record ChangeCommand(@NotNull UUID requestKey,@NotNull @PositiveOrZero Long expectedVersion,@NotNull ChangeAction action,
    @NotBlank @Size(max=2000) String reason) implements Input {}
- public record ChangeReview(Change request, String reason, String decisionReason, boolean applied) {}
+ public record ChangeReview(Change request, String reason, String decisionReason, boolean applied,
+   Long decisionActorId, Instant appliedAt, List<ChangeAction> actions, String approvalBlocker) {}
  public record Change(long id,long employeeId,long requesterId,Long oldDeviceId,long newDeviceId,String status,long version,
    Instant submittedAt,Instant decidedAt) {}
  public record Checkin(@NotNull UUID requestKey,@NotNull com.peoplebase.api.attendance.enums.AttendanceEventType eventType,

@@ -5567,15 +5567,28 @@ class ManualAttendanceIntegrationTests {
         var sent=deviceChanges.act(draft.id(),new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.ChangeCommand(UUID.randomUUID(),draft.version(),com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.ChangeAction.SUBMIT,"Submit"),person);
         grant(approver,"SELF","attendance.approve_device_change");
         assertThat(deviceChanges.list(false,null,1,approver)).isEmpty();
+        String queue = "/api/attendance/device-change-requests/queue";
+        String review = "/api/attendance/device-change-requests/" + sent.id() + "/review";
+        mvc.perform(get(queue).with(user(approver))).andExpect(status().isForbidden());
         assertThat(deviceChanges.list(true,null,1,person)).extracting(com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Change::id).containsExactly(sent.id());
         grant(approver,"ORGANIZATION","attendance.approve_device_change");
         jdbc.update("update employee_assignments set management_level='CEO',department_id=null,team_id=null where employee_id=?",employee);
         assertThat(deviceChanges.list(false,null,1,approver)).isEmpty();
+        mvc.perform(get(queue).with(user(approver))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.requests.total").value(0));
+        mvc.perform(get(review).with(user(approver))).andExpect(status().isForbidden());
         var approval=new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.ChangeCommand(UUID.randomUUID(),sent.version(),com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.ChangeAction.APPROVE,"Independent protected approval");
         assertThatThrownBy(()->deviceChanges.act(sent.id(),approval,approver)).isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
         grant(approver,"ORGANIZATION","attendance.approve_device_change_protected");
         assertThat(deviceChanges.list(false,null,1,approver)).hasSize(1);
+        mvc.perform(get(queue).param("search","#"+sent.id()).param("status","PENDING").with(user(approver)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.requests.total").value(1))
+                .andExpect(jsonPath("$.requests.items[0].newDeviceId").value(next.id()));
+        mvc.perform(get(review).with(user(approver))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.actions[1]").value("APPROVE"));
         assertThat(deviceChanges.act(sent.id(),approval,approver).status()).isEqualTo("APPROVED");
+        mvc.perform(get(review).with(user(approver))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.applied").value(true)).andExpect(jsonPath("$.actions").isEmpty());
         assertThat(count("select count(*) from approval_decisions where request_id=? and protected_permission_id is not null and authority_source='ROLE'",sent.id())).isOne();
         mvc.perform(get("/api/attendance/device-change-requests").param("limit","0").with(user(approver))).andExpect(status().isBadRequest());
     }
@@ -8705,6 +8718,8 @@ class ManualAttendanceIntegrationTests {
         grant(other, "SELF", AttendanceReadService.VIEW);
         grant(other, "ORGANIZATION", MissingAttendanceService.APPROVE);
         String base = "/api/attendance/missing-requests/employees/";
+        String queue = "/api/attendance/missing-requests/queue";
+        mvc.perform(get(queue).with(user(other))).andExpect(status().isForbidden());
         for (String suffix : List.of("", "/history")) {
             mvc.perform(get(base+f.employee()+"/"+r.requestId()+suffix).with(user(other)))
                     .andExpect(status().isForbidden());
@@ -8721,8 +8736,15 @@ class ManualAttendanceIntegrationTests {
                 .isInstanceOf(AccessDeniedException.class);
         assertThatThrownBy(() -> missingQueries.history(f.employee(), r.requestId(), other))
                 .isInstanceOf(AccessDeniedException.class);
+        mvc.perform(get(queue).with(user(other))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.requests.total").value(0)).andExpect(jsonPath("$.departments").isEmpty());
         grant(other, "ORGANIZATION", AttendanceReadService.PROTECTED);
         assertThat(missingQueries.history(f.employee(), r.requestId(), other).events()).hasSize(1);
+        mvc.perform(get(queue).param("status","PENDING").param("search","#"+r.requestId()).param("size","1").with(user(other)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.requests.total").value(1))
+                .andExpect(jsonPath("$.requests.items[0].employee.id").value(f.employee()));
+        mvc.perform(get(base+f.employee()+"/"+r.requestId()+"/review").with(user(other)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.actions").isEmpty());
     }
 
     @Test
@@ -8854,6 +8876,10 @@ class ManualAttendanceIntegrationTests {
                 .param("approvalStatus", "APPROVED");
         var approved = missingWorkflow.act(r.requestId(), workflowCommand(r, Operation.APPROVE), OWNER);
         assertThat(approved.status()).isEqualTo("APPROVED");
+        String review = "/api/attendance/missing-requests/employees/" + f.employee() + "/" + r.requestId() + "/review";
+        mvc.perform(get(review).with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.periodState").value("FINALIZED")).andExpect(jsonPath("$.actions").isEmpty())
+                .andExpect(jsonPath("$.applicationBlocker").isString());
         mvc.perform(personal).andExpect(status().isOk())
                 .andExpect(jsonPath("$.requests.total").value(1))
                 .andExpect(jsonPath("$.requests.items[0].approvalStatus").value("APPROVED"))
@@ -8869,6 +8895,8 @@ class ManualAttendanceIntegrationTests {
         assertThat(count("select count(*) from attendance_logs")).isZero();
         assertThat(count("select count(*) from attendance_calculation_runs")).isOne();
         periodService.reopen(period, new ReopenRequest(2L, "Apply approved request"), OWNER);
+        mvc.perform(get(review).with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.periodState").value("REOPENED")).andExpect(jsonPath("$.actions[0]").value("APPLY"));
         mvc.perform(personal).andExpect(status().isOk())
                 .andExpect(jsonPath("$.requests.items[0].applicationStatus").value("PENDING_APPLICATION"));
         assertThatThrownBy(() -> missingWorkflow.act(r.requestId(), apply, sender))
@@ -8876,6 +8904,9 @@ class ManualAttendanceIntegrationTests {
         var result = missingWorkflow.act(r.requestId(), apply, OWNER);
         assertThat(result.status()).isEqualTo("COMPLETED");
         assertThat(result.decisionId()).isEqualTo(approved.decisionId());
+        mvc.perform(get(review).with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.detail.logId").isNumber()).andExpect(jsonPath("$.detail.runId").isNumber())
+                .andExpect(jsonPath("$.actions").isEmpty());
         mvc.perform(personal).andExpect(status().isOk())
                 .andExpect(jsonPath("$.requests.total").value(1))
                 .andExpect(jsonPath("$.requests.items[0].status").value("COMPLETED"))
@@ -9193,6 +9224,10 @@ class ManualAttendanceIntegrationTests {
         clock.time.set(entered);
         var input = new OnBehalfRequest(missingInput(f, 8), received, evidence);
         String path = "/api/attendance/missing-requests/employees/" + f.employee();
+        mvc.perform(get(path + "/on-behalf-options").param("workDate",DAY.toString()).with(user(hr)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.cutoffDate").value(DAY.plusDays(3).toString()))
+                .andExpect(jsonPath("$.shifts[0].scheduledShiftId").value(f.base()))
+                .andExpect(jsonPath("$.blockers").isEmpty());
         mvc.perform(post(path).with(user(hr)).contentType("application/json")
                         .content(json.writeValueAsString(input)))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.status").value("PENDING"));

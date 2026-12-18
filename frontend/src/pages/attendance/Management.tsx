@@ -1,19 +1,16 @@
 import "../schedules/schedule.css";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { Alert, PageHeader, Pagination } from "../../components/Common";
-import { DateTimeField } from "../../components/DateTimeField";
+import { Alert, PageHeader } from "../../components/Common";
 import { useAuth } from "../../context/AuthContext";
 import { canOpenRoute, nonSelfScopes } from "../../routes/permissions";
-import { EmployeePicker } from "../schedules/EmployeePicker";
-import { message } from "../my-attendance/data";
-import { range } from "../my-attendance/format";
 import { EmployeeDay } from "./EmployeeDay";
 import { Exceptions } from "./Exceptions";
 import { Devices } from "./Devices";
 import { Missing } from "./Missing";
+import { CreateMissingRequest } from "./CreateMissingRequest";
 import { ManualLogDialog } from "./Manual";
-import type { Page, WorkSelection } from "./attendanceDayData";
+import type { WorkSelection } from "./attendanceDayData";
 import { DailyAttendance } from "./DailyAttendance";
 import { useDailyAttendance } from "./dailyAttendanceData";
 import "./management.css";
@@ -24,16 +21,22 @@ const tabs = {
   missing: "Đơn bổ sung",
   devices: "Đơn đổi thiết bị",
 };
+const descriptions = {
+  daily:"Theo dõi ca làm việc, kết quả chấm công và ngoại lệ.",
+  exceptions:"Rà soát ngoại lệ trước khi chốt kỳ công.",
+  missing:"Duyệt và theo dõi việc áp dụng đơn bổ sung chấm công.",
+  devices:"Xử lý đơn đổi thiết bị chấm công.",
+};
 
 export function Management() {
   const { account } = useAuth();
   return account && <ManagementWorkspace key={JSON.stringify([account.accountId, account.grants])} />;
 }
-
 function ManagementWorkspace() {
   const { account, can } = useAuth();
   const [tab, go] = useState<keyof typeof tabs>("daily");
   const [manual, showManual] = useState(false);
+  const [onBehalf, showOnBehalf] = useState(false);
   const [person, selectPerson] = useState<WorkSelection>();
   const returnFocus = useRef<string>(undefined);
   const [revision, refresh] = useState(0);
@@ -41,6 +44,7 @@ function ManagementWorkspace() {
   const daily = useDailyAttendance(revision, tab === "daily");
   const canApprove = can("attendance.approve_device_change", nonSelfScopes);
   const canEnter = can("attendance.manual_entry", nonSelfScopes);
+  const canCreateMissing = can("attendance.create_missing_request", nonSelfScopes);
   const dailyTab = tab === "daily";
   const workDate = daily.data?.workDate ?? (daily.filters.workDate || daily.options?.workDate);
   const done = (text: string) => {show(text); refresh(n => n + 1);};
@@ -56,6 +60,7 @@ function ManagementWorkspace() {
   function changeTab(target: keyof typeof tabs) {
     go(target);
     showManual(false);
+    showOnBehalf(false);
     selectPerson(undefined);
     show("");
   }
@@ -67,9 +72,10 @@ function ManagementWorkspace() {
 
   return (
     <div className="page am">
-      <PageHeader title="Quản lý chấm công" description={tab === "exceptions" ? "Rà soát ngoại lệ trước khi chốt kỳ công."
-        : "Theo dõi ca làm việc, kết quả chấm công và ngoại lệ."}
-        action={dailyTab && canEnter && workDate && (
+      <PageHeader title="Quản lý chấm công" description={descriptions[tab]}
+        action={tab === "missing" && canCreateMissing ? (
+          <button className="button button-primary" onClick={() => showOnBehalf(true)}>Tạo đơn thay nhân viên</button>
+        ) : dailyTab && canEnter && workDate && (
           <button className="button button-secondary" onClick={() => showManual(true)}>
             + Nhập thủ công
           </button>
@@ -96,12 +102,14 @@ function ManagementWorkspace() {
           </div>
         </>
       ) : tab === "devices" && canApprove ? (
-        <Devices />
+        <Devices revision={revision} saved={done} />
       ) : tab === "exceptions" ? (
         <Exceptions initialDate={workDate ?? ""} revision={revision} saved={done} />
       ) : tab === "missing" ? (
-        <EmployeePicker>{id => <EmployeeWorkspace id={id} day={workDate ?? ""} />}</EmployeePicker>
+        <Missing revision={revision} saved={done} />
       ) : null}
+      {tab === "missing" && onBehalf && canCreateMissing && <CreateMissingRequest initialDate={workDate ?? ""}
+        close={() => showOnBehalf(false)} saved={done} />}
       {manual && workDate && <ManualLogDialog initialDate={workDate} businessDate={daily.data?.businessDate ?? workDate}
         mode="create" close={() => showManual(false)} refresh={() => {showManual(false);refresh(n => n + 1);}}
         saved={text => {showManual(false);done(text);}} />}
@@ -131,73 +139,6 @@ function DailySummary({data, tableFiltered}: {data: ReturnType<typeof useDailyAt
           )}
         </>
       )}
-    </>
-  );
-}
-
-export type { Page } from "./attendanceDayData";
-export type Context = {
-  id: number;
-  base: string;
-  period: string;
-  revision: number;
-  done: (s: string) => void;
-};
-export function Pager({
-  data,
-  page,
-  change,
-}: {
-  data: Page<unknown>;
-  page: number;
-  change: (p: number) => void;
-}) {
-  return (
-    <Pagination
-      label="Phân trang quản lý chấm công"
-      onPrevious={page > 0 ? () => change(page - 1) : undefined}
-      onNext={(page + 1) * data.size < data.total ? () => change(page + 1) : undefined}
-    >
-      {data.total} mục · Trang {page + 1}
-    </Pagination>
-  );
-}
-function EmployeeWorkspace({ id, day }: {
-  id: number; day: string;
-}) {
-  const today = day || new Intl.DateTimeFormat("sv-SE", {timeZone: "Asia/Ho_Chi_Minh"}).format(new Date());
-  const [period, set] = useState(() => new URLSearchParams(range(today, today)).toString());
-  const [error, fail] = useState("");
-  const [revision, refresh] = useState(0);
-  const [notice, show] = useState("");
-  const ctx = {
-    id,
-    base: "/api/attendance/employees/" + id,
-    period,
-    revision,
-    done: (text: string) => {show(text); refresh(n => n + 1);},
-  };
-  return (
-    <>
-      <form className="ws-tools" onSubmit={e => {
-        e.preventDefault();
-        const data = new FormData(e.currentTarget);
-        try {
-          set(new URLSearchParams(range(String(data.get("from")), String(data.get("last")))).toString());
-          fail("");
-          show("");
-          refresh(n => n + 1);
-        } catch (error) {fail(message(error));}
-      }}>
-        <label>Từ ngày<DateTimeField name="from" defaultValue={today} required /></label>
-        <label>Đến ngày<DateTimeField name="last" defaultValue={today} required /></label>
-        <button className="button button-primary">Tra cứu</button>
-      </form>
-      {error && <Alert>{error}</Alert>}
-      {notice && <Alert type="success" onClose={() => show("")}>{notice}</Alert>}
-      <section key={period + revision}>
-        <Missing {...ctx} />
-      </section>
     </>
   );
 }

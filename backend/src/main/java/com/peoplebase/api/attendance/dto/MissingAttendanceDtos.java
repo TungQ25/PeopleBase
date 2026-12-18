@@ -87,4 +87,7 @@ public final class MissingAttendanceDtos {
     }
 
     public record History(long requestId, long version, List<Event> events) {}
+
+    public record ManagementReview(Detail detail, History history, String timezone, LocalDate cutoffDate,
+                                   Long periodId, String periodState, String applicationBlocker, List<Operation> actions) {}
 }

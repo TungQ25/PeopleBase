@@ -23,7 +23,8 @@ public class AttendanceDeviceChangeService {
  private final AttendanceDeviceStore store;
  private final JdbcTemplate jdbc;
  private final tools.jackson.databind.ObjectMapper json;
- private static final String CREATE="attendance.create_device_change",APPROVE="attendance.approve_device_change";
+ private static final String CREATE="attendance.create_device_change";
+ static final String APPROVE="attendance.approve_device_change",PROTECTED="attendance.approve_device_change_protected";
  public Change draft(@NotNull @Valid ChangeDraft input,String username) {
   var actor=foundation.lock(username);var proof=foundation.self(actor,CREATE);foundation.lockEmployee(actor.employeeId());
   var time=foundation.time();foundation.staff(actor,actor.employeeId(),time.date(),CREATE,"attendance.create_device_change_protected");
@@ -111,15 +112,30 @@ public class AttendanceDeviceChangeService {
  }
  @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
  public ChangeReview review(@Positive long id, String username) {
-  var actor = foundation.actor(username);
+  var actor = foundation.actor(username).withoutSelfGrants();
   var request = read(id);
-  foundation.staff(actor, request.employeeId(), resourceDate(id), APPROVE, "attendance.approve_device_change_protected");
+  foundation.staff(actor, request.employeeId(), resourceDate(id), APPROVE, PROTECTED);
+  var actions = new ArrayList<ChangeAction>();
+  String blocker = null;
+  if ("PENDING".equals(request.status()) && request.requesterId()!=actor.accountId()
+      && !Objects.equals(actor.employeeId(),request.employeeId()) && Boolean.TRUE.equals(jdbc.queryForObject("""
+      select count(*)=1 from approval_tasks where request_id=? and step_no=1 and step_code='DEVICE_CHANGE' and status='PENDING'
+      """,Boolean.class,id))) {
+   actions.add(ChangeAction.REJECT);
+   try { requireSources(request); actions.add(ChangeAction.APPROVE); }
+   catch (ConflictException unavailable) { blocker=unavailable.getMessage(); }
+  }
+  String approvalBlocker = blocker;
   return jdbc.queryForObject("""
-      select w.reason, coalesce(w.cancellation_reason,
-        (select d.reason from approval_decisions d where d.request_id=w.id order by d.id desc limit 1)),
-        exists(select from attendance_device_change_applications a where a.request_id=w.id)
-      from workflow_requests w where w.id=?
-      """, (rs,n) -> new ChangeReview(request, rs.getString(1), rs.getString(2), rs.getBoolean(3)), id);
+      select w.reason,coalesce(w.cancellation_reason,d.reason) decision_reason,d.actor_id,a.applied_at
+      from workflow_requests w
+      left join approval_decisions d on d.request_id=w.id
+      left join attendance_device_change_applications a on a.request_id=w.id where w.id=?
+      """, (rs,n) -> {
+   var applied=rs.getTimestamp("applied_at");
+   return new ChangeReview(request,rs.getString("reason"),rs.getString("decision_reason"),applied!=null,
+       rs.getObject("actor_id",Long.class),applied==null?null:applied.toInstant(),List.copyOf(actions),approvalBlocker);
+  },id);
  }
  @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
  public List<Change> list(boolean own,Long before,int limit,String username) {
