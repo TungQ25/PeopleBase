@@ -257,6 +257,9 @@
   margin: 10px 0 0;
   font-size: var(--font-small);
 }
+.ws-dialog .ws-week-conflict .alert {
+  margin: 10px 0 0;
+}
 .ws-week-hours dt {
   color: var(--muted);
 }

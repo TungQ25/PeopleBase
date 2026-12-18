@@ -1,10 +1,11 @@
 import { useState } from "react";
 import { DateTimeField } from "../../components/DateTimeField";
+import { Alert } from "../../components/Common";
 import { Editor, type Saved } from "./common";
 import { date, post, slots, type Slot } from "./data";
 import type { Schedule } from "./Schedules";
 import type { Shift } from "./Shifts";
-import { shiftRevisionOn, weekdays, weeklyHours, type Day } from "./weekly";
+import { firstWorkHoursConflict, shiftRevisionOn, weekdays, weeklyHours, type Day } from "./weekly";
 
 const halves = Object.keys(slots) as Slot[];
 
@@ -41,13 +42,18 @@ export function ScheduleEditor({
   const unavailable = (shiftId: number) => checkAvailability && !available.has(shiftId);
   const hasUnavailable = days.some((day) => unavailable(day.shiftId));
   const hours = weeklyHours(days, available);
+  const conflict = checkAvailability && firstWorkHoursConflict(
+    days,
+    new Map(shifts.map((shift) => [shift.id, shift.revisions])),
+    effectiveFrom,
+  );
 
   return (
     <Editor
       title={schedule ? "Chỉnh sửa lịch tuần · v" + schedule.revisionNo : "Tạo lịch tuần"}
       submit={schedule ? "Lưu phiên bản mới" : "Lưu lịch"}
       close={close}
-      disabled={hasUnavailable}
+      disabled={hasUnavailable || !!conflict}
       hint={
         <>
           <strong>Quy tắc lịch tuần. </strong>
@@ -156,6 +162,14 @@ export function ScheduleEditor({
             </tr>
           </tbody>
         </table>
+        {conflict && (
+          <div className="ws-week-conflict">
+            <Alert>
+              Thứ {conflict.weekday + 1} ({date(conflict.workDate)}): Ca sáng
+              phải kết thúc trước hoặc đúng lúc bắt đầu ca chiều. Chọn lại ca.
+            </Alert>
+          </div>
+        )}
         <dl className="ws-week-hours" aria-live="polite">
           <div>
             <dt>Giờ theo ngày làm việc</dt>
@@ -172,7 +186,7 @@ export function ScheduleEditor({
               ? "Giờ tham chiếu theo phiên bản ca tại " + date(effectiveFrom) + "."
               : "Chọn ngày hiệu lực để xem giờ theo phiên bản ca."
             : "Giờ tham chiếu theo phiên bản mới nhất của ca trong danh mục."}
-          {checkAvailability && !hours && " Chưa tính được tổng giờ khi ca thiếu phiên bản hoặc trùng giờ làm."}
+          {checkAvailability && !hours && " Chưa tính được tổng giờ cho các ca đã chọn."}
         </small>
       </div>
       {schedule ? (

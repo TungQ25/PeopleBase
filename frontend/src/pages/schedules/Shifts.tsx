@@ -3,8 +3,10 @@ import { Modal } from "../../components/Common";
 import { DateTimeField } from "../../components/DateTimeField";
 import { timestamp } from "../../utils/localDateTime";
 import { Add, Editor, Table, type Saved } from "./common";
-import { date, post, slots, type Slot } from "./data";
+import { date, post, root, scheduleName, slots, useList, type Slot } from "./data";
 import { validateShift } from "./dates";
+import type { Schedule } from "./Schedules";
+import { firstWorkHoursConflict, type DatedInterval } from "./weekly";
 
 type ShiftRevision = {
   id: number;
@@ -226,7 +228,7 @@ export function Shifts({ items, saved }: { items: Shift[]; saved: Saved }) {
         </Modal>
       )}
       {edit !== undefined && (
-        <ShiftEditor edit={edit} close={() => setEdit(undefined)} saved={saved} />
+        <ShiftEditor edit={edit} shifts={items} close={() => setEdit(undefined)} saved={saved} />
       )}
     </>
   );
@@ -234,19 +236,23 @@ export function Shifts({ items, saved }: { items: Shift[]; saved: Saved }) {
 
 function ShiftEditor({
   edit,
+  shifts,
   close,
   saved,
 }: {
   edit: EditTarget | null;
+  shifts: Shift[];
   close: () => void;
   saved: Saved;
 }) {
   const previous = edit?.revision;
+  const schedules = useList<Schedule[]>(edit ? root + "work-schedules" : null);
   return (
     <Editor
       title={edit ? "Chỉnh sửa ca làm việc" : "Tạo ca làm việc"}
       submit={edit ? "Lưu phiên bản mới" : "Lưu ca"}
       close={close}
+      disabled={!!edit && !schedules.data}
       hint={
         <>
           <strong>Bảo toàn lịch sử. </strong>
@@ -263,6 +269,27 @@ function ShiftEditor({
           lateGraceMinutes: Number(values.lateGraceMinutes),
           earlyGraceMinutes: Number(values.earlyGraceMinutes),
         };
+        if (edit) {
+          const revisions = new Map<number, readonly DatedInterval[]>(
+            shifts.map((shift) => [shift.id, shift.revisions]),
+          );
+          revisions.set(edit.shift.id, [{
+            startTime: values.startTime,
+            endTime: values.endTime,
+            effectiveFrom: values.effectiveFrom,
+            effectiveTo: definition.effectiveTo,
+          }]);
+          for (const schedule of schedules.data ?? []) {
+            if (!schedule.days.some((day) => day.shiftId === edit.shift.id)) continue;
+            const conflict = firstWorkHoursConflict(schedule.days, revisions, schedule.availableFrom);
+            if (conflict) {
+              throw Error(
+                "Lịch " + scheduleName(schedule) + " · Thứ " + (conflict.weekday + 1) +
+                " (" + date(conflict.workDate) + "): Ca sáng phải kết thúc trước hoặc đúng lúc bắt đầu ca chiều.",
+              );
+            }
+          }
+        }
         await post(
           edit ? "shifts/" + edit.shift.id + "/revisions" : "shifts",
           edit ? { expectedRevisionId: edit.revision.id, definition } : definition,
@@ -270,6 +297,7 @@ function ShiftEditor({
         saved("Đã lưu ca " + values.name);
       }}
     >
+      {schedules.state && <div className="wide">{schedules.state}</div>}
       <label>
         Tên ca
         <input

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { rangeForApi } from '../src/pages/schedules/dates.ts'
-import { shiftRevisionOn, weeklyHours } from '../src/pages/schedules/weekly.ts'
+import { firstWorkHoursConflict, shiftRevisionOn, weeklyHours } from '../src/pages/schedules/weekly.ts'
 import { postLoginPath } from '../src/routes/navigation.ts'
 
 test('inclusive selection becomes a half-open API interval across leap days and years',()=>{
@@ -41,4 +41,24 @@ test('choosing a shift revision treats the ending day as exclusive', () => {
   assert.equal(shiftRevisionOn({ revisions: [prior, next] }, '2026-12-18'), next)
   assert.equal(shiftRevisionOn({ revisions: [prior, next] }, '2026-11-30'), undefined)
   assert.equal(shiftRevisionOn({ revisions: [{ ...prior, effectiveTo: null }, next] }, '2026-12-18'), undefined)
+})
+
+test('work-hour validation checks later revisions and the scheduled weekday', () => {
+  const days = [
+    { weekday: 1, slot: 'MORNING_SHIFT', shiftId: 1 },
+    { weekday: 1, slot: 'AFTERNOON_SHIFT', shiftId: 2 },
+  ]
+  const morning = { effectiveFrom: '2026-12-21', effectiveTo: '2026-12-28', startTime: '08:00', endTime: '13:00' }
+  const afternoon = { effectiveFrom: '2026-12-21', effectiveTo: null, startTime: '13:00', endTime: '17:00' }
+  const change = { ...morning, effectiveFrom: '2026-12-28', effectiveTo: '2027-01-04', endTime: '13:00:00.000001' }
+  assert.equal(firstWorkHoursConflict(days, new Map([[1, [morning]], [2, [afternoon]]])), null)
+  const revisions = new Map([[1, [morning, change]], [2, [afternoon]]])
+  assert.deepEqual(firstWorkHoursConflict(days, revisions, '2026-12-21'), {
+    weekday: 1,
+    workDate: '2026-12-28',
+  })
+  assert.equal(firstWorkHoursConflict(days, revisions, '2026-12-29'), null)
+  assert.equal(firstWorkHoursConflict(days, revisions, '2027-01-04'), null)
+  const reversed = new Map([[1, [{ ...morning, startTime: '18:00', endTime: '20:00' }]], [2, [afternoon]]])
+  assert.equal(firstWorkHoursConflict(days, reversed)?.workDate, '2026-12-21')
 })

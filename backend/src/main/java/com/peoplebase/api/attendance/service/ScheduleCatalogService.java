@@ -2,6 +2,7 @@ package com.peoplebase.api.attendance.service;
 
 import com.peoplebase.api.attendance.dto.ScheduleCatalogDtos.*;
 import com.peoplebase.api.attendance.entity.*;
+import com.peoplebase.api.attendance.enums.AttendanceSlot;
 import com.peoplebase.api.attendance.repository.*;
 import com.peoplebase.api.audit.entity.AuditLog;
 import com.peoplebase.api.auth.entity.UserAccount;
@@ -17,9 +18,11 @@ import com.peoplebase.api.common.util.TextNormalizer;
 import jakarta.persistence.EntityManager;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
+import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.time.temporal.TemporalAdjusters;
 import java.util.*;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
@@ -128,6 +131,7 @@ public class ScheduleCatalogService {
             var available = sourceRevisions.computeIfAbsent(day.shiftId(), revisions::findByShiftIdOrderByRevisionNoAsc);
             if (available.isEmpty()) throw new BusinessRuleException("Ca làm chưa có revision cấu hình.");
         }
+        validateWorkHours(request.days(), sourceRevisions, null, code);
         validateAmbiguity(request.days(), sourceRevisions);
         WorkSchedule schedule = new WorkSchedule();
         schedule.setCode(code);
@@ -184,6 +188,31 @@ public class ScheduleCatalogService {
         }
     }
 
+    static void validateWorkHours(
+            List<WorkScheduleDayRequest> pattern, Map<Long, List<ShiftRevision>> sources,
+            LocalDate availableFrom, String schedule) {
+        Map<Short, Long> afternoons = new HashMap<>();
+        for (var day : pattern) {
+            if (day.slot() == AttendanceSlot.AFTERNOON_SHIFT) afternoons.put(day.weekday(), day.shiftId());
+        }
+        for (var day : pattern) {
+            if (day.slot() != AttendanceSlot.MORNING_SHIFT || !afternoons.containsKey(day.weekday())) continue;
+            for (var morning : sources.get(day.shiftId())) {
+                for (var afternoon : sources.get(afternoons.get(day.weekday()))) {
+                    if (!morning.getEndTime().isAfter(afternoon.getStartTime())) continue;
+                    LocalDate first = morning.getEffectiveFrom().isAfter(afternoon.getEffectiveFrom())
+                            ? morning.getEffectiveFrom() : afternoon.getEffectiveFrom();
+                    if (availableFrom != null && availableFrom.isAfter(first)) first = availableFrom;
+                    LocalDate workDate = first.with(TemporalAdjusters.nextOrSame(DayOfWeek.of(day.weekday())));
+                    if (covers(morning, workDate) && covers(afternoon, workDate)) {
+                        throw new BusinessRuleException("Lịch " + schedule + ": ca sáng phải kết thúc trước hoặc đúng lúc "
+                                + "bắt đầu ca chiều vào Thứ " + (day.weekday() + 1) + " (" + workDate + ").");
+                    }
+                }
+            }
+        }
+    }
+
     void validateAmbiguity(List<WorkScheduleDayRequest> pattern, Map<Long, List<ShiftRevision>> sources) {
         for (int i = 0; i < pattern.size(); i++) {
             for (int j = i + 1; j < pattern.size(); j++) {
@@ -209,7 +238,7 @@ public class ScheduleCatalogService {
         return !to.isBefore(otherFrom) && !otherTo.isBefore(from);
     }
 
-    private boolean covers(ShiftRevision revision, LocalDate date) {
+    private static boolean covers(ShiftRevision revision, LocalDate date) {
         return !date.isBefore(revision.getEffectiveFrom())
                 && (revision.getEffectiveTo() == null || date.isBefore(revision.getEffectiveTo()));
     }
