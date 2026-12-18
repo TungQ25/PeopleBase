@@ -35,6 +35,29 @@
 .ma-history .search-box { min-width: min(100%, 14rem); flex: 1 1 14rem; }
 .ma-history .search-box input { width: 100%; padding-left: 38px; }
 .ma-history td small { display: block; margin-top: 6px; }
+.ma-history-table { min-width: 580px; }
+.ma-history-table :is(th, td) { padding: 9px 8px; }
+.ma-history-table td { font-variant-numeric: tabular-nums; }
+.ma-history-table tr.ma-selected-shift > td { background: var(--blue-soft); }
+.ma .ma-shift-select { display: flex; align-items: center; gap: 7px; white-space: nowrap; }
+.ma .ma-shift-select input { margin: 0; width: 16px; height: 16px; min-height: 0; padding: 0; accent-color: var(--blue); }
+.ma-open-shift { margin-top: 12px; }
+.ma-attendance-detail .modal { width: min(520px, 100%); }
+.ma-detail-body { padding: 0 22px 20px; font-size: var(--font-small); }
+.ma-detail-body .ma-detail { gap: 7px 12px; }
+.ma-detail-body h3 { margin: 14px 0 6px; }
+.ma-detail-body p { margin: 6px 0 10px; color: var(--muted); }
+.ma-detail-body .table-wrap { max-width: 100%; }
+.ma-detail-body :is(th, td) { padding: 8px; }
+.ma-detail-body td:first-child .text-button { white-space: nowrap; }
+.ma-detail-body .ma-toolbar { margin-top: 12px; }
+.ma-calculation-history { margin-top: 12px; }
+.ma-calculation-history summary { cursor: pointer; color: var(--blue-dark); }
+@media(max-width:560px) {
+  .ma-detail-body { padding: 0 14px 14px; }
+  .ma-detail-body .ma-detail { grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: 6px 9px; }
+  .ma-detail-body .ma-detail dd { margin: 0; }
+}
 .ma-dialog .modal { width: min(1000px, 100%); }
 .ma-dialog .table-wrap { max-width: 100%; }
 .ma-dialog footer { margin-top: 20px; }

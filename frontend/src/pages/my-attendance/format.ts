@@ -11,9 +11,10 @@ const labels: Record<string, string> = {
   MANUAL: "Ghi thủ công", SELF_CHECKIN: "Tự chấm công", ACTIVE: "Đang hoạt động", PENDING: "Chờ xử lý",
   DRAFT: "Bản nháp", APPROVED: "Đã duyệt", REJECTED: "Từ chối", CANCELLED: "Đã hủy", REVOKED: "Đã thu hồi",
   MATCHED: "Khớp ca", UNMATCHED: "Chưa khớp ca", UNSCHEDULED_ATTENDANCE: "Chấm công ngoài lịch",
-  VOIDED: "Đã hủy hiệu lực", OUT_OF_DAY: "Ngoài ngày công", NOT_MATCHED: "Chưa khớp ca",
+  VOIDED: "Đã hủy hiệu lực", EXCLUDED: "Đã loại khỏi tính công", OUT_OF_DAY: "Ngoài ngày công", NOT_MATCHED: "Chưa khớp ca",
   SCHEDULED: "Cần chấm công", EXCUSED: "Được miễn theo nguồn hợp lệ",
   LEAVE_ATTENDANCE_CONFLICT: "Xung đột nghỉ và chấm công", HOLIDAY: "Ngày nghỉ công ty",
+  PENDING_MISSING_ATTENDANCE: "Yêu cầu bổ sung chấm công đang chờ xử lý",
   SOURCE_CORRECTED: "Đã hiệu chỉnh lịch", TEMPORARILY_INACTIVE: "Tạm ngừng làm việc", BEFORE_ACTUAL_JOIN: "Chưa đến ngày vào làm",
   ACTUAL_JOIN_UNCONFIRMED: "Chưa xác nhận ngày vào làm", ONBOARDING_CLOSED: "Hồ sơ nhận việc đã đóng",
   AFTER_LAST_WORKING_DATE: "Sau ngày làm việc cuối", SUNDAY_OFF: "Nghỉ Chủ nhật", PATTERN_OFF: "Không có ca theo lịch",
@@ -25,6 +26,7 @@ const labels: Record<string, string> = {
   NETWORK_AMBIGUOUS: "Cấu hình mạng đang chồng lấn; cần người có thẩm quyền xử lý.",
 };
 export const label = (value?: string | null) => value ? labels[value] ?? `Cần kiểm tra (${value})` : "Chưa có kết quả";
+export const attendanceResult = (presence?: string | null) => label(presence === "INCOMPLETE" ? null : presence);
 export const date = (value?: string | null) => value ? value.split("-").reverse().join("/") : "—";
 export const time = (value?: string | null) => value ? value.slice(0, 5) : "—";
 export const eventTime = (value?: string | null, timezone?: string) => value ? timestamp(value, timezone).slice(-5) : "—";

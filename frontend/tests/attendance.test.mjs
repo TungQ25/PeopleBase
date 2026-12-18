@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { duration, eventTime, range, label, proposedInstant } from '../src/pages/my-attendance/format.ts';
+import { attendanceResult, duration, eventTime, range, label, proposedInstant } from '../src/pages/my-attendance/format.ts';
 import { displayedPeriod, selectPeriod } from '../src/pages/my-attendance/overview.ts';
+import { historyRows, recordedShiftSeconds } from '../src/pages/my-attendance/historyRows.ts';
 import { networkStatus, pendingCheckinKeys, readPendingCheckin, storePendingCheckin, unconfirmedCheckin } from '../src/pages/my-attendance/checkin.ts';
 import { ApiRequestError } from '../src/api/client.ts';
 test('attendance timestamps use business timezone and 24 hour time', () => {
@@ -14,6 +15,36 @@ test('unknown duration and result do not become zero or absent', () => {
   assert.equal(duration(null), 'Chưa có dữ liệu');
   assert.equal(duration(5400), '1 giờ 30 phút');
   assert.equal(label(null), 'Chưa có kết quả');
+  assert.equal(attendanceResult('INCOMPLETE'), 'Chưa có kết quả');
+  assert.equal(attendanceResult('EXCUSED_LEAVE'), 'Nghỉ được duyệt');
+  assert.equal(recordedShiftSeconds({ completion: 'INCOMPLETE', normalWorkingSeconds: 0 }), null);
+  assert.equal(recordedShiftSeconds({ completion: 'NO_ATTENDANCE', normalWorkingSeconds: 0 }), 0);
+});
+test('history combines date or shift search with source-backed statuses and keeps chronological order', () => {
+  const morning = { slot: 'MORNING_SHIFT' };
+  const afternoon = { slot: 'AFTERNOON_SHIFT' };
+  const shifts = [afternoon, morning];
+  const data = {
+    businessDate: '2026-12-18',
+    days: [
+      { workDate: '2026-12-12', shifts: [morning], attendance: { status: 'NOT_CALCULATED' } },
+      { workDate: '2026-12-19', shifts },
+      { workDate: '2026-12-18', shifts, attendance: { status: 'CALCULATED', calculation: { results: [
+        { slot: morning.slot, completion: 'INCOMPLETE', presence: null, lateViolation: true },
+        { slot: afternoon.slot, completion: 'NO_ATTENDANCE', requirement: 'NOT_REQUIRED' },
+      ] } } },
+    ],
+  };
+  const filters = { search: '', slot: '', status: '' };
+  const keys = options => historyRows(data, { ...filters, ...options }).map(row => [row.day.workDate, row.shift.slot]);
+  assert.deepEqual(keys(), [
+    ['2026-12-18', morning.slot], ['2026-12-18', afternoon.slot], ['2026-12-12', morning.slot],
+  ]);
+  assert.deepEqual(keys({ search: 'ca sang', status: 'LATE' }), [['2026-12-18', morning.slot]]);
+  assert.deepEqual(keys({ search: '18/12/2026', slot: afternoon.slot, status: 'NOT_REQUIRED' }),
+    [['2026-12-18', afternoon.slot]]);
+  assert.deepEqual(keys({ search: '2026-12-12', status: 'NOT_CALCULATED' }), [['2026-12-12', morning.slot]]);
+  assert.deepEqual(keys({ status: 'ABSENT' }), []);
 });
 test('network status is independent of browser proof and uses server blockers', () => {
   assert.equal(networkStatus(), 'Chưa xác minh');
