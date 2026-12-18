@@ -8,13 +8,14 @@ import { message, post, root, useData } from "./data";
 import { date, eventTime, label, time } from "./format";
 import type { CheckinEvent, CheckinReceipt, Day, Readiness } from "./types";
 
-export function TodayAttendance({ day, timezone, revision, receipt, recorded, saved }: {
+export function TodayAttendance({ day, timezone, revision, receipt, recorded, saved, requestDeviceChange }: {
   day: Day;
   timezone: string;
   revision: number;
   receipt?: CheckinReceipt;
   recorded: (receipt: CheckinReceipt) => void;
   saved: (message: string) => void;
+  requestDeviceChange?: () => void;
 }) {
   const { account, can } = useAuth();
   const accountId = account!.accountId, employeeId = account!.employeeId!;
@@ -89,7 +90,8 @@ export function TodayAttendance({ day, timezone, revision, receipt, recorded, sa
           ))}</dd>
         </dl>
       </section>
-      {canViewDevice && <Devices revision={version} saved={saved} companyNetwork={network} verifiedDeviceId={verifiedDeviceId} />}
+      {canViewDevice && <Devices revision={version} saved={saved} companyNetwork={network}
+        verifiedDeviceId={verifiedDeviceId} requestChange={requestDeviceChange} />}
     </aside>
   );
 }

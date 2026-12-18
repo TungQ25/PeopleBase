@@ -7,6 +7,7 @@ import type { CheckinReceipt, Overview } from "./types";
 import { History } from "./History";
 import type { HistoryRow } from "./History";
 import { MissingRequest } from "./MissingRequest";
+import { DeviceChangeRequest } from "./Devices";
 import { AttendanceDateFilter, AttendanceSummary, PeriodPicker } from "./AttendanceOverview";
 import { displayedPeriod, sameDates, selectPeriod, type OverviewSelection } from "./overview";
 import { TodayAttendance } from "./TodayAttendance";
@@ -22,6 +23,7 @@ function Attendance() {
   const [selection, select] = useState<OverviewSelection>();
   const [revision, refresh] = useState(0);
   const [missing, setMissing] = useState<HistoryRow | true | null>(null);
+  const [deviceChange, showDeviceChange] = useState(false);
   const [notice, setNotice] = useState("");
   const [receipt, showReceipt] = useState<CheckinReceipt>();
   const initial = useData<Overview>(root + "overview", revision);
@@ -34,6 +36,8 @@ function Attendance() {
   const custom = selection?.kind === "custom" ||
     (selection?.kind === "period" && !periods.some(item => item.id === selection.id));
   const missingAllowed = can("attendance.create_missing_request", ["SELF"]);
+  const deviceChangeAllowed = can("attendance.create_device_change", ["SELF"]) && can("attendance.view_device", ["SELF"]);
+  const requestDeviceChange = deviceChangeAllowed ? () => showDeviceChange(true) : undefined;
 
   function choose(value: string) {
     if (value === "default") {
@@ -58,7 +62,12 @@ function Attendance() {
   return (
     <div className="page ma">
       <PageHeader title="Chấm công của tôi" description="Xem ca làm việc, lịch sử chấm công và đơn của bạn."
-        action={requests ? missingButton : (
+        action={requests ? (
+          <div className="ma-toolbar">
+            {missingButton}
+            {requestDeviceChange && <button className="button button-primary" onClick={requestDeviceChange}>Yêu cầu đổi thiết bị</button>}
+          </div>
+        ) : (
           <PeriodPicker periods={periods} current={initial.data && displayedPeriod(initial.data)}
             value={custom ? "custom" : selection?.kind === "period" ? String(selection.id) : "default"}
             disabled={!initial.data} change={choose} />
@@ -88,7 +97,8 @@ function Attendance() {
                 )}
               </div>
               <TodayAttendance day={initial.data.today} timezone={initial.data.timezone} revision={revision}
-                receipt={receipt} saved={saved} recorded={result => { showReceipt(result); refresh(n => n + 1); }} />
+                receipt={receipt} saved={saved} requestDeviceChange={requestDeviceChange}
+                recorded={result => { showReceipt(result); refresh(n => n + 1); }} />
             </div>
           )}
         </>
@@ -97,6 +107,9 @@ function Attendance() {
         <MissingRequest initialDate={missing === true ? initial.data.businessDate : missing.day.workDate}
           initialShiftId={missing === true ? undefined : missing.shift.scheduledShiftId}
           close={() => setMissing(null)} saved={saved} />
+      )}
+      {deviceChangeAllowed && deviceChange && (
+        <DeviceChangeRequest revision={revision} close={() => showDeviceChange(false)} saved={saved} />
       )}
     </div>
   );
