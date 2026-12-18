@@ -141,14 +141,28 @@ public class MissingAttendanceWorkflowService {
     }
 
     private Proof authorize(Access actor, Request r, Operation operation) {
-        boolean target = Objects.equals(actor.employeeId(), r.employee());
-        boolean sender = actor.accountId() == r.requester();
+        return authorize(actor,r.employee(),r.requester(),r.source(),r.date(),operation);
+    }
+
+    boolean permits(Access actor, Detail detail, Operation operation) {
+        var request = detail.request();
+        try {
+            authorize(actor,request.employeeId(),detail.requesterId(),request.intakeSource().name(),request.workDate(),operation);
+            return true;
+        } catch (org.springframework.security.access.AccessDeniedException denied) {
+            return false;
+        }
+    }
+
+    private Proof authorize(Access actor,long employee,long requester,String source,LocalDate date,Operation operation) {
+        boolean target = Objects.equals(actor.employeeId(), employee);
+        boolean sender = actor.accountId() == requester;
         if (operation == WITHDRAW) {
-            if (!sender || (target != "SELF_SERVICE".equals(r.source()))
-                    || (target && !auth.canSelf(actor, CREATE, r.employee()))) throw AuthorizationService.denied();
+            if (!sender || (target != "SELF_SERVICE".equals(source))
+                    || (target && !auth.canSelf(actor, CREATE, employee))) throw AuthorizationService.denied();
         } else if (target || sender) throw AuthorizationService.denied();
-        var checks = List.of(auth.employeeAccess(actor, r.employee(), actor.date()),
-                auth.employeeAccess(actor, r.employee(), r.date()));
+        var checks = List.of(auth.employeeAccess(actor, employee, actor.date()),
+                auth.employeeAccess(actor, employee, date));
         if (checks.stream().anyMatch(AuthorizationService.EmployeeAccess::protectedTarget))
             throw AuthorizationService.denied();
         return grants.proof(actor, operation == WITHDRAW ? CREATE : APPROVE, checks);

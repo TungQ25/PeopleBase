@@ -56,6 +56,18 @@ public class AttendanceExceptionFoundation {
                 new ConflictException("Ngoại lệ không còn mở hoặc không thuộc lần tính công hiện hành."));
         var actor = auth.access(username);
         if (!actor.accountId().equals(initial.accountId())) throw AuthorizationService.denied();
+        return context(actor,employee,issue,source,correction);
+    }
+
+    Context preview(AuthorizationService.Access actor, long employee, long issue, boolean correction) {
+        if (!auth.canEmployee(actor,RESOLVE,PROTECTED,employee,actor.date())) throw AuthorizationService.denied();
+        var source = issues.currentCalculationIssue(employee,issue).orElseThrow(() ->
+                new ConflictException("Ngoại lệ không còn mở hoặc không thuộc lần tính công hiện hành."));
+        return context(actor,employee,issue,source,correction);
+    }
+
+    private Context context(AuthorizationService.Access actor, long employee, long issue,
+                            AttendanceExceptionRepository.Source source, boolean correction) {
         // Exclusion follows the log across all historical day memberships.
         var days = correction && source.getLogId() != null
                 ? List.copyOf(issues.affectedDays(source.getLogId(), source.getWorkDate()))

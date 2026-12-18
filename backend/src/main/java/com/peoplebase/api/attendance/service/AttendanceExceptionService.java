@@ -4,22 +4,31 @@ import com.peoplebase.api.attendance.dto.AttendanceCalculationDtos.CalculateRequ
 import com.peoplebase.api.attendance.dto.AttendanceExceptionDtos.*;
 import com.peoplebase.api.attendance.dto.AttendanceReadDtos.SourceType;
 import com.peoplebase.api.attendance.entity.AttendanceIssue.Code;
+import com.peoplebase.api.attendance.entity.AttendanceIssue.State;
+import com.peoplebase.api.attendance.repository.AttendanceExceptionReadRepository;
 import com.peoplebase.api.attendance.service.AttendanceExceptionFoundation.Context;
 import com.peoplebase.api.audit.entity.AuditLog;
 import com.peoplebase.api.auth.entity.UserAccount;
+import com.peoplebase.api.auth.service.AuthorizationService;
+import com.peoplebase.api.employee.service.EmployeeIdentityService;
 import com.peoplebase.api.common.exception.BusinessRuleException;
 import com.peoplebase.api.common.exception.ConflictException;
 import com.peoplebase.api.common.snapshot.Snapshots.AuditData;
 import jakarta.persistence.EntityManager;
 import java.sql.Timestamp;
 import java.time.LocalDate;
+import java.time.Clock;
 import java.time.ZoneOffset;
 import java.util.TreeMap;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.List;
+import java.util.ArrayList;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
@@ -32,6 +41,61 @@ public class AttendanceExceptionService {
     private final ScheduleSourceCorrectionService corrections;
     private final JdbcTemplate jdbc;
     private final EntityManager em;
+    private final AttendanceExceptionReadRepository issueReads;
+    private final AttendanceReadService reader;
+    private final AuthorizationService auth;
+    private final EmployeeIdentityService businessTime;
+    private final Clock clock;
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public ReviewContext preview(long employee, long issue, LocalDate day, String username) {
+        var actor = auth.access(username).withoutSelfGrants();
+        var history = reader.exceptionHistoryForManagement(employee,issue,day,actor);
+        var timezone = businessTime.businessDateContext(clock).timezone();
+        var options = new ArrayList<ReviewOption>();
+        Long periodId = history.periodId();
+        String periodState = null;
+        Long verifiedOvertimeMatch = null;
+        if (history.issue().state() == State.OPEN && history.issue().blocking() && actor.has(AttendanceExceptionFoundation.RESOLVE)) {
+            for (var action : actions(history.issue().code())) {
+                try {
+                    var ctx = foundation.preview(actor,employee,issue,action == ReviewAction.ATTENDANCE_CORRECTION);
+                    var period = period(ctx,ctx.workDate(),issueSchedule(ctx),false);
+                    periodId = period.id();
+                    periodState = period.state();
+                    requirePeriod(ctx,ctx.workDate(),period,action == ReviewAction.ACCEPT_AS_INCOMPLETE,false);
+                    for (var date : ctx.affectedDays()) {
+                        if (date.equals(ctx.workDate())) continue;
+                        long schedule = correctionSchedule(ctx,date,username);
+                        requirePeriod(ctx,date,period(ctx,date,schedule,false),false,false);
+                    }
+                    if (action == ReviewAction.ACCEPT_AS_INCOMPLETE) requireAcceptanceSources(ctx);
+                    if (action == ReviewAction.MATCHED_TO_OVERTIME) verifiedOvertimeMatch = overtimeCoverage(ctx,false).matchId();
+                    options.add(new ReviewOption(action,true,null));
+                } catch (ConflictException | BusinessRuleException blocked) {
+                    options.add(new ReviewOption(action,false,blocked.getMessage()));
+                } catch (AccessDeniedException denied) {
+                    options.add(new ReviewOption(action,false,"Quyền và phạm vi hiện hành không bao phủ thao tác."));
+                }
+            }
+        }
+        return new ReviewContext(history,timezone,periodId,periodState,verifiedOvertimeMatch,List.copyOf(options));
+    }
+
+    private List<ReviewAction> actions(Code code) {
+        return switch (code) {
+            case INCOMPLETE -> List.of(ReviewAction.ACCEPT_AS_INCOMPLETE);
+            case UNMATCHED, UNSCHEDULED_ATTENDANCE -> List.of(ReviewAction.ACKNOWLEDGED_NO_ACTION,
+                    ReviewAction.ATTENDANCE_CORRECTION,ReviewAction.MATCHED_TO_OVERTIME);
+            case LEAVE_ATTENDANCE_CONFLICT -> List.of(ReviewAction.ATTENDANCE_CORRECTION);
+            default -> List.of();
+        };
+    }
+
+    private void requireAcceptanceSources(Context ctx) {
+        if (issueReads.pendingAcceptanceSource(ctx.employeeId(),ctx.workDate(),clock.instant()))
+            throw new ConflictException("Cần xử lý đơn bổ sung, xung đột hoặc nguồn công đang chặn trong ngày trước khi chấp nhận thiếu lượt.");
+    }
 
     @Transactional
     public ReviewReceipt review(long employee, long issue, ReviewRequest request, String username) {
@@ -42,15 +106,14 @@ public class AttendanceExceptionService {
                 || request.reason().length() > 2000)
             throw new BusinessRuleException("Cần hướng xử lý và lý do hợp lệ.");
         boolean accept = action == ReviewAction.ACCEPT_AS_INCOMPLETE;
-        if (accept ? ctx.code() != Code.INCOMPLETE
-                : ctx.code() != Code.UNMATCHED && ctx.code() != Code.UNSCHEDULED_ATTENDANCE
-                    && !(correction && ctx.code() == Code.LEAVE_ATTENDANCE_CONFLICT))
+        if (!actions(ctx.code()).contains(action))
             throw new BusinessRuleException("Hướng xử lý không phù hợp với loại ngoại lệ.");
 
         var periods = lockPeriods(ctx, username, accept);
         long period = periods.get(ctx.workDate());
+        if (accept) requireAcceptanceSources(ctx);
         String reason = request.reason().strip();
-        var overtime = action == ReviewAction.MATCHED_TO_OVERTIME ? overtimeCoverage(ctx) : null;
+        var overtime = action == ReviewAction.MATCHED_TO_OVERTIME ? overtimeCoverage(ctx,true) : null;
         var now = jdbc.queryForObject("select clock_timestamp()", Timestamp.class);
         audit(ctx, period, action, reason, now, overtime);
         int updated = jdbc.update("""
@@ -79,11 +142,7 @@ public class AttendanceExceptionService {
         var days = ctx.affectedDays();
         var ids = new TreeMap<LocalDate, Long>();
         for (var date : days) {
-            Long schedule = date.equals(ctx.workDate())
-                    ? jdbc.queryForObject("select schedule_id from reviewable_attendance_issues where issue_id=?",
-                            Long.class, ctx.issueId())
-                    : calculations.correctionSchedule(ctx.employeeId(), date, username);
-            if (schedule == null) throw new ConflictException("Thiếu lịch của ngày công liên quan.");
+            long schedule = date.equals(ctx.workDate()) ? issueSchedule(ctx) : correctionSchedule(ctx,date,username);
             ids.put(date, schedule);
         }
         schedules.lockAll(ids.values());
@@ -93,40 +152,59 @@ public class AttendanceExceptionService {
             if (!date.equals(ctx.workDate())
                     && !ids.get(date).equals(calculations.correctionSchedule(ctx.employeeId(), date, username)))
                 throw new ConflictException("Lịch liên quan đã thay đổi.");
-            periods.put(date, lockPeriod(ctx, date, ids.get(date), accept));
+            var period = period(ctx,date,ids.get(date),true);
+            requirePeriod(ctx,date,period,accept,true);
+            periods.put(date,period.id());
         }
         return periods;
     }
 
-    private long lockPeriod(Context ctx, LocalDate date, long schedule, boolean accept) {
-        var periods = jdbc.queryForList("""
-                select p.id from attendance_cycle_schedules cs
+    private long issueSchedule(Context ctx) {
+        var value = jdbc.queryForObject("select schedule_id from reviewable_attendance_issues where issue_id=?",
+                Long.class,ctx.issueId());
+        if (value == null) throw new ConflictException("Thiếu lịch của ngày công liên quan.");
+        return value;
+    }
+
+    private long correctionSchedule(Context ctx, LocalDate date, String username) {
+        var value = calculations.correctionSchedule(ctx.employeeId(),date,username);
+        if (value == null) throw new ConflictException("Thiếu lịch của ngày công liên quan.");
+        return value;
+    }
+
+    private record Period(long id, String state) {}
+
+    private Period period(Context ctx, LocalDate date, long schedule, boolean lock) {
+        var periods = jdbc.query("""
+                select p.id,p.state from attendance_cycle_schedules cs
                 join attendance_periods p on p.cycle_id=cs.cycle_id and p.period_span @> cast(? as date)
                 where cs.schedule_id=? and cs.effective_period @> cast(? as date)
-                    and (p.state='REVIEWING' or (not ? and p.state in ('OPEN','REOPENED')))
                     and exists (select from reviewable_attendance_issues v join attendance_issues i on i.id=v.issue_id
                         where v.issue_id=? and (v.work_date<>cast(? as date)
                             or (v.schedule_id=cs.schedule_id and (i.period_id is null or i.period_id=p.id))))
-                for update of p for share of cs
-                """, Long.class, date, schedule, date, accept, ctx.issueId(), date);
-        if (periods.size() != 1)
-            throw new ConflictException(accept ? "Cần kỳ công REVIEWING cho ngày công này."
-                    : "Không xác định được kỳ công cho phép xử lý.");
-        long period = periods.getFirst();
-        jdbc.queryForList("select id from payroll_periods where period_span @> cast(? as date) order by id for share",
+                """ + (lock ? " for update of p for share of cs" : ""),
+                (rs,n) -> new Period(rs.getLong(1),rs.getString(2)),date,schedule,date,ctx.issueId(),date);
+        if (periods.size() != 1) throw new ConflictException("Không xác định được kỳ công liên quan.");
+        return periods.getFirst();
+    }
+
+    private void requirePeriod(Context ctx, LocalDate date, Period period, boolean accept, boolean lock) {
+        if (!"REVIEWING".equals(period.state()) && (accept || !List.of("OPEN","REOPENED").contains(period.state())))
+            throw new ConflictException(accept ? "Cần kỳ công đang rà soát (REVIEWING) để chấp nhận thiếu lượt."
+                    : "Kỳ công hiện không cho phép xử lý ngoại lệ.");
+        if (lock) jdbc.queryForList("select id from payroll_periods where period_span @> cast(? as date) order by id for share",
                 Long.class, date);
-        if (corrections.locked(date, period, ctx.employeeId()))
+        if (corrections.locked(date, period.id(), ctx.employeeId()))
             throw new ConflictException("Kỳ công hoặc dữ liệu lương đã khóa.");
-        return period;
     }
 
     private record OvertimeCoverage(long matchId, String calculations, String details) {}
 
-    private OvertimeCoverage overtimeCoverage(Context ctx) {
+    private OvertimeCoverage overtimeCoverage(Context ctx, boolean lock) {
         if (ctx.sourceType() != SourceType.BASE)
             throw new ConflictException("OT chỉ hỗ trợ lần tính BASE khớp lịch đã duyệt.");
         // Employee and period locks are held. Re-read coverage after waiting for the OT sources.
-        jdbc.queryForList("""
+        if (lock) jdbc.queryForList("""
                 select d.id from overtime_calculations c
                 join overtime_request_details d on d.id=c.detail_id
                 join workflow_requests w on w.id=d.request_id

@@ -67,8 +67,14 @@ public class AttendancePeriodFoundation {
 
     // Filter an inaccessible row inside this transaction boundary so denial cannot mark the list rollback-only.
     public boolean canView(String username, long actorId, Collection<Target> coverage) {
+        var actor = auth.access(username);
+        return actor.accountId() == actorId && canAccess(actor, Action.VIEW, coverage);
+    }
+
+    boolean canAccess(AuthorizationService.Access actor, Action action, Collection<Target> coverage) {
+        if (!actor.has(action.permission)) return false;
         try {
-            authorize(username, actorId, Action.VIEW, coverage);
+            authorize(actor, action, coverage);
             return true;
         } catch (org.springframework.security.access.AccessDeniedException denied) {
             return false;
@@ -78,7 +84,12 @@ public class AttendancePeriodFoundation {
     /** Caller supplies complete server-derived coverage after source locks, never a request filter. */
     public Authority authorize(String username, long actorId, Action action, Collection<Target> coverage) {
         var actor = auth.access(username);
-        if (actor.accountId() != actorId || coverage.isEmpty()) throw AuthorizationService.denied();
+        if (actor.accountId() != actorId) throw AuthorizationService.denied();
+        return authorize(actor,action,coverage);
+    }
+
+    private Authority authorize(AuthorizationService.Access actor, Action action, Collection<Target> coverage) {
+        if (coverage.isEmpty()) throw AuthorizationService.denied();
         var checks = coverage.stream()
                 .flatMap(t -> Stream.of(t, new Target(t.employeeId(), actor.date())))
                 .distinct()
@@ -86,6 +97,6 @@ public class AttendancePeriodFoundation {
         var grant = grants.proof(actor, action.permission, checks);
         var protectedChecks = checks.stream().filter(AuthorizationService.EmployeeAccess::protectedTarget).toList();
         var extra = protectedChecks.isEmpty() ? null : grants.proof(actor, action.protectedPermission, protectedChecks);
-        return new Authority(actorId, grant, extra);
+        return new Authority(actor.accountId(), grant, extra);
     }
 }

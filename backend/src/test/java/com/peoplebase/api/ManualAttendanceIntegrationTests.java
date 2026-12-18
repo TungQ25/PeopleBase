@@ -5567,15 +5567,28 @@ class ManualAttendanceIntegrationTests {
         var sent=deviceChanges.act(draft.id(),new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.ChangeCommand(UUID.randomUUID(),draft.version(),com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.ChangeAction.SUBMIT,"Submit"),person);
         grant(approver,"SELF","attendance.approve_device_change");
         assertThat(deviceChanges.list(false,null,1,approver)).isEmpty();
+        String queue = "/api/attendance/device-change-requests/queue";
+        String review = "/api/attendance/device-change-requests/" + sent.id() + "/review";
+        mvc.perform(get(queue).with(user(approver))).andExpect(status().isForbidden());
         assertThat(deviceChanges.list(true,null,1,person)).extracting(com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.Change::id).containsExactly(sent.id());
         grant(approver,"ORGANIZATION","attendance.approve_device_change");
         jdbc.update("update employee_assignments set management_level='CEO',department_id=null,team_id=null where employee_id=?",employee);
         assertThat(deviceChanges.list(false,null,1,approver)).isEmpty();
+        mvc.perform(get(queue).with(user(approver))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.requests.total").value(0));
+        mvc.perform(get(review).with(user(approver))).andExpect(status().isForbidden());
         var approval=new com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.ChangeCommand(UUID.randomUUID(),sent.version(),com.peoplebase.api.attendance.dto.AttendanceDeviceDtos.ChangeAction.APPROVE,"Independent protected approval");
         assertThatThrownBy(()->deviceChanges.act(sent.id(),approval,approver)).isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
         grant(approver,"ORGANIZATION","attendance.approve_device_change_protected");
         assertThat(deviceChanges.list(false,null,1,approver)).hasSize(1);
+        mvc.perform(get(queue).param("search","#"+sent.id()).param("status","PENDING").with(user(approver)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.requests.total").value(1))
+                .andExpect(jsonPath("$.requests.items[0].newDeviceId").value(next.id()));
+        mvc.perform(get(review).with(user(approver))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.actions[1]").value("APPROVE"));
         assertThat(deviceChanges.act(sent.id(),approval,approver).status()).isEqualTo("APPROVED");
+        mvc.perform(get(review).with(user(approver))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.applied").value(true)).andExpect(jsonPath("$.actions").isEmpty());
         assertThat(count("select count(*) from approval_decisions where request_id=? and protected_permission_id is not null and authority_source='ROLE'",sent.id())).isOne();
         mvc.perform(get("/api/attendance/device-change-requests").param("limit","0").with(user(approver))).andExpect(status().isBadRequest());
     }
@@ -5832,6 +5845,16 @@ class ManualAttendanceIntegrationTests {
         String actor=member();grant(actor,"SELF","attendance.calculate");
         assertThatThrownBy(()->periodService.reconcile(period,request,actor)).isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
         grant(actor,"ORGANIZATION","attendance.calculate");
+        String workspace = "/api/attendance/periods/"+period;
+        String preview = workspace+"/reconciliation-preview?from="+DAY+"&to="+DAY.plusDays(1)+"&expectedVersion=";
+        mvc.perform(get(preview+"1").with(user(actor))).andExpect(status().isForbidden());
+        grant(actor,"ORGANIZATION",AttendanceReadService.VIEW);
+        mvc.perform(get(preview+"0").with(user(actor))).andExpect(status().isConflict());
+        mvc.perform(get(preview+"1").with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.employeeCount").value(1)).andExpect(jsonPath("$.employeeDayCount").value(1))
+                .andExpect(jsonPath("$.schedules[0].id").value(f.schedule()));
+        mvc.perform(get(workspace+"/reconciliation-progress").with(user(actor))).andExpect(status().isNoContent());
+        assertThat(count("select count(*) from attendance_automation_tasks")).isZero();
         if(mode.equals("ROLLBACK")) {
             jdbc.execute("create function fail_period_reconcile() returns trigger language plpgsql as $$ begin if NEW.action='ATTENDANCE_PERIOD_RECONCILIATION_QUEUED' then raise exception 'period queue commit rollback'; end if; return null; end $$");
             jdbc.execute("create constraint trigger fail_period_reconcile after insert on audit_logs deferrable initially deferred for each row execute function fail_period_reconcile()");
@@ -5846,6 +5869,14 @@ class ManualAttendanceIntegrationTests {
         var result=periodService.reconcile(period,request,actor);assertThat(result.taskCount()).isOne();assertThat(result.status()).isEqualTo("QUEUED");
         assertThat(periodService.reconcile(period,request,actor)).isEqualTo(result);assertThat(count("select count(*) from attendance_automation_tasks")).isOne();
         mvc.perform(post("/api/attendance/periods/"+period+"/reconcile").with(user(actor)).contentType("application/json").content(json.writeValueAsString(request))).andExpect(status().isOk());
+        String progress = workspace+"/reconciliation-progress?requestKey="+request.requestKey();
+        mvc.perform(get(progress).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.ready").value(1)).andExpect(jsonPath("$.done").value(0));
+        if(mode.equals("NORMAL")) {
+            assertThat(automation.drain(10,OWNER).calculated()).isOne();
+            mvc.perform(get(progress).with(user(actor))).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.ready").value(0)).andExpect(jsonPath("$.done").value(1));
+        }
         assertThatThrownBy(()->periodService.reconcile(period,new com.peoplebase.api.attendance.dto.AttendancePeriodDtos.ReconciliationRequest(UUID.randomUUID(),0L,DAY,DAY.plusDays(1),"Stale period"),actor)).isInstanceOf(ConflictException.class);
     }
 
@@ -7424,6 +7455,14 @@ class ManualAttendanceIntegrationTests {
         manual.create(f.employee(), input(CHECK_OUT, 12, 0, 0), OWNER);
         var first = periodService.finalizePeriod(period, new FinalizeRequest(1L, "First"), OWNER);
         String run = source == SourceType.BASE ? "base_run_id" : "corrected_run_id";
+        String published = "/api/attendance/periods/" + period;
+        String firstResults = published + "/versions/1/results";
+        String comparison = published + "/version-comparison?fromVersion=1&toVersion=2&size=1";
+        var firstProjection = mvc.perform(get(firstResults).with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.summary.employeeDayCount").value(1))
+                .andExpect(jsonPath("$.results.total").value(1))
+                .andExpect(jsonPath("$.results.items[0].source.type").value(source.name()))
+                .andReturn().getResponse().getContentAsString();
         String table = source == SourceType.BASE ? "attendance_calculation_results" : "schedule_source_reconciliation_results";
         String seconds = "select normal_working_seconds from attendance_finalized_days d join " + table
                 + " r on r.run_id=d." + run + " where d.period_version_id=?";
@@ -7431,6 +7470,10 @@ class ManualAttendanceIntegrationTests {
         assertThat(payrollAttendance.read(f.employee(), DAY, DAY).getFirst().periodVersionId())
                 .isEqualTo(first.periodVersionId());
         periodService.reopen(period, new ReopenRequest(2L, "Correct start"), OWNER);
+        mvc.perform(get(firstResults).with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(content().json(firstProjection));
+        mvc.perform(get(published+"/workspace").with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.canReopen").value(false));
         assertThatThrownBy(() -> payrollAttendance.read(f.employee(), DAY, DAY)).isInstanceOf(ConflictException.class);
         var change = edit(0, DAY, DAY, 8, 15, 0);
         String actor = member();
@@ -7441,11 +7484,20 @@ class ManualAttendanceIntegrationTests {
         revisions.edit(f.employee(), in.id(), change, actor);
         calculations.calculate(f.employee(), new CalculateRequest(DAY, "Verify revised inputs"), OWNER);
         periodService.review(period, new StartReview(3L, "Second review"), OWNER);
+        mvc.perform(get(published+"/versions/2/results").with(user(OWNER))).andExpect(status().isNotFound());
         assertThatThrownBy(() -> payrollAttendance.read(f.employee(), DAY, DAY)).isInstanceOf(ConflictException.class);
         assertThat(periodReadiness.read(period, OWNER).ready()).isTrue();
         var second = periodService.finalizePeriod(period, new FinalizeRequest(4L, "Second"), OWNER);
         assertThat(second.currentFinalizedVersionNo()).isEqualTo(2);
         assertThat(id(seconds, second.periodVersionId())).isEqualTo(13500);
+        mvc.perform(get(comparison).with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.added").value(0)).andExpect(jsonPath("$.removed").value(0))
+                .andExpect(jsonPath("$.resultChanged").value(1)).andExpect(jsonPath("$.changedSourceDays").value(1))
+                .andExpect(jsonPath("$.changes.total").value(1))
+                .andExpect(jsonPath("$.changes.items[0].before.outcome.checkIn").value(at(DAY,8,0,0).toString()))
+                .andExpect(jsonPath("$.changes.items[0].after.outcome.checkIn").value(at(DAY,8,15,0).toString()));
+        mvc.perform(get(comparison + "&page=1").with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.changes.total").value(1)).andExpect(jsonPath("$.changes.items").isEmpty());
         assertThatThrownBy(() -> revisions.edit(f.employee(), in.id(), edit(1, DAY, DAY, 8, 20, 0), OWNER))
                 .isInstanceOf(ConflictException.class);
         periodService.reopen(period, new ReopenRequest(5L, "Correct again"), OWNER);
@@ -7470,6 +7522,16 @@ class ManualAttendanceIntegrationTests {
                 .andExpect(jsonPath("$.events[7].reason").value("Third"));
         assertThat(count("select count(*) from attendance_period_reopens where period_id=?", period)).isEqualTo(2);
         assertThat(count("select count(*) from audit_logs where action='ATTENDANCE_PERIOD_FINALIZED'")).isEqualTo(3);
+        mvc.perform(get(firstResults).with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(content().json(firstProjection));
+        grant(actor,"ORGANIZATION",AttendanceReadService.VIEW);
+        mvc.perform(get(comparison).with(user(actor))).andExpect(status().isOk());
+        jdbc.update("update employee_assignments set management_level='CEO',department_id=null,team_id=null where employee_id=?",
+                f.employee());
+        mvc.perform(get(firstResults).with(user(actor))).andExpect(status().isForbidden());
+        mvc.perform(get(comparison).with(user(actor))).andExpect(status().isForbidden());
+        grant(actor,"ORGANIZATION",AttendanceReadService.PROTECTED);
+        mvc.perform(get(comparison).with(user(actor))).andExpect(status().isOk());
     }
 
     @Test
@@ -7484,9 +7546,14 @@ class ManualAttendanceIntegrationTests {
         mvc.perform(get(detail).with(user(actor))).andExpect(status().isForbidden());
         grant(actor, "SELF", AttendanceReadService.VIEW);
         mvc.perform(get(list).with(user(actor))).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        String workspace = root+"/workspace?state=REVIEWING&from="+DAY+"&to="+DAY+"&size=1";
+        mvc.perform(get(workspace).with(user(actor))).andExpect(status().isForbidden());
         mvc.perform(get(detail + "/history").with(user(actor))).andExpect(status().isForbidden());
         grant(actor, "ORGANIZATION", AttendanceReadService.VIEW);
         mvc.perform(get(list).with(user(actor))).andExpect(status().isOk()).andExpect(jsonPath("$[0].id").value(period));
+        mvc.perform(get(workspace).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.periods.total").value(1)).andExpect(jsonPath("$.periods.items[0].period.id").value(period))
+                .andExpect(jsonPath("$.periods.items[0].canReconcile").value(false));
         mvc.perform(get(detail).with(user(actor))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.state").value("REVIEWING")).andExpect(jsonPath("$.version").value(1));
         mvc.perform(get(detail + "/history").with(user(actor))).andExpect(status().isOk())
@@ -7498,6 +7565,8 @@ class ManualAttendanceIntegrationTests {
         jdbc.update("update employee_assignments set management_level='CEO',department_id=null,team_id=null where employee_id=?",
                 f.employee());
         mvc.perform(get(list).with(user(actor))).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        mvc.perform(get(workspace).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.periods.total").value(0)).andExpect(jsonPath("$.cycles").isEmpty());
         mvc.perform(get(detail + "/history").with(user(actor))).andExpect(status().isForbidden());
         grant(actor, "ORGANIZATION", AttendanceReadService.PROTECTED);
         mvc.perform(get(detail + "/history").with(user(actor))).andExpect(status().isOk());
@@ -7596,6 +7665,46 @@ class ManualAttendanceIntegrationTests {
         var day = reader.current(f.employee(), DAY, DAY.plusDays(1), OWNER).days().getFirst();
         assertThat(day.openBlockingIssues()).isEmpty();
         assertThat(day.calculation().results().getFirst().presence()).isEqualTo("INCOMPLETE");
+    }
+
+    @Test
+    void acceptIncompleteRequiresReviewAndClearSourcesAndKeepsResult() throws Exception {
+        Fixture f = fixture(true, true, false);
+        manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        long issue = id("""
+                select id from attendance_issues where employee_id=? and code='INCOMPLETE' and state='OPEN'
+                """,f.employee());
+        long period = id("""
+                insert into attendance_periods(cycle_id,start_date,end_date,created_by_id)
+                select cycle_id,?,?,? from attendance_cycle_schedules where schedule_id=? returning id
+                """,DAY,DAY,ownerId,f.schedule());
+        String path = "/api/attendance/employees/" + f.employee() + "/exceptions/" + issue;
+        var preview = get(path + "/review-context").with(user(OWNER)).param("workDate",DAY.toString());
+        var accept = new ReviewRequest(ReviewAction.ACCEPT_AS_INCOMPLETE,"Missing punch could not be recovered");
+        mvc.perform(preview).andExpect(status().isOk()).andExpect(jsonPath("$.periodState").value("OPEN"))
+                .andExpect(jsonPath("$.options[0].allowed").value(false));
+        assertThatThrownBy(() -> reviews.review(f.employee(),issue,accept,OWNER)).isInstanceOf(ConflictException.class);
+        periodService.review(period,new StartReview(0L,"Inspect incomplete fixture"),OWNER);
+        String sender = account(f.employee());
+        grant(sender,"SELF",MissingAttendanceService.CREATE);
+        var pending = missing.submitSelf(new SelfRequest(UUID.randomUUID(),f.base(),CHECK_OUT,
+                at(DAY,12,0,0),"Original evidence may still be recovered"),sender);
+        mvc.perform(preview).andExpect(status().isOk()).andExpect(jsonPath("$.periodState").value("REVIEWING"))
+                .andExpect(jsonPath("$.options[0].allowed").value(false));
+        assertThatThrownBy(() -> reviews.review(f.employee(),issue,accept,OWNER)).isInstanceOf(ConflictException.class);
+        missingWorkflow.act(pending.requestId(),workflowCommand(pending,Operation.WITHDRAW),sender);
+        mvc.perform(preview).andExpect(status().isOk()).andExpect(jsonPath("$.options[0].allowed").value(true));
+        long beforeLogs = count("select count(*) from attendance_logs");
+        long beforeRuns = count("select count(*) from attendance_calculation_runs");
+        assertThat(reviews.review(f.employee(),issue,accept,OWNER).resolution()).isEqualTo(ReviewAction.ACCEPT_AS_INCOMPLETE);
+        assertThat(count("select count(*) from attendance_logs")).isEqualTo(beforeLogs);
+        assertThat(count("select count(*) from attendance_calculation_runs")).isEqualTo(beforeRuns);
+        assertThat(reader.current(f.employee(),DAY,DAY.plusDays(1),OWNER).days().getFirst().calculation().results().getFirst().completion())
+                .isEqualTo("INCOMPLETE");
+        mvc.perform(preview).andExpect(status().isOk()).andExpect(jsonPath("$.history.issue.blocking").value(false))
+                .andExpect(jsonPath("$.options").isEmpty());
+        assertThat(count("select count(*) from audit_logs where entity_type='AttendanceIssue' and entity_id=? and action='ACCEPT_AS_INCOMPLETE'",issue))
+                .isOne();
     }
 
     @Test
@@ -7885,6 +7994,7 @@ class ManualAttendanceIntegrationTests {
         assertThat(report.ready()).isFalse();
         assertThat(report.reasons()).contains("OPEN_ISSUES");
         assertThat(report.blockedEmployees().getFirst().days().getFirst().issueIds()).containsExactly(issue);
+        assertThat(report.blockingIssuesByCode()).containsEntry("PENDING_CORRECTION",1L);
     }
 
     @Test
@@ -7978,7 +8088,7 @@ class ManualAttendanceIntegrationTests {
     }
 
     @Test
-    void exceptionQuerySeparatesCorrectedHistoryFromStaleBaseAndRequiresProtectedView() {
+    void exceptionQuerySeparatesCorrectedHistoryFromStaleBaseAndRequiresProtectedView() throws Exception {
         var f = fixture(true, true, false);
         var raw = manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
         long original = id("select id from attendance_issues where calculation_run_id=?", raw.calculation().runId());
@@ -7999,6 +8109,14 @@ class ManualAttendanceIntegrationTests {
                 .issue().sourceType()).isEqualTo(SourceType.CORRECTED);
         var actor = member();
         grant(actor, "ORGANIZATION", AttendanceReadService.VIEW);
+        String daily = "/api/attendance/exceptions?workDate=" + DAY + "&code=INCOMPLETE&blocking=true&size=1";
+        String context = "/api/attendance/employees/" + f.employee() + "/exceptions/"
+                + corrected.blockingIssueIds().getFirst() + "/review-context?workDate=" + DAY;
+        mvc.perform(get(daily).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.issues.total").value(1))
+                .andExpect(jsonPath("$.issues.items[0].employee.id").value(f.employee()));
+        mvc.perform(get(context).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.options").isEmpty());
         jdbc.update("""
                 update employee_assignments set management_level='CEO',department_id=null,team_id=null where employee_id=?
                 """, f.employee());
@@ -8006,6 +8124,9 @@ class ManualAttendanceIntegrationTests {
                 .isInstanceOf(AccessDeniedException.class);
         assertThatThrownBy(() -> reader.readiness(f.employee(), period, actor))
                 .isInstanceOf(AccessDeniedException.class);
+        mvc.perform(get(daily).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.issues.total").value(0)).andExpect(jsonPath("$.issues.items").isEmpty());
+        mvc.perform(get(context).with(user(actor))).andExpect(status().isForbidden());
     }
 
     @ParameterizedTest
@@ -8654,6 +8775,8 @@ class ManualAttendanceIntegrationTests {
         grant(other, "SELF", AttendanceReadService.VIEW);
         grant(other, "ORGANIZATION", MissingAttendanceService.APPROVE);
         String base = "/api/attendance/missing-requests/employees/";
+        String queue = "/api/attendance/missing-requests/queue";
+        mvc.perform(get(queue).with(user(other))).andExpect(status().isForbidden());
         for (String suffix : List.of("", "/history")) {
             mvc.perform(get(base+f.employee()+"/"+r.requestId()+suffix).with(user(other)))
                     .andExpect(status().isForbidden());
@@ -8670,8 +8793,15 @@ class ManualAttendanceIntegrationTests {
                 .isInstanceOf(AccessDeniedException.class);
         assertThatThrownBy(() -> missingQueries.history(f.employee(), r.requestId(), other))
                 .isInstanceOf(AccessDeniedException.class);
+        mvc.perform(get(queue).with(user(other))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.requests.total").value(0)).andExpect(jsonPath("$.departments").isEmpty());
         grant(other, "ORGANIZATION", AttendanceReadService.PROTECTED);
         assertThat(missingQueries.history(f.employee(), r.requestId(), other).events()).hasSize(1);
+        mvc.perform(get(queue).param("status","PENDING").param("search","#"+r.requestId()).param("size","1").with(user(other)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.requests.total").value(1))
+                .andExpect(jsonPath("$.requests.items[0].employee.id").value(f.employee()));
+        mvc.perform(get(base+f.employee()+"/"+r.requestId()+"/review").with(user(other)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.actions").isEmpty());
     }
 
     @Test
@@ -8803,6 +8933,10 @@ class ManualAttendanceIntegrationTests {
                 .param("approvalStatus", "APPROVED");
         var approved = missingWorkflow.act(r.requestId(), workflowCommand(r, Operation.APPROVE), OWNER);
         assertThat(approved.status()).isEqualTo("APPROVED");
+        String review = "/api/attendance/missing-requests/employees/" + f.employee() + "/" + r.requestId() + "/review";
+        mvc.perform(get(review).with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.periodState").value("FINALIZED")).andExpect(jsonPath("$.actions").isEmpty())
+                .andExpect(jsonPath("$.applicationBlocker").isString());
         mvc.perform(personal).andExpect(status().isOk())
                 .andExpect(jsonPath("$.requests.total").value(1))
                 .andExpect(jsonPath("$.requests.items[0].approvalStatus").value("APPROVED"))
@@ -8818,6 +8952,8 @@ class ManualAttendanceIntegrationTests {
         assertThat(count("select count(*) from attendance_logs")).isZero();
         assertThat(count("select count(*) from attendance_calculation_runs")).isOne();
         periodService.reopen(period, new ReopenRequest(2L, "Apply approved request"), OWNER);
+        mvc.perform(get(review).with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.periodState").value("REOPENED")).andExpect(jsonPath("$.actions[0]").value("APPLY"));
         mvc.perform(personal).andExpect(status().isOk())
                 .andExpect(jsonPath("$.requests.items[0].applicationStatus").value("PENDING_APPLICATION"));
         assertThatThrownBy(() -> missingWorkflow.act(r.requestId(), apply, sender))
@@ -8825,6 +8961,9 @@ class ManualAttendanceIntegrationTests {
         var result = missingWorkflow.act(r.requestId(), apply, OWNER);
         assertThat(result.status()).isEqualTo("COMPLETED");
         assertThat(result.decisionId()).isEqualTo(approved.decisionId());
+        mvc.perform(get(review).with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.detail.logId").isNumber()).andExpect(jsonPath("$.detail.runId").isNumber())
+                .andExpect(jsonPath("$.actions").isEmpty());
         mvc.perform(personal).andExpect(status().isOk())
                 .andExpect(jsonPath("$.requests.total").value(1))
                 .andExpect(jsonPath("$.requests.items[0].status").value("COMPLETED"))
@@ -9142,6 +9281,10 @@ class ManualAttendanceIntegrationTests {
         clock.time.set(entered);
         var input = new OnBehalfRequest(missingInput(f, 8), received, evidence);
         String path = "/api/attendance/missing-requests/employees/" + f.employee();
+        mvc.perform(get(path + "/on-behalf-options").param("workDate",DAY.toString()).with(user(hr)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.cutoffDate").value(DAY.plusDays(3).toString()))
+                .andExpect(jsonPath("$.shifts[0].scheduledShiftId").value(f.base()))
+                .andExpect(jsonPath("$.blockers").isEmpty());
         mvc.perform(post(path).with(user(hr)).contentType("application/json")
                         .content(json.writeValueAsString(input)))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.status").value("PENDING"));
@@ -10787,6 +10930,89 @@ from attendance_manual_revision_days where revision_id=?
     }
 
     @Test
+    void dailyOverviewGuardsRowsAndCountsAndUsesPinnedResults() throws Exception {
+        Fixture f = fixture(true, true, false);
+        manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
+        manual.create(f.employee(), input(CHECK_OUT, 12, 0, 0), OWNER);
+        long period = reviewOneDay(f.schedule());
+        periodService.finalizePeriod(period, new FinalizeRequest(1L, "Overview fixture"), OWNER);
+        var path = "/api/attendance/daily-overview";
+        String viewer = member();
+        grant(viewer, "SELF", AttendanceReadService.VIEW);
+        mvc.perform(get(path).with(user(viewer)).param("workDate", DAY.toString())).andExpect(status().isForbidden());
+        grant(viewer, "ORGANIZATION", AttendanceReadService.VIEW);
+        String managementDay = "/api/attendance/employees/" + f.employee() + "/management-day";
+        mvc.perform(get(managementDay).with(user(OWNER)).param("workDate", DAY.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.period.state").value("FINALIZED"))
+                .andExpect(jsonPath("$.resultStatus").value("FINALIZED"))
+                .andExpect(jsonPath("$.shifts[0].slot").value("MORNING_SHIFT"))
+                .andExpect(jsonPath("$.canCreate").value(false))
+                .andExpect(jsonPath("$.canEdit").value(false))
+                .andExpect(jsonPath("$.canVoid").value(false));
+        mvc.perform(get("/api/attendance/manual-targets").with(user(viewer)).param("workDate", DAY.toString()))
+                .andExpect(status().isForbidden());
+        mvc.perform(get(path).with(user(viewer)).param("workDate", DAY.toString()).param("size", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.summary.scheduledShifts").value(1))
+                .andExpect(jsonPath("$.summary.attended").value(1))
+                .andExpect(jsonPath("$.shifts.items[0].completion").value("COMPLETE"))
+                .andExpect(jsonPath("$.shifts.items[0].resultSource").value("FINALIZED"));
+        var appointmentDate = LocalDate.of(2020, 1, 2);
+        long teamManager = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
+        jdbc.update("update employee_assignments set effective_to=? where employee_id=?", appointmentDate, teamManager);
+        placement(teamManager, "TEAM_MANAGER", departmentId, teamId, appointmentDate, null);
+        jdbc.update("""
+                insert into manager_assignments(manager_id,team_id,management_level,effective_from)
+                values (?,?,'TEAM_MANAGER',?)
+                """, teamManager, teamId, appointmentDate);
+        String teamViewer = account(teamManager);
+        grant(teamViewer, "TEAM", AttendanceReadService.VIEW);
+        mvc.perform(get(path).with(user(teamViewer)).param("workDate", DAY.toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.shifts.total").value(1));
+        long otherTeam = id("insert into teams(code,name,department_id) values (?,?,?) returning id",code(),code(),departmentId);
+        long otherManager = joined(LocalDate.of(2020, 1, 1), departmentId, otherTeam);
+        jdbc.update("update employee_assignments set effective_to=? where employee_id=?", appointmentDate, otherManager);
+        placement(otherManager, "TEAM_MANAGER", departmentId, otherTeam, appointmentDate, null);
+        jdbc.update("""
+                insert into manager_assignments(manager_id,team_id,management_level,effective_from)
+                values (?,?,'TEAM_MANAGER',?)
+                """, otherManager, otherTeam, appointmentDate);
+        String otherTeamViewer = account(otherManager);
+        grant(otherTeamViewer, "TEAM", AttendanceReadService.VIEW);
+        mvc.perform(get(path).with(user(otherTeamViewer)).param("workDate", DAY.toString()).param("departmentId", String.valueOf(departmentId)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.shifts.total").value(0))
+                .andExpect(jsonPath("$.summary.scheduledShifts").value(0));
+        long departmentManager = joined(LocalDate.of(2020, 1, 1), departmentId, otherTeam);
+        jdbc.update("update employee_assignments set effective_to=? where employee_id=?", appointmentDate, departmentManager);
+        placement(departmentManager, "DEPARTMENT_MANAGER", departmentId, otherTeam, appointmentDate, null);
+        jdbc.update("""
+                insert into manager_assignments(manager_id,department_id,management_level,effective_from)
+                values (?,?,'DEPARTMENT_MANAGER',?)
+                """, departmentManager, departmentId, appointmentDate);
+        String departmentViewer = account(departmentManager);
+        grant(departmentViewer, "DEPARTMENT", AttendanceReadService.VIEW);
+        mvc.perform(get(path).with(user(departmentViewer)).param("workDate", DAY.toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.shifts.total").value(1));
+        jdbc.update("update employee_assignments set effective_to=? where employee_id=?", DAY, f.employee());
+        placement(f.employee(), "CEO", null, null, DAY, DAY.plusDays(1));
+        placement(f.employee(), "EMPLOYEE", departmentId, teamId, DAY.plusDays(1), null);
+        mvc.perform(get(managementDay).with(user(viewer)).param("workDate", DAY.toString()))
+                .andExpect(status().isForbidden());
+        mvc.perform(get(path).with(user(viewer)).param("workDate", DAY.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.summary.scheduledShifts").value(0))
+                .andExpect(jsonPath("$.summary.blockingIssues").value(0))
+                .andExpect(jsonPath("$.shifts.total").value(0));
+        grant(viewer, "ORGANIZATION", AttendanceReadService.PROTECTED);
+        mvc.perform(get(path).with(user(viewer)).param("workDate", DAY.toString()).param("page", "1").param("size", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.summary.attended").value(1))
+                .andExpect(jsonPath("$.shifts.total").value(1))
+                .andExpect(jsonPath("$.shifts.items").isEmpty());
+    }
+
+    @Test
     void readerChecksCurrentProtectedTargetEvenWhenHistoricalDayIsOrdinary() {
         Fixture f = fixture(true, true, false);
         var raw = manual.create(f.employee(), input(CHECK_IN, 8, 0, 0), OWNER);
@@ -10927,6 +11153,8 @@ from attendance_manual_revision_days where revision_id=?
         var history = reader.log(f.employee(), raw.id(), 0, 2, OWNER);
         assertThat(history.raw().eventAt()).isEqualTo(raw.eventAt());
         assertThat(history.raw().revisionNo()).isZero();
+        assertThat(history.revisions().items()).extracting(LogVersion::previousEventAt)
+                .containsExactly(raw.eventAt(), at(DAY, 8, 1, 0));
         assertThat(history.effective().revisionId()).isEqualTo(last.id());
         assertThat(history.effective().voided()).isTrue();
         assertThat(history.effective().eventAt()).isEqualTo(at(DAY.plusDays(1), 8, 2, 0));

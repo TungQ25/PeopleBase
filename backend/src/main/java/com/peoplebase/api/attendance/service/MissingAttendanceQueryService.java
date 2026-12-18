@@ -14,13 +14,16 @@ import com.peoplebase.api.auth.service.WorkflowGrantResolver;
 import com.peoplebase.api.common.exception.BusinessRuleException;
 import com.peoplebase.api.common.exception.ResourceNotFoundException;
 import com.peoplebase.api.employee.repository.EmployeeRepository;
+import com.peoplebase.api.employee.service.EmployeeIdentityService;
 import com.peoplebase.api.workflow.enums.WorkflowRequestStatus;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.time.*;
 import java.util.*;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.*;
 
@@ -33,6 +36,10 @@ public class MissingAttendanceQueryService {
     private final WorkflowGrantResolver grants;
     private final EmployeeRepository employees;
     private final SchedulePreviewSourceRepository sources;
+    private final MissingAttendanceWorkflowService workflow;
+    private final ScheduleSourceCorrectionService corrections;
+    private final EmployeeIdentityService calendar;
+    private final Clock clock;
 
     private static final String FIELDS = """
             select m.request_id, m.target_employee_id, s.work_date, m.scheduled_shift_id, m.event_type,
@@ -71,7 +78,56 @@ public class MissingAttendanceQueryService {
     }
 
     public History history(Long employee, Long id, String username) {
-        var row = read(employee, id, username);
+        return history(read(employee, id, username));
+    }
+
+    public ManagementReview managementReview(Long employee, Long id, String username) {
+        var actor = auth.access(username).withoutSelfGrants();
+        checkViewer(actor,employee);
+        var row = read(employee,id,actor);
+        var detail = row.detail();
+        var request = detail.request();
+        var day = request.workDate();
+        var period = jdbc.query("""
+                select p.id,p.state from missing_attendance_requests m
+                join scheduled_shifts s on s.id=m.scheduled_shift_id
+                left join missing_attendance_schedule_sources pin on pin.request_id=m.request_id
+                left join schedule_source_corrections c on c.id=pin.source_correction_id
+                join attendance_cycle_schedules cs on cs.schedule_id=coalesce(c.schedule_id,s.schedule_id)
+                  and cs.effective_period @> s.work_date
+                join attendance_periods p on p.cycle_id=cs.cycle_id and p.period_span @> s.work_date
+                where m.request_id=?
+                """,(rs,n) -> new Period(rs.getLong(1),rs.getString(2)),id).stream().findFirst().orElse(null);
+        String blocker = null;
+        if (detail.logId() == null) {
+            if (period == null) blocker = "Chưa xác định được kỳ công để áp dụng.";
+            else if ("FINALIZED".equals(period.state())) blocker = "Kỳ đã chốt. Cần mở lại kỳ đúng thẩm quyền trước khi áp dụng.";
+            else if (!corrections.canApplyMissing(employee,day,period.id())) blocker = "Nguồn công bị khóa hoặc cần đối soát trước khi áp dụng.";
+        }
+        var actions = new ArrayList<Operation>();
+        if (request.status() == WorkflowRequestStatus.PENDING && detail.pendingTaskId() != null) {
+            if ((detail.assignedToId() == null || detail.assignedToId().equals(actor.accountId()))
+                    && workflow.permits(actor,detail,Operation.APPROVE)) {
+                actions.add(Operation.REJECT);
+                actions.add(Operation.APPROVE);
+            }
+            if (workflow.permits(actor,detail,Operation.WITHDRAW)) actions.add(Operation.WITHDRAW);
+        }
+        if (request.status() == WorkflowRequestStatus.APPROVED && detail.logId() == null && blocker == null
+                && detail.decisionId() != null && workflow.permits(actor,detail,Operation.APPLY))
+            actions.add(Operation.APPLY);
+        var cutoff = jdbc.queryForList("""
+                select missing_cutoff_days from attendance_policy_versions
+                where effective_period @> cast(? as date) and approved_at<=?
+                """,Integer.class,day,Timestamp.from(request.submittedAt() == null ? request.receivedAt() : request.submittedAt()));
+        return new ManagementReview(detail,history(row),calendar.settingsAtDate(day,clock).timezone(),
+                cutoff.size() == 1 ? day.plusDays(cutoff.getFirst()) : null,
+                period == null ? null : period.id(),period == null ? null : period.state(),blocker,List.copyOf(actions));
+    }
+
+    private record Period(long id,String state) {}
+
+    private History history(Row row) {
         var d = row.detail();
         var r = d.request();
         // A single-step workflow has bounded history. Keep causal order even when timestamps tie.
@@ -88,7 +144,7 @@ public class MissingAttendanceQueryService {
         if (d.logId() != null)
             events.add(new Event("APPLIED", row.recorded(), row.appliedBy(), row.applyReason(),
                     d.decisionId(), d.logId(), d.runId(),d.sourceType()));
-        return new History(id, r.version(), List.copyOf(events));
+        return new History(r.requestId(), r.version(), List.copyOf(events));
     }
 
     private record Row(Detail detail, String decision, Instant decided, Long reviewer, String decisionReason,
@@ -96,7 +152,10 @@ public class MissingAttendanceQueryService {
                        Instant recorded, Long appliedBy, String applyReason) {}
 
     private Row read(Long employee, Long id, String username) {
-        var actor = viewer(employee, username);
+        return read(employee,id,viewer(employee,username));
+    }
+
+    private Row read(Long employee, Long id, Access actor) {
         var row = jdbc.query(FIELDS + """
                 ,w.requester_id,w.reason,w.evidence_asset_id,w.cancelled_at,w.cancellation_reason,
                 w.updated_by_id,t.id task_id,t.assigned_to_id,d.id decision_id,d.task_outcome decision,d.decided_at,
@@ -125,9 +184,23 @@ public class MissingAttendanceQueryService {
 
     private Access viewer(Long employee, String username) {
         var actor = auth.access(username);
+        checkViewer(actor,employee);
+        return actor;
+    }
+
+    private void checkViewer(Access actor,Long employee) {
         if (!auth.canEmployee(actor, VIEW, PROTECTED, employee, actor.date())) throw AuthorizationService.denied();
         if (!employees.existsById(employee)) throw new ResourceNotFoundException("Không tìm thấy nhân viên.");
-        return actor;
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY,readOnly = true)
+    boolean canViewManagement(Access actor,long employee,LocalDate day) {
+        try {
+            authorize(actor,employee,Set.of(day));
+            return true;
+        } catch (AccessDeniedException denied) {
+            return false;
+        }
     }
 
     private void authorize(Access actor, Long employee, Set<LocalDate> dates) {

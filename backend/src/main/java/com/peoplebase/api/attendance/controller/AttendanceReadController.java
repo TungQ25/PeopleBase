@@ -9,6 +9,7 @@ import com.peoplebase.api.attendance.service.AttendanceReadService;
 import lombok.RequiredArgsConstructor;
 
 import org.springframework.security.core.Authentication;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDate;
@@ -18,6 +19,12 @@ import java.time.LocalDate;
 @RequiredArgsConstructor
 public class AttendanceReadController {
     private final AttendanceReadService reader;
+
+    @GetMapping("/management-day")
+    public ManagementDay managementDay(@PathVariable Long employeeId,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate workDate, Authentication actor) {
+        return reader.managementDay(employeeId, workDate, actor.getName());
+    }
 
     @GetMapping("/exceptions")
     public ExceptionSearch exceptions(@PathVariable Long employeeId,
