@@ -19,7 +19,8 @@ export function AttendancePage() {
 }
 function Attendance() {
   const { can } = useAuth();
-  const [requests, showRequests] = useState(false);
+  const [requestDate, showRequests] = useState<string>();
+  const requests = !!requestDate;
   const [selection, select] = useState<OverviewSelection>();
   const [revision, refresh] = useState(0);
   const [missing, setMissing] = useState<HistoryRow | true | null>(null);
@@ -73,13 +74,12 @@ function Attendance() {
             disabled={!initial.data} change={choose} />
         )} />
       <nav className="page-tabs page-tabs-filled" aria-label="Chấm công cá nhân">
-        <button aria-current={!requests ? "page" : undefined} onClick={() => showRequests(false)}>Tổng quan</button>
-        <button aria-current={requests ? "page" : undefined} onClick={() => showRequests(true)}>Đơn của tôi</button>
+        <button aria-current={!requests ? "page" : undefined} onClick={() => showRequests(undefined)}>Tổng quan</button>
+        <button aria-current={requests ? "page" : undefined} disabled={!initial.data && !requestDate}
+          onClick={() => showRequests(initial.data?.businessDate ?? requestDate)}>Đơn của tôi</button>
       </nav>
       {notice && <Alert type="success" onClose={() => setNotice("")}>{notice}</Alert>}
-      {requests ? initial.state ?? (initial.data && (
-        <Requests today={initial.data.businessDate} revision={revision} saved={saved} />
-      )) : (
+      {requestDate ? <Requests today={requestDate} revision={revision} saved={saved} /> : (
         <>
           {custom && selection && <AttendanceDateFilter key={selection.dates.from + selection.dates.to}
             dates={selection.dates} apply={dates => select({ kind: "custom", dates })} />}
