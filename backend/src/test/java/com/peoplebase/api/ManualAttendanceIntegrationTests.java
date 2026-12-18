@@ -10798,6 +10798,17 @@ from attendance_manual_revision_days where revision_id=?
         grant(viewer, "SELF", AttendanceReadService.VIEW);
         mvc.perform(get(path).with(user(viewer)).param("workDate", DAY.toString())).andExpect(status().isForbidden());
         grant(viewer, "ORGANIZATION", AttendanceReadService.VIEW);
+        String managementDay = "/api/attendance/employees/" + f.employee() + "/management-day";
+        mvc.perform(get(managementDay).with(user(OWNER)).param("workDate", DAY.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.period.state").value("FINALIZED"))
+                .andExpect(jsonPath("$.resultStatus").value("FINALIZED"))
+                .andExpect(jsonPath("$.shifts[0].slot").value("MORNING_SHIFT"))
+                .andExpect(jsonPath("$.canCreate").value(false))
+                .andExpect(jsonPath("$.canEdit").value(false))
+                .andExpect(jsonPath("$.canVoid").value(false));
+        mvc.perform(get("/api/attendance/manual-targets").with(user(viewer)).param("workDate", DAY.toString()))
+                .andExpect(status().isForbidden());
         mvc.perform(get(path).with(user(viewer)).param("workDate", DAY.toString()).param("size", "1"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.summary.scheduledShifts").value(1))
@@ -10843,6 +10854,8 @@ from attendance_manual_revision_days where revision_id=?
         jdbc.update("update employee_assignments set effective_to=? where employee_id=?", DAY, f.employee());
         placement(f.employee(), "CEO", null, null, DAY, DAY.plusDays(1));
         placement(f.employee(), "EMPLOYEE", departmentId, teamId, DAY.plusDays(1), null);
+        mvc.perform(get(managementDay).with(user(viewer)).param("workDate", DAY.toString()))
+                .andExpect(status().isForbidden());
         mvc.perform(get(path).with(user(viewer)).param("workDate", DAY.toString()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.summary.scheduledShifts").value(0))
@@ -10997,6 +11010,8 @@ from attendance_manual_revision_days where revision_id=?
         var history = reader.log(f.employee(), raw.id(), 0, 2, OWNER);
         assertThat(history.raw().eventAt()).isEqualTo(raw.eventAt());
         assertThat(history.raw().revisionNo()).isZero();
+        assertThat(history.revisions().items()).extracting(LogVersion::previousEventAt)
+                .containsExactly(raw.eventAt(), at(DAY, 8, 1, 0));
         assertThat(history.effective().revisionId()).isEqualTo(last.id());
         assertThat(history.effective().voided()).isTrue();
         assertThat(history.effective().eventAt()).isEqualTo(at(DAY.plusDays(1), 8, 2, 0));

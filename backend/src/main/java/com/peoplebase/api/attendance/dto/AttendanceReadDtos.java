@@ -5,6 +5,7 @@ import com.peoplebase.api.attendance.dto.ScheduleReconciliationDtos.Result;
 
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.util.List;
 
 public final class AttendanceReadDtos {
@@ -29,7 +30,8 @@ public final class AttendanceReadDtos {
             LocalDate workDate,
             Long settingsId,
             String timezone,
-            String dateSource) {}
+            String dateSource,
+            Instant previousEventAt) {}
 
     public record LogEntry(
             LocalDate workDate,
@@ -39,7 +41,8 @@ public final class AttendanceReadDtos {
             String source,
             String eventType,
             String status,
-            LogVersion effective) {}
+            LogVersion effective,
+            Long missingRequestId) {}
 
     public record LogSearch(
             Long employeeId,
@@ -106,6 +109,13 @@ public final class AttendanceReadDtos {
             LocalDate to,
             Instant observedAt,
             List<DayResult> days) {}
+
+    public record ManagementShift(String slot, LocalTime start, LocalTime end, Short lateGrace, Short earlyGrace) {}
+    public record ManagementPeriod(long id, String state, Integer finalizedVersion) {}
+    public record ManagementDay(Long employeeId, LocalDate workDate, LocalDate businessDate, String timezone,
+                                String scheduleName, ManagementPeriod period, List<ManagementShift> shifts,
+                                String resultStatus, CalculationVersion calculation, List<Issue> openBlockingIssues,
+                                boolean evidenceRequired, boolean canCreate, boolean canEdit, boolean canVoid) {}
 
     public record CalculationHistory(
             Long employeeId,

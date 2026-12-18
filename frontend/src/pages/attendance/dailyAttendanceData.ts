@@ -17,6 +17,7 @@ type Shift = {
 };
 type DailyOverview = {
   workDate: string;
+  businessDate: string;
   summary: {
     scheduledShifts: number;
     calculatedShifts: number;

@@ -8,6 +8,7 @@ import com.peoplebase.api.attendance.entity.AttendanceIssue.State;
 import com.peoplebase.api.attendance.repository.AttendanceExceptionReadRepository;
 import com.peoplebase.api.attendance.dto.ScheduleReconciliationDtos.Match;
 import com.peoplebase.api.attendance.dto.ScheduleReconciliationDtos.Result;
+import com.peoplebase.api.attendance.dto.ScheduledShiftPreviewDtos.PreviewRequest;
 import com.peoplebase.api.attendance.repository.AttendanceReadRepository;
 import com.peoplebase.api.auth.service.AuthorizationService;
 import com.peoplebase.api.common.exception.*;
@@ -39,6 +40,7 @@ public class AttendanceReadService {
     private final AttendanceCalculationService calculations;
     private final ScheduleSourceReconciliationService reconciliations;
     private final Clock clock;
+    private final ScheduledShiftPreviewService schedules;
 
     public ExceptionSearch exceptions(Long employee, LocalDate from, LocalDate to, Code code, State state,
                                       int page, int size, String username) {
@@ -150,7 +152,8 @@ public class AttendanceReadService {
                             (String) row.get("source"),
                             (String) row.get("event_type"),
                             status,
-                            version));
+                            version,
+                            number(row.get("missing_request_id"))));
         }
         return new LogSearch(
                 employee,
@@ -205,6 +208,57 @@ public class AttendanceReadService {
 
     public CurrentResults current(Long employee, LocalDate from, LocalDate to, String username) {
         return currentInSnapshot(employee, from, to, username);
+    }
+
+    public ManagementDay managementDay(Long employee, LocalDate date, String username) {
+        if (date == null || date.getYear() < 1 || date.getYear() > 9999)
+            throw new BusinessRuleException("Ngày công không hợp lệ.");
+        var access = authorization.access(username).withoutSelfGrants();
+        if (!access.has(VIEW) || !authorization.canEmployee(access, VIEW, PROTECTED, employee, access.date())
+                || !authorization.canEmployee(access, VIEW, PROTECTED, employee, date)) throw AuthorizationService.denied();
+        var ctx = new Context(employee,access,clock.instant());
+        var projection = schedules.project(employee,new PreviewRequest(date,date.plusDays(1)),username,VIEW,PROTECTED,false,false);
+        var day = projection.days().getFirst();
+        var publications = repository.publishedDay(employee,date);
+        if (publications.size() > 1) throw new ConflictException("Có nhiều bản chốt cho cùng ngày công.");
+        var published = publications.isEmpty() ? null : publications.getFirst();
+        var periodRow = published != null ? published : day.cycle() == null ? null : repository.managementPeriod(day.cycle().cycleId(),date);
+        var period = periodRow == null ? null : new ManagementPeriod(number(periodRow.get("period_id")),
+                (String)periodRow.get("state"),periodRow.get("version_no") == null ? null : integer(periodRow.get("version_no")));
+        boolean locked = period != null && "FINALIZED".equals(period.state());
+        Long schedule = published != null ? number(published.get("schedule_id")) : day.scheduleId();
+        var shifts = day.candidates().stream().map(c -> new ManagementShift(c.slot().name(),
+                c.revision() == null ? null : c.revision().startTime(), c.revision() == null ? null : c.revision().endTime(),
+                c.revision() == null ? null : c.revision().lateGraceMinutes(),
+                c.revision() == null ? null : c.revision().earlyGraceMinutes())).toList();
+        CalculationVersion calculation = null;
+        String status = "NOT_CALCULATED";
+        List<Issue> blockers;
+        if (locked) {
+            var current = exceptions.openIssues(range(ctx,date,date.plusDays(1),0,1,false));
+            blockers = issues(current);
+            if (published != null) {
+                var baseRun = number(published.get("base_run_id"));
+                var correctedRun = number(published.get("corrected_run_id"));
+                if (baseRun != null) calculation = read(ctx,SourceType.BASE,baseRun);
+                if (correctedRun != null) calculation = read(ctx,SourceType.CORRECTED,correctedRun);
+            }
+            shifts = calculation == null ? List.of() : calculation.results().stream()
+                    .map(r -> repository.managementShift(r.slot(),r.shiftRevisionId())).toList();
+            status = calculation == null ? "FINALIZED_UNAVAILABLE" : "FINALIZED";
+        } else {
+            var live = currentInSnapshot(employee,date,date.plusDays(1),username).days().getFirst();
+            calculation = live.calculation();
+            status = live.status();
+            blockers = live.openBlockingIssues();
+        }
+        boolean writable = !locked && !date.isAfter(projection.businessDate()) && !Objects.equals(employee,access.employeeId());
+        boolean evidence = "RESIGNED".equals(employees.getReferenceById(employee).getStatus().name());
+        return new ManagementDay(employee,date,projection.businessDate(),ctx.setting(date).timezone(),
+                schedule == null ? null : repository.scheduleName(schedule),period,shifts,status,calculation,blockers,evidence,
+                writable && authorization.canEmployee(access,ManualAttendanceService.ENTRY,ManualAttendanceService.PROTECTED,employee,date),
+                writable && authorization.canEmployee(access,ManualAttendanceRevisionService.EDIT,ManualAttendanceRevisionService.EDIT_PROTECTED,employee,date),
+                writable && authorization.canEmployee(access,ManualAttendanceRevisionService.VOID,ManualAttendanceRevisionService.VOID_PROTECTED,employee,date));
     }
 
     /** Compose a SELF projection in the caller's consistent read snapshot; never a writer. */
@@ -392,7 +446,8 @@ public class AttendanceReadService {
                 pin,
                 setting.id(),
                 setting.timezone(),
-                source);
+                source,
+                instant(row.get("previous_event_at")));
     }
 
     private Map<String, Object> range(

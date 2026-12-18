@@ -18,7 +18,7 @@ const issues: Record<string, string> = {
 };
 
 export function DailyAttendance({data, state, filters, options, change, page, turn, open}: ReturnType<typeof useDailyAttendance> & {
-  open: (employee: Employee, day: string) => void;
+  open: (employee: Employee, day: string, slot: string) => void;
 }) {
   const result = data?.shifts;
   const [search, setSearch] = useState(filters.search);
@@ -82,8 +82,8 @@ export function DailyAttendance({data, state, filters, options, change, page, tu
                       {row.resultSource === "FINALIZED" && <small>Đã chốt</small>}</td>
                     <td>{issues[row.issueStatus] ?? "—"}
                       {row.late && <small>Đi muộn</small>}{row.earlyLeave && <small>Về sớm</small>}</td>
-                    <td><button className="text-button" onClick={() => open(row.employee,data.workDate)}>
-                      {row.resultSource === "FINALIZED" ? "Tra cứu lượt" : "Xem"}
+                    <td><button id={`am-open-${row.employee.id}-${row.slot}`} className="text-button" onClick={() => open(row.employee,data.workDate,row.slot)}>
+                      Xem
                     </button></td>
                   </tr>
                 ))}</tbody>

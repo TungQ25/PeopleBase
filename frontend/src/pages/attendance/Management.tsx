@@ -1,18 +1,19 @@
 import "../schedules/schedule.css";
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { Alert, Modal, PageHeader, Pagination } from "../../components/Common";
+import { Alert, PageHeader, Pagination } from "../../components/Common";
 import { DateTimeField } from "../../components/DateTimeField";
 import { useAuth } from "../../context/AuthContext";
 import { canOpenRoute, nonSelfScopes } from "../../routes/permissions";
 import { EmployeePicker } from "../schedules/EmployeePicker";
-import { useData, message } from "../my-attendance/data";
-import { date, duration, eventTime, label, nextDate, range } from "../my-attendance/format";
-import { timestamp } from "../../utils/localDateTime";
+import { message } from "../my-attendance/data";
+import { range } from "../my-attendance/format";
+import { EmployeeDay } from "./EmployeeDay";
 import { Exceptions } from "./Exceptions";
 import { Devices } from "./Devices";
 import { Missing } from "./Missing";
-import { Manual } from "./Manual";
+import { ManualLogDialog } from "./Manual";
+import type { Page, WorkSelection } from "./attendanceDayData";
 import { DailyAttendance } from "./DailyAttendance";
 import { useDailyAttendance } from "./dailyAttendanceData";
 import "./management.css";
@@ -33,15 +34,24 @@ function ManagementWorkspace() {
   const { account, can } = useAuth();
   const [tab, go] = useState<keyof typeof tabs>("daily");
   const [manual, showManual] = useState(false);
-  const [person, selectPerson] = useState<{id: number; name: string; day: string}>();
+  const [person, selectPerson] = useState<WorkSelection>();
+  const returnFocus = useRef<string>(undefined);
   const [revision, refresh] = useState(0);
   const [notice, show] = useState("");
   const daily = useDailyAttendance(revision, tab === "daily");
   const canApprove = can("attendance.approve_device_change", nonSelfScopes);
   const canEnter = can("attendance.manual_entry", nonSelfScopes);
   const dailyTab = tab === "daily";
-  const workDate = daily.data?.workDate ?? daily.filters.workDate;
+  const workDate = daily.data?.workDate ?? (daily.filters.workDate || daily.options?.workDate);
   const done = (text: string) => {show(text); refresh(n => n + 1);};
+  useLayoutEffect(() => {
+    if (person || !returnFocus.current) return;
+    const button = document.getElementById(returnFocus.current);
+    if (button) {
+      button.focus();
+      returnFocus.current = undefined;
+    }
+  }, [person, daily.data]);
 
   function changeTab(target: keyof typeof tabs) {
     go(target);
@@ -50,12 +60,17 @@ function ManagementWorkspace() {
     show("");
   }
 
+  if (person) return <div className="page am">
+    <EmployeeDay key={person.employee.id + person.day + person.slot} selection={person} revision={revision}
+      back={() => selectPerson(undefined)} refresh={() => refresh(n => n + 1)} saved={done} />
+  </div>;
+
   return (
     <div className="page am">
       <PageHeader title="Quản lý chấm công" description="Theo dõi ca làm việc, kết quả chấm công và ngoại lệ."
-        action={dailyTab && canEnter && (
-          <button className="button button-secondary" aria-expanded={manual} onClick={() => showManual(v => !v)}>
-            {manual ? "Đóng nhập thủ công" : "+ Nhập thủ công"}
+        action={dailyTab && canEnter && workDate && (
+          <button className="button button-secondary" onClick={() => showManual(true)}>
+            + Nhập thủ công
           </button>
         )} />
       {notice && <Alert type="success" onClose={() => show("")}>{notice}</Alert>}
@@ -68,12 +83,12 @@ function ManagementWorkspace() {
           </button>
         ))}
       </nav>
-      {dailyTab && manual && (
-        <EmployeePicker>{id => <EmployeeWorkspace id={id} day={workDate} mode="manual" updated={() => refresh(n => n + 1)} />}</EmployeePicker>
-      )}
       {dailyTab ? (
         <>
-          <DailyAttendance {...daily} open={(employee, day) => selectPerson({id: employee.id, name: employee.name, day})} />
+          <DailyAttendance {...daily} open={(employee, day, slot) => {
+            returnFocus.current = `am-open-${employee.id}-${slot}`;
+            selectPerson({employee,day,slot});
+          }} />
           <div className="am-navigation">
             {canOpenRoute(account?.grants, "schedules") && <Link className="button button-secondary" to="/work-schedules">Lịch làm việc và chốt công</Link>}
             <button className="button button-secondary" onClick={() => changeTab("exceptions")}>Xem ngoại lệ</button>
@@ -82,10 +97,11 @@ function ManagementWorkspace() {
       ) : tab === "devices" && canApprove ? (
         <Devices />
       ) : tab === "exceptions" || tab === "missing" ? (
-        <EmployeePicker>{id => <EmployeeWorkspace id={id} day={workDate} mode={tab} />}</EmployeePicker>
+        <EmployeePicker>{id => <EmployeeWorkspace id={id} day={workDate ?? ""} mode={tab} />}</EmployeePicker>
       ) : null}
-      {person && <EmployeeDay key={person.id + person.day} {...person} revision={revision} done={done}
-        close={() => selectPerson(undefined)} />}
+      {manual && workDate && <ManualLogDialog initialDate={workDate} businessDate={daily.data?.businessDate ?? workDate}
+        mode="create" close={() => showManual(false)} refresh={() => {showManual(false);refresh(n => n + 1);}}
+        saved={text => {showManual(false);done(text);}} />}
     </div>
   );
 }
@@ -116,51 +132,7 @@ function DailySummary({data, tableFiltered}: {data: ReturnType<typeof useDailyAt
   );
 }
 
-type Shift = {
-  slot: string;
-  completion: string;
-  presence: string;
-  requirement: string;
-  effectiveCheckIn: string | null;
-  effectiveCheckOut: string | null;
-  normalWorkingSeconds: number | null;
-  lateSeconds: number;
-  earlyLeaveSeconds: number;
-  lateViolation: boolean;
-  earlyLeaveViolation: boolean;
-};
-function outcome(s: Shift) {
-  return [...new Set([label(s.completion), label(s.presence)])].join(" · ");
-}
-type Day = {
-  workDate: string;
-  status: string;
-  openBlockingIssues: { id: number; code: string }[];
-  calculation: {
-    results: Shift[];
-    reason: string;
-    revisionNo: number;
-    calculatedAt: string;
-    scheduleId: number;
-    matches: { logId: number; eventAt: string; status: string; slot: string }[];
-  } | null;
-};
-export type Version = {
-  eventAt: string;
-  reason: string;
-  revisionNo: number;
-  voided: boolean;
-  recordedAt: string;
-  actorId: number;
-};
-export type Log = {
-  workDate: string;
-  logId: number;
-  source: string;
-  eventType: string;
-  effective: Version;
-};
-export type Page<T> = { items: T[]; total: number; page: number; size: number };
+export type { Page } from "./attendanceDayData";
 export type Context = {
   id: number;
   base: string;
@@ -187,8 +159,8 @@ export function Pager({
     </Pagination>
   );
 }
-function EmployeeWorkspace({ id, day, mode, updated }: {
-  id: number; day: string; mode: "manual" | "exceptions" | "missing"; updated?: () => void;
+function EmployeeWorkspace({ id, day, mode }: {
+  id: number; day: string; mode: "exceptions" | "missing";
 }) {
   const today = day || new Intl.DateTimeFormat("sv-SE", {timeZone: "Asia/Ho_Chi_Minh"}).format(new Date());
   const [period, set] = useState(() => new URLSearchParams(range(today, today)).toString());
@@ -200,7 +172,7 @@ function EmployeeWorkspace({ id, day, mode, updated }: {
     base: "/api/attendance/employees/" + id,
     period,
     revision,
-    done: (text: string) => {show(text); refresh(n => n + 1); updated?.();},
+    done: (text: string) => {show(text); refresh(n => n + 1);},
   };
   return (
     <>
@@ -221,160 +193,8 @@ function EmployeeWorkspace({ id, day, mode, updated }: {
       {error && <Alert>{error}</Alert>}
       {notice && <Alert type="success" onClose={() => show("")}>{notice}</Alert>}
       <section key={period + revision}>
-        {mode === "exceptions" ? <Exceptions {...ctx} /> : mode === "missing" ? <Missing {...ctx} /> : <Logs {...ctx} />}
+        {mode === "exceptions" ? <Exceptions {...ctx} /> : <Missing {...ctx} />}
       </section>
-    </>
-  );
-}
-
-function EmployeeDay({id, name, day, revision, done, close}: {
-  id: number; name: string; day: string; revision: number; done: (text: string) => void; close: () => void;
-}) {
-  const base = "/api/attendance/employees/" + id;
-  const period = new URLSearchParams({from: day, to: nextDate(day)}).toString();
-  const {data, state} = useData<{days: Day[]}>(base + "/results?" + period, revision);
-  const result = data?.days[0];
-  const heading = useRef<HTMLHeadingElement>(null);
-  useEffect(() => {
-    const previous = document.activeElement;
-    heading.current?.focus();
-    return () => {if (previous instanceof HTMLElement && previous.isConnected) previous.focus();};
-  }, []);
-  return (
-    <section className="panel am-detail" aria-label="Tra cứu công nhân viên">
-      <div className="am-navigation">
-        <h2 ref={heading} tabIndex={-1}>{name} · {date(day)}</h2>
-        <button type="button" className="button button-secondary" onClick={close}>Đóng tra cứu</button>
-      </div>
-        {state}
-        {result && (
-          <>
-            <h3>Kết quả tính hiện hành</h3>
-            <p>{label(result.status)}</p>
-            {result.calculation && (
-              <>
-                <p>Lịch #{result.calculation.scheduleId} · Lần tính {result.calculation.revisionNo} · {timestamp(result.calculation.calculatedAt)}</p>
-                <p>{result.calculation.reason}</p>
-                {result.calculation.results.map(shift => (
-                  <section key={shift.slot}>
-                    <h3>{label(shift.slot)} · {label(shift.requirement)}</h3>
-                    <p>{outcome(shift)} · {eventTime(shift.effectiveCheckIn)} – {eventTime(shift.effectiveCheckOut)} · {duration(shift.normalWorkingSeconds)}</p>
-                    <p>Muộn {shift.lateSeconds ?? "—"} giây {shift.lateViolation && "(vi phạm)"} · Về sớm {shift.earlyLeaveSeconds ?? "—"} giây {shift.earlyLeaveViolation && "(vi phạm)"}</p>
-                  </section>
-                ))}
-                {result.calculation.matches.map(match => <p key={match.logId}>#{match.logId} · {timestamp(match.eventAt)} · {label(match.status)}</p>)}
-              </>
-            )}
-            {result.openBlockingIssues.map(issue => <p key={issue.id}>Chặn #{issue.id} · {issue.code}</p>)}
-            <Logs key={revision} id={id} base={base} period={period} revision={revision} done={done} />
-            <Tasks id={id} base={base} period={period} revision={revision} done={done} />
-          </>
-        )}
-    </section>
-  );
-}
-
-function Logs(ctx: Context) {
-  const { base, period } = ctx;
-  const [page, turn] = useState(0),
-    [log, open] = useState<Log>(),
-    [rev, set] = useState(0);
-  const list = useData<{ logs: Page<Log> }>(
-    base + "/logs?" + period + "&page=" + page,
-  );
-  const history = useData<{ raw: Version; revisions: Page<Version> }>(
-    log ? base + "/logs/" + log.logId + "?page=" + rev : null,
-  );
-  return (
-    <>
-      <h3>Dữ liệu chấm công</h3>
-      <Manual ctx={ctx} />
-      {list.state}
-      {list.data && (
-        <>
-          {!list.data.logs.total && <p>Chưa có lượt chấm công.</p>}
-          {list.data.logs.items.map((l) => (
-            <div className="am-line" key={l.logId}>
-              <span>
-                #{l.logId} · {timestamp(l.effective.eventAt)} ·{" "}
-                {label(l.eventType)} · {label(l.source)}{" "}
-                {l.effective.voided && " · Đã hủy"}
-              </span>
-              <button
-                className="text-button"
-                onClick={() => {
-                  set(0);
-                  open(l);
-                }}
-              >
-                Lịch sử
-              </button>
-              <Manual ctx={ctx} log={l} />
-            </div>
-          ))}
-          <Pager data={list.data.logs} page={page} change={turn} />
-        </>
-      )}
-      {log && (
-        <Modal
-          title={"Lịch sử lượt #" + log.logId}
-          onClose={() => open(undefined)}
-        >
-          <div className="am-detail">
-            {history.state}
-            {history.data && (
-              <>
-                <p>
-                  Gốc · {timestamp(history.data.raw.eventAt)} ·{" "}
-                  {history.data.raw.reason}
-                </p>
-                {history.data.revisions.items.map((r) => (
-                  <p key={r.revisionNo}>
-                    Phiên {r.revisionNo} · {timestamp(r.eventAt)} ·{" "}
-                    {r.voided ? "Đã hủy" : "Ghi nhận"} bởi #{r.actorId} lúc{" "}
-                    {timestamp(r.recordedAt)} · {r.reason}
-                  </p>
-                ))}
-                <Pager data={history.data.revisions} page={rev} change={set} />
-              </>
-            )}
-          </div>
-        </Modal>
-      )}
-    </>
-  );
-}
-
-function Tasks({ base, period }: Context) {
-  const [revision, set] = useState(0);
-  const { data, state } = useData<
-    {
-      workDate: string;
-      state: string;
-      completedSequence: number;
-      requestedSequence: number;
-    }[]
-  >(revision ? base + "/automation?" + period : null, revision);
-  const names: Record<string, string> = {
-    DONE: "Hoàn thành",
-    READY: "Đang chờ",
-    RUNNING: "Đang tính",
-    WAITING: "Chờ dữ liệu",
-    FAILED: "Thất bại",
-  };
-  return (
-    <>
-      <button className="text-button" onClick={() => set((n) => n + 1)}>
-        Kiểm tra tác vụ tính lại
-      </button>
-      {state}
-      {data && !data.length && <p>Không có tác vụ trong khoảng này.</p>}
-      {data?.map((t) => (
-        <p key={t.workDate}>
-          {date(t.workDate)} · {names[t.state] ?? t.state} ·{" "}
-          {t.completedSequence}/{t.requestedSequence}
-        </p>
-      ))}
     </>
   );
 }

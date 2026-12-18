@@ -36,6 +36,23 @@ public class AttendanceOverviewService {
     private final AttendanceExceptionReadRepository exceptions;
     private final Clock clock;
 
+    public Page<EmployeeRef> manualTargets(LocalDate date, String search, int page, int size, String username) {
+        var actor = authorization.access(username).withoutSelfGrants();
+        if (!actor.has(VIEW) || !actor.has(ManualAttendanceService.ENTRY)) throw AuthorizationService.denied();
+        if (date == null || date.getYear() < 1 || date.getYear() > 9999 || page < 0 || size < 1 || size > 100
+                || (search != null && search.length() > 160)) throw new BusinessRuleException("Ngày công hoặc bộ lọc không hợp lệ.");
+        var scope = authorization.employeeScope(actor,VIEW,PROTECTED)
+                .and(authorization.employeeScope(actor,VIEW,PROTECTED,date))
+                .and(authorization.employeeScope(actor,ManualAttendanceService.ENTRY,ManualAttendanceService.PROTECTED,date));
+        var ids = employees.findAll(scope).stream().map(e -> e.getId())
+                .filter(id -> !Objects.equals(id,actor.employeeId())).toList();
+        var term = normalize(search == null ? "" : search.strip());
+        var people = ids.isEmpty() ? List.<EmployeeRef>of() : overview.employees(Map.of("day",date,"employees",ids)).stream()
+                .filter(e -> normalize(e.name()).contains(term) || normalize(e.code()).contains(term)).toList();
+        int first = (int)Math.min((long)page * size,people.size());
+        return new Page<>(page,size,people.size(),people.subList(first,Math.min(first+size,people.size())));
+    }
+
     public Overview daily(LocalDate workDate, Long departmentId, String search, AttendanceSlot slot,
                           Completion completion, Presence presence, IssueStatus issue, int page, int size, String username) {
         var actor = authorization.access(username).withoutSelfGrants();

@@ -1,5 +1,6 @@
 package com.peoplebase.api.attendance.repository;
 
+import com.peoplebase.api.attendance.dto.AttendanceReadDtos.ManagementShift;
 import com.peoplebase.api.attendance.dto.AttendanceReadDtos.SourceType;
 
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -9,6 +10,7 @@ import org.springframework.stereotype.Repository;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.util.*;
 
 /** Read projections only; table names below come exclusively from the fixed SourceType enum. */
@@ -29,7 +31,7 @@ inputs as (select d.work_date,s.id settings_id,s.business_timezone,i.* from days
 """;
     private static final String LOG_FIELDS =
             """
-select i.*,l.source,coalesce(v.revision_no,0) revision_no,coalesce(v.actor_id,l.actor_id) actor_id,
+select i.*,l.source,l.missing_request_id,coalesce(v.revision_no,0) revision_no,coalesce(v.actor_id,l.actor_id) actor_id,
     coalesce(v.recorded_at,l.recorded_at) recorded_at,case when v.id is null then l.reason else v.reason end reason,
     case when v.id is null then l.evidence_asset_id else v.evidence_asset_id end evidence_asset_id,
     coalesce(c.work_date,case when v.id is null then coalesce(receipt.work_date,self.work_date) end) pin_date,
@@ -98,8 +100,11 @@ from attendance_logs l left join attendance_manual_log_receipts r on r.log_id=l.
 
     private static final String REVISIONS =
             """
-select v.*,c.work_date pin_date,d.organization_settings_id pin_settings_id,d.business_timezone pin_timezone
+select v.*,coalesce(c.previous_event_at,prev.event_at,raw.event_at) previous_event_at,
+    c.work_date pin_date,d.organization_settings_id pin_settings_id,d.business_timezone pin_timezone
 from attendance_log_revisions v left join attendance_manual_revision_commands c on c.revision_id=v.id
+    join attendance_logs raw on raw.id=v.log_id
+    left join attendance_log_revisions prev on prev.log_id=v.log_id and prev.revision_no=v.revision_no-1
     left join attendance_manual_revision_days d on d.revision_id=c.revision_id and d.work_date=c.work_date where v.log_id=:log
 """;
 
@@ -121,6 +126,35 @@ from attendance_log_revisions v left join attendance_manual_revision_commands c 
                 "select count(*) from attendance_log_revisions where log_id=:log",
                 Map.of("log", log),
                 Long.class);
+    }
+
+    public List<Map<String, Object>> publishedDay(Long employee, LocalDate day) {
+        return sql.queryForList("""
+                select p.id period_id,p.state,v.version_no,d.schedule_id,d.base_run_id,d.corrected_run_id
+                from attendance_finalized_days d
+                join attendance_period_versions v on v.id=d.period_version_id and v.sealed
+                join attendance_periods p on p.id=d.period_id and p.state='FINALIZED' and p.current_finalized_version_no=v.version_no
+                where d.employee_id=:employee and d.work_date=:day
+                """, Map.of("employee",employee,"day",day));
+    }
+
+    public Map<String, Object> managementPeriod(long cycle, LocalDate day) {
+        var rows = sql.queryForList("""
+                select id period_id,state,current_finalized_version_no version_no
+                from attendance_periods where cycle_id=:cycle and period_span @> cast(:day as date)
+                """, Map.of("cycle",cycle,"day",day));
+        return rows.isEmpty() ? null : rows.getFirst();
+    }
+
+    public String scheduleName(Long schedule) {
+        return sql.queryForObject("select name from work_schedules where id=:id", Map.of("id",schedule), String.class);
+    }
+
+    public ManagementShift managementShift(String slot, Long revision) {
+        return sql.queryForObject("""
+                select start_time,end_time,late_grace_minutes,early_grace_minutes from shift_revisions where id=:id
+                """, Map.of("id",revision), (rs,n) -> new ManagementShift(slot,rs.getObject(1,LocalTime.class),
+                rs.getObject(2,LocalTime.class),rs.getObject(3,Short.class),rs.getObject(4,Short.class)));
     }
 
     public List<LocalDate> logHistoryDates(Long log, Instant now) {
