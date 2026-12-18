@@ -39,6 +39,7 @@ export function nextDate(value: string, days = 1) {
 export function range(from: string, last: string) {
   if (!from || !last || from > last) throw new Error("Ngày kết thúc phải từ ngày bắt đầu trở đi.");
   const to = nextDate(last);
+  if (to <= last) throw new Error("Ngày kết thúc ngoài phạm vi hỗ trợ.");
   if ((Date.parse(to) - Date.parse(from)) / 86400000 > 366) throw new Error("Chọn tối đa 366 ngày.");
   return { from, to };
 }

@@ -5,7 +5,7 @@ import { useAuth } from "../../context/AuthContext";
 import { timestamp } from "../../utils/localDateTime";
 import { useData } from "./data";
 import { date, duration, eventTime, label, nextDate, time } from "./format";
-import type { Calculation, Day, Overview, Result, Shift } from "./types";
+import type { Calculation, Day, Overview, Period, Result, Shift } from "./types";
 
 export interface HistoryRow { day: Day; shift: Shift; result?: Result }
 interface Page<T> { page: number; size: number; total: number; items: T[] }
@@ -18,7 +18,7 @@ function historyRows(data: Overview): HistoryRow[] {
     result: day.attendance?.calculation?.results.find(r => r.slot === shift.slot)})))
     .sort((a,b) => b.day.workDate.localeCompare(a.day.workDate) || (a.shift.slot === b.shift.slot ? 0 : a.shift.slot === "MORNING_SHIFT" ? -1 : 1));
 }
-export function History({ data, requestMissing }: { data: Overview; requestMissing?: (row: HistoryRow) => void }) {
+export function History({ data, period, requestMissing }: { data: Overview; period?: Period; requestMissing?: (row: HistoryRow) => void }) {
   const [search, setSearch] = useState("");
   const [slot, setSlot] = useState(""), [status, setStatus] = useState("");
   const [page, setPage] = useState(0), [selected, select] = useState<HistoryRow>();
@@ -29,7 +29,10 @@ export function History({ data, requestMissing }: { data: Overview; requestMissi
     (!status || r.result?.completion === status || r.result?.presence === status || r.day.attendance?.status === status));
   const lastPage = Math.max(0, Math.ceil(rows.length / 10) - 1), current = Math.min(page,lastPage);
   return <section className="panel ma-panel ma-history">
-    <h2>Lịch sử chấm công</h2><p>{date(data.from)} – {date(nextDate(data.to,-1))}</p>
+    <div className="ma-history-heading">
+      <div><h2>Lịch sử chấm công</h2><p>{date(data.from)} – {date(nextDate(data.to,-1))}</p></div>
+      {period && <span className="ma-period-state" aria-label="Trạng thái kỳ công">{label(period.state)}</span>}
+    </div>
     <div className="ma-toolbar">
       <div className="search-box">
         <Icon name="search" />

@@ -2,15 +2,16 @@ import { Requests } from "./Requests";
 import { useRef, useState } from "react";
 import { useAuth } from "../../context/AuthContext";
 import { Alert, EmptyState, PageHeader } from "../../components/Common";
-import { DateTimeField } from "../../components/DateTimeField";
 import { readCredential } from "./credential";
-import { date, duration, eventTime, label, nextDate, range, time } from "./format";
+import { date, eventTime, label, time } from "./format";
 import { message, post, root, useData } from "./data";
-import type { Overview, Readiness } from "./types";
+import type { Day, Overview, Readiness } from "./types";
 import { History } from "./History";
 import type { HistoryRow } from "./History";
 import { MissingRequest } from "./MissingRequest";
 import { Devices } from "./Devices";
+import { AttendanceDateFilter, AttendanceSummary, PeriodPicker } from "./AttendanceOverview";
+import { displayedPeriod, sameDates, selectPeriod, type OverviewSelection } from "./overview";
 import "./attendance.css";
 
 export function AttendancePage() {
@@ -20,58 +21,115 @@ export function AttendancePage() {
 function Attendance() {
   const { can } = useAuth();
   const [requests, showRequests] = useState(false);
-  const [selection, select] = useState<{ from: string; to: string }>();
+  const [selection, select] = useState<OverviewSelection>();
   const [revision, refresh] = useState(0);
-  const query = selection ? "?" + new URLSearchParams(selection) : "";
-  const overview = useData<Overview>(root + "overview" + query, revision);
-  const [rangeError, setRangeError] = useState("");
-  const [missing,setMissing] = useState<HistoryRow | true | null>(null);
-  const [notice,setNotice] = useState("");
+  const [missing, setMissing] = useState<HistoryRow | true | null>(null);
+  const [notice, setNotice] = useState("");
+  const initial = useData<Overview>(root + "overview", revision);
+  const hasOtherRange = !requests && selection && initial.data && !sameDates(selection.dates, initial.data);
+  const selected = useData<Overview>(hasOtherRange ? root + "overview?" + new URLSearchParams(selection.dates) : null, revision);
+  const overview = hasOtherRange ? selected : initial;
   const data = overview.data;
-  return <div className="page ma">
-    <PageHeader title="Chấm công của tôi" description="Theo dõi lịch làm việc và ghi nhận giờ vào, giờ ra của bạn." action={data && can("attendance.create_missing_request",["SELF"]) ? <button className="button button-primary" onClick={()=>setMissing(true)}>Đề nghị bổ sung chấm công</button> : undefined}/>
-    <nav className="page-tabs page-tabs-filled" aria-label="Chấm công cá nhân"><button aria-current={!requests?"page":undefined} onClick={()=>showRequests(false)}>Tổng quan</button><button aria-current={requests?"page":undefined} onClick={()=>showRequests(true)}>Đơn của tôi</button></nav>
-    {notice && <Alert type="success" onClose={()=>setNotice("")}>{notice}</Alert>}
-    {overview.state ?? (data && (requests ? <Requests today={data.businessDate} revision={revision} saved={text=>{setNotice(text);refresh(n=>n+1)}}/> : <>
-      <div className="ma-toolbar">
-        <label>Kỳ công<select aria-label="Kỳ công" value={data.periods.find(p => p.startDate === data.from && nextDate(p.endDate) === data.to)?.id ?? ""}
-          onChange={e => { const p = data.periods.find(p => p.id === Number(e.target.value)); if (p) select({ from: p.startDate, to: nextDate(p.endDate) }); }}>
-          <option value="">Khoảng ngày tự chọn</option>{data.periods.map(p => <option key={p.id} value={p.id}>{date(p.startDate)} – {date(p.endDate)} · {label(p.state)}</option>)}
-        </select></label>
-        <form key={data.from + data.to} className="ma-toolbar" onSubmit={e => {
-          e.preventDefault(); const f = new FormData(e.currentTarget);
-          try { select(range(String(f.get("from")), String(f.get("last")))); setRangeError(""); } catch (error) { setRangeError(message(error)); }
-        }}>
-          <label>Từ ngày<DateTimeField name="from" defaultValue={data.from} required /></label>
-          <label>Đến ngày<DateTimeField name="last" defaultValue={nextDate(data.to, -1)} required /></label>
-          <button className="button button-secondary">Xem</button>
-        </form>
-      </div>
-      {!data.periods.length && <Alert type="info">Chưa có kỳ công cho lịch của bạn. Đang xem theo khoảng ngày.</Alert>}
-      {rangeError && <Alert>{rangeError}</Alert>}
-      <div className="summary-grid">{[
-        ["Ca có mặt", data.summary.attendedShifts], ["Thời gian làm việc ghi nhận", duration(data.summary.normalWorkingSeconds)],
-        ["Ca đi muộn / về sớm", data.summary.violationShifts], ["Ca thiếu lượt", data.summary.incompleteShifts],
-      ].map(([name, value]) => <article key={name}><span>{name}</span><strong>{value ?? "Chưa có dữ liệu"}</strong><small>Trong phần dữ liệu đã tính</small></article>)}</div>
-      {data.summary.unavailableDays > 0 && <Alert type="info">Có {data.summary.unavailableDays} ngày chưa có kết quả hiện hành. Tổng hợp chỉ gồm {data.summary.calculatedDays} ngày đã tính; không phải công hưởng lương.</Alert>}
-      <div className="ma-columns"><History key={data.from + data.to + revision} data={data} requestMissing={can("attendance.create_missing_request",["SELF"]) ? setMissing : undefined}/><aside className="ma-side"><section className="panel ma-panel">
-        <h2>Chấm công hôm nay</h2><p>{date(data.businessDate)} · {data.timezone}</p>
-        {!data.today.shifts.length && <EmptyState title="Hôm nay chưa có ca làm việc" description="Giờ vào, giờ ra vẫn do máy chủ kiểm tra theo lịch và điều kiện thực tế." />}
-        {data.today.shifts.map(shift => {
-          const result = data.today.attendance?.calculation?.results.find(r => r.slot === shift.slot);
-          return <article className="ma-shift" key={shift.slot}><div><strong>{label(shift.slot)}</strong><span>{result ? label(result.completion) : label(data.today.attendance?.status)}</span></div>
+  const periods = initial.data?.periods ?? [];
+  const period = data && displayedPeriod(data, selection);
+  const custom = selection?.kind === "custom" ||
+    (selection?.kind === "period" && !periods.some(item => item.id === selection.id));
+  const missingAllowed = can("attendance.create_missing_request", ["SELF"]);
+
+  function choose(value: string) {
+    if (value === "default") {
+      select(undefined);
+    } else if (value === "custom") {
+      const dates = selection?.dates ?? initial.data;
+      if (dates) select({ kind: "custom", dates: { from: dates.from, to: dates.to } });
+    } else {
+      const choice = periods.find(item => String(item.id) === value);
+      if (choice) select(selectPeriod(choice));
+    }
+  }
+
+  function saved(text: string) {
+    setNotice(text);
+    refresh(n => n + 1);
+  }
+
+  const missingButton = missingAllowed && initial.data && (
+    <button className="button button-secondary" onClick={() => setMissing(true)}>Đề nghị bổ sung chấm công</button>
+  );
+  return (
+    <div className="page ma">
+      <PageHeader title="Chấm công của tôi" description="Xem ca làm việc, lịch sử chấm công và đơn của bạn."
+        action={requests ? missingButton : (
+          <PeriodPicker periods={periods} current={initial.data && displayedPeriod(initial.data)}
+            value={custom ? "custom" : selection?.kind === "period" ? String(selection.id) : "default"}
+            disabled={!initial.data} change={choose} />
+        )} />
+      <nav className="page-tabs page-tabs-filled" aria-label="Chấm công cá nhân">
+        <button aria-current={!requests ? "page" : undefined} onClick={() => showRequests(false)}>Tổng quan</button>
+        <button aria-current={requests ? "page" : undefined} onClick={() => showRequests(true)}>Đơn của tôi</button>
+      </nav>
+      {notice && <Alert type="success" onClose={() => setNotice("")}>{notice}</Alert>}
+      {requests ? initial.state ?? (initial.data && (
+        <Requests today={initial.data.businessDate} revision={revision} saved={saved} />
+      )) : (
+        <>
+          {custom && selection && <AttendanceDateFilter key={selection.dates.from + selection.dates.to}
+            dates={selection.dates} apply={dates => select({ kind: "custom", dates })} />}
+          {overview.state}
+          {data && <AttendanceSummary data={data} period={period} custom={!!custom} />}
+          {initial.data && (
+            <div className="ma-columns">
+              <div className="ma-history-column">
+                {data && (
+                  <>
+                    <History key={data.from + data.to + revision} data={data} period={period}
+                      requestMissing={missingAllowed ? setMissing : undefined} />
+                    {missingButton && <div>{missingButton}</div>}
+                  </>
+                )}
+              </div>
+              <Today day={initial.data.today} timezone={initial.data.timezone} revision={revision} saved={saved} />
+            </div>
+          )}
+        </>
+      )}
+      {initial.data && missing && (
+        <MissingRequest initialDate={missing === true ? initial.data.businessDate : missing.day.workDate}
+          initialShiftId={missing === true ? undefined : missing.shift.scheduledShiftId}
+          close={() => setMissing(null)} saved={saved} />
+      )}
+    </div>
+  );
+}
+
+function Today({ day, timezone, revision, saved }: {
+  day: Day;
+  timezone: string;
+  revision: number;
+  saved: (message: string) => void;
+}) {
+  const { can } = useAuth();
+  return (
+    <aside className="ma-side" aria-label="Thông tin chấm công hôm nay">
+      <section className="panel ma-panel">
+        <h2>Chấm công hôm nay</h2><p>{date(day.workDate)} · {timezone}</p>
+        {!day.shifts.length && <EmptyState title="Hôm nay chưa có ca làm việc" description="Giờ vào, giờ ra vẫn do máy chủ kiểm tra theo lịch và điều kiện thực tế." />}
+        {day.shifts.map(shift => {
+          const result = day.attendance?.calculation?.results.find(r => r.slot === shift.slot);
+          return <article className="ma-shift" key={shift.slot}><div><strong>{label(shift.slot)}</strong><span>{result ? label(result.completion) : label(day.attendance?.status)}</span></div>
             <p>{time(shift.startTime)} – {time(shift.endTime)}</p><div><span>Vào: {eventTime(result?.effectiveCheckIn)}</span><span>Ra: {eventTime(result?.effectiveCheckOut)}</span></div></article>;
         })}
-        {data.today.contexts.length > 0 && <p>{data.today.contexts.map(label).join(" · ")}</p>}
-        {data.today.diagnostics.length > 0 && <Alert type="warning">{data.today.diagnostics.map(label).join(" · ")}</Alert>}
-        {can("attendance.self_checkin", ["SELF"]) ? <SelfCheckin revision={revision} saved={text => {setNotice(text);refresh(n => n + 1);}} /> : <Alert type="info">Bạn chưa có quyền tự chấm công.</Alert>}
-      </section><section className="panel ma-panel"><h2>Lịch làm việc của tôi</h2>
-        <dl><dt>Lịch được gán</dt><dd>{data.today.scheduleName ?? "Chưa được gán"}</dd><dt>Hiệu lực từ</dt><dd>{date(data.today.assignedFrom)}</dd></dl>
+        {day.contexts.length > 0 && <p>{day.contexts.map(label).join(" · ")}</p>}
+        {day.diagnostics.length > 0 && <Alert type="warning">{day.diagnostics.map(label).join(" · ")}</Alert>}
+        {can("attendance.self_checkin", ["SELF"]) ? <SelfCheckin revision={revision} saved={saved} /> : <Alert type="info">Bạn chưa có quyền tự chấm công.</Alert>}
+      </section>
+      <section className="panel ma-panel"><h2>Lịch làm việc của tôi</h2>
+        <dl><dt>Lịch được gán</dt><dd>{day.scheduleName ?? "Chưa được gán"}</dd><dt>Hiệu lực từ</dt><dd>{date(day.assignedFrom)}</dd></dl>
         <p>Lịch chỉ đọc. Liên hệ người có thẩm quyền khi cần điều chỉnh.</p>
-      </section>{can("attendance.view_device",["SELF"]) && <Devices revision={revision} saved={text=>{setNotice(text);refresh(n=>n+1);}}/>}</aside></div>
-    </>))}
-      {data && missing && <MissingRequest initialDate={missing===true ? data.businessDate : missing.day.workDate} initialShiftId={missing===true ? undefined : missing.shift.scheduledShiftId} close={()=>setMissing(null)} saved={text=>{setNotice(text);refresh(n=>n+1);}}/>}
-  </div>;
+      </section>
+      {can("attendance.view_device", ["SELF"]) && <Devices revision={revision} saved={saved} />}
+    </aside>
+  );
 }
 function SelfCheckin({ revision, saved }: { revision: number; saved: (message: string) => void }) {
   const { account } = useAuth();
