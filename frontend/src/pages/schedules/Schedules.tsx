@@ -1,7 +1,5 @@
-import { DateTimeField } from "../../components/DateTimeField";
 import {
   date,
-  post,
   root,
   scheduleName,
   slots,
@@ -10,11 +8,11 @@ import {
 } from "./data";
 import { useState } from "react";
 import { Modal } from "../../components/Common";
-import { Add, Table, Editor, type Saved } from "./common";
+import { Add, Table, type Saved } from "./common";
+import { ScheduleEditor } from "./ScheduleEditor";
+import type { Shift } from "./Shifts";
+import { weekdays, type Day } from "./weekly";
 
-import { type Shift } from "./Shifts";
-
-type Day = { weekday: number; slot: Slot; shiftId: number };
 export type Schedule = {
   id: number;
   code: string;
@@ -23,7 +21,6 @@ export type Schedule = {
   availableFrom: string | null;
   days: Day[];
 };
-const week = [1, 2, 3, 4, 5, 6];
 const halves = Object.keys(slots) as Slot[];
 export function Schedules({ saved }: { saved: Saved }) {
   const catalog = useList<Schedule[]>(root + "work-schedules");
@@ -37,12 +34,14 @@ export function Schedules({ saved }: { saved: Saved }) {
     (s.code + " " + s.name).toLowerCase().includes(term),
   );
   const names = new Map(shifts.map((s) => [s.id, s.name + " · " + s.code]));
-  const scheduleCount = catalog.data
-    ? new Set(catalog.data.map((s) => s.code)).size
-    : undefined;
+  const latestByCode = new Map<string, number>();
+  for (const schedule of catalog.data ?? []) {
+    const latest = latestByCode.get(schedule.code) ?? 0;
+    latestByCode.set(schedule.code, Math.max(latest, schedule.revisionNo));
+  }
   const summary = [
     { label: "Ca trong danh mục", value: shiftCatalog.data?.length },
-    { label: "Lịch làm việc", value: scheduleCount },
+    { label: "Lịch làm việc", value: catalog.data ? latestByCode.size : undefined },
     { label: "Nhân viên đã phân công", unavailable: true },
     { label: "Vấn đề chặn chốt công", unavailable: true },
   ];
@@ -94,7 +93,7 @@ export function Schedules({ saved }: { saved: Saved }) {
                     <small>{s.code}</small>
                   </td>
                   <td>
-                    {week
+                    {weekdays
                       .filter((d) => s.days.some((a) => a.weekday === d))
                       .map((d) => "T" + (d + 1))
                       .join(" · ") || "Nghỉ cả tuần"}
@@ -117,7 +116,7 @@ export function Schedules({ saved }: { saved: Saved }) {
                     >
                       Xem
                     </button>
-                    {shiftCatalog.data && (
+                    {shiftCatalog.data && s.revisionNo === latestByCode.get(s.code) && (
                       <button
                         className="text-button"
                         aria-label={"Tạo phiên bản từ " + scheduleName(s)}
@@ -145,7 +144,12 @@ export function Schedules({ saved }: { saved: Saved }) {
           onClose={() => show(undefined)}
         >
           <div className="ws-stack">
-            {week.map((d) => (
+            <p>
+              {detail.availableFrom
+                ? "Có thể phân công từ " + date(detail.availableFrom)
+                : "Phiên bản ban đầu. Ngày áp dụng theo phân công."}
+            </p>
+            {weekdays.map((d) => (
               <div className="ws-week" key={d}>
                 <strong>Thứ {d + 1}</strong>
                 {halves.map((slot) => {
@@ -168,82 +172,12 @@ export function Schedules({ saved }: { saved: Saved }) {
         </Modal>
       )}
       {edit !== undefined && (
-        <Editor
-          title={edit ? "Phiên bản mới · " + edit.code : "Tạo lịch tuần"}
+        <ScheduleEditor
+          schedule={edit}
+          shifts={shifts}
           close={() => set(undefined)}
-          save={async (v) => {
-            const days: Day[] = [];
-            for (const weekday of week)
-              for (const slot of halves) {
-                const shiftId = Number(v[weekday + slot]);
-                if (shiftId) days.push({ weekday, slot, shiftId });
-              }
-            const body = { name: v.name, reason: v.reason, days };
-            await post(
-              edit
-                ? "work-schedules/" + edit.id + "/revisions"
-                : "work-schedules",
-              edit
-                ? { ...body, effectiveFrom: v.effectiveFrom }
-                : { ...body, code: v.code },
-            );
-            saved("Đã lưu lịch " + v.name);
-          }}
-        >
-          {edit ? (
-            <label>
-              Hiệu lực từ
-              <DateTimeField kind="date" required name="effectiveFrom" />
-            </label>
-          ) : (
-            <label>
-              Mã lịch
-              <input name="code" required maxLength={50} />
-            </label>
-          )}
-          <label>
-            Tên lịch
-            <input
-              name="name"
-              required
-              defaultValue={edit?.name}
-              maxLength={150}
-            />
-          </label>
-          <div className="wide ws-week">
-            <span>Ngày</span>
-            <strong>Sáng</strong>
-            <strong>Chiều</strong>
-          </div>
-          {week.map((d) => (
-            <div className="wide ws-week" key={d}>
-              <strong>Thứ {d + 1}</strong>
-              {halves.map((slot) => (
-                <select
-                  aria-label={slots[slot] + " thứ " + (d + 1)}
-                  name={d + slot}
-                  key={slot}
-                  defaultValue={
-                    edit?.days.find((v) => v.weekday === d && v.slot === slot)
-                      ?.shiftId ?? ""
-                  }
-                >
-                  <option value="">Nghỉ</option>
-                  {shifts
-                    .filter((s) => s.slot === slot)
-                    .map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {names.get(s.id)}
-                      </option>
-                    ))}
-                </select>
-              ))}
-            </div>
-          ))}
-          <small className="wide">
-            Chủ nhật luôn nghỉ. Nếu chưa có ca, hãy tạo ở thẻ Ca làm việc.
-          </small>
-        </Editor>
+          saved={saved}
+        />
       )}
     </>
   );

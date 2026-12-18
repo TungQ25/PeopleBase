@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { rangeForApi } from '../src/pages/schedules/dates.ts'
+import { shiftRevisionOn, weeklyHours } from '../src/pages/schedules/weekly.ts'
 import { postLoginPath } from '../src/routes/navigation.ts'
 
 test('inclusive selection becomes a half-open API interval across leap days and years',()=>{
@@ -14,4 +15,30 @@ test('schedule management needs its own grant and scope',()=>{
  const grant={permission:'attendance.manage_schedule',scope:'TEAM'}
  assert.equal(postLoginPath(path,[grant,{permission:'attendance.view',scope:'ORGANIZATION'}]),'/dashboard')
  assert.equal(postLoginPath(path,[{...grant,scope:'ORGANIZATION'}]),path)
+})
+
+test('weekly hours use slot intervals and exclude the break between shifts', () => {
+  const morning = { weekday: 1, slot: 'MORNING_SHIFT', shiftId: 1 }
+  const afternoon = { weekday: 1, slot: 'AFTERNOON_SHIFT', shiftId: 2 }
+  const days = [afternoon, morning, { ...morning, weekday: 6 }]
+  const intervals = new Map([
+    [1, { startTime: '08:30', endTime: '12:00' }],
+    [2, { startTime: '13:00', endTime: '17:30' }],
+  ])
+  assert.deepEqual(weeklyHours(days, intervals), { daily: [12600, 28800], weekly: 41400 })
+  assert.deepEqual(weeklyHours([], new Map()), { daily: [], weekly: 0 })
+  assert.equal(weeklyHours(days, new Map([[1, intervals.get(1)]])), null)
+  assert.equal(weeklyHours(days, new Map([
+    [1, intervals.get(1)],
+    [2, { startTime: '11:59:59.999999', endTime: '17:30' }],
+  ])), null)
+})
+
+test('choosing a shift revision treats the ending day as exclusive', () => {
+  const prior = { id: 1, effectiveFrom: '2026-12-01', effectiveTo: '2026-12-18' }
+  const next = { id: 2, effectiveFrom: '2026-12-18', effectiveTo: null }
+  assert.equal(shiftRevisionOn({ revisions: [prior, next] }, '2026-12-17'), prior)
+  assert.equal(shiftRevisionOn({ revisions: [prior, next] }, '2026-12-18'), next)
+  assert.equal(shiftRevisionOn({ revisions: [prior, next] }, '2026-11-30'), undefined)
+  assert.equal(shiftRevisionOn({ revisions: [{ ...prior, effectiveTo: null }, next] }, '2026-12-18'), undefined)
 })
