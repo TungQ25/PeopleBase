@@ -416,3 +416,35 @@
 .ws-dialog label select {
   min-width: 0;
 }
+.ws-cycles .ws-scroll {
+  background: var(--surface);
+}
+.ws-cycle-filters label:first-child,
+.ws-cycle-filters label:nth-child(2) {
+  flex-grow: 2;
+}
+.ws-cycle-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ws-dialog .ws-cycle-group {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+}
+.ws-cycle-group legend {
+  padding: 0 5px;
+  font-weight: 600;
+}
+.ws-cycle-inclusions {
+  display: grid;
+  gap: 10px;
+}
+.ws-cycle-inclusions p,
+.ws-cycle-impact p {
+  margin: 0;
+}
+.ws-cycle-inclusions button {
+  justify-self: start;
+}

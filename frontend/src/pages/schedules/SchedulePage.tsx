@@ -90,7 +90,9 @@ export function SchedulePage() {
               ? "Theo dõi lịch làm việc của nhân viên theo ngày hiệu lực."
               : active.id === "calendar"
                 ? "Quản lý ngày nghỉ cả ngày và ảnh hưởng đến lịch chấm công."
-                : "Quản lý lịch làm việc dùng chung và kỳ công."
+                : active.id === "cycles"
+                  ? "Thiết lập quy tắc ngày công và lịch làm việc áp dụng."
+                  : "Quản lý lịch làm việc dùng chung và kỳ công."
         }
         action={
           canOpenRecords && (

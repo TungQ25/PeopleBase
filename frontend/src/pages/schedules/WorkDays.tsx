@@ -14,6 +14,9 @@ export type WorkDay = {
   patternContext: string;
   contexts: string[];
   scheduleId: number | null;
+  cycle: { cycleId: number; inclusionId: number; effectiveFrom: string; effectiveTo: string | null } | null;
+  configurationIssues: { id: number; state: string; blocking: boolean }[];
+  pendingCorrectionIssueIds: number[];
   calendar: { id: number; type: string } | null;
   candidates: {
     slot: Slot;
@@ -29,13 +32,14 @@ export type WorkDay = {
   sourceCorrectionId: number | null;
   sourceRevisionNo: number;
 };
-type Projection = { days: WorkDay[]; checkedAt: string };
+type Projection = { days: WorkDay[]; businessDate: string };
 type Generated = { shifts: { created: boolean }[] };
-export function WorkDays({ employeeId }: { employeeId?: number }) {
-  if (employeeId !== undefined) return <Days key={employeeId} id={employeeId} />;
-  return <EmployeePicker>{(id) => <Days id={id} />}</EmployeePicker>;
+type RepairIssue = (issueId: number) => void;
+export function WorkDays({ employeeId, repairIssue }: { employeeId?: number; repairIssue?: RepairIssue }) {
+  if (employeeId !== undefined) return <Days key={employeeId} id={employeeId} repairIssue={repairIssue} />;
+  return <EmployeePicker>{(id) => <Days id={id} repairIssue={repairIssue} />}</EmployeePicker>;
 }
-function Days({ id }: { id: number }) {
+function Days({ id, repairIssue }: { id: number; repairIssue?: RepairIssue }) {
   const { can } = useAuth();
   const path = "employees/" + id + "/scheduled-shifts";
   const preview = can("attendance.preview_schedule", ["ORGANIZATION"]),
@@ -81,6 +85,7 @@ function Days({ id }: { id: number }) {
   const blocked = days.some(
     (d) => d.diagnostics.length || d.sourceCorrectionId,
   );
+  const canGenerate = result?.trial && can("attendance.generate_schedule", ["ORGANIZATION"]);
   return (
     <>
       <div className="ws-tools">
@@ -140,16 +145,15 @@ function Days({ id }: { id: number }) {
                 ? "Bản xem trước · Chưa ghi"
                 : "Nguồn lịch hiệu lực"}
             </h2>
-            {result.trial &&
-              can("attendance.generate_schedule", ["ORGANIZATION"]) && (
-                <button
-                  disabled={blocked || !count}
-                  className="button button-primary"
-                  onClick={() => confirm(true)}
-                >
-                  Sinh lịch
-                </button>
-              )}
+            {canGenerate && (
+              <button
+                disabled={blocked || !count}
+                className="button button-primary"
+                onClick={() => confirm(true)}
+              >
+                Sinh lịch
+              </button>
+            )}
           </div>
           <p className="ws-note">
             {days.length} ngày · {count} ca theo nguồn ·{" "}
@@ -190,6 +194,11 @@ function Days({ id }: { id: number }) {
                     {d.sourceCorrectionId &&
                       " · Hiệu chỉnh v" + d.sourceRevisionNo}
                   </small>
+                  {d.cycle && (
+                    <small>Chu kỳ #{d.cycle.cycleId} · Phạm vi #{d.cycle.inclusionId}<br />
+                      {date(d.cycle.effectiveFrom)} · {d.cycle.effectiveTo
+                        ? "Đến trước " + date(d.cycle.effectiveTo) : "Không giới hạn"}</small>
+                  )}
                 </td>
                 <td>
                   {d.candidates.length
@@ -218,6 +227,16 @@ function Days({ id }: { id: number }) {
                   {d.diagnostics.map((x, i) => (
                     <div key={i}>{diagnostics[x.code] ?? x.code}</div>
                   ))}
+                  {d.configurationIssues.filter(issue => issue.blocking && issue.state === "OPEN").map(issue => (
+                    <div key={issue.id}>
+                      Vấn đề chu kỳ #{issue.id}
+                      {repairIssue && !result.trial && <button type="button" className="text-button"
+                        onClick={() => repairIssue(issue.id)}>Xử lý #{issue.id}</button>}
+                    </div>
+                  ))}
+                  {d.pendingCorrectionIssueIds.length > 0 && <small>
+                    Vấn đề nguồn cần đối soát {d.pendingCorrectionIssueIds.map(id => "#" + id).join(", ")}
+                  </small>}
                   {!d.diagnostics.length && "—"}
                 </td>
                 {!result.trial && (
@@ -225,6 +244,7 @@ function Days({ id }: { id: number }) {
                     <Corrections
                       path={path}
                       day={d}
+                      canReconcileDate={d.workDate <= result.projection.businessDate}
                       done={async (msg) => {
                         await load(false);
                         message(msg);

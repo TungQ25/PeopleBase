@@ -4,6 +4,7 @@ import { rangeForApi } from '../src/pages/schedules/dates.ts'
 import { firstWorkHoursConflict, shiftRevisionOn, weeklyHours } from '../src/pages/schedules/weekly.ts'
 import { assignmentOn } from '../src/pages/schedules/assignment.ts'
 import { adjacentMonth, calendarMonth } from '../src/pages/schedules/calendarMonth.ts'
+import { checkInclusions, readCycleRule } from '../src/pages/attendance/cycleRules.ts'
 import { postLoginPath } from '../src/routes/navigation.ts'
 
 test('inclusive selection becomes a half-open API interval across leap days and years',()=>{
@@ -83,4 +84,22 @@ test('holiday month uses inclusive dates and a Monday-first grid', () => {
   assert.equal(calendarMonth('0001-02').to, '0001-02-28')
   assert.equal(adjacentMonth('2026-12', 1), '2027-01')
   assert.equal(adjacentMonth('0001-01', -1), '0001-01')
+})
+
+test('cycle coverage accepts adjacent periods and rejects overlap or coverage outside the cycle', () => {
+  const first = { scheduleId: 10, effectiveFrom: '2027-01-26', effectiveTo: '2027-02-26' }
+  const next = { scheduleId: 10, effectiveFrom: '2027-02-26', effectiveTo: '2027-03-26' }
+  assert.doesNotThrow(() => checkInclusions('2027-01-26', '2027-03-26', [next, first]))
+  assert.throws(() => checkInclusions('2027-01-26', '2027-03-26',
+    [first, { ...next, effectiveFrom: '2027-02-25' }]), /chồng/)
+  assert.throws(() => checkInclusions('2027-01-26', '2027-03-26',
+    [first, { ...next, effectiveTo: null }]), /nằm trong/)
+  assert.throws(() => checkInclusions('2027-01-26', null, [{ ...first, effectiveTo: first.effectiveFrom }]), /sau/)
+})
+
+test('cycle day rule distinguishes a 26–25 cycle from a same-month inversion', () => {
+  const rule = { code: ' QA-CYCLE ', startDay: '26', endDay: '25' }
+  assert.deepEqual(readCycleRule({ ...rule, endMonthOffset: '1' }),
+    { code: 'QA-CYCLE', startDay: 26, endDay: 25, endMonthOffset: 1 })
+  assert.throws(() => readCycleRule({ ...rule, endMonthOffset: '0' }), /cùng tháng/)
 })

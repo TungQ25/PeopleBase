@@ -25,6 +25,8 @@ type Review = {
   correctionId: number;
   revisionNo: number;
   current: boolean;
+  actorId: number;
+  calculatedAt: string;
   reason: string;
   blockingIssueIds: number[];
   resolvedSourceIssueIds: number[];
@@ -35,8 +37,8 @@ type Review = {
     presence: string;
   }[];
 };
-type Props = { path: string; day: WorkDay; done: Saved };
-export function Corrections({ path, day, done }: Props) {
+type Props = { path: string; day: WorkDay; canReconcileDate: boolean; done: Saved };
+export function Corrections({ path, day, canReconcileDate, done }: Props) {
   const { can } = useAuth();
   const [mode, open] = useState<"correct" | "history" | "review">();
   const source = can("attendance.view_schedule_source", ["ORGANIZATION"]);
@@ -74,7 +76,7 @@ export function Corrections({ path, day, done }: Props) {
           Lịch sử
         </button>
       )}
-      {day.sourceCorrectionId &&
+      {day.sourceCorrectionId && canReconcileDate &&
         can("attendance.reconcile_schedule_source", ["ORGANIZATION"]) && (
           <button className="text-button" onClick={() => open("review")}>
             Đối soát
@@ -117,6 +119,7 @@ export function Corrections({ path, day, done }: Props) {
                   {r.current ? "Hiện hành" : "Lịch sử"}
                 </strong>
                 <p>{r.reason}</p>
+                <small>Tài khoản #{r.actorId} · {timestamp(r.calculatedAt)}</small>
                 {r.results.map((x) => (
                   <p key={x.slot}>
                     {slots[x.slot]} · {x.requirement} · {x.completion} ·{" "}
