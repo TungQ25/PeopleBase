@@ -24,6 +24,7 @@ export function Editor({
   save,
   submit = "Lưu",
   disabled = false,
+  hint,
 }: {
   title: string;
   children: ReactNode;
@@ -31,6 +32,7 @@ export function Editor({
   save: (form: Record<string, string>) => Promise<void>;
   submit?: string;
   disabled?: boolean;
+  hint?: ReactNode;
 }) {
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
@@ -92,6 +94,7 @@ export function Editor({
               }
             />
           </label>
+          {hint && <p className="wide ws-note">{hint}</p>}
         </fieldset>
         {error && (
           <div ref={feedback} tabIndex={-1}>
@@ -120,10 +123,12 @@ export function Table({
   heads,
   rows,
   empty = "Chưa có dữ liệu",
+  label,
 }: {
   heads: string[];
   rows: ReactNode[];
   empty?: string;
+  label?: string;
 }) {
   const [index, set] = useState(0);
   const pages = Math.ceil(rows.length / 10),
@@ -137,7 +142,7 @@ export function Table({
     );
   return (
     <>
-      <TableScroll className="ws-scroll" label="Kết quả danh mục lịch làm việc">
+      <TableScroll className="ws-scroll" label={label ?? "Kết quả danh mục lịch làm việc"}>
         <table>
           <thead>
             <tr>
@@ -151,27 +156,13 @@ export function Table({
       </TableScroll>
       {pages > 1 && (
         <Pagination
-          label="Phân trang danh mục lịch làm việc"
+          label={"Phân trang " + (label?.toLowerCase() ?? "danh mục lịch làm việc")}
           onPrevious={page > 0 ? () => set(page - 1) : undefined}
           onNext={page < pages - 1 ? () => set(page + 1) : undefined}
         >
           Trang {page + 1} / {pages}
         </Pagination>
       )}
-    </>
-  );
-}
-export function Identity() {
-  return (
-    <>
-      <label>
-        Mã
-        <input name="code" required maxLength={50} />
-      </label>
-      <label>
-        Tên
-        <input name="name" required maxLength={150} />
-      </label>
     </>
   );
 }

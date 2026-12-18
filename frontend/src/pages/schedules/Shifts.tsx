@@ -1,69 +1,89 @@
-import { validateShift } from "./dates";
-import { DateTimeField } from "../../components/DateTimeField";
-import { slots, type Slot, date, post } from "./data";
 import { useState } from "react";
 import { Modal } from "../../components/Common";
-import { Table, Identity, Add, Editor, type Saved } from "./common";
+import { DateTimeField } from "../../components/DateTimeField";
+import { timestamp } from "../../utils/localDateTime";
+import { Add, Editor, Table, type Saved } from "./common";
+import { date, post, slots, type Slot } from "./data";
+import { validateShift } from "./dates";
 
-const times = {
-  startTime: "Bắt đầu ca",
-  endTime: "Kết thúc ca",
-  checkinFrom: "Nhận giờ vào từ",
-  checkinTo: "Nhận giờ vào đến",
-  checkoutFrom: "Nhận giờ ra từ",
-  checkoutTo: "Nhận giờ ra đến",
-};
-type Revision = Record<keyof typeof times, string> & {
+type ShiftRevision = {
   id: number;
   revisionNo: number;
   effectiveFrom: string;
   effectiveTo: string | null;
+  startTime: string;
+  endTime: string;
+  checkinFrom: string;
+  checkinTo: string;
+  checkoutFrom: string;
+  checkoutTo: string;
   lateGraceMinutes: number;
   earlyGraceMinutes: number;
+  createdById: number | null;
+  createdAt: string | null;
 };
+
 export type Shift = {
   id: number;
   code: string;
   name: string;
   slot: Slot;
-  revisions: Revision[];
+  revisions: ShiftRevision[];
 };
-const latest = (s: Shift) =>
-  s.revisions.reduce((a, b) => (a.revisionNo > b.revisionNo ? a : b));
-const range = (a: string, b: string) => a.slice(0, 5) + " – " + b.slice(0, 5);
+
+type EditTarget = { shift: Shift; revision: ShiftRevision };
+
+const range = (from: string, to: string) =>
+  from.slice(0, 5) + " – " + to.slice(0, 5);
+
+const effectiveRange = (revision: ShiftRevision) =>
+  "Từ " +
+  date(revision.effectiveFrom) +
+  (revision.effectiveTo ? " đến trước " + date(revision.effectiveTo) : "");
+
+const creator = (revision: ShiftRevision) =>
+  revision.createdById == null ? "—" : "Tài khoản #" + revision.createdById;
+
 export function Shifts({ items, saved }: { items: Shift[]; saved: Saved }) {
-  const [query, search] = useState(""),
-    [slot, filter] = useState(""),
-    [edit, set] = useState<Shift | null>(),
-    [detail, show] = useState<Shift>();
-  const prev = edit && latest(edit);
+  const [query, search] = useState("");
+  const [slot, filter] = useState("");
+  const [edit, setEdit] = useState<EditTarget | null>();
+  const [detail, show] = useState<Shift>();
+  const term = query.trim().toLowerCase();
   const matches = items.filter(
-    (s) =>
-      (!slot || s.slot === slot) &&
-      (s.code + " " + s.name)
-        .toLowerCase()
-        .includes(query.trim().toLowerCase()),
+    (shift) =>
+      (!slot || shift.slot === slot) &&
+      (shift.code + " " + shift.name).toLowerCase().includes(term),
   );
+  const history = matches
+    .flatMap((shift) => shift.revisions.map((revision) => ({ shift, revision })))
+    .sort(
+      (a, b) =>
+        (Date.parse(b.revision.createdAt ?? "") || 0) -
+          (Date.parse(a.revision.createdAt ?? "") || 0) ||
+        b.revision.id - a.revision.id,
+    );
+
   return (
     <>
       <div className="ws-bar">
         <h2>Danh mục ca</h2>
-        <Add click={() => set(null)}>Tạo ca</Add>
+        <Add click={() => setEdit(null)}>Tạo ca</Add>
       </div>
       <div className="ws-tools">
         <label>
-          Tìm ca
+          Tìm kiếm
           <input
             type="search"
             placeholder="Tên hoặc mã ca"
             value={query}
-            onChange={(e) => search(e.target.value)}
+            onChange={(event) => search(event.target.value)}
           />
         </label>
         <label>
           Buổi
-          <select value={slot} onChange={(e) => filter(e.target.value)}>
-            <option value="">Tất cả</option>
+          <select value={slot} onChange={(event) => filter(event.target.value)}>
+            <option value="">Tất cả các buổi</option>
             {Object.entries(slots).map(([id, label]) => (
               <option key={id} value={id}>
                 {label}
@@ -73,48 +93,108 @@ export function Shifts({ items, saved }: { items: Shift[]; saved: Saved }) {
         </label>
       </div>
       <Table
-        key={query + slot}
+        key={JSON.stringify([term, slot])}
+        label="Danh mục ca làm việc"
+        empty={term || slot ? "Không tìm thấy ca phù hợp" : "Chưa có ca làm việc"}
         heads={[
           "Ca làm việc",
-          "Buổi",
-          "Giờ ca mới nhất",
-          "Hiệu lực",
+          "Bắt đầu / Kết thúc",
+          "Cửa sổ nhận giờ vào",
+          "Cửa sổ nhận giờ ra",
+          "Cho phép (phút)",
           "Thao tác",
         ]}
-        rows={matches.map((s) => {
-          const r = latest(s);
+        rows={matches.map((shift) => {
+          const revision = shift.revisions.at(-1);
+          const label = shift.name + " · " + shift.code;
           return (
-            <tr key={s.id}>
+            <tr key={shift.id}>
               <td>
-                <strong>{s.name}</strong>
+                <strong>{shift.name}</strong>
                 <small>
-                  {s.code} · v{r.revisionNo}
+                  {shift.code} · {slots[shift.slot]}
+                  {revision && " · v" + revision.revisionNo}
                 </small>
               </td>
               <td>
-                <span className="ws-pill">{slots[s.slot]}</span>
+                {revision
+                  ? range(revision.startTime, revision.endTime)
+                  : "Chưa có phiên bản"}
+                {revision && <small>{effectiveRange(revision)}</small>}
               </td>
-              <td>{range(r.startTime, r.endTime)}</td>
+              <td>{revision ? range(revision.checkinFrom, revision.checkinTo) : "—"}</td>
+              <td>{revision ? range(revision.checkoutFrom, revision.checkoutTo) : "—"}</td>
               <td>
-                {date(r.effectiveFrom)}
-                <small>
-                  {r.effectiveTo
-                    ? "Đến trước " + date(r.effectiveTo)
-                    : "Không giới hạn"}
-                </small>
+                {revision
+                  ? "Muộn " + revision.lateGraceMinutes + " · Sớm " + revision.earlyGraceMinutes
+                  : "—"}
               </td>
               <td>
-                <button className="text-button" onClick={() => show(s)}>
-                  Chi tiết
-                </button>{" "}
-                <button className="text-button" onClick={() => set(s)}>
-                  Phiên bản mới
+                <button
+                  className="text-button"
+                  aria-label={"Xem " + label}
+                  onClick={() => show(shift)}
+                >
+                  Xem
                 </button>
+                {revision && (
+                  <button
+                    className="text-button"
+                    aria-label={"Chỉnh sửa " + label}
+                    onClick={() => setEdit({ shift, revision })}
+                  >
+                    Chỉnh sửa
+                  </button>
+                )}
               </td>
             </tr>
           );
         })}
       />
+      <p className="ws-note">
+        <strong>Cửa sổ nhận diện và số phút cho phép</strong>
+        Cửa sổ xác định lượt chấm công thuộc ca nào. Hai ca cùng áp dụng không
+        được trùng cửa sổ cho cùng loại lượt chấm. Số phút cho phép dùng để xét
+        vi phạm và giữ nguyên số phút lệch thực tế.
+      </p>
+      <figure className="ws-shift-example">
+        <figcaption>Ví dụ tính số phút đi muộn</figcaption>
+        <dl>
+          <div>
+            <dt>Giờ vào thực tế</dt>
+            <dd>08:49</dd>
+          </div>
+          <div>
+            <dt>Giờ bắt đầu ca</dt>
+            <dd>08:30</dd>
+          </div>
+          <div>
+            <dt>Đi muộn thực tế</dt>
+            <dd>19 phút</dd>
+          </div>
+        </dl>
+      </figure>
+      <section className="panel ws-panel" aria-labelledby="ws-shift-history">
+        <h2 id="ws-shift-history">Lịch sử phiên bản ca</h2>
+        <Table
+          key={JSON.stringify([term, slot])}
+          label="Bảng lịch sử phiên bản ca"
+          empty="Chưa có phiên bản phù hợp"
+          heads={["Ca làm việc", "Phiên bản", "Hiệu lực", "Thời điểm lưu", "Người lưu"]}
+          rows={history.map(({ shift, revision }) => (
+            <tr key={revision.id}>
+              <td>
+                {shift.name}
+                <small>{shift.code}</small>
+              </td>
+              <td>v{revision.revisionNo}</td>
+              <td>{effectiveRange(revision)}</td>
+              <td>{revision.createdAt ? timestamp(revision.createdAt) : "—"}</td>
+              <td>{creator(revision)}</td>
+            </tr>
+          ))}
+        />
+      </section>
       {detail && (
         <Modal
           containerClassName="ws-dialog"
@@ -122,120 +202,168 @@ export function Shifts({ items, saved }: { items: Shift[]; saved: Saved }) {
           onClose={() => show(undefined)}
         >
           <div className="ws-stack">
-            {detail.revisions.map((r) => (
-              <section key={r.id}>
+            <h3>Lịch sử phiên bản ca</h3>
+            {!detail.revisions.length && <p>Chưa có phiên bản cấu hình.</p>}
+            {detail.revisions.slice().reverse().map((revision) => (
+              <section key={revision.id}>
                 <strong>
-                  v{r.revisionNo} · {range(r.startTime, r.endTime)}
+                  v{revision.revisionNo} · {range(revision.startTime, revision.endTime)}
                 </strong>
+                <p>{effectiveRange(revision)}</p>
+                <p>Nhận giờ vào {range(revision.checkinFrom, revision.checkinTo)}</p>
+                <p>Nhận giờ ra {range(revision.checkoutFrom, revision.checkoutTo)}</p>
                 <p>
-                  Từ {date(r.effectiveFrom)}{" "}
-                  {r.effectiveTo && " đến trước " + date(r.effectiveTo)}
+                  Cho phép đi muộn {revision.lateGraceMinutes} phút · Về sớm{" "}
+                  {revision.earlyGraceMinutes} phút
                 </p>
-                Vào {range(r.checkinFrom, r.checkinTo)} · Ra{" "}
-                {range(r.checkoutFrom, r.checkoutTo)}
-                <p>
-                  Cho phép đi muộn {r.lateGraceMinutes} phút · Về sớm{" "}
-                  {r.earlyGraceMinutes} phút
-                </p>
+                <small>
+                  {creator(revision)}
+                  {revision.createdAt && " · " + timestamp(revision.createdAt)}
+                </small>
               </section>
             ))}
           </div>
         </Modal>
       )}
       {edit !== undefined && (
-        <Editor
-          title={edit ? "Phiên bản ca mới" : "Tạo ca làm việc"}
-          close={() => set(undefined)}
-          save={async (v) => {
-            const definition = {
-              ...v,
-              slot: edit?.slot ?? v.slot,
-              effectiveTo: v.effectiveTo || null,
-              lateGraceMinutes: Number(v.lateGraceMinutes),
-              earlyGraceMinutes: Number(v.earlyGraceMinutes),
-            };
-            validateShift(v);
-            await post(
-              edit ? "shifts/" + edit.id + "/revisions" : "shifts",
-              prev ? { expectedRevisionId: prev.id, definition } : definition,
-            );
-            saved("Đã lưu ca " + v.name);
-          }}
-        >
-          {edit ? (
-            <>
-              <strong className="wide">
-                {edit.name} · {edit.code} · {slots[edit.slot]}
-              </strong>
-              <input type="hidden" name="name" value={edit.name} />
-              <input type="hidden" name="code" value={edit.code} />
-            </>
-          ) : (
-            <>
-              <Identity />
-              <label className="wide">
-                Buổi
-                <select name="slot">
-                  {Object.entries(slots).map(([id, label]) => (
-                    <option key={id} value={id}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </>
-          )}
-          <label>
-            Hiệu lực từ
-            <DateTimeField required kind="date" name="effectiveFrom" />
-          </label>
-          <label>
-            Đến trước ngày (tùy chọn)
-            <DateTimeField
-              kind="date"
-              name="effectiveTo"
-              defaultValue={prev?.effectiveTo ?? ""}
-            />
-          </label>
-          <small className="wide">
-            Giờ 24h · 00:00 là nửa đêm, 12:00 là giữa trưa. Có thể nhập 1330 để
-            điền 13:30.
-          </small>
-          {(Object.keys(times) as (keyof typeof times)[]).map((k) => (
-            <label key={k}>
-              {times[k]}
-              <DateTimeField
-                name={k}
-                kind="time"
-                required
-                defaultValue={prev?.[k]}
-              />
-            </label>
-          ))}
-          <label>
-            Đi muộn cho phép (phút)
-            <input
-              required
-              type="number"
-              min="0"
-              max="1439"
-              name="lateGraceMinutes"
-              defaultValue={prev?.lateGraceMinutes ?? 0}
-            />
-          </label>
-          <label>
-            Về sớm cho phép (phút)
-            <input
-              required
-              type="number"
-              min="0"
-              max="1439"
-              name="earlyGraceMinutes"
-              defaultValue={prev?.earlyGraceMinutes ?? 0}
-            />
-          </label>
-        </Editor>
+        <ShiftEditor edit={edit} close={() => setEdit(undefined)} saved={saved} />
       )}
     </>
+  );
+}
+
+function ShiftEditor({
+  edit,
+  close,
+  saved,
+}: {
+  edit: EditTarget | null;
+  close: () => void;
+  saved: Saved;
+}) {
+  const previous = edit?.revision;
+  return (
+    <Editor
+      title={edit ? "Chỉnh sửa ca làm việc" : "Tạo ca làm việc"}
+      submit={edit ? "Lưu phiên bản mới" : "Lưu ca"}
+      close={close}
+      hint={
+        <>
+          <strong>Bảo toàn lịch sử. </strong>
+          Khi chỉnh sửa, phiên bản mới có hiệu lực từ ngày đã chọn. Ca đã bắt
+          đầu hoặc đã kết thúc cần được xử lý qua luồng hiệu chỉnh.
+        </>
+      }
+      save={async (values) => {
+        validateShift(values);
+        const definition = {
+          ...values,
+          slot: edit?.shift.slot ?? values.slot,
+          effectiveTo: values.effectiveTo || null,
+          lateGraceMinutes: Number(values.lateGraceMinutes),
+          earlyGraceMinutes: Number(values.earlyGraceMinutes),
+        };
+        await post(
+          edit ? "shifts/" + edit.shift.id + "/revisions" : "shifts",
+          edit ? { expectedRevisionId: edit.revision.id, definition } : definition,
+        );
+        saved("Đã lưu ca " + values.name);
+      }}
+    >
+      <label>
+        Tên ca
+        <input
+          name="name"
+          required
+          maxLength={150}
+          defaultValue={edit?.shift.name}
+          readOnly={!!edit}
+        />
+      </label>
+      <label>
+        Mã ca
+        <input
+          name="code"
+          required
+          maxLength={50}
+          defaultValue={edit?.shift.code}
+          readOnly={!!edit}
+        />
+      </label>
+      <label className="wide">
+        Buổi
+        <select name="slot" defaultValue={edit?.shift.slot} disabled={!!edit}>
+          {Object.entries(slots).map(([id, label]) => (
+            <option key={id} value={id}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Bắt đầu ca
+        <DateTimeField name="startTime" kind="time" required defaultValue={previous?.startTime} />
+      </label>
+      <label>
+        Kết thúc ca
+        <DateTimeField name="endTime" kind="time" required defaultValue={previous?.endTime} />
+      </label>
+      <fieldset className="wide ws-shift-window">
+        <legend>Cửa sổ nhận giờ vào</legend>
+        <label>
+          Nhận giờ vào từ
+          <DateTimeField name="checkinFrom" kind="time" required defaultValue={previous?.checkinFrom} />
+        </label>
+        <label>
+          Nhận giờ vào đến
+          <DateTimeField name="checkinTo" kind="time" required defaultValue={previous?.checkinTo} />
+        </label>
+      </fieldset>
+      <fieldset className="wide ws-shift-window">
+        <legend>Cửa sổ nhận giờ ra</legend>
+        <label>
+          Nhận giờ ra từ
+          <DateTimeField name="checkoutFrom" kind="time" required defaultValue={previous?.checkoutFrom} />
+        </label>
+        <label>
+          Nhận giờ ra đến
+          <DateTimeField name="checkoutTo" kind="time" required defaultValue={previous?.checkoutTo} />
+        </label>
+      </fieldset>
+      <small className="wide">
+        Nhập HH:mm trong cùng ngày, từ 00:00 đến 23:59. Mốc 24:00 nằm ngoài
+        phạm vi cửa sổ nhận giờ của ca.
+      </small>
+      <label>
+        Cho phép đi muộn (phút)
+        <input
+          required
+          type="number"
+          min="0"
+          max="1439"
+          name="lateGraceMinutes"
+          defaultValue={previous?.lateGraceMinutes}
+        />
+      </label>
+      <label>
+        Cho phép về sớm (phút)
+        <input
+          required
+          type="number"
+          min="0"
+          max="1439"
+          name="earlyGraceMinutes"
+          defaultValue={previous?.earlyGraceMinutes}
+        />
+      </label>
+      <label>
+        Hiệu lực từ
+        <DateTimeField name="effectiveFrom" kind="date" required />
+      </label>
+      <label>
+        Đến trước ngày (tùy chọn)
+        <DateTimeField name="effectiveTo" kind="date" defaultValue={previous?.effectiveTo ?? ""} />
+      </label>
+    </Editor>
   );
 }

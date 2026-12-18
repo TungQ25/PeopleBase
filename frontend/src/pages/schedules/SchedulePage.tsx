@@ -83,7 +83,11 @@ export function SchedulePage() {
     <div className="page ws">
       <PageHeader
         title={vi.navigation.workScheduleAndClosing}
-        description="Quản lý lịch làm việc dùng chung và kỳ công."
+        description={
+          active.id === "shifts"
+            ? "Thiết lập giờ ca, cửa sổ nhận diện chấm công và số phút cho phép."
+            : "Quản lý lịch làm việc dùng chung và kỳ công."
+        }
         action={
           canOpenRecords && (
             <Link className="button button-secondary" to={attendanceRecords.to}>
@@ -153,7 +157,7 @@ export function SchedulePage() {
 function ShiftCatalog({ saved }: { saved: (message: string) => void }) {
   const shifts = useList<Shift[]>(root + "shifts");
   return (
-    <div className="panel ws-panel">
+    <div className="ws-shift-catalog">
       {shifts.state ?? <Shifts saved={saved} items={shifts.data ?? []} />}
     </div>
   );
