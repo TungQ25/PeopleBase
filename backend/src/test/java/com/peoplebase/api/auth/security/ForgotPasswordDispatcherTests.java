@@ -1,6 +1,7 @@
 package com.peoplebase.api.auth.security;
 
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import java.security.SecureRandom;
 import java.time.Duration;
@@ -9,6 +10,7 @@ import java.util.concurrent.atomic.*;
 import java.util.function.BooleanSupplier;
 import static org.assertj.core.api.Assertions.*;
 
+@Tag("unit")
 class ForgotPasswordDispatcherTests {
     final AtomicLong time=new AtomicLong();final SimpleMeterRegistry metrics=new SimpleMeterRegistry();
     AuthenticationRateLimiter limiter(){byte[] key=new byte[32];new SecureRandom().nextBytes(key);return new AuthenticationRateLimiter(key,time::get,metrics,false);}

@@ -1,6 +1,7 @@
 package com.peoplebase.api;
 
 import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import java.sql.*;
@@ -9,6 +10,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 /** Opt-in only: the URL must name a disposable, loopback-only test database. */
 @EnabledIfSystemProperty(named = "entity.test.upgrade.url", matches = "jdbc:postgresql://127\\.0\\.0\\.1:55439/peoplebase_entity_upgrade[\\w]*")
 @EnabledIfSystemProperty(named = "entity.test.legacy.location", matches = "filesystem:.+")
+@Tag("integration")
+@Tag("postgres")
 class PostgresMigrationTests {
     @Test
     void upgradeFromV4PreservesRolesLeaveDecisionsAndOrganizationProvenance() throws Exception {

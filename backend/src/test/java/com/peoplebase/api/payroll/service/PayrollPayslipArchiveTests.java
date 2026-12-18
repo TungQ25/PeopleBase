@@ -8,9 +8,11 @@ import java.nio.file.*;
 import java.security.MessageDigest;
 import java.time.LocalDate;
 import java.util.*;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+@Tag("legacy")
 class PayrollPayslipArchiveTests {
     @TempDir Path root;
     @Test void readsExactBytesAndRejectsSameSizeTamperingAndUnsafeKeys() throws Exception {

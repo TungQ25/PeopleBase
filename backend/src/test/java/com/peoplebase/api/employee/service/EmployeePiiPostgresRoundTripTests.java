@@ -16,6 +16,8 @@ import static org.assertj.core.api.Assertions.*;
 
 /** Synthetic PII and a separate random fixture key; never connects to development databases. */
 @EnabledIfSystemProperty(named="base02.pii.pg",matches="jdbc:postgresql://127\\.0\\.0\\.1:55443/peoplebase_base02_pii_[a-f0-9]+")
+@Tag("integration")
+@Tag("postgres")
 class EmployeePiiPostgresRoundTripTests {
     static final String VALUE="123456789012";
     final String url=System.getProperty("base02.pii.pg");

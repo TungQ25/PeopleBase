@@ -50,6 +50,7 @@ import java.util.concurrent.atomic.AtomicReference;
         })
 @AutoConfigureMockMvc
 @Import(AttendancePolicyIntegrationTests.TestTime.class)
+@Tag("lab")
 class AttendancePolicyIntegrationTests {
     static final String URL = "jdbc:postgresql://localhost:55440/peoplebase_attendance_policy_test";
     static final String OWNER = "policy.owner@peoplebase.test";

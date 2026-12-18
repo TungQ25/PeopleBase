@@ -9,24 +9,6 @@
   margin-top: 16px;
   padding: 20px;
 }
-.am-stats {
-  display: grid;
-  gap: 12px;
-  grid-template-columns: repeat(auto-fit, minmax(115px, 1fr));
-}
-.am-stats > div {
-  background: #f3f6ff;
-  border-radius: 12px;
-  color: #43547a;
-  padding: 14px;
-  font-size: 13px;
-}
-.am-stats strong {
-  display: block;
-  font-size: 24px;
-  color: #2541af;
-  margin-top: 6px;
-}
 .am-scroll {
   overflow: auto;
   max-width: 100%;

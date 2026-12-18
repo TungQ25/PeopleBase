@@ -21,7 +21,7 @@ export function ProtectedRoute({ children }: PropsWithChildren) {
     return <div className="app-loading"><Alert>{sessionError}</Alert>
       <button className="button button-primary" onClick={() => void retrySession()}>Thử xác minh lại phiên đăng nhập</button></div>;
   if (!isAuthenticated)
-    return <Navigate to="/login" state={{ from: location.pathname }} replace />;
+    return <Navigate to="/login" state={{ from: location.pathname + location.search + location.hash }} replace />;
   return children;
 }
 

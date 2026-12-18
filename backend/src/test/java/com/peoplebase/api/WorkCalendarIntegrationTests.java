@@ -54,6 +54,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @Import(WorkCalendarIntegrationTests.TestTime.class)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@Tag("lab")
 class WorkCalendarIntegrationTests {
     private static final String OWNER = "calendar.owner@peoplebase.test";
     private static final String ZONE = "Asia/Ho_Chi_Minh";

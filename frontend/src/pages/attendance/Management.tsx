@@ -6,7 +6,7 @@ import { nonSelfScopes } from "../../routes/permissions";
 import { Missing } from "./Missing";
 import { Manual } from "./Manual";
 import { useState } from "react";
-import { Alert, Modal, PageHeader } from "../../components/Common";
+import { Alert, Modal, PageHeader, Pagination } from "../../components/Common";
 import { DateTimeField } from "../../components/DateTimeField";
 import { EmployeePicker } from "../schedules/EmployeePicker";
 import { useData, message } from "../my-attendance/data";
@@ -26,30 +26,26 @@ export function Management() {
   const [devices, set] = useState(false);
   const approve = can("attendance.approve_device_change", nonSelfScopes);
   return (
-    <div className="am">
+    <div className="page am">
       <PageHeader
         title="Quản lý chấm công"
         description="Chọn nhân viên để đối chiếu kết quả theo ca với dữ liệu chấm công."
       />
       {approve && (
-        <div className="ws-tools">
+        <nav className="page-tabs" aria-label="Quản lý chấm công">
           <button
-            className={
-              "button " + (devices ? "button-secondary" : "button-primary")
-            }
+            aria-current={!devices ? "page" : undefined}
             onClick={() => set(false)}
           >
             Công nhân viên
           </button>
           <button
-            className={
-              "button " + (devices ? "button-primary" : "button-secondary")
-            }
+            aria-current={devices ? "page" : undefined}
             onClick={() => set(true)}
           >
             Đổi thiết bị
           </button>
-        </div>
+        </nav>
       )}
       {approve && devices ? (
         <Devices />
@@ -122,25 +118,13 @@ export function Pager({
   change: (p: number) => void;
 }) {
   return (
-    <div className="ws-tools">
-      <span>
-        {data.total} mục · Trang {page + 1}
-      </span>
-      <button
-        className="text-button"
-        disabled={!page}
-        onClick={() => change(page - 1)}
-      >
-        Trước
-      </button>
-      <button
-        className="text-button"
-        disabled={(page + 1) * data.size >= data.total}
-        onClick={() => change(page + 1)}
-      >
-        Sau
-      </button>
-    </div>
+    <Pagination
+      label="Phân trang quản lý chấm công"
+      onPrevious={page > 0 ? () => change(page - 1) : undefined}
+      onNext={(page + 1) * data.size < data.total ? () => change(page + 1) : undefined}
+    >
+      {data.total} mục · Trang {page + 1}
+    </Pagination>
   );
 }
 function Workspace({ id }: { id: number }) {
@@ -205,19 +189,17 @@ function Workspace({ id }: { id: number }) {
           {notice}
         </Alert>
       )}
-      <div className="ws-tools">
+      <nav className="page-tabs" aria-label="Công nhân viên">
         {["Tra cứu công", "Đơn quên công", "Ngoại lệ"].map((t) => (
           <button
             key={t}
-            className={
-              "button " + (t === tab ? "button-primary" : "button-secondary")
-            }
+            aria-current={t === tab ? "page" : undefined}
             onClick={() => go(t)}
           >
             {t}
           </button>
         ))}
-      </div>
+      </nav>
       <section key={period + revision}>
         {tab === "Ngoại lệ" ? (
           <Exceptions {...ctx} />
@@ -259,7 +241,7 @@ function Overview(ctx: Context) {
       {state}
       {data && (
         <>
-          <div className="am-stats">
+          <div className="summary-grid">
             {[
               ["Ngày tra cứu", data.days.length],
               ["Ca đã tính", rows.filter((x) => x.s).length],

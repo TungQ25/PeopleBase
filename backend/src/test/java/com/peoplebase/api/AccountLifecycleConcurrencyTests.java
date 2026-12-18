@@ -2,6 +2,7 @@ package com.peoplebase.api;
 
 import com.peoplebase.api.auth.enums.AccountStatus;
 import com.peoplebase.api.common.exception.ConflictException;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -11,6 +12,9 @@ import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+@Tag("integration")
+@Tag("h2")
+@Tag("concurrency")
 class AccountLifecycleConcurrencyTests extends LifecycleTestSupport {
 
     @Test

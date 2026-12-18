@@ -41,8 +41,8 @@ export const navigationCatalog: readonly NavigationSection[] = [
   { id: "personal", label: "Cá nhân", items: [
     ready("profile", "UI-04", vi.access.myProfile, "/profile", "profile", "profile"),
     { ...ready("my-attendance", "UI-05", "Chấm công của tôi", "/my-attendance", "clock", "myAttendance"), eligibility: "linkedEmployee" },
-    { ...ready("my-leave", "UI-06", "Nghỉ phép của tôi", "/my-leave", "calendar", "myLeave"), eligibility: "personalWorkflowsSupported" },
-    { ...ready("my-overtime", "UI-07", "Làm thêm giờ của tôi", "/my-overtime", "calendar", "myOvertime"), eligibility: "personalWorkflowsSupported" },
+    { ...ready("my-leave", "UI-06", "Nghỉ phép của tôi", "/my-leave", "calendarDays", "myLeave"), eligibility: "personalWorkflowsSupported" },
+    { ...ready("my-overtime", "UI-07", "Làm thêm giờ của tôi", "/my-overtime", "user", "myOvertime"), eligibility: "personalWorkflowsSupported" },
     pending("my-contracts", "UI-08", "Hợp đồng của tôi", "/my-contracts", "document", "myContracts", "VERIFIED", "linkedEmployee"),
     { ...ready("my-payslips", "UI-09", "Phiếu lương của tôi", "/my-payslips", "wallet", "myPayslips"), eligibility: "personalWorkflowsSupported" },
     pending("my-performance", "UI-10", "Đánh giá của tôi", "/my-performance", "target", "myPerformance", "PREVIEW", "personalWorkflowsSupported"),
@@ -57,12 +57,12 @@ export const navigationCatalog: readonly NavigationSection[] = [
     pending("contracts", "UI-18", vi.navigation.contracts, "/contracts", "briefcase", "contracts"),
   ] },
   { id: "hr", label: "Nghiệp vụ HR", items: [
-    { id: "attendance", label: vi.navigation.attendance, icon: "calendar", children: [
+    { id: "attendance", label: vi.navigation.attendance, icon: "calendarDays", children: [
       ready("attendance-management", "UI-20", "Quản lý chấm công", "/attendance", "calendar", "attendance"),
       ready("work-schedules", "UI-21", vi.navigation.workScheduleAndClosing, "/work-schedules", "clock", "schedules"),
     ] },
-    { id: "leave-management", label: vi.navigation.leaveManagement, icon: "calendar", children: [
-      ready("leave-approvals", "UI-22", "Duyệt nghỉ phép", "/leave-approvals", "positions", "leaveApprovals"),
+    { id: "leave-management", label: vi.navigation.leaveManagement, icon: "clipboardCheck", children: [
+      ready("leave-approvals", "UI-22", "Duyệt nghỉ phép", "/leave-approvals", "tasks", "leaveApprovals"),
       ready("leave-balances", "UI-23", "Loại phép và số ngày còn lại", "/leave-balances", "calendar", "leaveBalances"),
     ] },
     ready("overtime-management", "UI-24", vi.navigation.overtimeManagement, "/overtime", "clock", "overtime"),
@@ -78,9 +78,9 @@ export const navigationCatalog: readonly NavigationSection[] = [
       pending("kpi-reviews", null, "Giao và đánh giá KPI", "/kpi-reviews", "target", "kpi"),
       pending("kpi-bonus", null, "Quản lý thưởng KPI", "/kpi-bonus", "wallet", "kpiBonus", "PREVIEW"),
     ] },
-    { id: "payroll", label: vi.navigation.payroll, icon: "briefcase", children: [
+    { id: "payroll", label: vi.navigation.payroll, icon: "wallet", children: [
       ready("payroll-policies", "UI-31", "Chính sách lương và phúc lợi", "/payroll-policies", "wallet", "payrollPolicies"),
-      ready("payroll-management", "UI-32", "Quản lý bảng lương", "/payroll", "document", "payroll"),
+      ready("payroll-management", "UI-32", "Quản lý bảng lương", "/payroll", "receipt", "payroll"),
     ] },
   ] },
   { id: "system", label: "Hệ thống", items: [
@@ -115,14 +115,21 @@ export function visibleNavigation(grants: readonly EffectiveGrant[] | undefined,
   });
 }
 
-export function navigationTitle(pathname: string, grants: readonly EffectiveGrant[] | undefined, context?: NavigationContext | null) {
-  if (pathname === "/change-password") return vi.access.changePassword;
-  const item = navigationItems.filter(item => navigationState(grants, item, undefined, context) === "enabled" &&
-      (pathname === item.to || pathname.startsWith(item.to + "/")))
-    .sort((a, b) => b.to.length - a.to.length)[0];
-  if (item?.id === "departments" && /^\/departments\/\d+/.test(pathname)) return "Chi tiết phòng ban và nhóm";
-  if (item?.id === "positions" && /^\/positions\/\d+$/.test(pathname)) return "Chi tiết chức danh";
-  return item?.label ?? "PeopleBase";
+export function navigationHeading(pathname: string, sections: readonly NavigationSection[]) {
+  const path = pathname.toLowerCase().replace(/\/+$/, "");
+  if (path === "/change-password") return { area: vi.access.account, title: vi.access.changePassword };
+
+  const match = sections.flatMap(section => section.items.flatMap(entry => "children" in entry
+    ? entry.children.map(item => ({ area: entry.label, item }))
+    : [{ area: section.label, item: entry }]))
+    .filter(({ item }) => path === item.to || path.startsWith(item.to + "/"))
+    .sort((a, b) => b.item.to.length - a.item.to.length)[0];
+  if (!match) return { area: null, title: "PeopleBase" };
+
+  const { area, item } = match;
+  if (item.id === "departments" && /^\/departments\/\d+/.test(path)) return { area, title: "Chi tiết phòng ban và nhóm" };
+  if (item.id === "positions" && /^\/positions\/\d+$/.test(path)) return { area, title: "Chi tiết chức danh" };
+  return { area, title: item.label };
 }
 
 export function navigationBreadcrumb(id: string): string[] {

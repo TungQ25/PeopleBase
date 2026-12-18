@@ -79,7 +79,7 @@ export function Sources({ ctx }: { ctx: Context }) {
               : "Chưa đủ điều kiện khóa"}{" "}
             · {r.employeeCount} nhân viên
           </h3>
-          <div className="am-stats">
+          <div className="summary-grid">
             {[
               ["Công đã chốt", r.coveredDays + "/" + r.requiredDays],
               [

@@ -42,6 +42,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Import(LeavePolicyIntegrationTests.TestTime.class)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
+@Tag("lab")
 class LeavePolicyIntegrationTests {
     private static final String OWNER = "leave.owner@peoplebase.test";
     private static final LocalDate TODAY = LocalDate.of(2030, 1, 2);

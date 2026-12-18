@@ -28,52 +28,12 @@ jobs:
           cache: maven
           cache-dependency-path: backend/pom.xml
       - name: Run JUnit unit tests with JaCoCo
-        run: sh ./mvnw -B -ntp -Punit clean test
-      - name: Verify unit reports and summarize coverage
         run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          from xml.etree import ElementTree as ET
-          import os
-
-          required = {
-              "AuthorizationServiceTests": 7,
-              "AttendanceCalculationEngineTests": 9,
-              "AuthenticationRateLimiterTests": 21,
-              "DevelopmentBaselineConfigurationTests": 7,
-              "ForgotPasswordDispatcherTests": 3,
-              "TeamScopeAuthorizationTests": 3,
-              "OvertimeEvidenceTests": 4,
-              "PersonnelApplicationPolicyTests": 10,
-          }
-          unit_count = 0
-          for path in Path("target/surefire-unit").glob("TEST-*.xml"):
-              suite = ET.parse(path).getroot()
-              name = suite.attrib["name"].split(".")[-1]
-              count = int(suite.attrib["tests"])
-              if name not in required or count < required.pop(name) or count != len(suite.findall("testcase")) or any(
-                  int(suite.attrib[key]) for key in ("errors", "failures", "skipped")
-              ):
-                  raise SystemExit(f"Incomplete or unexpected unit suite: {name}")
-              unit_count += count
-              print(f"{name}: {count} tests")
-          if required:
-              raise SystemExit(f"Missing unit suites: {list(required)}")
-
-          site = Path("target/site/jacoco-unit")
-          if not (site / "index.html").stat().st_size:
-              raise SystemExit("Empty JaCoCo HTML report")
-          coverage = ET.parse(site / "jacoco.xml").getroot()
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
-              print(f"### Backend unit tests — {unit_count} passed, 0 skipped", file=summary)
-              for metric in ("LINE", "BRANCH"):
-                  counts = coverage.find(f"counter[@type='{metric}']").attrib
-                  covered = int(counts["covered"])
-                  total = covered + int(counts["missed"])
-                  if not total:
-                      raise SystemExit(f"Missing {metric} data")
-                  print(f"- {metric}: {covered}/{total} ({covered / total:.2%})", file=summary)
-          PY
+          python3 ../.github/scripts/verify-tests.py classify
+          sh ./mvnw -B -ntp -Punit clean test
+      - name: Verify unit reports and summarize coverage
+        if: always()
+        run: python3 ../.github/scripts/verify-tests.py unit
       - name: Upload unit test and coverage reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -104,6 +64,8 @@ jobs:
           java-version: '21'
           cache: maven
           cache-dependency-path: backend/pom.xml
+      - name: Validate Java test classification
+        run: python3 .github/scripts/verify-tests.py classify
       - name: Extract only the historical V1–V6 upgrade fixtures
         run: |
           mkdir "$RUNNER_TEMP/legacy"
@@ -121,8 +83,9 @@ jobs:
       - name: Verify backend with H2, PostgreSQL and Flyway
         working-directory: backend
         run: |
-          export APP_EMPLOYEE_PII_KEY="$(openssl rand -base64 32)"
-          export APP_AUTH_RATE_LIMIT_SECRET="$(openssl rand -base64 32)"
+          APP_EMPLOYEE_PII_KEY="$(openssl rand -base64 32)"
+          APP_AUTH_RATE_LIMIT_SECRET="$(openssl rand -base64 32)"
+          export APP_EMPLOYEE_PII_KEY APP_AUTH_RATE_LIMIT_SECRET
           sh ./mvnw -B -ntp -Pci-integration -Dapi.test=true \
             "-Demployee.test.pg=jdbc:postgresql://127.0.0.1:55439/peoplebase_employee_refactor_ci" \
             "-Dbase02.pii.pg=jdbc:postgresql://127.0.0.1:55443/peoplebase_base02_pii_c1" \
@@ -133,48 +96,7 @@ jobs:
             clean verify
       - name: Check integration and API suites and reject skipped tests
         if: always() && steps.databases.outcome == 'success'
-        working-directory: backend/target/surefire-reports
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          from xml.etree import ElementTree
-
-          import os
-
-          expected = {
-              "PeoplebaseApiApplicationTests": (1, "H2"),
-              "EntityDeclarationsTests": (4, "H2"),
-              "AccountLifecycleConcurrencyTests": (2, "H2"),
-              "LifecycleSecurityIntegrationTests": (4, "H2"),
-              "PeopleBaseApiTests": (20, "API"),
-              "FoundationPersistenceTests": (8, "PostgreSQL"),
-              "EmployeePostgresMigrationTests": (6, "PostgreSQL"),
-              "EmployeePiiPostgresRoundTripTests": (3, "PostgreSQL"),
-              "EntityDeclarationMigrationTests": (1, "PostgreSQL"),
-              "PostgresMigrationTests": (1, "PostgreSQL"),
-          }
-          totals = {"H2": 0, "PostgreSQL": 0, "API": 0}
-          for report in Path(".").glob("TEST-*.xml"):
-              suite = ElementTree.parse(report).getroot()
-              name = suite.attrib["name"].split(".")[-1]
-              if name not in expected:
-                  raise SystemExit(f"Unexpected backend suite: {name}")
-              minimum, group = expected.pop(name)
-              tests = int(suite.attrib["tests"])
-              totals[group] += tests
-              print(f"{name}: {tests} tests")
-              if tests < minimum or tests != len(suite.findall("testcase")) or any(
-                  int(suite.attrib[key]) for key in ("failures", "errors", "skipped")
-              ):
-                  raise SystemExit(f"{name} did not pass in full (expected at least {minimum} tests)")
-          if expected:
-              raise SystemExit(f"Missing backend suites: {list(expected)}")
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
-              print("### Backend CI", file=summary)
-              for group, count in totals.items():
-                  print(f"- {group} — {count}/{count} passed, 0 skipped", file=summary)
-              print("Scope: selected suites only. ORG-01, LIFE acceptance, browser and dedicated scheduling/attendance fixtures are outside this run.", file=summary)
-          PY
+        run: python3 .github/scripts/verify-tests.py ci-integration
       - name: Upload Surefire reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -212,51 +134,10 @@ jobs:
         run: |
           node --test --test-reporter=spec --test-reporter-destination=stdout \
             --test-reporter=junit --test-reporter-destination="$RUNNER_TEMP/frontend-unit.xml" \
-            "tests/*.test.mjs" ../tools/iam/rollout.test.mjs
-          python3 - <<'PY'
-          from collections import Counter
-          from pathlib import Path
-          from xml.etree import ElementTree as ET
-          import os
-
-          report = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "frontend-unit.xml")
-          cases = report.findall(".//testcase")
-          if any(case.find(tag) is not None for case in cases for tag in ("failure", "error", "skipped")):
-              raise SystemExit("Incomplete frontend unit run")
-          counts = Counter(Path(case.attrib["file"]).name for case in cases)
-          required = {
-              "attendance-device.test.mjs": 3,
-              "attendance-management.test.mjs": 2,
-              "attendance.test.mjs": 4,
-              "client.test.mjs": 4,
-              "dashboard.test.mjs": 6,
-              "dateTime.test.mjs": 3,
-              "leave-balances.test.mjs": 3,
-              "leave-requests.test.mjs": 1,
-              "localization.test.mjs": 4,
-              "managementLevelsNavigation.test.mjs": 2,
-              "navigation.test.mjs": 13,
-              "organization-navigation.test.mjs": 2,
-              "overtime.test.mjs": 3,
-              "payroll-policies.test.mjs": 4,
-              "payroll-runs.test.mjs": 3,
-              "payroll.test.mjs": 6,
-              "payslips.test.mjs": 3,
-              "periods.test.mjs": 4,
-              "permissions.test.mjs": 15,
-              "reports.test.mjs": 3,
-              "rolesNavigation.test.mjs": 2,
-              "rollout.test.mjs": 18,
-              "schedules.test.mjs": 2,
-              "session.test.mjs": 11,
-          }
-          for name, minimum in required.items():
-              if counts[name] < minimum:
-                  raise SystemExit(f"{name}: expected at least {minimum} tests, got {counts[name]}")
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
-              iam = counts["rollout.test.mjs"]
-              print(f"### Node — {len(cases) - iam} frontend and {iam} IAM tests passed, 0 skipped", file=summary)
-          PY
+            "tests/*.test.mjs" "../tools/iam/*.test.mjs"
+      - name: Verify frontend and IAM reports
+        if: always()
+        run: python3 ../.github/scripts/verify-tests.py node "$RUNNER_TEMP/frontend-unit.xml"
       - name: Upload frontend unit report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

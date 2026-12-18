@@ -97,7 +97,7 @@ export function Runs({ ctx }: { ctx: Context }) {
 }
 function Amounts({ data }: { data: Totals }) {
   return (
-    <div className="am-stats">
+    <div className="summary-grid">
       <div>
         Thu nhập<strong>{money(data.gross)}</strong>
       </div>

@@ -1,6 +1,7 @@
 package com.peoplebase.api.auth.security;
 
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -15,6 +16,7 @@ import java.util.concurrent.atomic.*;
 import static org.assertj.core.api.Assertions.*;
 import static com.peoplebase.api.auth.security.AuthenticationRateLimiter.Rule.*;
 
+@Tag("unit")
 class AuthenticationRateLimiterTests {
     final AtomicLong time = new AtomicLong();
     final SimpleMeterRegistry metrics = new SimpleMeterRegistry();

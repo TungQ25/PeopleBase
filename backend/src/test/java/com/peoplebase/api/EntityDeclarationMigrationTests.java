@@ -18,6 +18,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 @Tag("migration")
 @EnabledIfSystemProperty(named = "declarations.test.upgrade.url",
         matches = "jdbc:postgresql://127\\.0\\.0\\.1:55441/peoplebase_declarations_upgrade_[a-z0-9_]+")
+@Tag("postgres")
 class EntityDeclarationMigrationTests {
     private static final String URL = System.getProperty("declarations.test.upgrade.url");
     private static final String USER = "entity_declarations";

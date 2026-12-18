@@ -9,8 +9,10 @@ import com.peoplebase.api.payroll.service.WorkCreditSourceService.Applied;
 import com.peoplebase.api.payroll.service.WorkCreditSourceService.Shift;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
+@Tag("legacy")
 class PayableWorkMinutesTests {
     private static final String AM = "MORNING_SHIFT";
 

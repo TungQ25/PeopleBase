@@ -30,7 +30,7 @@ function Attendance() {
   const data = overview.data;
   return <div className="page ma">
     <PageHeader title="Chấm công của tôi" description="Theo dõi lịch làm việc và ghi nhận giờ vào, giờ ra của bạn." action={data && can("attendance.create_missing_request",["SELF"]) ? <button className="button button-primary" onClick={()=>setMissing(true)}>Đề nghị bổ sung chấm công</button> : undefined}/>
-    <nav className="ma-tabs" aria-label="Chấm công cá nhân"><button aria-current={!requests?"page":undefined} onClick={()=>showRequests(false)}>Tổng quan</button><button aria-current={requests?"page":undefined} onClick={()=>showRequests(true)}>Đơn của tôi</button></nav>
+    <nav className="page-tabs page-tabs-filled" aria-label="Chấm công cá nhân"><button aria-current={!requests?"page":undefined} onClick={()=>showRequests(false)}>Tổng quan</button><button aria-current={requests?"page":undefined} onClick={()=>showRequests(true)}>Đơn của tôi</button></nav>
     {notice && <Alert type="success" onClose={()=>setNotice("")}>{notice}</Alert>}
     {overview.state ?? (data && (requests ? <Requests today={data.businessDate} revision={revision} saved={text=>{setNotice(text);refresh(n=>n+1)}}/> : <>
       <div className="ma-toolbar">
@@ -49,10 +49,10 @@ function Attendance() {
       </div>
       {!data.periods.length && <Alert type="info">Chưa có kỳ công cho lịch của bạn. Đang xem theo khoảng ngày.</Alert>}
       {rangeError && <Alert>{rangeError}</Alert>}
-      <div className="ma-metrics">{[
+      <div className="summary-grid">{[
         ["Ca có mặt", data.summary.attendedShifts], ["Thời gian làm việc ghi nhận", duration(data.summary.normalWorkingSeconds)],
         ["Ca đi muộn / về sớm", data.summary.violationShifts], ["Ca thiếu lượt", data.summary.incompleteShifts],
-      ].map(([name, value]) => <article className="panel" key={name}><span>{name}</span><strong>{value ?? "Chưa có dữ liệu"}</strong><small>Trong phần dữ liệu đã tính</small></article>)}</div>
+      ].map(([name, value]) => <article key={name}><span>{name}</span><strong>{value ?? "Chưa có dữ liệu"}</strong><small>Trong phần dữ liệu đã tính</small></article>)}</div>
       {data.summary.unavailableDays > 0 && <Alert type="info">Có {data.summary.unavailableDays} ngày chưa có kết quả hiện hành. Tổng hợp chỉ gồm {data.summary.calculatedDays} ngày đã tính; không phải công hưởng lương.</Alert>}
       <div className="ma-columns"><History key={data.from + data.to + revision} data={data} requestMissing={can("attendance.create_missing_request",["SELF"]) ? setMissing : undefined}/><aside className="ma-side"><section className="panel ma-panel">
         <h2>Chấm công hôm nay</h2><p>{date(data.businessDate)} · {data.timezone}</p>

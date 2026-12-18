@@ -42,12 +42,13 @@ export function Alert({
       className={`alert alert-${type}`}
       role={type === "error" ? "alert" : "status"}
     >
-      <span className="alert-mark">
+      <span className="alert-mark" aria-hidden="true">
         {type === "success" ? "✓" : type === "info" ? "i" : "!"}
       </span>
       <div>{children}</div>
       {onClose && (
         <button
+          type="button"
           className="icon-button alert-close"
           onClick={onClose}
           aria-label={vi.common.dismiss}
@@ -56,6 +57,35 @@ export function Alert({
         </button>
       )}
     </div>
+  );
+}
+
+export function TableScroll({ label, className = "", children }: PropsWithChildren<{
+  label: string;
+  className?: string;
+}>) {
+  return (
+    <div className={`table-wrap data-table ${className}`.trim()} role="region" aria-label={label} tabIndex={0}>
+      {children}
+    </div>
+  );
+}
+
+export function Pagination({ label = "Phân trang", onPrevious, onNext, children }: PropsWithChildren<{
+  label?: string;
+  onPrevious?: () => void;
+  onNext?: () => void;
+}>) {
+  return (
+    <nav className="pagination" aria-label={label}>
+      {children && <span className="pagination-summary" role="status">{children}</span>}
+      <button type="button" className="button button-secondary" disabled={!onPrevious} onClick={onPrevious}>
+        Trang trước
+      </button>
+      <button type="button" className="button button-secondary" disabled={!onNext} onClick={onNext}>
+        Trang sau
+      </button>
+    </nav>
   );
 }
 
@@ -110,6 +140,7 @@ export function Modal({
   onClose: () => void;
 }>) {
   const titleId = useId();
+  const descriptionId = useId();
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
@@ -149,11 +180,12 @@ export function Modal({
           role="dialog"
           aria-modal="true"
           aria-labelledby={titleId}
+          aria-describedby={description ? descriptionId : undefined}
         >
           <div className="modal-header">
             <div>
               <h2 id={titleId}>{title}</h2>
-              {description && <p>{description}</p>}
+              {description && <p id={descriptionId}>{description}</p>}
             </div>
             <button type="button" className="icon-button" onClick={onClose} aria-label={vi.common.close}>
               <Icon name="close" />

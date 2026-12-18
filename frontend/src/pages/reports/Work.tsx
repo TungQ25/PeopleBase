@@ -105,7 +105,7 @@ function Attendance({ path, revision }: Props) {
         chốt xem trên phiếu lương.
       </p>
       {shifts.length ? (
-        <div className="am-stats">
+        <div className="summary-grid">
           <div>
             Ca có kết quả<strong>{shifts.length}</strong>
           </div>

@@ -29,6 +29,13 @@ async function mount(session,work,url='/accounts'){
 }
 function storage(session){if(session)localStorage.setItem(key,JSON.stringify(session));else localStorage.removeItem(key);window.dispatchEvent(new StorageEvent('storage',{key,storageArea:localStorage}));}
 async function test(name,work){try{await work();results.push({name,status:'PASS'});}catch(e){results.push({name,status:'FAIL',error:e.message});}document.querySelector('#results').textContent=results.map(r=>r.status+': '+r.name).join('\n');}
+await test('Anonymous route restoration retains the requested search and fragment', async () => {
+  const destination = '/work-schedules?tab=shifts#catalog';
+  await mount(null, undefined, destination);
+  await wait(() => location.pathname === '/login');
+  assert(history.state.usr.from === destination, 'Login must receive the original internal destination');
+  assert(!shell(), 'Protected shell remains hidden until verification');
+});
 await test('Startup cache never opens a protected page before current /me grants are verified',async()=>{
   let finish;await mount(saved(),()=>new Promise(r=>finish=r));await wait(()=>finish);assert(!shell(),'Unverified shell is hidden');assert(!calls.some(c=>c.path==='/api/accounts'),'No protected request from cached grants');finish(Response.json(account));await wait(()=>location.pathname==='/dashboard'&&shell());assert(!nav('/accounts'),'Backend grants override cached privilege');
 });

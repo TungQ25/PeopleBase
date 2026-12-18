@@ -7,8 +7,10 @@ import com.peoplebase.api.common.exception.BusinessRuleException;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
+@Tag("legacy")
 class MissingAttendanceRulesTests {
     private static final ZoneId ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
     private static final LocalDate DAY = LocalDate.of(2030, 12, 30);

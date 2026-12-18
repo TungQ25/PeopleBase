@@ -197,16 +197,8 @@
                         <groupId>org.apache.maven.plugins</groupId>
                         <artifactId>maven-surefire-plugin</artifactId>
                         <configuration>
-                            <includes>
-                                <include>**/AuthorizationServiceTests.java</include>
-                                <include>**/AttendanceCalculationEngineTests.java</include>
-                                <include>**/AuthenticationRateLimiterTests.java</include>
-                                <include>**/DevelopmentBaselineConfigurationTests.java</include>
-                                <include>**/ForgotPasswordDispatcherTests.java</include>
-                                <include>**/TeamScopeAuthorizationTests.java</include>
-                                <include>**/OvertimeEvidenceTests.java</include>
-                                <include>**/PersonnelApplicationPolicyTests.java</include>
-                            </includes>
+                            <groups>unit</groups>
+                            <excludedGroups>acceptance | lab | e2e | legacy</excludedGroups>
                             <failIfNoTests>true</failIfNoTests>
                             <reportsDirectory>${project.build.directory}/surefire-unit</reportsDirectory>
                         </configuration>
@@ -254,18 +246,8 @@
                         <groupId>org.apache.maven.plugins</groupId>
                         <artifactId>maven-surefire-plugin</artifactId>
                         <configuration>
-                            <includes>
-                                <include>**/PeoplebaseApiApplicationTests.java</include>
-                                <include>**/EntityDeclarationsTests.java</include>
-                                <include>**/AccountLifecycleConcurrencyTests.java</include>
-                                <include>**/LifecycleSecurityIntegrationTests.java</include>
-                                <include>**/EmployeePostgresMigrationTests.java</include>
-                                <include>**/EmployeePiiPostgresRoundTripTests.java</include>
-                                <include>**/EntityDeclarationMigrationTests.java</include>
-                                <include>**/PostgresMigrationTests.java</include>
-                                <include>**/FoundationPersistenceTests.java</include>
-                                <include>**/PeopleBaseApiTests.java</include>
-                            </includes>
+                            <groups>(integration &amp; (h2 | postgres)) | api</groups>
+                            <excludedGroups>acceptance | lab | e2e | legacy</excludedGroups>
                             <failIfNoTests>true</failIfNoTests>
                         </configuration>
                     </plugin>

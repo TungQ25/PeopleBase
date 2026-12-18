@@ -14,6 +14,7 @@ import com.peoplebase.api.organization.entity.Team;
 import org.flywaydb.core.Flyway;
 import org.hibernate.boot.MetadataSources;
 import org.hibernate.boot.registry.StandardServiceRegistryBuilder;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
@@ -28,6 +29,8 @@ import static org.assertj.core.api.Assertions.*;
 
 @EnabledIfSystemProperty(named = "employee.test.pg",
         matches = "jdbc:postgresql://127\\.0\\.0\\.1:55439/peoplebase_employee_refactor_[a-z0-9_]+")
+@Tag("integration")
+@Tag("postgres")
 class EmployeePostgresMigrationTests {
 
     private static final String USER = "stage02_test";

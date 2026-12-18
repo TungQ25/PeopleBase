@@ -45,6 +45,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @Import(ScheduleAssignmentIntegrationTests.TestTime.class)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@Tag("lab")
 class ScheduleAssignmentIntegrationTests {
     private static final String OWNER = "assignment.owner@peoplebase.test";
     private static final String MANAGE = ScheduleAssignmentService.MANAGE_ASSIGNMENT;

@@ -19,11 +19,13 @@ import com.peoplebase.api.payroll.service.PayrollFoundation.Target;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.security.access.AccessDeniedException;
 
+@Tag("legacy")
 class PayrollInputLockFoundationTests {
     private final LocalDate start = LocalDate.of(2028, 2, 1);
     private final Instant first = Instant.parse("2028-03-01T00:00:00Z");

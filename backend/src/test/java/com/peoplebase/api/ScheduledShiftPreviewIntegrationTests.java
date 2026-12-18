@@ -49,6 +49,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Import(ScheduledShiftPreviewIntegrationTests.TestTime.class)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.MethodName.class)
+@Tag("lab")
 class ScheduledShiftPreviewIntegrationTests {
     private static final String OWNER = "preview.owner@peoplebase.test";
     private static final Instant NOW = Instant.parse("2030-01-01T17:00:00Z");

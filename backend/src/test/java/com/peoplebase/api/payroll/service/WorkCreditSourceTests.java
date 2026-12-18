@@ -16,8 +16,10 @@ import java.time.LocalTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
+@Tag("legacy")
 class WorkCreditSourceTests {
     private static final LocalDate DATE = LocalDate.of(2031, 2, 3);
     private static final Slot AM = new Slot("MORNING_SHIFT", 1, 2L, 1, LocalTime.of(8, 0), LocalTime.NOON, 3L);
