@@ -255,7 +255,7 @@ public class RoleAdministrationService {
         return persistGrant(access, target, role, null, start, end, reason);
     }
 
-    // Only the independent appointment transaction can create or shorten an HR binding.
+    // A grant is always coordinated with its appointment in the caller's transaction.
     @Transactional(propagation = Propagation.MANDATORY)
     public Long decideHrGrant(String username, ManagerAssignment appointment, LocalDate endDate,
                               boolean confirmed, String reason) {

@@ -69,6 +69,7 @@ export function DeactivationDialog({path,onClose,onSuccess}:{path:string;onClose
           {check.kind==="DEPARTMENT"&&<div><dt>Nhóm đang hoạt động</dt><dd>{check.activeTeams}</dd></div>}
           <div><dt>Phân công nhân viên hiện tại</dt><dd>{check.currentEmployees}</dd></div><div><dt>Phân công nhân viên trong tương lai</dt><dd>{check.futureEmployees}</dd></div>
           {check.kind!=="POSITION"&&<><div><dt>Nhiệm kỳ quản lý hiện tại</dt><dd>{check.currentManagers}</dd></div><div><dt>Nhiệm kỳ quản lý trong tương lai</dt><dd>{check.futureManagers}</dd></div></>}
+          {check.kind!=="POSITION"&&<div><dt>Đề xuất đã duyệt chưa áp dụng</dt><dd>{check.approvedChanges}</dd></div>}
         </dl>
         {!check.allowed&&<Alert type="warning">{check.active?"Chưa thể ngừng hoạt động vì còn các ràng buộc nêu trên.":"Bản ghi này đã ngừng hoạt động."}</Alert>}
         <label><span>{vi.common.reason} <b>*</b></span><textarea name="reason" aria-label="Lý do ngừng hoạt động" value={reason} onChange={e=>setReason(e.target.value)} maxLength={2000} required rows={3} disabled={!check.allowed||busy}/></label>

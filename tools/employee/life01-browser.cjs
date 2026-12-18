@@ -14,7 +14,7 @@ async function until(fn, label) {
   const end = Date.now() + 14000;
   while (!await fn()) { check(Date.now() < end, 'Timeout: ' + label); await sleep(80); }
 }
-async function browserTests(workflow) {
+async function browserTests(workflow, applicationPaths=new Set()) {
   const dir = lab + '/chrome-' + Date.now();
   fs.mkdirSync(dir);
   console.log('Chrome evidence '+dir);
@@ -25,6 +25,7 @@ async function browserTests(workflow) {
     { stdio:'ignore', windowsHide:true, env: { SystemRoot:process.env.SystemRoot, TEMP:lab, TMP:lab, LOCALAPPDATA:process.env.LOCALAPPDATA } });
   let ws, id = 0, errors = 0;
   const pending = new Map(), network = [], sent=[];
+  const methods=new Map();
   function call(method, params = {}) {
     return new Promise((resolve,reject) => {
       const timer = setTimeout(() => reject(Error('CDP timeout '+method)),15000);
@@ -99,9 +100,10 @@ async function browserTests(workflow) {
         else p.resolve(item.result);
       }
       if (item.method==='Runtime.exceptionThrown') errors++;
+      if (item.method==='Network.requestWillBeSent') methods.set(item.params.requestId,item.params.request.method);
       if (item.method==='Network.responseReceived') {
         const r = item.params.response, u = new URL(r.url);
-        if (u.origin === api) network.push([u.pathname,r.status]);
+        if (u.origin === api) network.push([u.pathname,r.status,methods.get(item.params.requestId)]);
       }
       if (item.method==='Fetch.requestPaused') {
         const { requestId, request:r }=item.params, u=new URL(r.url);
@@ -110,7 +112,9 @@ async function browserTests(workflow) {
         if (draft) sent.push(JSON.parse(r.postData));
         const decision = workflow && u.origin===api && r.method==='POST' &&
           /^\/api\/personnel-changes\/\d+\/(submit|approve|reject|cancel)$/.test(u.pathname);
-        const allowed = decision || draft || ([api,ui].includes(u.origin) && (['OPTIONS','GET','HEAD'].includes(r.method)
+        const application = workflow && u.origin===api && r.method==='POST' &&
+          /^\/api\/personnel-changes\/\d+\/(apply|recover)$/.test(u.pathname) && applicationPaths.has(u.pathname);
+        const allowed = application || decision || draft || ([api,ui].includes(u.origin) && (['OPTIONS','GET','HEAD'].includes(r.method)
           || (u.origin===api && r.method==='POST' && u.pathname==='/api/auth/login')));
         if (!allowed) errors++;
         void (allowed ? call('Fetch.continueRequest',{requestId}) : call('Fetch.failRequest',{requestId,errorReason:'BlockedByClient'}))

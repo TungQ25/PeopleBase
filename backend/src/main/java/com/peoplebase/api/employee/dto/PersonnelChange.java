@@ -61,6 +61,15 @@ public final class PersonnelChange {
     public record InboxItem(Entry entry, long version, long taskId, long taskVersion, int step, String stepCode) {}
     public record Inbox(List<InboxItem> items, int total, int page, int size) {}
     public record Outcome(long id, long version, String status, String blocked) {}
+    public record Apply(@NotNull @PositiveOrZero Long version, @NotNull @AssertTrue Boolean confirmed,
+                        @NotBlank @Size(max=2000) String reason, Boolean confirmHrManagerEnd) implements StrictInput {}
+    public record Recovery(@NotNull @PositiveOrZero Long version, @NotNull @AssertTrue Boolean confirmed,
+                           @NotBlank @Size(max=2000) String reason) implements StrictInput {}
+    public record Receipt(String key, LocalDate businessDate, Instant appliedAt, long actorId,
+                          long assignmentId, String reason) {}
+    public record ApplicationStatus(long version, LocalDate businessDate, String state,
+                                    boolean approvalEvidenceComplete, Receipt receipt, String problem,
+                                    boolean canApply, boolean canRetry, boolean canRecover, boolean confirmHrManagerEnd) {}
     public record Issue(String code, String state, boolean blocking, Instant createdAt, Instant resolvedAt) {}
     public record Proposal(Long departmentId, String department, Long teamId, String team,
                            String position, ManagementLevel level) {}

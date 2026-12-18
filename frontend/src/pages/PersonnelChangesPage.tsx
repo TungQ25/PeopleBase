@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { ChangeWorkflow } from "../components/ChangeWorkflow";
-import type { InboxItem } from "../api/personnelChanges";
+import type { ApplicationStatus, InboxItem } from "../api/personnelChanges";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ApiRequestError, errorMessage } from "../api/client";
 import { personnelApi, type Detail, type Kind, type ChangeStatus } from "../api/personnelChanges";
-import { Alert, EmptyState, LoadingState, PageHeader } from "../components/Common";
+import { Alert, EmptyState, LoadingState, Modal, PageHeader } from "../components/Common";
 import { ChangeDraft } from "../components/ChangeDraft";
 import { approvalStep, levels } from "../locale/labels";
 import { vi } from "../locale/vi";
@@ -25,6 +25,14 @@ const issues: Record<string,string> = {
   SOURCE_CHANGED: "Phân công nguồn đã thay đổi", DATE_PASSED: "Ngày đề xuất đã qua",
   AUTHORITY_CHANGED: "Người duyệt không còn đủ thẩm quyền", ROUTE_CHANGED: "Tuyến duyệt đã thay đổi",
   INVALID_PLAN: "Kế hoạch không còn hợp lệ",
+  SAME_DAY: "Phân công nguồn bắt đầu đúng ngày áp dụng",
+  DESTINATION_INACTIVE: "Đơn vị đích không còn hợp lệ",
+  FUTURE_ASSIGNMENT: "Đã có phân công trong tương lai",
+  APPOINTMENT_CONFLICT: "Nhiệm kỳ quản lý xung đột với phân công mới",
+  HR_BINDING: "Không thể kết thúc đồng thời nhiệm kỳ và quyền Trưởng phòng Nhân sự",
+  HR_CONFIRMATION_REQUIRED: "Thiếu xác nhận kết thúc nhiệm kỳ và vai trò Trưởng phòng Nhân sự",
+  APPROVAL_EVIDENCE: "Không đủ bằng chứng phê duyệt",
+  RESERVED: "Có kế hoạch khác đã duyệt chưa áp dụng",
 };
 const label = vi.navigation.personnelChanges;
 const back = <Link className="text-button" to={base}>← Danh sách đề xuất</Link>;
@@ -109,6 +117,94 @@ function Comparison({value}: {value: Detail}) {
   </table></div><p>Đề xuất chưa áp dụng không làm thay đổi phân công thực tế, chức danh, vai trò hoặc lương.</p></section>;
 }
 
+const applicationLabels: Record<ApplicationStatus["state"], string> = {
+  SCHEDULED: "Chưa đến ngày áp dụng", DUE: "Đến ngày áp dụng", DATE_PASSED: "Đã quá ngày áp dụng",
+  BLOCKED: "Đang bị chặn", APPLIED: "Đã áp dụng",
+};
+
+function ApplicationActions({detail, status, reload}: {detail: Detail; status: ApplicationStatus; reload: () => void}) {
+  const [open,setOpen] = useState(false);
+  const [reason,setReason] = useState("");
+  const [endHead,setEndHead] = useState(false);
+  const [busy,setBusy] = useState(false);
+  const [error,setError] = useState<unknown>();
+  if (!status.canApply && !status.canRetry && !status.canRecover) return null;
+  const action = status.canRecover ? "recover" : "apply";
+  const title = status.canRecover ? "Hủy kế hoạch đã duyệt" : status.canRetry ? "Thử áp dụng lại" : "Áp dụng thay đổi";
+  const disabled = busy || !!error || !reason.trim() || (status.confirmHrManagerEnd && !endHead);
+  async function send() {
+    if (disabled) return;
+    setBusy(true);
+    try {
+      await personnelApi.execute(detail.entry.id,action,status.version,reason.trim(),status.confirmHrManagerEnd ? endHead : undefined);
+      reload();
+    } catch (failure) { setError(failure); setBusy(false); }
+  }
+  function close() {
+    if (busy) return;
+    if (error) { reload(); return; }
+    setReason(""); setEndHead(false); setOpen(false);
+  }
+  return <div className="row-actions">
+    <button type="button" className="button button-primary" data-command={status.canRetry ? "retry" : action}
+      onClick={() => setOpen(true)}>{title}</button>
+    {open && <Modal title={title} description={detail.entry.code} onClose={close}>
+      <form className="pc-form pc-confirm" onSubmit={e=>{e.preventDefault(); void send();}}>
+        <fieldset disabled={busy || !!error}>
+          <div className="pc-source"><strong>{detail.entry.employee.fullName} · {detail.entry.employee.employeeCode}</strong>
+            <p>Ngày hiệu lực · {formatDate(detail.entry.effectiveDate)}</p>
+            <p>{detail.proposed.department} · {detail.proposed.team} · {levels[detail.proposed.level]}</p>
+          </div>
+          <p>{status.canRecover ? "Lịch sử duyệt được giữ lại. Để thay đổi kế hoạch, cần lập đề xuất mới."
+            : "Phân công mới có hiệu lực ngay. Nhiệm kỳ không còn phù hợp sẽ kết thúc cùng ngày."}</p>
+          {status.confirmHrManagerEnd && <label className="pc-end-head"><input type="checkbox" required
+            checked={endHead} onChange={e => setEndHead(e.target.checked)} />
+            Tôi xác nhận kết thúc nhiệm kỳ Trưởng phòng Nhân sự và thu hồi vai trò tương ứng.</label>}
+          <label>Lý do (bắt buộc)<textarea required name="reason" rows={3} value={reason} maxLength={2000}
+            onChange={e=>setReason(e.target.value)}/></label>
+        </fieldset>
+        {!!error && <Alert>{errorMessage(error)} <button type="button" className="text-button" onClick={reload}>Tải lại</button></Alert>}
+        <div className="pc-pagination">
+          <button type="button" className="button button-secondary" disabled={busy} onClick={close}>Đóng</button>
+          <button type="submit" className="button button-primary" disabled={disabled}>{busy ? "Đang xử lý…" : "Xác nhận " + title.toLowerCase()}</button>
+        </div>
+      </form>
+    </Modal>}
+  </div>;
+}
+
+function ApplicationHistory({detail, reload}: {detail: Detail; reload: () => void}) {
+  const {entry: {id}, version} = detail;
+  const [result,setResult] = useState<{status?: ApplicationStatus; error?: unknown}>({});
+  useEffect(() => {
+    let current = true;
+    personnelApi.applicationStatus(id,version).then(status => {
+      if (current) setResult({status});
+    },error => { if (current) setResult({error}); });
+    return () => { current=false; };
+  },[id,version]);
+  const {status,error} = result;
+  if (error || status && status.version !== version) return <Alert>
+    {error ? errorMessage(error) : "Phiên bản đề xuất đã thay đổi."} <button className="text-button" onClick={reload}>Tải lại</button>
+  </Alert>;
+  if (!status) return <LoadingState />;
+  const {receipt} = status;
+  return <section className="panel pc-application">
+    <h2>Thực hiện thay đổi</h2>
+    <p><strong>{applicationLabels[status.state]}</strong> · Ngày nghiệp vụ {formatDate(status.businessDate)}</p>
+    {!status.approvalEvidenceComplete && <Alert type="warning">Không xác minh được đầy đủ bằng chứng phê duyệt.</Alert>}
+    {status.state === "SCHEDULED" && <p>Chỉ có thể áp dụng vào ngày {formatDate(detail.entry.effectiveDate)}.</p>}
+    {status.state === "DATE_PASSED" && <p>Không thể áp dụng hồi tố hoặc sửa ngày đã duyệt.</p>}
+    {status.approvalEvidenceComplete && status.problem && status.state !== "DATE_PASSED" && <Alert type="warning">{status.problem}</Alert>}
+    <ApplicationActions detail={detail} status={status} reload={reload}/>
+    {receipt && <>
+      <h3>Lịch sử áp dụng</h3>
+      <p>Tài khoản #{receipt.actorId} · {formatDateTime(receipt.appliedAt)} · Phân công #{receipt.assignmentId}</p>
+      <p>Lý do · {receipt.reason}</p>
+    </>}
+  </section>;
+}
+
 function ChangeDetail({id}: {id:string}) {
   const {data,state,retry} = useResource(personnelApi.detail,id);
   const [editing,setEditing] = useState(false);
@@ -128,6 +224,8 @@ function ChangeDetail({id}: {id:string}) {
     </section>
     {entry.blocked && <Alert type="warning">Có vấn đề đang chặn xử lý. Phân công chưa được thay đổi bởi đề xuất này.</Alert>}
     <Comparison value={data} />
+    {(entry.status === "APPROVED" || entry.status === "APPLIED") &&
+      <ApplicationHistory key={entry.id+"-"+data.version} detail={data} reload={retry} />}
     <section className="panel"><h2>Phê duyệt và quyết định</h2>
       <ChangeWorkflow key={data.version} detail={data} reload={retry} />
       <p>{data.actions.map(a => kinds[a.type]).join(" + ")}{entry.currentStep && " · Bước hiện tại " + entry.currentStep}</p>
@@ -139,7 +237,8 @@ function ChangeDetail({id}: {id:string}) {
     <section className="panel"><h2>Vấn đề cần xử lý</h2>
       {!data.issues.length && <p>Chưa ghi nhận vấn đề.</p>}
       {data.issues.map((issue,i) => <p key={i}>{issues[issue.code] ? issues[issue.code]+" ("+issue.code+")" : issue.code} · {issue.state === "OPEN" ?
-        issue.blocking ? "Đang chặn" : "Đang mở" : "Đã xử lý"} · {formatDateTime(issue.createdAt)}</p>)}
+        issue.blocking ? "Đang chặn" : "Đang mở" : "Đã xử lý"} · {formatDateTime(issue.createdAt)}
+        {issue.resolvedAt && <small>Đã xử lý lúc {formatDateTime(issue.resolvedAt)}</small>}</p>)}
     </section>
     {editing && data.canEdit && <ChangeDraft detail={data} close={() => setEditing(false)}
       saved={() => { setEditing(false); retry(); }} reload={() => { setEditing(false); retry(); }}/>}
