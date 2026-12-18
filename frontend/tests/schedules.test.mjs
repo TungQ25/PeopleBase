@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { rangeForApi } from '../src/pages/schedules/dates.ts'
 import { firstWorkHoursConflict, shiftRevisionOn, weeklyHours } from '../src/pages/schedules/weekly.ts'
 import { assignmentOn } from '../src/pages/schedules/assignment.ts'
+import { adjacentMonth, calendarMonth } from '../src/pages/schedules/calendarMonth.ts'
 import { postLoginPath } from '../src/routes/navigation.ts'
 
 test('inclusive selection becomes a half-open API interval across leap days and years',()=>{
@@ -70,4 +71,16 @@ test('the predecessor schedule changes on the exclusive end date', () => {
   assert.equal(assignmentOn([prior, next], '2026-12-17'), undefined)
   assert.equal(assignmentOn([prior, next], '2026-12-28'), prior)
   assert.equal(assignmentOn([prior, next], '2026-12-29'), next)
+})
+
+test('holiday month uses inclusive dates and a Monday-first grid', () => {
+  const leap = calendarMonth('2028-02')
+  assert.equal(leap.from, '2028-02-01')
+  assert.equal(leap.to, '2028-02-29')
+  assert.deepEqual(leap.weeks[0].slice(0, 3), [null, '2028-02-01', '2028-02-02'])
+  assert.equal(leap.weeks.flat().filter(Boolean).length, 29)
+  assert.equal(calendarMonth('2026-11').weeks[0][6], '2026-11-01')
+  assert.equal(calendarMonth('0001-02').to, '0001-02-28')
+  assert.equal(adjacentMonth('2026-12', 1), '2027-01')
+  assert.equal(adjacentMonth('0001-01', -1), '0001-01')
 })

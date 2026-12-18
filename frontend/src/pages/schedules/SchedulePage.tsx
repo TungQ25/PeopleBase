@@ -88,7 +88,9 @@ export function SchedulePage() {
             ? "Thiết lập giờ ca, cửa sổ nhận diện chấm công và số phút cho phép."
             : active.id === "assign"
               ? "Theo dõi lịch làm việc của nhân viên theo ngày hiệu lực."
-              : "Quản lý lịch làm việc dùng chung và kỳ công."
+              : active.id === "calendar"
+                ? "Quản lý ngày nghỉ cả ngày và ảnh hưởng đến lịch chấm công."
+                : "Quản lý lịch làm việc dùng chung và kỳ công."
         }
         action={
           canOpenRecords && (

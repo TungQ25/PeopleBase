@@ -308,52 +308,83 @@
   line-height: 1.5;
   color: #345183;
 }
-.ws-grid {
-  display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 4px;
-  margin: 20px 0;
-}
-.ws-grid strong {
-  text-align: center;
-  font-size: 13px;
-  color: var(--muted);
-  padding: 6px;
-}
-.ws-grid button {
-  background: #f7f9fc;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  min-height: 64px;
-  text-align: left;
-  padding: 9px;
+.ws-calendar-month {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ws-calendar-month label {
+  flex: 1 1 170px;
+}
+.ws-calendar-panel {
+  padding: 14px;
+}
+.ws-calendar-grid {
+  table-layout: fixed;
+}
+.ws .ws-calendar-grid th {
+  padding: 8px 6px;
+  text-align: center;
+}
+.ws .ws-calendar-grid td {
+  padding: 3px;
+  vertical-align: top;
+  white-space: normal;
+}
+.ws-calendar-grid td:last-child {
+  background: var(--canvas);
+}
+.ws-calendar-grid button {
+  width: 100%;
+  min-height: 43px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
   overflow-wrap: anywhere;
 }
-.ws-grid button:hover {
+.ws-calendar-grid button:hover {
   border-color: var(--blue);
 }
-.ws-grid .special {
+.ws-calendar-grid .special {
   background: var(--blue-soft);
   color: var(--blue-dark);
   font-weight: 700;
 }
-.ws-grid .special small {
+.ws-calendar-grid .special small {
   color: inherit;
-  max-width: 100%;
+  margin: 3px 0 0;
 }
-@media (max-width: 660px) {
-  .ws-grid button {
-    min-height: 36px;
-    padding: 6px;
-    align-items: center;
+.ws .ws-calendar-toggle {
+  display: flex;
+  align-items: center;
+}
+.ws .ws-calendar-toggle input {
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  padding: 0;
+  flex: 0 0 auto;
+  accent-color: var(--blue);
+}
+.ws-calendar .ws-scroll {
+  background: var(--surface);
+}
+@media (max-width: 620px) {
+  .ws-calendar-month label {
+    flex-basis: 100%;
   }
-  .ws-grid small {
+  .ws-calendar-panel {
+    padding: 8px;
+  }
+  .ws-calendar-grid button {
+    min-height: 36px;
+    padding: 3px;
+  }
+  .ws-calendar-grid .special small {
     display: none;
   }
-  .ws-grid .special {
+  .ws-calendar-grid .special {
     outline: 1px solid var(--blue);
   }
 }
