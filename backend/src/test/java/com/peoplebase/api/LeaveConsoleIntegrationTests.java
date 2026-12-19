@@ -75,6 +75,34 @@ class LeaveConsoleIntegrationTests {
                 .andExpect(status().isNotFound());
     }
 
+    @Test void personalCalendarDisplaysEffectiveLeaveAndCompanyCalendar() throws Exception {
+        String path = "/api/me/leave/calendar";
+        mvc.perform(get(path).param("month","2026-12").param("employeeId","12").with(user("fe06qa")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.days.length()").value(31))
+                .andExpect(jsonPath("$.days[19].kind").value("SUNDAY_OFF"))
+                .andExpect(jsonPath("$.days[23].date").value("2026-12-24"))
+                .andExpect(jsonPath("$.days[23].events[0].status").value("APPROVED"))
+                .andExpect(jsonPath("$.days[24].kind").value("COMPANY_DAY_OFF"))
+                .andExpect(jsonPath("$.days[24].shifts").isEmpty())
+                .andExpect(jsonPath("$.days[20].events[?(@.status=='CANCELLED')]").isEmpty())
+                .andExpect(jsonPath("$.days[21].events[?(@.status=='REJECTED')]").isEmpty());
+        mvc.perform(get(path).param("month","2026-02").with(user("fe06qa")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.days.length()").value(28));
+        mvc.perform(get(path).param("month","9999-12").with(user("fe06qa"))).andExpect(status().isBadRequest());
+        mvc.perform(get(path).with(user("fe01owner"))).andExpect(status().isForbidden());
+    }
+
+    @Test void personalPolicyUsesAssignedVersionAndBusinessSettings() throws Exception {
+        mvc.perform(get("/api/me/leave/policy").with(user("fe06qa")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.annual.code").isNotEmpty())
+                .andExpect(jsonPath("$.annual.annualDays").isNumber())
+                .andExpect(jsonPath("$.annual.revisionNo").isNumber())
+                .andExpect(jsonPath("$.window.last").isNotEmpty())
+                .andExpect(jsonPath("$.timezone").value("Asia/Ho_Chi_Minh"))
+                .andExpect(jsonPath("$.types").isArray());
+        mvc.perform(get("/api/me/leave/policy").with(user("fe01owner"))).andExpect(status().isForbidden());
+    }
+
     @Test void queueRequiresReviewPermission() throws Exception {
         String path = "/api/leave/approval-queue";
         mvc.perform(get(path).with(user("fe06qa"))).andExpect(status().isForbidden());

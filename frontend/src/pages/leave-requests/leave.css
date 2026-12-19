@@ -108,6 +108,168 @@
   overflow-wrap: anywhere;
 }
 
+.personal-calendar-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+
+.lr .personal-calendar-header .ws-tools {
+  margin-block: 0;
+  align-items: center;
+}
+
+.personal-calendar-scroll-note {
+  display: none;
+}
+
+.table-wrap.personal-calendar-scroll {
+  border: 0;
+  border-radius: 0;
+}
+
+.personal-calendar-scroll .personal-calendar-grid {
+  min-width: 720px;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 6px;
+}
+
+.personal-calendar-grid th {
+  padding: 4px 8px;
+  background: transparent;
+}
+
+.personal-calendar-scroll .personal-calendar-grid td {
+  height: 83px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  vertical-align: top;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.personal-calendar-scroll .personal-calendar-grid tr:last-child td {
+  border: 1px solid var(--border);
+}
+
+.personal-calendar-grid td time {
+  font-weight: 600;
+}
+
+.personal-calendar-grid td[data-today] {
+  box-shadow: inset 0 0 0 2px var(--blue);
+}
+
+.personal-calendar-grid p,
+.personal-calendar-grid ul {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: var(--font-caption);
+}
+
+.personal-calendar-grid ul,
+.personal-calendar-legend {
+  display: grid;
+  gap: 4px;
+  list-style: none;
+  padding: 0;
+}
+
+.personal-calendar-grid li strong,
+.personal-calendar-grid li span {
+  display: block;
+}
+
+.personal-calendar-grid .personal-calendar-blank,
+.personal-calendar .personal-calendar-off {
+  background: var(--canvas);
+}
+
+.personal-calendar .personal-calendar-holiday {
+  background: #fff2df;
+}
+
+.personal-calendar .personal-calendar-approved {
+  background: #e8f7f1;
+  color: #177254;
+}
+
+.personal-calendar .personal-calendar-pending {
+  background: var(--blue-soft);
+  color: var(--blue-dark);
+}
+
+.personal-calendar .personal-calendar-draft {
+  background: var(--canvas);
+  color: var(--text);
+  border: 1px dashed var(--border);
+}
+
+.personal-calendar-grid li[class],
+.personal-calendar-legend li {
+  padding: 4px 6px;
+  border-radius: 6px;
+}
+
+.personal-calendar-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  font-size: var(--font-caption);
+}
+
+.personal-policy-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 14px;
+}
+
+.personal-policy-grid > .panel,
+.personal-policy-grid p,
+.personal-policy-grid dl {
+  margin: 0;
+}
+
+.personal-policy-rules {
+  grid-column: 1 / -1;
+}
+
+.personal-policy-facts {
+  display: grid;
+  gap: 8px;
+}
+
+.personal-policy-facts > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+}
+
+.personal-policy-facts dt {
+  color: var(--muted);
+}
+
+.personal-policy-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.personal-policy-other section {
+  display: grid;
+  gap: 8px;
+}
+
+.personal-policy-other section + section {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+
 @media (max-width: 1220px) {
   .personal-leave-filters {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -116,8 +278,16 @@
 
 @media (max-width: 680px) {
   .personal-leave-balances,
-  .personal-leave-filters {
+  .personal-leave-filters,
+  .personal-policy-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .personal-calendar-scroll-note {
+    display: block;
+    margin: 0;
+    color: var(--muted);
+    font-size: var(--font-caption);
   }
 }
 

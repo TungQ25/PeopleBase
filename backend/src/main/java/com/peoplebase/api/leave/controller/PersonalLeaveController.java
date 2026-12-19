@@ -27,4 +27,14 @@ public class PersonalLeaveController {
     public PersonalPage requests(@Valid @ModelAttribute PersonalFilter filter, Authentication actor) {
         return queries.personal(filter,actor.getName());
     }
+
+    @GetMapping("/api/me/leave/calendar")
+    public PersonalLeaveService.Calendar calendar(@RequestParam(required=false) YearMonth month, Authentication actor) {
+        return service.calendar(actor.getName(),month);
+    }
+
+    @GetMapping("/api/me/leave/policy")
+    public PersonalLeaveService.PolicyWorkspace policy(Authentication actor) {
+        return service.policy(actor.getName());
+    }
 }
