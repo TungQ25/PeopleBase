@@ -1,165 +1,172 @@
 import { useState } from "react";
+import { Alert, EmptyState, Pagination, TableScroll } from "../../components/Common";
+import { DateTimeField } from "../../components/DateTimeField";
 import { useAuth } from "../../context/AuthContext";
 import { nonSelfScopes } from "../../routes/permissions";
-import { Alert } from "../../components/Common";
-import { EmployeePicker } from "../schedules/EmployeePicker";
-import { Command } from "../attendance/Command";
+import { timestamp } from "../../utils/localDateTime";
 import { field } from "../attendance/field";
-import { useData, post } from "../my-attendance/data";
-import { root, names, readRate, unit, rateCodes } from "./model";
-import { Decision, Dates, Filter } from "./shared";
-import { range, span, type Period } from "./period";
-import { Changes } from "./Changes";
-const url = root + "compensation/";
-type Rate = Period & {
-  id: number;
-  componentCode: string;
-  contractId: number;
-  rate: number;
-  decisionAssetId: number;
-};
+import { useData } from "../my-attendance/data";
+import { date } from "../my-attendance/format";
+import { names, rateCodes } from "./model";
+import { span } from "./period";
+import {
+  assignmentRate, assignmentStatus, compensationUrl, employeeName,
+  type AssignmentDetail, type AssignmentRow, type AssignmentWorkspace,
+} from "./assignmentData";
+import { AssignmentEditor } from "./AssignmentEditor";
+
+type Target = { employee: number; id: number };
+const workspaceUrl = compensationUrl + "workspace";
+const allFilters = { search:"",componentCode:"",effectiveOn:"" };
+
 export function Assignments() {
-  return <EmployeePicker>{(id) => <Rates key={id} id={id} />}</EmployeePicker>;
-}
-function Rates({ id }: { id: number }) {
-  const { account, can } = useAuth();
-  const [allowance, setAllowance] = useState("MEAL_ALLOWANCE");
-  const write =
-    account?.employeeId !== id &&
-    can("payroll.manage_compensation", nonSelfScopes);
-  const [on, filter] = useState(""),
-    [rev, refresh] = useState(0),
-    [notice, show] = useState(""),
-    [add, choose] = useState("");
-  const { data, state } = useData<Rate[]>(
-    url + "assignments?employeeId=" + id + (on ? "&effectiveOn=" + on : ""),
-    rev,
-  );
-  function done(s: string) {
-    show(s);
-    refresh((x) => x + 1);
-  }
-  return (
-    <section className="panel ws-panel">
-      <h2>Mức hưởng · Nhân viên #{id}</h2>
-      <Filter
-        onChange={(v) => {
-          filter(v);
-          show("");
-          refresh((x) => x + 1);
-        }}
-      />
-      {notice && <Alert type="success">{notice}</Alert>}
+  const { can } = useAuth();
+  const [filters, filter] = useState(allFilters);
+  const [pages, turn] = useState<number[]>([]);
+  const [target, select] = useState<Target>();
+  const [adding, add] = useState(false);
+  const [revision, refresh] = useState(0);
+  const [notice, notify] = useState("");
+  const { data,state } = useData<AssignmentWorkspace>(workspaceUrl + "?" + new URLSearchParams({
+    ...Object.fromEntries(Object.entries(filters).filter(([,value]) => value)),
+    limit:"15",
+    ...(pages.length ? { beforeId:String(pages.at(-1)) } : {}),
+  }),revision);
+  const done = (text: string) => {
+    notify(text);
+    refresh((n) => n+1);
+  };
+  const open = (value?: Target) => {
+    select(value);
+    window.scrollTo(0,0);
+  };
+  return <section className="pp-catalog" aria-label="Phân bổ lương và phụ cấp">
+    {notice && <Alert type="success" onClose={() => notify("")}>{notice}</Alert>}
+    {target ? <AssignmentDetails key={target.id + ":" + target.employee} target={target} revision={revision}
+      done={done} back={() => open()} open={(id) => open({ ...target,id })} /> : <>
+      <dl className="pp-overview-cards pp-assignment-cards">
+        <div className="panel"><dt>Phân bổ đang hiệu lực</dt><dd>{data?.active ?? "—"}</dd></div>
+        <div className="panel"><dt>Thay đổi sắp hiệu lực</dt><dd>{data?.future ?? "—"}</dd></div>
+        <div className="panel"><dt>Khoảng trống / chồng lấn</dt><dd>—</dd><small>Đối chiếu theo kỳ lương</small></div>
+      </dl>
+      {data && <small>Số liệu theo phạm vi đang xem tại ngày {date(data.businessDate)}.</small>}
+      <form className="panel pp-catalog-filters pp-assignment-filters" onSubmit={(event) => {
+        event.preventDefault();
+        const form = new FormData(event.currentTarget);
+        filter({ search:field(form,"search"),componentCode:field(form,"component"),effectiveOn:field(form,"on") });
+        turn([]);
+      }}>
+        <label>Nhân viên<input name="search" type="search" maxLength={150} defaultValue={filters.search} placeholder="Tên, mã hoặc ID nhân viên" /></label>
+        <label>Khoản trả<select name="component" aria-label="Khoản trả" defaultValue={filters.componentCode}>
+          <option value="">Tất cả</option>
+          {rateCodes.map((code) => <option key={code} value={code}>{names[code]}</option>)}
+        </select></label>
+        <label>Hiệu lực tại ngày<DateTimeField name="on" defaultValue={filters.effectiveOn} /></label>
+        <button type="submit" className="button button-secondary">Tra cứu</button>
+      </form>
+      {can("payroll.manage_compensation",nonSelfScopes) && <div>
+        <button type="button" className="button button-primary" onClick={() => add(true)}>Tạo phân bổ</button>
+      </div>}
       {state}
-      {data && (
-        <>
-          {write && (
-            <div className="ws-tools">
-              <button
-                className="button button-primary"
-                onClick={() => choose("BASE_SALARY")}
-              >
-                Gán lương cơ bản
-              </button>
-            </div>
-          )}
-          {write && (
-            <div className="ws-tools">
-              <label>
-                Loại phụ cấp
-                <select
-                  value={allowance}
-                  onChange={(e) => setAllowance(e.target.value)}
-                >
-                  {rateCodes.slice(1).map((k) => (
-                    <option value={k} key={k}>
-                      {names[k]}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <button
-                className="button button-secondary"
-                onClick={() => choose(allowance)}
-              >
-                Gán phụ cấp
-              </button>
-            </div>
-          )}
-          {!data.length && <p>Chưa có mức hưởng trong phạm vi tra cứu.</p>}
-          <h2>Phân đoạn theo hiệu lực</h2>
-          <small>
-            Đây là mức áp dụng từng khoảng, chưa tính tiền thực nhận theo công.
-          </small>
-          {[...data]
-            .sort(
-              (a, b) =>
-                a.componentCode.localeCompare(b.componentCode) ||
-                a.effectiveFrom.localeCompare(b.effectiveFrom),
-            )
-            .map((r) => (
-              <div key={r.id} className="pp-row">
-                <div>
-                  <strong>{names[r.componentCode]}</strong>
-                  <small>
-                    #{r.id} · Hợp đồng #{r.contractId}
-                  </small>
-                </div>
-                <strong>
-                  {Number.isSafeInteger(r.rate)
-                    ? r.rate.toLocaleString("vi-VN") +
-                      " ₫ / " +
-                      unit(r.componentCode)
-                    : "Mức tiền vượt giới hạn hiển thị chính xác"}
-                </strong>
-                <span>{span(r)}</span>
-                <div className="ws-tools">
-                  <small>Quyết định #{r.decisionAssetId}</small>
-                  <Changes
-                    path={url + "assignments/" + r.id}
-                    row={r}
-                    employee={id}
-                    label={names[r.componentCode]}
-                    done={done}
-                    write={write}
-                  />
-                </div>
-              </div>
-            ))}
-        </>
-      )}
-      {add && (
-        <Command
-          title={names[add] + " · Nhân viên #" + id}
-          close={() => choose("")}
-          done={done}
-          submit={async (f, _, reason) => {
-            const body = {
-              employeeId: id,
-              rate: readRate(field(f, "rate")),
-              ...range(f),
-              decisionAssetId: Number(field(f, "asset")),
-              reason,
-            };
-            const r = await post<{ id: number }>(
-              url +
-                (add === "BASE_SALARY" ? "base-salaries" : "allowances/" + add),
-              body,
-            );
-            return "Đã gán " + names[add] + " #" + r.id + ". " + span(body);
-          }}
-        >
-          <label>
-            Mức tiền (VND / {unit(add)})
-            <input name="rate" inputMode="numeric" required />
-          </label>
-          <Dates />
-          <Decision />
-          <small>
-            Hệ thống xác định hợp đồng bao phủ toàn bộ khoảng hiệu lực.
-          </small>
-        </Command>
-      )}
-    </section>
-  );
+      {data && (data.items.length ? <div className="panel pp-catalog-table">
+        <TableScroll label="Danh sách phân bổ lương và phụ cấp">
+          <table>
+            <thead><tr>{["Nhân viên","Hợp đồng","Khoản trả","Mức hưởng","Hiệu lực"].map((text) => <th key={text} scope="col">{text}</th>)}</tr></thead>
+            <tbody>{data.items.map((row) => {
+              const item = row.assignment;
+              return <tr key={item.id}>
+                <td><button type="button" className="text-button" aria-label={"Xem phân bổ #" + item.id}
+                  onClick={() => open({ employee:item.employeeId,id:item.id })}>{employeeName(row.employee)}</button><small>#{item.id}</small></td>
+                <td>{item.contractId ? "Hợp đồng #" + item.contractId : "—"}</td>
+                <td>{names[item.componentCode] ?? item.componentCode}</td>
+                <td>{assignmentRate(row.rateText,item.componentCode)}</td>
+                <td>{span(item)}<small>{assignmentStatus(item,filters.effectiveOn || data.businessDate)}</small></td>
+              </tr>;
+            })}</tbody>
+          </table>
+        </TableScroll>
+        <Pagination label="Phân trang mức hưởng" onPrevious={pages.length ? () => turn(pages.slice(0,-1)) : undefined}
+          onNext={data.nextBeforeId != null ? () => turn([...pages,data.nextBeforeId!]) : undefined}>
+          Trang {pages.length+1}
+        </Pagination>
+      </div> : <>
+        <EmptyState title="Không có phân bổ phù hợp" description="Kiểm tra nhân viên, khoản trả hoặc ngày tra cứu." />
+        {!!pages.length && <Pagination label="Phân trang mức hưởng" onPrevious={() => turn(pages.slice(0,-1))}>Trang {pages.length+1}</Pagination>}
+      </>)}
+      <Alert type="info">Mức lương và phụ cấp được ghi theo quyết định đã lưu và khoảng hiệu lực của nhân viên.</Alert>
+    </>}
+    {adding && <AssignmentEditor close={() => add(false)} done={(text,employee,id) => {
+      done(text);
+      if (id) open({ employee,id });
+    }} />}
+  </section>;
+}
+
+function AssignmentDetails({ target,revision,done,back,open }: {
+  target: Target; revision: number; done: (notice: string) => void; back: () => void; open: (id: number) => void;
+}) {
+  const { data,state } = useData<AssignmentDetail>(workspaceUrl + "/" + target.id + "?employeeId=" + target.employee,revision);
+  const [operation, change] = useState<"revise" | "end">();
+  return <>
+    <div><button type="button" className="button button-secondary" onClick={back}>Về danh sách phân bổ</button></div>
+    {state}
+    {data && <>
+      <h2>{employeeName(data.row.employee)}</h2>
+      <AssignmentFacts row={data.row} />
+      <Alert type="info">Hợp đồng phải bao phủ toàn bộ khoảng hiệu lực. Hệ thống kiểm lại tình trạng làm việc, quyết định lương và kỳ đã khóa khi ghi nhận.</Alert>
+      <div className="ws-tools">
+        {data.canChange && <>
+          <button type="button" className="button button-primary" onClick={() => change("revise")}>Tạo mức kế tiếp</button>
+          <button type="button" className="button button-secondary" onClick={() => change("end")}>Kết thúc hiệu lực</button>
+        </>}
+        {data.predecessorId != null && <button type="button" className="text-button" onClick={() => open(data.predecessorId!)}>
+          Xem mức trước #{data.predecessorId}
+        </button>}
+      </div>
+      <AssignmentHistory detail={data} open={open} />
+      {operation && <AssignmentEditor operation={operation} current={data.row} close={() => change(undefined)}
+        done={(text,_,id) => { done(text); if (id) open(id); }} />}
+    </>}
+  </>;
+}
+
+function AssignmentFacts({ row }: { row: AssignmentRow }) {
+  const item = row.assignment;
+  return <dl className="panel pp-catalog-facts">
+    <div><dt>Khoản trả</dt><dd>{names[item.componentCode] ?? item.componentCode}</dd></div>
+    <div><dt>Mức đã ghi</dt><dd>{assignmentRate(row.rateText,item.componentCode)}</dd></div>
+    <div><dt>Hợp đồng nguồn</dt><dd>{item.contractId ? "Hợp đồng #" + item.contractId : "—"}</dd></div>
+    <div><dt>Hiệu lực</dt><dd>{span(item)}</dd></div>
+    <div><dt>Phân bổ</dt><dd>#{item.id}</dd></div>
+    <div><dt>Chứng từ quyết định</dt><dd>#{item.decisionAssetId}</dd></div>
+    <div><dt>Người ghi nhận</dt><dd>Tài khoản #{item.decidedById}</dd></div>
+    <div><dt>Thời điểm ghi nhận</dt><dd>{timestamp(item.decidedAt)}</dd></div>
+  </dl>;
+}
+
+const eventLabels: Record<string,string> = {
+  COMPENSATION_ASSIGN:"Tạo phân bổ", COMPENSATION_END:"Kết thúc hiệu lực", COMPENSATION_REVISE:"Tạo mức kế tiếp",
+};
+
+function AssignmentHistory({ detail,open }: { detail: AssignmentDetail; open: (id: number) => void }) {
+  return <section className="pp-catalog" aria-label="Lịch sử phân bổ">
+    <h2>Lịch sử thay đổi</h2>
+    {detail.events.length ? <div className="panel pp-catalog-table">
+      <TableScroll label="Lịch sử thay đổi mức hưởng">
+        <table>
+          <thead><tr>{["Thao tác","Người thực hiện / Thời điểm","Lý do / Chứng từ","Hiệu lực / Liên kết"].map((text) =>
+            <th key={text} scope="col">{text}</th>)}</tr></thead>
+          <tbody>{detail.events.map((event,index) => <tr key={event.occurredAt + index}>
+            <td>{eventLabels[event.action] ?? event.action}</td>
+            <td>{event.actorId == null ? "—" : "Tài khoản #" + event.actorId}<small>{timestamp(event.occurredAt)}</small></td>
+            <td>{event.reason}<small>Chứng từ #{event.decisionAssetId ?? detail.row.assignment.decisionAssetId}</small></td>
+            <td>{event.effectiveTo ? "Đến trước " + date(event.effectiveTo) : "—"}
+              {event.successorId != null && <small><button type="button" className="text-button" onClick={() => open(event.successorId!)}>
+                Xem mức kế tiếp #{event.successorId}
+              </button></small>}</td>
+          </tr>)}</tbody>
+        </table>
+      </TableScroll>
+    </div> : <EmptyState title="Chưa có sự kiện thay đổi đã lưu" description="Chi tiết trên hiển thị phân bổ hiện có." />}
+  </section>;
 }

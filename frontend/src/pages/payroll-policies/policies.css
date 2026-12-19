@@ -88,8 +88,27 @@
 .pp-catalog-filters label { min-width: 0; }
 .pp-catalog-dialog .modal { width: min(680px,100%); }
 .pp-catalog-dialog input[readonly] { background: var(--surface-soft, #f2f5fa); }
+.pp-assignment-cards { grid-template-columns: repeat(3,minmax(0,1fr)); }
+.pp-assignment-filters { grid-template-columns: minmax(0,2fr) repeat(2,minmax(0,1fr)) auto; align-items: end; }
+.pp-assignment-form-grid, .pp-assignment-compare {
+  display: grid;
+  grid-template-columns: repeat(2,minmax(0,1fr));
+  gap: 12px;
+}
+.pp-assignment-compare { background: var(--surface-soft, #f2f5fa); }
+.pp-assignment-person { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: end; gap: 8px; }
+.pp-assignment-dialog .am-detail { overflow: visible; }
+.pp-assignment-dialog .am-detail > .ws-tools {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  padding-block: 10px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
 @media (max-width: 760px) {
   .pp-overview-cards, .pp-catalog-facts { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .pp-assignment-filters { grid-template-columns: repeat(2,minmax(0,1fr)); }
 }
 @media (max-width: 580px) {
   .pp-catalog-filters, .pp-catalog-revision { grid-template-columns: minmax(0,1fr); }

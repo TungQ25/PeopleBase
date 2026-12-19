@@ -45,7 +45,9 @@ function Workspace() {
       <PageHeader
         title="Chính sách lương và phúc lợi"
         description={tab === "Khoản trả" ? selected ? "Chi tiết khoản trả · " + selected
-          : "Tra cứu danh mục thu nhập và khấu trừ." : "Tra cứu cấu hình, mức hưởng và thời gian áp dụng."}
+          : "Tra cứu danh mục thu nhập và khấu trừ."
+          : tab === "Mức hưởng" ? "Tra cứu mức lương, phụ cấp và các khoảng hiệu lực theo nhân viên."
+            : "Tra cứu cấu hình, mức hưởng và thời gian áp dụng."}
       />
       <nav className="page-tabs" aria-label="Cấu hình lương">
         {tabs.map((t) => (

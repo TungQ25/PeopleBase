@@ -52,4 +52,12 @@ public final class CompensationDtos {
                         LocalDate effectiveTo, Long decisionAssetId, Long successorId) {}
 
     public record History(Assignment assignment, List<Event> events) {}
+
+    public record WorkspaceFilter(@Positive Long employeeId, @Size(max=150) String search,
+                                  String componentCode, LocalDate effectiveOn, @Positive Long beforeId,
+                                  @Min(1) @Max(100) Integer limit) {}
+    public record EmployeeLabel(long id, String code, String name) {}
+    public record WorkspaceRow(Assignment assignment, String rateText, EmployeeLabel employee) {}
+    public record Workspace(LocalDate businessDate, long active, long future, List<WorkspaceRow> items, Long nextBeforeId) {}
+    public record AssignmentDetail(WorkspaceRow row, List<Event> events, Long predecessorId, boolean canChange) {}
 }

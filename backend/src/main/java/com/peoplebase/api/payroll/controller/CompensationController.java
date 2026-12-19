@@ -24,6 +24,16 @@ public class CompensationController {
         return queries.list(employeeId, componentCode, effectiveOn, actor.getName());
     }
 
+    @GetMapping("/workspace")
+    public Workspace workspace(@Valid @ModelAttribute WorkspaceFilter filter,Authentication actor) {
+        return queries.workspace(filter,actor.getName());
+    }
+
+    @GetMapping("/workspace/{id}")
+    public AssignmentDetail detail(@PathVariable long id,@RequestParam long employeeId,Authentication actor) {
+        return queries.detail(employeeId,id,actor.getName());
+    }
+
     @GetMapping("/assignments/{id}/history")
     public History history(@PathVariable long id, @RequestParam long employeeId, Authentication actor) {
         return queries.history(employeeId, id, actor.getName());

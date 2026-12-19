@@ -2538,15 +2538,34 @@ class ManualAttendanceIntegrationTests {
         compensationService.end(phone, new End(employee, DAY, cut, decision, "Stop"), OWNER);
         String path = "/api/payroll/compensation/assignments";
         String history = path + "/" + first + "/history";
+        String workspace = "/api/payroll/compensation/workspace";
         String actor = member();
         String emp = Long.toString(employee);
         mvc.perform(get(path).param("employeeId", emp)).andExpect(status().isUnauthorized());
         grant(actor, "ORGANIZATION", CompensationFoundation.MANAGE);
         grant(actor, "ORGANIZATION", "payroll.view");
         grant(actor, "SELF", CompensationFoundation.VIEW);
+        mvc.perform(get(workspace).with(user(actor))).andExpect(status().isForbidden());
         for (String url : List.of(path, history))
             mvc.perform(get(url).param("employeeId", emp).with(user(actor))).andExpect(status().isForbidden());
         grant(actor, "ORGANIZATION", CompensationFoundation.VIEW);
+        mvc.perform(get(workspace).param("employeeId",emp).param("limit","1").with(user(actor)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.active").value(0))
+                .andExpect(jsonPath("$.future").value(3))
+                .andExpect(jsonPath("$.items[0].assignment.id").value(second))
+                .andExpect(jsonPath("$.items[0].employee.name").doesNotExist())
+                .andExpect(jsonPath("$.items[0].rateText").value("1"))
+                .andExpect(jsonPath("$.nextBeforeId").value(second));
+        mvc.perform(get(workspace).param("search","#"+emp).param("beforeId",Long.toString(second))
+                        .param("effectiveOn",DAY.toString()).with(user(actor)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(2));
+        mvc.perform(get(workspace+"/"+first).param("employeeId",emp).with(user(actor)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.canChange").value(false))
+                .andExpect(jsonPath("$.events[1].successorId").value(second));
+        mvc.perform(get(workspace+"/"+second).param("employeeId",emp).with(user(actor)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.canChange").value(true))
+                .andExpect(jsonPath("$.predecessorId").value(first));
         mvc.perform(get(path).param("employeeId", emp).with(user(actor)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(3))
                 .andExpect(jsonPath("$[0].id").value(second)).andExpect(jsonPath("$[1].id").value(first))
@@ -2597,10 +2616,19 @@ class ManualAttendanceIntegrationTests {
         String path = "/api/payroll/compensation/assignments";
         String history = path + "/" + id + "/history";
         String emp = Long.toString(employee);
+        String workspace = "/api/payroll/compensation/workspace";
+        mvc.perform(get(workspace).param("employeeId",emp).param("limit","1").with(user(actor)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(0))
+                .andExpect(jsonPath("$.future").value(0)).andExpect(jsonPath("$.nextBeforeId").doesNotExist());
+        mvc.perform(get(workspace+"/"+id).param("employeeId",emp).with(user(actor)))
+                .andExpect(status().isNotFound());
         mvc.perform(get(path).param("employeeId", emp).param("effectiveOn", DAY.minusDays(1).toString())
                 .with(user(actor))).andExpect(status().isForbidden());
         mvc.perform(get(history).param("employeeId", emp).with(user(actor))).andExpect(status().isForbidden());
         grant(actor, "ORGANIZATION", CompensationFoundation.VIEW_PROTECTED);
+        mvc.perform(get(workspace+"/"+id).param("employeeId",emp).with(user(actor)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.row.assignment.id").value(id))
+                .andExpect(jsonPath("$.canChange").value(false));
         mvc.perform(get(history).param("employeeId", emp).with(user(actor))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.assignment.id").value(id)).andExpect(jsonPath("$.events.length()").value(0));
     }

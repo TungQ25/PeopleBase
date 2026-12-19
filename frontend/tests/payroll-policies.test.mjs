@@ -9,6 +9,7 @@ import {
 } from "../src/pages/payroll-policies/model.ts";
 import { postLoginPath } from "../src/routes/navigation.ts";
 import { componentName, componentSource, filterCatalog } from "../src/pages/payroll-policies/catalogData.ts";
+import { assignmentRate, assignmentStatus, readAssignmentRate } from "../src/pages/payroll-policies/assignmentData.ts";
 
 test("payroll access follows the specific read grant and its scope", () => {
   const path = "/payroll-policies";
@@ -54,6 +55,17 @@ test("pay rates accept whole VND including explicit zero", () => {
     assert.throws(() => readRate(text));
   assert.equal(unit("MEAL_ALLOWANCE"), "ngày đủ điều kiện");
   assert.equal(unit("PHONE_ALLOWANCE"), "tháng");
+});
+test("compensation assignments retain exact VND and use an exclusive end date", () => {
+  assert.equal(readAssignmentRate("0000"),"0");
+  assert.equal(readAssignmentRate("900719925474099301"),"900719925474099301");
+  assert.equal(assignmentRate("900719925474099301","BASE_SALARY"),"900.719.925.474.099.301 ₫ / tháng");
+  for (const rate of ["", "-1", "1.1", "1e6", "12,000", "9999999999999999999"])
+    assert.throws(() => readAssignmentRate(rate));
+  const segment = { effectiveFrom:"2027-01-05", effectiveTo:"2027-02-01" };
+  assert.equal(assignmentStatus(segment,"2027-01-04"),"Sắp hiệu lực");
+  assert.equal(assignmentStatus(segment,"2027-01-05"),"Đang hiệu lực");
+  assert.equal(assignmentStatus(segment,"2027-02-01"),"Hết hiệu lực");
 });
 test("source policy covers the whole interval including open ends", () => {
   const s = { effectiveFrom: "2027-01-01", effectiveTo: "2027-02-01" };
