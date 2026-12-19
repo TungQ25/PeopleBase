@@ -41,7 +41,11 @@ class LeavePolicyGuard {
     }
 
     LocalDate businessDate() {
-        return calendar.businessDateContext(clock).date();
+        return businessTime().date();
+    }
+
+    BusinessDateContext businessTime() {
+        return calendar.businessDateContext(clock);
     }
 
     void target(Access actor, Long employee, LocalDate date) {

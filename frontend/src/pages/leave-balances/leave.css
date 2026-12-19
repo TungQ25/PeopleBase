@@ -149,6 +149,68 @@
   overflow-wrap: anywhere;
 }
 
+.annual-meta,
+.annual-preview {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0;
+}
+
+.annual-preview {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.annual-meta dt,
+.annual-preview dt {
+  color: var(--muted);
+  font-size: var(--font-small);
+}
+
+.annual-meta dd,
+.annual-preview dd {
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.annual-section {
+  padding: 16px;
+}
+
+.annual-section p,
+.annual-section ul {
+  margin: 0;
+}
+
+.annual-person-link {
+  text-align: start;
+  padding: 0;
+}
+
+.annual-dialog-context {
+  display: grid;
+  gap: 6px;
+  font-size: var(--font-small);
+}
+
+.annual-dialog-context > span {
+  font-weight: 600;
+}
+
+.annual-dialog-context > p {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--canvas);
+  color: var(--muted);
+}
+
+@media (max-width: 560px) {
+  .annual-meta {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 @media (max-width: 660px) {
   .leave-assignment-filters {
     grid-template-columns: minmax(0, 1fr);

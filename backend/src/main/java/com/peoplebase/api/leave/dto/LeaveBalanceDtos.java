@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonAnySetter;
 import jakarta.validation.constraints.*;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.Instant;
 import java.util.UUID;
 import java.util.List;
 
@@ -44,4 +45,16 @@ public final class LeaveBalanceDtos {
             BigDecimal entitled, BigDecimal carryForward, BigDecimal adjustment, BigDecimal pending,
             BigDecimal priorYearPendingReserve, BigDecimal used, BigDecimal available,
             boolean closed, List<Issue> issues) {}
+
+    public record AnnualEmployee(long id, String code, String name) {}
+    public record AnnualRow(AnnualEmployee employee, Balance balance) {}
+    public record AnnualRoster(List<AnnualRow> items, int total, int page, int size, LocalDate businessDate) {}
+    public record AnnualPolicy(String code, String name, int revisionNo, LocalDate basisDate) {}
+    public record AnnualEntry(long entryNo, String kind, LocalDate businessDate, Instant recordedAt,
+            BigDecimal amount, BigDecimal availableBefore, BigDecimal availableAfter, Long reversedEntry,
+            boolean correction, long actorId, String reason) {}
+    public record AnnualOpening(long actorId, Instant recordedAt, String reason) {}
+    public record AnnualWorkspace(AnnualEmployee employee, LocalDate businessDate, String timezone, LocalDate yearStart,
+            LocalDate nextYearStart, AnnualPolicy policy, String initializationBlocker, boolean canAdjust,
+            Balance balance, List<AnnualEntry> entries, AnnualOpening opening) {}
 }

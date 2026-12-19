@@ -1,6 +1,5 @@
 import { useState } from "react";
 import { Alert } from "../../components/Common";
-import { DateTimeField } from "../../components/DateTimeField";
 import { useAuth } from "../../context/AuthContext";
 import { timestamp } from "../../utils/localDateTime";
 import { Command } from "../attendance/Command";
@@ -29,58 +28,38 @@ type Row = Entry & {
 };
 type Props = EmployeeProps & {
   url: string;
-  annual?: boolean;
-  closed?: boolean;
 };
 export function Ledger({
   url,
   id,
   revision,
   done,
-  annual = false,
-  closed = false,
 }: Props) {
   const { can, account } = useAuth();
   const { data, state } = useData<Row[]>(url + "/history", revision);
-  const [edit, set] = useState<Row | "new">(),
+  const [edit, set] = useState<Row>(),
     [page, turn] = useState(0);
-  const permission = annual
-    ? "leave.adjust_balance"
-    : "leave.adjust_compensatory";
   const allowed =
-    can(permission, ["ORGANIZATION"]) && account?.employeeId !== id && !closed;
-  const amount = (n: number) => (annual ? n + " ngày" : seconds(n));
+    can("leave.adjust_compensatory", ["ORGANIZATION"]) && account?.employeeId !== id;
   const reversed = new Set(data?.map((e) => e.reversedEntry));
   const reverse =
-    edit && edit !== "new" && entryAction(edit, annual, reversed) === "reverse";
-  const title = reverse
-    ? "Đảo giao dịch"
-    : annual
-      ? "Điều chỉnh quỹ"
-      : "Giảm nghỉ bù";
+    edit && entryAction(edit, false, reversed) === "reverse";
+  const title = reverse ? "Đảo giao dịch" : "Giảm nghỉ bù";
   return (
     <>
       <div className="ws-tools">
         <h3>Lịch sử biến động</h3>
-        {annual && allowed && data && (
-          <button
-            className="button button-secondary"
-            onClick={() => set("new")}
-          >
-            Điều chỉnh quỹ
-          </button>
-        )}
       </div>
       {state}
       {data && !data.length && <p>Chưa có giao dịch.</p>}
       {data?.slice(page * 10, page * 10 + 10).map((r) => {
-        const action = entryAction(r, annual, reversed);
+        const action = entryAction(r, false, reversed);
         return (
           <details key={r.entryNo}>
             <summary>
               #{r.entryNo} · {names[r.kind] ?? r.kind} ·{" "}
               {r.amount > 0 ? "+" : ""}
-              {amount(r.amount)} · Còn {amount(r.availableAfter)}
+              {seconds(r.amount)} · Còn {seconds(r.availableAfter)}
             </summary>
             <p>
               Ngày nghiệp vụ {date(r.businessDate)} · Ghi nhận{" "}
@@ -128,28 +107,6 @@ export function Ledger({
               reason,
               evidenceAssetId: Number(field(f, "asset")),
             };
-            if (annual) {
-              const days = Number(field(f, "days"));
-              if (edit === "new" && !days)
-                throw new Error("Số ngày điều chỉnh phải khác 0.");
-              const result = await post<{ entryNo: number; available: number }>(
-                url + (edit === "new" ? "/adjustments" : "/reversals"),
-                {
-                  ...common,
-                  ...(edit === "new"
-                    ? { days, businessDate: field(f, "day") }
-                    : { entryNo: edit.entryNo }),
-                },
-              );
-              return (
-                title +
-                " thành công · Giao dịch #" +
-                result.entryNo +
-                " · Khả dụng " +
-                amount(result.available)
-              );
-            }
-            if (edit === "new") throw new Error("Cần chọn giao dịch nguồn.");
             const result = await post<{ availableSeconds: number }>(
               url + "/adjustments",
               {
@@ -163,52 +120,20 @@ export function Ledger({
             return (
               title +
               " thành công · Khả dụng " +
-              amount(result.availableSeconds)
+              seconds(result.availableSeconds)
             );
           }}
         >
-          {edit === "new" ? (
-            <>
-              <label>
-                Ngày nghiệp vụ
-                <DateTimeField name="day" required />
-              </label>
-              <label>
-                Số ngày tăng (+) hoặc giảm (−)
-                <input
-                  type="number"
-                  name="days"
-                  step="0.5"
-                  min="-99999999.5"
-                  max="99999999.5"
-                  required
-                />
-              </label>
-            </>
+          <p>Giao dịch #{edit.entryNo} · {seconds(edit.amount)}</p>
+          {reverse ? (
+            <Alert type="warning">
+              Ghi giao dịch ngược {seconds(-edit.amount)} và giữ nguyên lịch sử gốc.
+            </Alert>
           ) : (
-            <>
-              <p>
-                Giao dịch #{edit.entryNo} · {amount(edit.amount)}
-              </p>
-              {reverse ? (
-                <Alert type="warning">
-                  Ghi giao dịch ngược {amount(-edit.amount)} và giữ nguyên lịch
-                  sử gốc.
-                </Alert>
-              ) : (
-                <label>
-                  Thời lượng giảm (giây)
-                  <input
-                    type="number"
-                    name="seconds"
-                    min="0.000000000001"
-                    step="any"
-                    max={edit.amount}
-                    required
-                  />
-                </label>
-              )}
-            </>
+            <label>
+              Thời lượng giảm (giây)
+              <input type="number" name="seconds" min="0.000000000001" step="any" max={edit.amount} required />
+            </label>
           )}
           <label>
             ID minh chứng đã lưu

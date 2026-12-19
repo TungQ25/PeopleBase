@@ -58,6 +58,7 @@ class LeavePolicyIntegrationTests {
 
     @Autowired LeavePolicyService policies;
     @Autowired LeaveBalanceService balances;
+    @Autowired AnnualBalanceDirectory annualDirectory;
     @Autowired LeaveRequestService requests;
     @Autowired LeaveWorkflowService workflow;
     @Autowired CompensatoryLeaveService comp;
@@ -319,6 +320,47 @@ class LeavePolicyIntegrationTests {
         assertThatThrownBy(() -> balances.execute(employee,YEAR.plusYears(1),
                 new Accrue(UUID.randomUUID(),YEAR.plusYears(1),BigDecimal.TEN,BigDecimal.TEN,evidence(),"future"),OWNER))
                 .isInstanceOf(BusinessRuleException.class);
+    }
+
+    @Test void annualWorkspaceAndVerifiedInitialization() throws Exception {
+        long employee = employee(true);
+        var start = TODAY.withDayOfYear(1);
+        String url = "/api/leave/employees/" + employee + "/annual-balances/" + start;
+        var opening = new Open(UUID.randomUUID(), "verified opening");
+        var body = """
+                {"requestKey":"%s","reason":"verified opening"}
+                """.formatted(opening.requestKey());
+        mvc.perform(post(url + "/initialize").with(user(OWNER)).contentType("application/json").content(body))
+                .andExpect(status().isConflict());
+        assignments.assign(employee, new Assign(policy().id(), null, TODAY, "fixture"), OWNER);
+        var preview = balances.workspace(employee, start, OWNER);
+        assertThat(preview.initializationBlocker()).isNull();
+        assertThat(preview.balance()).isNull();
+        assertThat(preview.policy().basisDate()).isEqualTo(TODAY);
+        var code = preview.employee().code();
+        assertThat(annualDirectory.list(start.getYear(), null, code, 0, 10, OWNER).total()).isZero();
+        mvc.perform(post(url + "/initialize").with(user(OWNER)).contentType("application/json").content(body))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.available").value(0));
+        assertThat(balances.initialize(employee, start, opening, OWNER).outcome()).isEqualTo("OPENED");
+        assertThatThrownBy(() -> balances.initialize(employee, start, new Open(UUID.randomUUID(), "duplicate"), OWNER))
+                .isInstanceOf(ConflictException.class);
+        assertThat(annualDirectory.list(start.getYear(), null, code, 0, 10, OWNER).items()).hasSize(1);
+
+        var first = balances.execute(employee, start, new Adjust(UUID.randomUUID(), TODAY, BigDecimal.ONE, evidence(), "adjust"), OWNER);
+        balances.execute(employee, start, new Reverse(UUID.randomUUID(), first.entryNo(), evidence(), "reverse"), OWNER);
+        var detail = balances.workspace(employee, start, OWNER);
+        assertThat(detail.balance().available()).isEqualByComparingTo("0");
+        assertThat(detail.entries()).hasSize(2);
+        assertThat(detail.entries().getFirst().availableBefore()).isEqualByComparingTo("1");
+        assertThat(detail.entries().getFirst().reversedEntry()).isEqualTo(first.entryNo());
+        assertThat(detail.opening().reason()).isEqualTo("verified opening");
+
+        var admin = member();
+        grant(admin, "ORGANIZATION", "leave.administer_balance");
+        assertThat(balances.workspace(employee, start, admin).canAdjust()).isFalse();
+        assertThatThrownBy(() -> annualDirectory.list(null, null, null, 0, 10, admin))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> balances.workspace(hrHead, start, admin)).isInstanceOf(AccessDeniedException.class);
     }
 
     @Test void verifiedMonthlyAccrualUsesLastPolicyAndThreshold() {

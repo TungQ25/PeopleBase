@@ -42,7 +42,8 @@ export default function LeaveBalances() {
         description={active === "Chính sách"
           ? "Thiết lập mức phép năm, tích lũy theo tháng và hạn mức chuyển năm."
           : active === "Phân công" ? "Phân công chính sách phép năm theo ngày hiệu lực và xem lịch sử."
-            : "Cấu hình loại nghỉ, chính sách và số dư phép của nhân viên."}
+            : active === "Quỹ phép năm" ? "Quỹ phép đã ghi nhận theo từng năm phép của nhân viên."
+              : "Cấu hình loại nghỉ, chính sách và số dư phép của nhân viên."}
         action={canOpenApprovals && (
           <Link className="button button-secondary" to={approvals.to}>
             {approvals.label}
@@ -82,9 +83,7 @@ export default function LeaveBalances() {
           <Assignments revision={revision} done={done} />
         )}
         {active === "Quỹ phép năm" && (
-          <EmployeePicker>
-            {(id) => <Annual id={id} revision={revision} done={done} />}
-          </EmployeePicker>
+          <Annual revision={revision} done={done} />
         )}
         {active === "Quỹ nghỉ bù" && (
           <EmployeePicker>

@@ -1,261 +1,131 @@
-import { Ledger } from "./Ledger";
-import { useEffect, useState } from "react";
-import { useAuth } from "../../context/AuthContext";
-import { request, ApiRequestError } from "../../api/client";
-import { Alert, LoadingState } from "../../components/Common";
+import { useState } from "react";
+import { EmptyState, Pagination, TableScroll } from "../../components/Common";
 import { DateTimeField } from "../../components/DateTimeField";
-import { Command } from "../attendance/Command";
+import { useAuth } from "../../context/AuthContext";
+import type { EmployeeDirectory } from "../../types";
 import { field } from "../attendance/field";
-import { message, post } from "../my-attendance/data";
-import { date, nextDate } from "../my-attendance/format";
-import type { EmployeeProps } from "./Assignments";
-type Balance = {
-  yearStart: string;
-  nextYearStart: string;
-  entitled: number;
-  carryForward: number;
-  adjustment: number;
-  pending: number;
-  priorYearPendingReserve: number;
-  used: number;
-  available: number;
-  closed: boolean;
-  issues: { operation: string; basisDate: string; code: string }[];
-};
-type Decision = { outcome: string; available: number; entryNo: number | null };
-const labels: Record<string, string> = {
-  OPENED: "Đã khởi tạo quỹ",
-  POSTED: "Đã ghi giao dịch",
-  BELOW_THRESHOLD: "Chưa đạt ngưỡng tích lũy",
-  ISSUE_POLICY: "Thiếu chính sách hợp lệ",
-  ISSUE_EMPLOYMENT: "Cần xác minh quan hệ lao động",
-  ISSUE_EVIDENCE: "Chưa đủ minh chứng",
-};
-const actions = {
-  open: "Khởi tạo quỹ",
-  accruals: "Tích lũy tháng",
-  "carry-forward": "Chuyển phép năm trước",
-};
-export function Annual(props: EmployeeProps) {
-  const [start, set] = useState(""),
-    [attempt, refresh] = useState(0);
+import { useData } from "../my-attendance/data";
+import { date } from "../my-attendance/format";
+import { AnnualAccount } from "./AnnualAccount";
+import { AnnualInitialize } from "./AnnualDialogs";
+import { employeeLabel } from "./assignmentData";
+import { days, signedDays, type AnnualRoster, type AnnualSelection } from "./annualData";
+import type { Props } from "./Policies";
+
+export function Annual({ revision, done }: Props) {
+  const { can } = useAuth();
+  const directory = can("employee.view");
+  const [filters, setFilters] = useState(new URLSearchParams());
+  const [page, turn] = useState(0);
+  const [selected, select] = useState<AnnualSelection>();
+  const [opening, showOpen] = useState<AnnualSelection | "new">();
+  const query = new URLSearchParams(filters);
+  query.set("page", String(page));
+  const roster = useData<AnnualRoster>(directory && !selected ? "/api/leave/annual-balances?" + query : null, revision);
+  const employeeDirectory = useData<Pick<EmployeeDirectory, "units">>(directory && !selected ? "/api/employees?size=1" : null);
+  const departments = new Map(employeeDirectory.data?.units.map((unit) => [unit.departmentId, unit.departmentName]));
+  const data = roster.data;
+
+  function navigate(selection: AnnualSelection | undefined) {
+    select(selection);
+    window.scrollTo(0, 0);
+  }
+
   return (
     <>
-      <form
-        className="ws-tools"
-        onSubmit={(e) => {
-          e.preventDefault();
-          set(field(new FormData(e.currentTarget), "start"));
-          refresh((n) => n + 1);
-        }}
-      >
-        <label>
-          Ngày đầu kỳ phép
-          <DateTimeField name="start" required />
-        </label>
-        <button className="button button-primary">Xem quỹ năm</button>
-      </form>
-      {start && (
-        <Account
-          {...props}
-          key={start + "-" + props.revision + "-" + attempt}
-          start={start}
-        />
-      )}
-    </>
-  );
-}
-function Account({
-  id,
-  done,
-  start,
-  revision,
-}: EmployeeProps & { start: string }) {
-  const url = "/api/leave/employees/" + id + "/annual-balances/" + start;
-  const { account } = useAuth();
-  const [balance, set] = useState<Balance | null>(),
-    [error, fail] = useState(""),
-    [action, choose] = useState<keyof typeof actions>();
-  const canWrite = account?.employeeId !== id;
-  useEffect(() => {
-    const c = new AbortController();
-    request<Balance>(url, { signal: c.signal })
-      .then((b) => {
-        if (!c.signal.aborted) set(b);
-      })
-      .catch((e) => {
-        if (c.signal.aborted) return;
-        if (
-          e instanceof ApiRequestError &&
-          e.status === 404 &&
-          e.message.includes("Chưa khởi tạo")
-        )
-          set(null);
-        else fail(message(e));
-      });
-    return () => c.abort();
-  }, [url]);
-  if (error) return <Alert>{error}</Alert>;
-  if (balance === undefined) return <LoadingState label="Đang tải quỹ…" />;
-  return (
-    <>
-      <h3>
-        Kỳ phép từ {date(start)}{" "}
-        {balance && "đến " + date(nextDate(balance.nextYearStart, -1))}
-      </h3>
-      {balance ? (
-        <>
-          <div className="summary-grid">
-            {Object.entries({
-              "Được hưởng": balance.entitled,
-              "Chuyển sang": balance.carryForward,
-              "Điều chỉnh": balance.adjustment,
-              "Đang giữ chỗ": balance.pending,
-              "Giữ từ năm trước": balance.priorYearPendingReserve,
-              "Đã dùng": balance.used,
-              "Khả dụng": balance.available,
-            }).map(([name, value]) => (
-              <div key={name}>
-                {name}
-                <strong>{value} ngày</strong>
-              </div>
-            ))}
-          </div>
-          {balance.issues.map((i, n) => (
-            <Alert type="warning" key={n}>
-              {date(i.basisDate)} · {labels[i.code] ?? i.code} · {i.operation}
-            </Alert>
-          ))}
-          <Ledger
-            key={revision}
-            id={id}
-            revision={revision}
-            done={done}
-            url={url}
-            annual
-            closed={balance.closed}
-          />
-          {balance.closed ? (
-            <p>Đã chốt chuyển phép.</p>
-          ) : (
-            canWrite && (
-              <div className="ws-tools">
-                <button
-                  className="button button-secondary"
-                  onClick={() => choose("accruals")}
-                >
-                  Tích lũy tháng
-                </button>
-                <button
-                  className="button button-secondary"
-                  onClick={() => choose("carry-forward")}
-                >
-                  Chuyển phép năm trước
-                </button>
-              </div>
-            )
-          )}
-        </>
+      {selected ? (
+        <AnnualAccount key={selected.id + "/" + selected.start} selection={selected} revision={revision} done={done}
+          back={() => navigate(undefined)} initialize={() => showOpen(selected)} />
       ) : (
-        <>
-          <p>Chưa khởi tạo kỳ phép.</p>
-          {canWrite && (
-            <button
-              className="button button-primary"
-              onClick={() => choose("open")}
-            >
-              Khởi tạo quỹ
-            </button>
+        <section className="annual-account" aria-label="Danh sách quỹ phép năm">
+          {directory ? (
+            <form className="leave-assignment-filters"
+              onReset={() => { setFilters(new URLSearchParams()); turn(0); }}
+              onSubmit={(event) => {
+                event.preventDefault();
+                const next = new URLSearchParams();
+                for (const [key, value] of new FormData(event.currentTarget)) {
+                  if (String(value).trim()) next.set(key, String(value).trim());
+                }
+                setFilters(next);
+                turn(0);
+              }}>
+              <label>Tìm kiếm<input type="search" name="search" placeholder="Tên hoặc mã nhân viên" maxLength={150} /></label>
+              <label>Năm bắt đầu kỳ phép<input type="number" name="year" placeholder="Tất cả năm" min="1" max="9998" step="1" /></label>
+              <label>
+                Phòng ban hiện tại
+                <select name="departmentId">
+                  <option value="">Tất cả trong phạm vi</option>
+                  {[...departments].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+                </select>
+              </label>
+              <div className="leave-assignment-filter-actions">
+                <button type="submit" className="button button-secondary">Áp dụng bộ lọc</button>
+                <button type="reset" className="text-button">Xóa bộ lọc</button>
+              </div>
+            </form>
+          ) : (
+            <form className="leave-assignment-toolbar" onSubmit={(event) => {
+              event.preventDefault();
+              const form = new FormData(event.currentTarget);
+              const id = Number(field(form, "employee"));
+              const start = field(form, "start");
+              if (Number.isSafeInteger(id) && id > 0 && start) navigate({ id, start });
+            }}>
+              <label>ID nhân viên<input name="employee" type="number" min="1" step="1" required /></label>
+              <label>Ngày đầu năm phép<DateTimeField name="start" required /></label>
+              <button type="submit" className="button button-secondary">Tra cứu quỹ</button>
+            </form>
           )}
-        </>
+          {employeeDirectory.state}
+          <div>
+            <button type="button" className="button button-primary" onClick={() => showOpen("new")}>Khởi tạo quỹ phép năm</button>
+          </div>
+          {roster.state}
+          {data && (data.items.length ? (
+            <TableScroll className="leave-type-table" label="Các quỹ phép năm đã ghi nhận">
+              <table>
+                <thead>
+                  <tr>
+                    {["Nhân viên", "Năm phép", "Tích lũy", "Chuyển sang", "Điều chỉnh", "Đã dùng", "Đang giữ chỗ", "Khả dụng"].map((label) => (
+                      <th scope="col" key={label}>{label}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.items.map(({ employee, balance }) => (
+                    <tr key={balance.entitlementId}>
+                      <td>
+                        <button type="button" className="text-button annual-person-link"
+                          aria-label={"Xem quỹ " + employeeLabel(employee) + " từ " + date(balance.yearStart)}
+                          onClick={() => navigate({ id: employee.id, start: balance.yearStart })}>{employee.name}</button>
+                        <small>{employee.code}</small>
+                      </td>
+                      <td>Từ {date(balance.yearStart)}<small>Đến trước {date(balance.nextYearStart)}</small></td>
+                      <td>{days(balance.entitled)}</td>
+                      <td>{days(balance.carryForward)}</td>
+                      <td>{signedDays(balance.adjustment)}</td>
+                      <td>{days(balance.used)}</td>
+                      <td>{days(balance.pending)}</td>
+                      <td><strong>{days(balance.available)}</strong></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </TableScroll>
+          ) : <EmptyState title="Không có quỹ phép phù hợp" description="Thử thay đổi bộ lọc hoặc khởi tạo kỳ phép cho nhân viên đủ điều kiện." />)}
+          {data && (page > 0 || data.total > data.size) && (
+            <Pagination label="Phân trang quỹ phép"
+              onPrevious={page > 0 ? () => turn(page - 1) : undefined}
+              onNext={(page + 1) * data.size < data.total ? () => turn(page + 1) : undefined}>
+              Trang {page + 1} / {Math.max(1, Math.ceil(data.total / data.size))} · {data.total} kỳ phép
+            </Pagination>
+          )}
+        </section>
       )}
-      {action && (
-        <Command
-          title={actions[action] + " · Nhân viên #" + id}
-          close={() => choose(undefined)}
-          done={done}
-          submit={async (f, requestKey, reason) => {
-            const data =
-              action === "accruals"
-                ? {
-                    month: field(f, "month") + "-01",
-                    scheduledDays: Number(field(f, "scheduled")),
-                    qualifyingDays: Number(field(f, "eligible")),
-                    evidenceAssetId: Number(field(f, "asset")),
-                  }
-                : undefined;
-            if (data && data.qualifyingDays > data.scheduledDays)
-              throw new Error(
-                "Ngày đủ điều kiện không được vượt số ngày theo lịch.",
-              );
-            const r = await post<Decision>(url + "/" + action, {
-              requestKey,
-              reason,
-              ...data,
-            });
-            return (
-              (labels[r.outcome] ?? r.outcome) +
-              (r.entryNo ? " #" + r.entryNo : "") +
-              " · Khả dụng " +
-              r.available +
-              " ngày."
-            );
-          }}
-        >
-          <p>Ngày đầu kỳ {date(start)}</p>
-          {action === "open" && (
-            <p>
-              Khởi tạo quỹ trống. Số phép được ghi nhận riêng theo tháng đủ điều
-              kiện.
-            </p>
-          )}
-          {action === "accruals" && (
-            <>
-              <label>
-                Tháng đã kết thúc
-                <DateTimeField kind="month" name="month" required />
-              </label>
-              <label>
-                Ngày theo lịch chuẩn
-                <input
-                  type="number"
-                  name="scheduled"
-                  required
-                  min="0.5"
-                  step="0.5"
-                  max="31"
-                />
-              </label>
-              <label>
-                Ngày đủ điều kiện
-                <input
-                  type="number"
-                  name="eligible"
-                  required
-                  min="0"
-                  step="0.5"
-                  max="31"
-                />
-              </label>
-              <label>
-                ID minh chứng đã lưu
-                <input
-                  type="number"
-                  min="1"
-                  name="asset"
-                  required
-                  max={Number.MAX_SAFE_INTEGER}
-                />
-              </label>
-            </>
-          )}
-          {action === "carry-forward" && (
-            <Alert type="warning">
-              Chuyển số dư hợp lệ từ kỳ liền trước theo hạn mức và chốt kỳ
-              nguồn. Xác minh các khoản giữ chỗ trước khi tiếp tục.
-            </Alert>
-          )}
-        </Command>
+      {opening && (
+        <AnnualInitialize initial={opening === "new" ? undefined : opening} close={() => showOpen(undefined)}
+          opened={navigate} done={done} />
       )}
     </>
   );

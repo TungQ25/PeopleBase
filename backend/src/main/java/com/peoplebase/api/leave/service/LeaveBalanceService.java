@@ -4,6 +4,7 @@ import com.peoplebase.api.leave.dto.BalanceEntry;
 
 import com.peoplebase.api.attendance.repository.AssignmentSourceRepository;
 import com.peoplebase.api.auth.service.AuthorizationService;
+import com.peoplebase.api.auth.service.AuthorizationService.Access;
 import com.peoplebase.api.common.exception.*;
 import com.peoplebase.api.employee.entity.Employee;
 import com.peoplebase.api.employee.enums.EmployeeStatus;
@@ -22,6 +23,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.validation.annotation.Validated;
+import org.springframework.security.access.AccessDeniedException;
 
 import static com.peoplebase.api.leave.enums.LeaveBalanceTransactionType.*;
 import static com.peoplebase.api.leave.service.LeavePolicyGuard.ANNUAL;
@@ -53,6 +55,7 @@ public class LeaveBalanceService {
     }
 
     private record Posting(LeavePolicyGuard.Command context, Account account, Command input, String operation) {}
+    private record Initialization(AnnualPolicy policy, String blocker, LocalDate basis) {}
 
     @Transactional(readOnly=true, isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public Balance balance(Long employee, LocalDate start, String username) {
@@ -70,7 +73,10 @@ public class LeaveBalanceService {
 
     private Balance summarize(Long employee, LocalDate start, AuthorizationService.Access actor,
                               String permission, String protectedPermission) {
-        var account = load(employee, start, false);
+        return summarize(load(employee, start, false), employee, actor, permission, protectedPermission);
+    }
+
+    private Balance summarize(Account account, Long employee, Access actor, String permission, String protectedPermission) {
         BigDecimal earned = ZERO, carried = ZERO, adjusted = ZERO, pending = ZERO, used = ZERO;
         var outcomes = journal.outcomes(account.id());
         for (var row : account.rows()) {
@@ -100,13 +106,20 @@ public class LeaveBalanceService {
             if (!auth.canEmployee(actor, permission, protectedPermission, employee, issue.basisDate())) throw AuthorizationService.denied();
         }
         boolean closed = journal.closed(account.id());
-        return new Balance(account.id(), start, account.year().getNextYearStart(), earned, carried, adjusted,
+        return new Balance(account.id(), account.year().getYearStart(), account.year().getNextYearStart(), earned, carried, adjusted,
                 closed ? ZERO : pending, closed ? pending : ZERO, used, account.available(), closed, issues);
     }
 
     public Decision execute(Long employee, LocalDate start, @NotNull @Valid Command input, String username) {
-        if (start.getYear() < 1 || start.getYear() > 9998)
-            throw new BusinessRuleException("Ngày đầu kỳ không hợp lệ.");
+        return execute(employee, start, input, username, false);
+    }
+
+    public Decision initialize(Long employee, LocalDate start, @NotNull @Valid Open input, String username) {
+        return execute(employee, start, input, username, true);
+    }
+
+    private Decision execute(Long employee, LocalDate start, Command input, String username, boolean verifyInitialization) {
+        validateYear(start);
         String operation = switch (input) {
             case Open o -> "OPEN";
             case Accrue a -> "ACCRUAL";
@@ -128,6 +141,13 @@ public class LeaveBalanceService {
                 throw new ConflictException("Không thể mở quỹ phép năm cho đối tượng hoặc loại nghỉ này.");
             if (years.findByEmployeeIdAndYearStart(employee,start).isPresent())
                 throw new ConflictException("Kỳ phép đã tồn tại.");
+            LocalDate basis = start;
+            if (verifyInitialization) {
+                var context = initialization(ctx.actor(), employee, start, ctx.time().date(), true);
+                if (context.blocker() != null) throw new ConflictException(context.blocker());
+                basis = context.basis();
+                guard.checkTarget(ctx, ctx.actor(), basis);
+            }
             var year = new LeaveEntitlement();
             year.setEmployeeId(employee);
             year.setLeaveTypeCode(ANNUAL);
@@ -135,8 +155,10 @@ public class LeaveBalanceService {
             year.setNextYearStart(start.plusYears(1));
             year.setCreatedById(ctx.actor().accountId());
             years.saveAndFlush(year);
-            return finish(new Posting(ctx, new Account(year,List.of()), input, operation), start, "OPENED", null,
-                    Map.of("nextYearStart", year.getNextYearStart().toString()));
+            var details = new LinkedHashMap<String,String>();
+            details.put("nextYearStart", year.getNextYearStart().toString());
+            if (verifyInitialization) details.put("policyCheckedOn", basis.toString());
+            return finish(new Posting(ctx, new Account(year,List.of()), input, operation), start, "OPENED", null, details);
         }
         var account = load(employee, start, true);
         var post = new Posting(ctx, account, input, operation);
@@ -157,6 +179,80 @@ public class LeaveBalanceService {
             if (journal.closed(year.getId())) throw new ConflictException("Kỳ nguồn đã chốt chuyển phép.");
         }
         return new Account(year, ledger.findByIdEntitlementIdOrderByIdEntryNoAsc(year.getId()));
+    }
+
+    @Transactional(readOnly=true, isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public AnnualWorkspace workspace(Long id, LocalDate start, String username) {
+        validateYear(start);
+        var actor = guard.access(username, ADMIN);
+        guardHistoryDate(actor, id, start);
+        var employee = em.find(Employee.class, id);
+        if (employee == null) throw new ResourceNotFoundException("Không tìm thấy nhân viên.");
+        boolean named = auth.canEmployee(actor, "employee.view", "employee.view_protected", id, actor.date());
+        var person = new AnnualEmployee(id, named ? employee.getEmployeeCode() : null,
+                named ? employee.getFirstName() + " " + employee.getLastName() : null);
+        var time = guard.businessTime();
+        var year = years.findByEmployeeIdAndYearStart(id, start).orElse(null);
+        var type = em.find(LeaveType.class, ANNUAL);
+        boolean active = type != null && type.getStatus() == LeaveType.Status.ACTIVE;
+        var context = initialization(actor, id, start, time.date(), active);
+        if (year == null) return new AnnualWorkspace(person, time.date(), time.timezone(), start, start.plusYears(1), context.policy(),
+                context.blocker(), false, null, List.of(), null);
+
+        var account = new Account(year, ledger.findByIdEntitlementIdOrderByIdEntryNoAsc(year.getId()));
+        var balance = summarize(account, id, actor, ADMIN, PROTECTED);
+        boolean canAdjust = !balance.closed() && !id.equals(actor.employeeId()) && actor.hasOrganization(ADJUST)
+                && auth.canEmployee(actor, ADJUST, PROTECTED, id, start);
+        var entries = account.rows().reversed().stream().map(row -> new AnnualEntry(row.getId().getEntryNo(),
+                row.getTransactionKind().name(), row.getBusinessDate(), row.getPostedAt(), row.getDays(),
+                row.getAvailableBefore(), row.getAvailableAfter(), row.getReversesEntryNo(), row.getCorrectionKey() != null,
+                row.getActorId(), row.getReason())).toList();
+        String reason = em.createQuery("""
+                select a.reason from AuditLog a where a.entityType = 'LeaveEntitlement'
+                and a.entityId = :id and a.action = 'LEAVE_BALANCE_OPEN' and a.reason is not null order by a.id
+                """, String.class).setParameter("id", year.getId()).setMaxResults(1).getResultStream().findFirst().orElse(null);
+        return new AnnualWorkspace(person, time.date(), time.timezone(), start, year.getNextYearStart(), context.policy(),
+                "Kỳ phép đã tồn tại.", canAdjust, balance, entries,
+                new AnnualOpening(year.getCreatedById(), year.getCreatedAt(), reason));
+    }
+
+    private Initialization initialization(Access actor, Long employee, LocalDate start, LocalDate today, boolean active) {
+        var last = start.plusYears(1).minusDays(1);
+        LocalDate basis = today.isBefore(start) ? start : today.isAfter(last) ? last : today;
+        var departure = sources.approvedLastWorkingDates(employee);
+        if (departure.size() > 1 || (!departure.isEmpty() && departure.getFirst().getLastWorkingDate() == null))
+            return new Initialization(null, "Chưa xác minh được ngày làm việc cuối.", basis);
+        if (!departure.isEmpty() && departure.getFirst().getLastWorkingDate().isBefore(basis))
+            basis = departure.getFirst().getLastWorkingDate();
+        if (!auth.canEmployee(actor, ADMIN, PROTECTED, employee, basis))
+            return new Initialization(null, "Phạm vi hiện hành không bao phủ ngày đối chiếu chính sách.", basis);
+        var join = em.find(Employee.class, employee).getActualJoinDate();
+        if (basis.isBefore(start) || join == null || join.isAfter(basis) || sources.hasUnpublishedPlan(employee, basis))
+            return new Initialization(null, "Chưa xác minh được quan hệ lao động trong kỳ phép.", basis);
+        var assignment = source(employee, basis).orElse(null);
+        var policy = assignment == null ? null : policies.findById(assignment.getPolicyId()).orElse(null);
+        var reference = policy == null ? null : new AnnualPolicy(policy.getCode(), policy.getName(), policy.getRevisionNo(), basis);
+        String blocker = employee.equals(actor.employeeId()) ? "Bạn cần người có quyền khác khởi tạo quỹ cho mình."
+                : !active || isCeo(employee, start) || isCeo(employee, basis) ? "Đối tượng hoặc loại nghỉ chưa đủ điều kiện khởi tạo."
+                : start.isAfter(today.plusYears(1)) ? "Ngày đầu kỳ vượt quá phạm vi khởi tạo năm kế tiếp."
+                : reference == null ? "Chưa có chính sách phép năm đã xác minh tại ngày đối chiếu."
+                : years.existsByEmployeeIdAndYearStartLessThanAndNextYearStartGreaterThan(employee, start.plusYears(1), start)
+                    ? "Kỳ phép đã tồn tại hoặc giao với một kỳ đang có." : null;
+        return new Initialization(reference, blocker, basis);
+    }
+
+    private void validateYear(LocalDate start) {
+        if (start.getYear() < 1 || start.getYear() > 9998)
+            throw new BusinessRuleException("Ngày đầu kỳ không hợp lệ.");
+    }
+
+    Optional<Balance> visibleBalance(LeaveEntitlement year, Access actor) {
+        try {
+            guardHistoryDate(actor, year.getEmployeeId(), year.getYearStart());
+            return Optional.of(summarize(year.getEmployeeId(), year.getYearStart(), actor, ADMIN, PROTECTED));
+        } catch (AccessDeniedException ex) {
+            return Optional.empty();
+        }
     }
 
     private Decision accrue(Posting post, Accrue input) {
