@@ -154,11 +154,30 @@ public class CompensatoryJournal {
                 """,(rs,n) -> new Balance(employee,rs.getBigDecimal(1),rs.getBigDecimal(2),rs.getBigDecimal(3)),employee,employee);
     }
 
+    public boolean hasAccount(long employee) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+                "select exists(select from compensatory_leave_accounts where employee_id=?)", Boolean.class, employee));
+    }
+
+    public List<Policy> policies() {
+        return jdbc.query("""
+                select id,code,revision_no,day_context,effective_from,effective_to,credit_minutes_per_ot_minute,approved_at
+                from compensatory_policies order by day_context,code,revision_no desc
+                """, (rs,n) -> new Policy(new PolicyReference(rs.getLong(1),rs.getString(2),rs.getInt(3)),rs.getString(4),
+                rs.getObject(5,LocalDate.class),rs.getObject(6,LocalDate.class),rs.getBigDecimal(7),rs.getTimestamp(8).toInstant()));
+    }
+
     public List<BalanceEntry> history(long employee) {
+        return movements(employee).stream().map(Movement::entry).toList();
+    }
+
+    public List<Movement> movements(long employee) {
         return jdbc.query("""
                 select l.entry_no,l.entry_kind,l.recorded_at,l.delta_seconds,
                     l.available_after::numeric*60+l.remainder_after as available_seconds,
-                    l.adjustment_source_no,l.reverses_entry_no,l.reason,
+                    l.available_before::numeric*60+l.remainder_before as before_seconds,
+                    l.adjustment_source_no,l.reverses_entry_no,l.reason,l.actor_id,l.leave_request_id,
+                    o.id as confirmation_id,p.id as policy_id,p.code,p.revision_no,
                     coalesce(o.work_date,(select (l.recorded_at at time zone s.business_timezone)::date
                         from organization_settings s where s.approved_at is not null
                         and s.effective_period @> (l.recorded_at at time zone s.business_timezone)::date)) as basis_date
@@ -167,13 +186,59 @@ public class CompensatoryJournal {
                     and parent.entry_no=l.adjustment_source_no
                 left join compensatory_leave_ledger original on original.employee_id=parent.employee_id
                     and original.entry_no=parent.adjustment_source_no
+                left join compensatory_reconciliations r on r.employee_id=l.employee_id and r.entry_no=l.entry_no
                 left join overtime_confirmation_versions o on o.employee_id=l.employee_id
-                    and o.id=coalesce(l.confirmation_id,parent.confirmation_id,original.confirmation_id)
+                    and o.id=coalesce(r.confirmation_id,l.confirmation_id,parent.confirmation_id,original.confirmation_id)
+                left join overtime_windows w on w.id=o.window_id
+                left join compensatory_policies p on p.id=case when r.entry_no is not null then w.compensatory_policy_id
+                    else coalesce(l.comp_policy_id,parent.comp_policy_id,original.comp_policy_id) end
                 where l.employee_id=? order by l.entry_no desc
-                """, (rs,n) -> new BalanceEntry(rs.getLong("entry_no"),rs.getString("entry_kind"),
-                rs.getObject("basis_date",LocalDate.class),rs.getTimestamp("recorded_at").toInstant(),
-                rs.getBigDecimal("delta_seconds"),rs.getBigDecimal("available_seconds"),
-                rs.getObject("adjustment_source_no",Long.class),rs.getObject("reverses_entry_no",Long.class),
-                false,rs.getString("reason")), employee);
+                """, (rs,n) -> {
+            var entry = new BalanceEntry(rs.getLong("entry_no"),rs.getString("entry_kind"),
+                    rs.getObject("basis_date",LocalDate.class),rs.getTimestamp("recorded_at").toInstant(),
+                    rs.getBigDecimal("delta_seconds"),rs.getBigDecimal("available_seconds"),
+                    rs.getObject("adjustment_source_no",Long.class),rs.getObject("reverses_entry_no",Long.class),
+                    false,rs.getString("reason"));
+            var policy = rs.getObject("policy_id",Long.class);
+            return new Movement(entry,rs.getBigDecimal("before_seconds"),rs.getLong("actor_id"),
+                    rs.getObject("confirmation_id",Long.class),rs.getObject("leave_request_id",Long.class),
+                    policy == null ? null : new PolicyReference(policy,rs.getString("code"),rs.getInt("revision_no")));
+        }, employee);
+    }
+
+    public record Candidate(long id, int version, LocalDate day, Instant recordedAt, PolicyReference policy,
+                            BigDecimal rate, BigDecimal confirmed, BigDecimal expected, BigDecimal net,
+                            boolean creditable, boolean reconcilable) {}
+
+    public List<Candidate> candidates(long employee) {
+        return jdbc.query("""
+                select b.confirmation_id,b.version_no,b.work_date,v.confirmed_at,p.id,p.code,p.revision_no,
+                    b.credit_minutes_per_ot_minute,
+                    case when b.compensation_outcome='COMPENSATORY_LEAVE' then b.confirmed_seconds end confirmed_seconds,
+                    coalesce(r.expected_seconds,b.credit_seconds,0) expected,
+                    coalesce(r.net_seconds,overtime_credit_net(b.detail_id)) net,
+                    (v.outcome_status='CONFIRMED' and b.compensation_outcome='COMPENSATORY_LEAVE'
+                        and b.confirmed_seconds>0 and b.posting_id is null and p.approved_at<=v.confirmed_at
+                        and exists(select from overtime_approvals a where a.request_id=b.request_id)
+                        and not exists(select from overtime_unconfirmation_events e
+                            where e.detail_id=b.detail_id and e.confirmation_no=b.version_no)
+                        and not exists(select from overtime_postings g where g.detail_id=b.detail_id
+                            and g.compensation_type='PAID' and g.posting_kind='GRANT'
+                            and not exists(select from overtime_postings x where x.reverses_posting_id=g.id))) creditable,
+                    r.confirmation_id is not null reconcilable
+                from overtime_benefit_sources b
+                join overtime_confirmation_versions v on v.id=b.confirmation_id
+                left join compensatory_policies p on p.id=b.compensatory_policy_id and p.effective_period @> b.work_date
+                left join compensatory_reconciliation_sources r on r.confirmation_id=b.confirmation_id
+                where b.employee_id=? and not b.blocked and overtime_live_calculation(b.calculation_id)
+                  and (b.credit_seconds>0 or r.net_seconds>0)
+                order by b.work_date desc,b.confirmation_id desc
+                """, (rs,n) -> {
+            var policy = rs.getObject(5,Long.class);
+            return new Candidate(rs.getLong(1),rs.getInt(2),rs.getObject(3,LocalDate.class),
+                    rs.getTimestamp(4).toInstant(),policy == null ? null : new PolicyReference(policy,rs.getString(6),rs.getInt(7)),
+                    rs.getBigDecimal(8),rs.getBigDecimal(9),rs.getBigDecimal(10),rs.getBigDecimal(11),
+                    rs.getBoolean(12),rs.getBoolean(13));
+        }, employee);
     }
 }

@@ -2,7 +2,11 @@ package com.peoplebase.api.leave.dto;
 
 import jakarta.validation.constraints.*;
 import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
 import java.util.UUID;
+import com.peoplebase.api.leave.dto.LeaveBalanceDtos.AnnualEmployee;
 
 public final class CompensatoryLeaveDtos {
     private CompensatoryLeaveDtos() {}
@@ -34,4 +38,18 @@ public final class CompensatoryLeaveDtos {
                                  BigDecimal deltaSeconds, BigDecimal availableSeconds) {}
     public record ReconciliationSource(long confirmationId, BigDecimal expectedSeconds, BigDecimal netSeconds,
                                        BigDecimal deltaSeconds, BigDecimal availableSeconds, BigDecimal usedSeconds) {}
+
+    public record AccountRow(AnnualEmployee employee, Balance balance) {}
+    public record Roster(List<AccountRow> items, int total, int page, int size) {}
+    public record PolicyReference(long id, String code, int revisionNo) {}
+    public record Policy(PolicyReference reference, String dayContext, LocalDate effectiveFrom,
+                         LocalDate effectiveTo, BigDecimal rate, Instant approvedAt) {}
+    public record Policies(LocalDate businessDate, List<Policy> items) {}
+    public record Movement(BalanceEntry entry, BigDecimal availableBefore, long actorId,
+                           Long confirmationId, Long leaveRequestId, PolicyReference policy) {}
+    public record Workspace(AnnualEmployee employee, String timezone, Balance balance, List<Movement> history) {}
+    public record OtSource(long confirmationId, int versionNo, LocalDate workDate, Instant confirmedAt,
+                           PolicyReference policy, BigDecimal rate, BigDecimal confirmedSeconds,
+                           String expectedSeconds, String netSeconds, String deltaSeconds,
+                           boolean canCredit, boolean canReconcile) {}
 }

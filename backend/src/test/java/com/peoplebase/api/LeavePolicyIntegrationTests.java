@@ -58,6 +58,7 @@ class LeavePolicyIntegrationTests {
 
     @Autowired LeavePolicyService policies;
     @Autowired LeaveBalanceService balances;
+    @Autowired AnnualBalanceDirectory annualDirectory;
     @Autowired LeaveRequestService requests;
     @Autowired LeaveWorkflowService workflow;
     @Autowired CompensatoryLeaveService comp;
@@ -65,6 +66,7 @@ class LeavePolicyIntegrationTests {
     @Autowired com.peoplebase.api.overtime.service.OvertimeConfirmationService otConfirmations;
     @Autowired com.peoplebase.api.overtime.repository.CompensatoryLeaveRepository compLedger;
     @Autowired LeaveAssignmentService assignments;
+    @Autowired LeaveAssignmentQuery assignmentQuery;
     @Autowired TestClock clock;
     @Autowired Flyway flyway;
     @Autowired MockMvc mvc;
@@ -98,6 +100,8 @@ class LeavePolicyIntegrationTests {
     @Test void apiAndDerivedTerms() throws Exception {
         mvc.perform(get("/api/leave/types")).andExpect(status().isUnauthorized());
         mvc.perform(get("/api/leave/types").with(user(OWNER))).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(3));
+        mvc.perform(get("/api/leave/policies/workspace")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/leave/policies/workspace").with(user(member()))).andExpect(status().isForbidden());
         String body = """
                 {"code":"HTTP","name":"Annual","effectiveFrom":"2030-01-02","monthlyAccrualDays":1.5,
                 "maxCarryForwardDays":2.5,"reason":"fixture"}
@@ -109,6 +113,10 @@ class LeavePolicyIntegrationTests {
                     .andExpect(status().isBadRequest());
         mvc.perform(post("/api/leave/policies").with(user(OWNER)).contentType("application/json").content(body))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.annualEntitlementDays").value(18));
+        mvc.perform(get("/api/leave/policies/workspace").with(user(OWNER)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.businessDate").value(TODAY.toString()))
+                .andExpect(jsonPath("$.annualLeaveActive").value(true))
+                .andExpect(jsonPath("$.policies[?(@.code == 'HTTP')].code").value(org.hamcrest.Matchers.contains("HTTP")));
         mvc.perform(post("/api/leave/policies").with(user(OWNER)).contentType("application/json").content(body))
                 .andExpect(status().isConflict());
     }
@@ -136,16 +144,67 @@ class LeavePolicyIntegrationTests {
                 .isInstanceOf(BusinessRuleException.class);
     }
 
-    @Test void scopeAndProtectedTargets() {
+    @Test void scopeAndProtectedTargets() throws Exception {
         var actor = member();
         grant(actor, "SELF", "leave.manage_policy");
         grant(actor, "ORGANIZATION", "leave.manage_assignment");
         assertThatThrownBy(() -> policies.types(actor)).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> policies.workspace(actor)).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> assignmentQuery.roster(null, TODAY, null, 0, 10, actor))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(actor, "ORGANIZATION", "employee.view");
+        grant(actor, "ORGANIZATION", "employee.view_protected");
+        var hrCode = jdbc.queryForObject("select employee_code from employees where id=?", String.class, hrHead);
+        assertThat(assignmentQuery.roster(hrCode, TODAY, null, 0, 10, actor).items()).isEmpty();
+        mvc.perform(get("/api/leave/employees/" + hrHead + "/policy-assignments/workspace").with(user(actor)))
+                .andExpect(status().isForbidden());
         var request = new Assign(policy().id(), null, TODAY, "test");
         assertThatThrownBy(() -> assignments.assign(hrHead, request, actor)).isInstanceOf(AccessDeniedException.class);
         grant(actor, "ORGANIZATION", "leave.manage_assignment_protected");
-        assertThat(assignments.assign(hrHead, request, actor).employeeId()).isEqualTo(hrHead);
+        var hrAssignment = assignments.assign(hrHead, request, actor);
+        assertThat(hrAssignment.employeeId()).isEqualTo(hrHead);
+        assertThat(assignmentQuery.roster(hrCode, TODAY, null, 0, 10, actor).items()).hasSize(1);
+        assertThat(assignmentQuery.workspace(hrHead, actor).events()).hasSize(1);
         assertThatThrownBy(() -> assignments.assign(ceo, request, OWNER)).isInstanceOf(ConflictException.class);
+
+        String accrualReview = "/api/leave/employees/" + hrHead + "/annual-accruals/" + TODAY.withDayOfMonth(1);
+        String carryReview = "/api/leave/employees/" + hrHead + "/annual-balances/" + YEAR + "/carry-review";
+        grant(actor, "ORGANIZATION", "leave.administer_balance");
+        for (String link : List.of(accrualReview, carryReview)) {
+            mvc.perform(get(link).with(user(actor))).andExpect(status().isForbidden());
+        }
+        grant(actor, "ORGANIZATION", "leave.balance_protected");
+        mvc.perform(get(accrualReview).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.canRecord").value(false));
+        mvc.perform(get(carryReview).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.canRecord").value(false));
+    }
+
+    @Test void assignmentReviewKeepsFutureRequestSnapshot() throws Exception {
+        long employee = newFund();
+        var future = TODAY.plusDays(2);
+        shifts(employee, true, future);
+        var first = assignments.assign(employee, new Assign(policy().id(), null, TODAY, "initial"), OWNER);
+        recordBalance(employee, new Adjust(UUID.randomUUID(), TODAY, BigDecimal.TWO, evidence(), "fund"));
+        var request = requests.save(employee, null, draft(Type.ANNUAL_LEAVE, new Detail(future, Unit.DAY)), OWNER);
+        submit(request);
+
+        String url = "/api/leave/employees/" + employee + "/policy-assignments";
+        mvc.perform(get(url + "/" + first.id() + "/deactivation-review").with(user(OWNER)).param("effectiveTo", future.toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.blockingReason").isNotEmpty());
+        assertThatThrownBy(() -> assignments.close(employee, first.id(), new Close(future, "stop"), OWNER))
+                .isInstanceOf(ConflictException.class);
+
+        var next = assignments.assign(employee, new Assign(policy().id(), first.id(), future, "replace"), OWNER);
+        var roster = assignmentQuery.roster(null, future, AssignmentStatus.PENDING, 0, 100, OWNER);
+        assertThat(roster.items()).anyMatch(row -> row.employee().id() == employee && row.policy().id() == next.policyId());
+        var workspace = assignmentQuery.workspace(employee, OWNER);
+        assertThat(workspace.timeline()).hasSize(2);
+        assertThat(workspace.events()).extracting(AssignmentEvent::action)
+                .containsExactly("LEAVE_POLICY_REPLACED", "LEAVE_POLICY_ASSIGNED");
+        assertThat(workspace.events().getFirst().reason()).isEqualTo("replace");
+        assertThat(id("select policy_assignment_id from leave_requests where request_id=?", request.id())).isEqualTo(first.id());
+        assertThat(balances.balance(employee, YEAR, OWNER).pending()).isEqualByComparingTo("1");
     }
 
     @Test void closeHierarchyAndRevision() {
@@ -275,6 +334,47 @@ class LeavePolicyIntegrationTests {
                 .isInstanceOf(BusinessRuleException.class);
     }
 
+    @Test void annualWorkspaceAndVerifiedInitialization() throws Exception {
+        long employee = employee(true);
+        var start = TODAY.withDayOfYear(1);
+        String url = "/api/leave/employees/" + employee + "/annual-balances/" + start;
+        var opening = new Open(UUID.randomUUID(), "verified opening");
+        var body = """
+                {"requestKey":"%s","reason":"verified opening"}
+                """.formatted(opening.requestKey());
+        mvc.perform(post(url + "/initialize").with(user(OWNER)).contentType("application/json").content(body))
+                .andExpect(status().isConflict());
+        assignments.assign(employee, new Assign(policy().id(), null, TODAY, "fixture"), OWNER);
+        var preview = balances.workspace(employee, start, OWNER);
+        assertThat(preview.initializationBlocker()).isNull();
+        assertThat(preview.balance()).isNull();
+        assertThat(preview.policy().basisDate()).isEqualTo(TODAY);
+        var code = preview.employee().code();
+        assertThat(annualDirectory.list(start.getYear(), null, code, 0, 10, OWNER).total()).isZero();
+        mvc.perform(post(url + "/initialize").with(user(OWNER)).contentType("application/json").content(body))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.available").value(0));
+        assertThat(balances.initialize(employee, start, opening, OWNER).outcome()).isEqualTo("OPENED");
+        assertThatThrownBy(() -> balances.initialize(employee, start, new Open(UUID.randomUUID(), "duplicate"), OWNER))
+                .isInstanceOf(ConflictException.class);
+        assertThat(annualDirectory.list(start.getYear(), null, code, 0, 10, OWNER).items()).hasSize(1);
+
+        var first = balances.execute(employee, start, new Adjust(UUID.randomUUID(), TODAY, BigDecimal.ONE, evidence(), "adjust"), OWNER);
+        balances.execute(employee, start, new Reverse(UUID.randomUUID(), first.entryNo(), evidence(), "reverse"), OWNER);
+        var detail = balances.workspace(employee, start, OWNER);
+        assertThat(detail.balance().available()).isEqualByComparingTo("0");
+        assertThat(detail.entries()).hasSize(2);
+        assertThat(detail.entries().getFirst().availableBefore()).isEqualByComparingTo("1");
+        assertThat(detail.entries().getFirst().reversedEntry()).isEqualTo(first.entryNo());
+        assertThat(detail.opening().reason()).isEqualTo("verified opening");
+
+        var admin = member();
+        grant(admin, "ORGANIZATION", "leave.administer_balance");
+        assertThat(balances.workspace(employee, start, admin).canAdjust()).isFalse();
+        assertThatThrownBy(() -> annualDirectory.list(null, null, null, 0, 10, admin))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> balances.workspace(hrHead, start, admin)).isInstanceOf(AccessDeniedException.class);
+    }
+
     @Test void verifiedMonthlyAccrualUsesLastPolicyAndThreshold() {
         long employee = newFund();
         var first = assignments.assign(employee,new Assign(policy().id(),null,TODAY,"initial"),OWNER);
@@ -283,12 +383,26 @@ class LeavePolicyIntegrationTests {
         clock.day = YEAR.plusMonths(1);
         activate();
         long asset = evidence();
+        var review = balances.monthlyReview(employee,YEAR,OWNER);
+        assertThat(review.state()).isEqualTo("READY");
+        assertThat(review.policy().monthlyDays()).isEqualByComparingTo("1.5");
+        assertThat(review.history()).isEmpty();
+        assertThatThrownBy(() -> balances.monthlyReview(employee,YEAR,member())).isInstanceOf(AccessDeniedException.class);
         var below = new Accrue(UUID.randomUUID(),YEAR,new BigDecimal("20"),new BigDecimal("9.5"),asset,"verify");
         assertThat(recordBalance(employee,below).outcome()).isEqualTo("BELOW_THRESHOLD");
+        var noCredit = balances.monthlyReview(employee,YEAR,OWNER).history().getFirst();
+        assertThat(noCredit.entryNo()).isNull();
+        assertThat(noCredit.qualifyingDays()).isEqualByComparingTo("9.5");
         var eligible = new Accrue(UUID.randomUUID(),YEAR,new BigDecimal("20"),BigDecimal.TEN,asset,"verified");
         var result = recordBalance(employee,eligible);
         assertThat(result.available()).isEqualByComparingTo("1.5");
         assertThat(recordBalance(employee,eligible).entryNo()).isOne();
+        var posted = balances.monthlyReview(employee,YEAR,OWNER);
+        assertThat(posted.canRecord()).isFalse();
+        assertThat(posted.state()).isEqualTo("POSTED");
+        assertThat(posted.history()).extracting(ReviewDecision::outcome).containsExactly("POSTED", "BELOW_THRESHOLD");
+        assertThat(posted.history().getFirst().availableBefore()).isEqualByComparingTo("0");
+        assertThat(posted.history().getFirst().availableAfter()).isEqualByComparingTo("1.5");
         assertThat(id("select policy_id from leave_balance_transactions where entitlement_id=?",result.entitlementId())).isEqualTo(second.id());
         assertThatThrownBy(() -> recordBalance(employee,new Accrue(UUID.randomUUID(),YEAR,
                 BigDecimal.TEN,BigDecimal.TEN,asset,"again"))).isInstanceOf(ConflictException.class);
@@ -379,13 +493,22 @@ class LeavePolicyIntegrationTests {
             var source = recordBalance(employee,new Adjust(UUID.randomUUID(),TODAY,BigDecimal.TWO,evidence(),"verified"));
             balances.execute(employee,next,new Open(UUID.randomUUID(),"next"),OWNER);
             var carry = new Carry(UUID.randomUUID(),"confirmed");
+            assertThat(balances.carryReview(employee,next,OWNER).terms()).isNull();
             assertThatThrownBy(() -> balances.execute(employee,next,carry,OWNER)).isInstanceOf(BusinessRuleException.class);
             clock.day = next;
             activate();
+            var preview = balances.carryReview(employee,next,OWNER);
+            assertThat(preview.terms().cap()).isEqualByComparingTo(cap);
+            assertThat(preview.state()).isEqualTo("READY");
+            assertThat(preview.history()).isEmpty();
             var posted = balances.execute(employee,next,carry,OWNER);
             assertThat(posted.available()).isEqualByComparingTo(cap);
             assertThat(balances.execute(employee,next,carry,OWNER).available()).isEqualByComparingTo(cap);
             assertThat(balances.balance(employee,YEAR,OWNER).closed()).isTrue();
+            var frozen = balances.carryReview(employee,next,OWNER);
+            assertThat(frozen.state()).isEqualTo("POSTED");
+            assertThat(frozen.terms().policyCode()).isEqualTo(policy.code());
+            assertThat(frozen.history()).hasSize(1);
             assertThat(id("select policy_id from leave_year_transfers where source_id=?",source.entitlementId())).isEqualTo(policy.id());
             assertThatThrownBy(() -> recordBalance(employee,new Adjust(UUID.randomUUID(),TODAY,BigDecimal.ONE,evidence(),"closed")))
                     .isInstanceOf(ConflictException.class);
@@ -732,6 +855,7 @@ class LeavePolicyIntegrationTests {
         clock.day = next;
         balances.execute(employee,next,new Carry(UUID.randomUUID(),"carry"),OWNER);
         assertThat(balances.balance(employee,next,OWNER).carryForward()).isEqualByComparingTo("1");
+        assertThat(balances.carryReview(employee,next,OWNER).reserve().pending()).isEqualByComparingTo("1");
         balances.execute(employee,next,new Adjust(UUID.randomUUID(),next,BigDecimal.ONE.negate(),evidence(),"correction"),OWNER);
         var cancel = action(pending.version(),Operation.WITHDRAW);
         assertThatThrownBy(() -> workflow.act(employee,pending.id(),cancel,authorized("leave.create_for_others")))
@@ -740,6 +864,30 @@ class LeavePolicyIntegrationTests {
         assertThat(balances.balance(employee,YEAR,OWNER).priorYearPendingReserve()).isZero();
         assertThat(balances.balance(employee,next,OWNER).carryForward()).isEqualByComparingTo("1.5");
         assertThat(balances.balance(employee,next,OWNER).available()).isEqualByComparingTo("0.5");
+        var review = balances.carryReview(employee,next,OWNER);
+        assertThat(review.terms().initialCarry()).isEqualByComparingTo("1");
+        assertThat(review.reserve().releasedToTarget()).isEqualByComparingTo("0.5");
+        assertThat(review.reserve().pending()).isEqualByComparingTo("0");
+    }
+
+    @Test void approveOldPendingConsumesReserveWithoutIncreasingCarry() {
+        var pending = annual(TODAY);
+        var approver = authorized("leave.approve_hr");
+        var ready = route(pending, approver);
+        var next = YEAR.plusYears(1);
+        balances.execute(pending.employeeId(), next, new Open(UUID.randomUUID(),"next"), OWNER);
+        clock.day = next;
+        balances.execute(pending.employeeId(), next, new Carry(UUID.randomUUID(),"carry"), OWNER);
+        assertThat(balances.carryReview(pending.employeeId(),next,OWNER).reserve().pending()).isEqualByComparingTo("1");
+        var approve = action(ready.version(), Operation.APPROVE);
+        var approved = workflow.act(pending.employeeId(),pending.id(),approve,approver);
+        assertThat(approved.status()).isEqualTo("APPROVED");
+        assertThat(workflow.act(pending.employeeId(),pending.id(),approve,approver)).isEqualTo(approved);
+        var review = balances.carryReview(pending.employeeId(),next,OWNER);
+        assertThat(review.reserve().pending()).isEqualByComparingTo("0");
+        assertThat(review.reserve().consumed()).isEqualByComparingTo("1");
+        assertThat(review.reserve().releasedToTarget()).isEqualByComparingTo("0");
+        assertThat(balances.balance(pending.employeeId(),next,OWNER).available()).isEqualByComparingTo("1");
     }
 
     @Test void cancellationCannotCrossShiftStart() {
@@ -1014,6 +1162,45 @@ class LeavePolicyIntegrationTests {
         assertThat(id("select count(*) from overtime_postings where confirmation_id=?",input.confirmationId())).isOne();
     }
 
+    @Test void compWorkspaceShowsAuthorizedSourceAndCommittedMovement() throws Exception {
+        long employee = compEmployee();
+        var input = credit(employee,61,new BigDecimal("1.5"));
+        String path = "/api/leave/employees/"+employee+"/compensatory-balance";
+        String roster = "/api/leave/compensatory-balances";
+        String reader = authorized("leave.view_compensatory");
+        mvc.perform(get(roster).with(user(reader))).andExpect(status().isForbidden());
+        mvc.perform(get("/api/leave/compensatory-policies").with(user(reader))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[*].rate").isNotEmpty());
+        mvc.perform(get(path+"/workspace").with(user(reader))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.employee.name").doesNotExist()).andExpect(jsonPath("$.balance").doesNotExist());
+        mvc.perform(get(path+"/ot-sources").with(user(reader))).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].canCredit").value(false));
+        mvc.perform(get("/api/leave/employees/"+hrHead+"/compensatory-balance/workspace").with(user(reader)))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/api/leave/employees/"+hrHead+"/compensatory-balance/ot-sources").with(user(reader)))
+                .andExpect(status().isForbidden());
+        mvc.perform(get(path+"/ot-sources").with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].confirmationId").value(input.confirmationId()))
+                .andExpect(jsonPath("$[0].expectedSeconds").value("91.5"))
+                .andExpect(jsonPath("$[0].canCredit").value(true));
+        assertThat(id("select count(*) from compensatory_leave_accounts where employee_id=?",employee)).isZero();
+
+        comp.credit(employee,input,OWNER);
+        String code = jdbc.queryForObject("select employee_code from employees where id=?",String.class,employee);
+        mvc.perform(get(roster).with(user(OWNER)).param("search",code))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(1))
+                .andExpect(jsonPath("$.items[0].balance.availableSeconds").value(91.5));
+        mvc.perform(get(path+"/workspace").with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.history[0].availableBefore").value(0))
+                .andExpect(jsonPath("$.history[0].entry.availableAfter").value(91.5))
+                .andExpect(jsonPath("$.history[0].policy.revisionNo").value(1))
+                .andExpect(jsonPath("$.history[0].confirmationId").value(input.confirmationId()))
+                .andExpect(jsonPath("$.history[0].actorId").value(ownerId));
+        mvc.perform(get(path+"/ot-sources").with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].canCredit").value(false))
+                .andExpect(jsonPath("$[0].deltaSeconds").value("0"));
+    }
+
     @Test void compRejectReturnsBothShiftsWithoutAnnualFund() {
         long employee = compEmployee();
         comp.credit(employee,credit(employee,14400,BigDecimal.TWO),OWNER);
@@ -1027,7 +1214,7 @@ class LeavePolicyIntegrationTests {
         assertThat(id("select count(*) from leave_entitlements where employee_id=?",employee)).isZero();
     }
 
-    @Test void compUnavailableOrWrongEmployeeSourceNeverCreatesBalance() {
+    @Test void compUnavailableOrWrongEmployeeSourceNeverCreatesBalance() throws Exception {
         long employee = compEmployee();
         var input = credit(employee,3600,BigDecimal.ONE);
         long other = compEmployee();
@@ -1037,6 +1224,8 @@ class LeavePolicyIntegrationTests {
                 select detail_id,employee_id,'ELIGIBILITY',true,'reconcile source',? from overtime_confirmation_versions where id=?
                 """,ownerId,input.confirmationId());
         assertThatThrownBy(() -> comp.credit(employee,input,OWNER)).isInstanceOf(ConflictException.class);
+        mvc.perform(get("/api/leave/employees/"+employee+"/compensatory-balance/ot-sources").with(user(OWNER)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$").isEmpty());
         assertThat(id("select count(*) from compensatory_leave_accounts where employee_id in (?,?)",employee,other)).isZero();
     }
 
