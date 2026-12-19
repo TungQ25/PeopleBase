@@ -22,6 +22,7 @@ public final class OvertimeQueryDtos {
     public record LimitUsage(BigDecimal confirmedSeconds, BigDecimal committedSeconds) {}
     public record PersonalOverview(LocalDate businessDate, String timezone, YearMonth month, Totals totals,
                                    LimitPolicy policy, LimitUsage currentMonth, LimitUsage currentYear) {}
+    public record ManagementLimitUsage(LocalDate effectiveOn, LimitPolicy policy, LimitUsage month, LimitUsage year) {}
     public enum ConfirmationFilter { PENDING_CONFIRMATION, OVERDUE_CONFIRMATION, CONFIRMATION_EXCEPTION, CONFIRMED, CONFIRMED_NO_OVERTIME }
     public record ManagementFilter(YearMonth month, @Size(max=150) String search, @Positive Long departmentId,
                                    Status status, ConfirmationFilter confirmation, OvertimeCompensationType compensation,
@@ -42,6 +43,14 @@ public final class OvertimeQueryDtos {
                          boolean evidenceMatched, String compensationState) {}
     public record Issue(String source, long id, Long detailId, String code, boolean blocking, String reason,
                         Instant createdAt, Long resolvedBy, Instant resolvedAt, String resolutionReason) {}
+    public enum IssueSource { OVERTIME, WORKFLOW, DEADLINE }
+    public enum IssueState { BLOCKING, OPEN, RESOLVED }
+    public record IssueFilter(@Size(max=150) String search, IssueSource source, IssueState state,
+                              IssueSource beforeSource, @Positive Long beforeId, @Min(1) @Max(100) Integer limit) {}
+    public record IssueCursor(IssueSource source, long id) {}
+    public record ManagementIssue(EmployeeLabel employee, long requestId, String requestCode, LocalDate workDate,
+                                  Issue issue, Long acknowledgementConfirmationId) {}
+    public record ManagementIssues(List<ManagementIssue> items, IssueCursor next) {}
     public record Request(long id, long employeeId, String requestCode, long requesterId, String reason,
                           String status, long version, Instant submittedAt, Long decisionId, Long decidedBy,
                           Instant decidedAt, String decision, String decisionReason, long policyId, int policyVersion,

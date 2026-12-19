@@ -126,6 +126,13 @@ public class OvertimePolicyStore {
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy chính sách OT."));
     }
 
+    public List<PolicySchedule> schedules() {
+        return jdbc.query("""
+                select id,code,name,revision_no,available_from from work_schedules order by code,revision_no desc
+                """,(r,n) -> new PolicySchedule(r.getLong("id"),r.getString("code"),r.getString("name"),
+                r.getInt("revision_no"),r.getObject("available_from",LocalDate.class)));
+    }
+
     public List<Policy> list(LocalDate on, String code) {
         return jdbc.query("""
                 select * from overtime_policies where (cast(? as date) is null or effective_period @> cast(? as date))
@@ -143,7 +150,7 @@ public class OvertimePolicyStore {
                 OvertimeCompensationType.valueOf(w.getString("compensation_type")),
                 w.getObject("start_time",LocalTime.class),w.getObject("end_time",LocalTime.class),
                 w.getBigDecimal("paid_multiplier")),w.getObject("compensatory_policy_id",Long.class),
-                w.getBigDecimal("credit_minutes_per_ot_minute")),id);
+                w.getBigDecimal("credit_minutes_per_ot_minute"),null,null),id);
         return new Policy(id,r.getString("code"),r.getInt("revision_no"),r.getString("name"),
                 r.getObject("effective_from",LocalDate.class),r.getObject("effective_to",LocalDate.class),
                 r.getInt("backdate_days"),r.getInt("confirmation_deadline_minutes"),r.getInt("max_details"),

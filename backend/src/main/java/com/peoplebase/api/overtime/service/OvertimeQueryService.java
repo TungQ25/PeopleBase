@@ -71,7 +71,22 @@ public class OvertimeQueryService {
     public PersonalOverview personalOverview(YearMonth month, String username) {
         var actor = selfViewer(username);
         var time = calendar.businessDateContext(clock);
-        var today = time.date();
+        return overview(month,actor,actor.employeeId(),time.date(),time);
+    }
+
+    public ManagementLimitUsage managementLimitUsage(long employee,LocalDate on,String username) {
+        var actor = auth.access(username).withoutSelfGrants();
+        auth.requireOrganization(actor,OvertimePolicyService.MANAGE);
+        var time = calendar.businessDateContext(clock);
+        var date = Objects.requireNonNullElse(on,time.date());
+        if (date.getYear()<1 || date.getYear()>9999) throw new BusinessRuleException("Ngày áp dụng không hợp lệ.");
+        authority.view(actor,employee,List.of(date));
+        var data = overview(null,actor,employee,date,time);
+        return new ManagementLimitUsage(date,data.policy(),data.currentMonth(),data.currentYear());
+    }
+
+    private PersonalOverview overview(YearMonth month, Access actor, long employee, LocalDate today,
+                                      EmployeeIdentityService.BusinessDateContext time) {
         var currentMonth = YearMonth.from(today);
         var selected = period(month,today);
         var yearStart = today.withDayOfYear(1);
@@ -93,12 +108,12 @@ public class OvertimeQueryService {
                 group by d.request_id,d.work_date
                 """,(r,n) -> new Daily(r.getObject("work_date",LocalDate.class),r.getBigDecimal("requested"),r.getBigDecimal("approved"),
                 r.getBigDecimal("confirmed"),r.getInt("waiting"),r.getBigDecimal("committed"),dates(r,"dates")),
-                actor.employeeId(),yearStart,yearEnd,selected.atDay(1),selected.atEndOfMonth());
+                employee,yearStart,yearEnd,selected.atDay(1),selected.atEndOfMonth());
         var totals = new Totals(BigDecimal.ZERO,BigDecimal.ZERO,BigDecimal.ZERO,0);
         var monthUsage = new LimitUsage(BigDecimal.ZERO,BigDecimal.ZERO);
         var yearUsage = new LimitUsage(BigDecimal.ZERO,BigDecimal.ZERO);
         for (var row : daily) {
-            if (!visible.computeIfAbsent(row.dates(),days -> visible(actor,actor.employeeId(),days))) continue;
+            if (!visible.computeIfAbsent(row.dates(),days -> visible(actor,employee,days))) continue;
             var rowMonth = YearMonth.from(row.date());
             if (selected.equals(rowMonth)) totals = new Totals(totals.requestedSeconds().add(row.requested()),
                     totals.approvedSeconds().add(row.approved()),totals.confirmedSeconds().add(row.confirmed()),
@@ -119,7 +134,7 @@ public class OvertimeQueryService {
                         when exists(select from work_schedule_days s where s.schedule_id=a.schedule_id and s.weekday=?)
                         then 'NORMAL_WORKING_DAY' else 'SCHEDULED_DAY_OFF' end
                 """,(r,n) -> new LimitPolicy(r.getString(1),r.getInt(2),r.getInt(3),r.getInt(4),r.getInt(5),r.getInt(6),
-                r.getInt(7),r.getInt(8),r.getInt(9)),actor.employeeId(),today,today,java.sql.Timestamp.from(time.checkedAt()),
+                r.getInt(7),r.getInt(8),r.getInt(9)),employee,today,today,java.sql.Timestamp.from(time.checkedAt()),
                 today,today.getDayOfWeek().getValue());
         return new PersonalOverview(today,time.timezone(),selected,totals,policies.size()==1 ? policies.getFirst() : null,monthUsage,yearUsage);
     }

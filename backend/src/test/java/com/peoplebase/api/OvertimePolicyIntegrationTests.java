@@ -318,6 +318,30 @@ class OvertimePolicyIntegrationTests {
         assertThat(policies.publish(input,OWNER).limits().yearMinutes()).isEqualTo(18000);
     }
 
+    @Test void managementPolicyContextAndUsageRequireIndependentPermissions() throws Exception {
+        var date = START.plusDays(2);
+        var target = target(true,START,date);
+        var manager = member();
+        var context = "/api/overtime/policies/context";
+        var usage = "/api/overtime/policies/limit-usage";
+        grant(manager,"DEPARTMENT",PERMISSION);
+        mvc.perform(get(context).with(user(manager))).andExpect(status().isForbidden());
+        grant(manager,"ORGANIZATION",PERMISSION);
+        mvc.perform(get(context).with(user(manager))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.businessDate").isString())
+                .andExpect(jsonPath("$.schedules[?(@.id == "+target.schedule()+")]").isNotEmpty());
+        mvc.perform(get(usage).param("employeeId",Long.toString(target.id())).param("effectiveOn",date.toString())
+                .with(user(manager))).andExpect(status().isForbidden());
+        grant(manager,"ORGANIZATION","overtime.view");
+        mvc.perform(get(usage).param("employeeId",Long.toString(target.id())).param("effectiveOn",date.toString())
+                .with(user(manager))).andExpect(status().isForbidden());
+        grant(manager,"ORGANIZATION","overtime.view_protected");
+        mvc.perform(get(usage).param("employeeId",Long.toString(target.id())).param("effectiveOn",date.toString())
+                .with(user(manager))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.month.confirmedSeconds").value(0))
+                .andExpect(jsonPath("$.year.confirmedSeconds").value(0));
+    }
+
     @Test void concurrentPublicationAllowsOnlyOnePolicyForScheduleAndContext() throws Exception {
         long id = schedule();
         var start = new CountDownLatch(1);
@@ -1049,6 +1073,12 @@ class OvertimePolicyIntegrationTests {
         assertThatThrownBy(() -> confirmations.act(t.id(),past.id(),detail,invalid,actor))
                 .isInstanceOf(ConflictException.class);
         assertThat(count("select count(*) from overtime_confirmation_deadlines where detail_id=? and effective_status='OVERDUE_CONFIRMATION'",detail)).isOne();
+        String issues = "/api/overtime/management/issues";
+        mvc.perform(get(issues).with(user(t.username()))).andExpect(status().isForbidden());
+        mvc.perform(get(issues).param("source","DEADLINE").param("search",past.requestCode()).with(user(OWNER)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].issue.detailId").value(detail))
+                .andExpect(jsonPath("$.items[0].acknowledgementConfirmationId").doesNotExist());
         period(t,date);
         attendancePolicy();
         base(detail,1);
@@ -1161,9 +1191,26 @@ class OvertimePolicyIntegrationTests {
         long issue = count("select id from overtime_issues where detail_id=? and code='POLICY_LIMIT'",detail);
         var ack = new OvertimeCompensationDtos.Command(UUID.randomUUID(),ACKNOWLEDGE_LIMIT,
                 List.of(blocked.confirmationId()),null,issue,"reviewed excess");
+        mvc.perform(get(issues).param("state","BLOCKING").param("search",past.requestCode()).with(user(actor)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].issue.id").value(issue))
+                .andExpect(jsonPath("$.items[0].acknowledgementConfirmationId").doesNotExist());
         assertThatThrownBy(() -> compensation.act(t.id(),past.id(),ack,actor)).isInstanceOf(AccessDeniedException.class);
         grant(actor,"ORGANIZATION","overtime.resolve_exception");
-        assertThat(compensation.act(t.id(),past.id(),ack,actor).benefits().getFirst().blocked()).isFalse();
+        mvc.perform(get(issues).param("state","BLOCKING").param("search",past.requestCode()).with(user(actor)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].acknowledgementConfirmationId").value(blocked.confirmationId()));
+        mvc.perform(get(issues).param("state","BLOCKING").param("search",past.requestCode()).with(user(OWNER)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].acknowledgementConfirmationId").doesNotExist());
+        String policyUsage = "/api/overtime/policies/limit-usage";
+        grant(actor,"ORGANIZATION",PERMISSION);
+        mvc.perform(get(policyUsage).param("employeeId",Long.toString(t.id())).param("effectiveOn",date.toString()).with(user(actor)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.month.confirmedSeconds").value(28801))
+                .andExpect(jsonPath("$.year.confirmedSeconds").value(28801));
+        mvc.perform(post("/api/overtime/employees/{employee}/requests/{request}/compensation",t.id(),past.id())
+                        .with(user(actor)).contentType("application/json").content(json.writeValueAsString(ack)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.benefits[0].blocked").value(false));
+        mvc.perform(get(issues).param("state","RESOLVED").param("search",past.requestCode()).with(user(actor)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].issue.resolutionReason").value("reviewed excess"));
         assertThat(count("select count(*) from overtime_period_blockers where detail_id=?",detail)).isZero();
         assertThat(count("select count(*) from overtime_confirmation_versions where detail_id=?",detail)).isEqualTo(2);
         assertThat(count("select count(*) from overtime_unconfirmation_events where detail_id=?",detail)).isOne();
@@ -1677,6 +1724,36 @@ class OvertimePolicyIntegrationTests {
         mvc.perform(get(listing).param("month",dates.toString()).param("search",spanning.requestCode())
                         .param("confirmation","CONFIRMED").with(user(reviewer)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(0));
+    }
+
+    @Test void managementIssuesFilterProtectedTargetsBeforeTheCursorAndRedactDirectory() throws Exception {
+        var ordinary = target(true);
+        var protectedTarget = target(true,START,START);
+        var first = requests.save(ordinary.id(),null,draft(hours(START,18,19)),OWNER);
+        var second = requests.save(ordinary.id(),null,draft(hours(START.plusDays(1),18,19)),OWNER);
+        var hidden = requests.save(protectedTarget.id(),null,draft(hours(START,18,19)),OWNER);
+        String marker = code();
+        String insert = "insert into workflow_issues(request_id,code,blocking,reason,created_by_id) values(?,?,true,'fixture',?) returning id";
+        long firstIssue = count(insert,first.id(),marker,ownerId);
+        long secondIssue = count(insert,second.id(),marker,ownerId);
+        count(insert,hidden.id(),marker,ownerId);
+        var viewer = member();
+        grant(viewer,"ORGANIZATION","overtime.view");
+        String path = "/api/overtime/management/issues";
+        mvc.perform(get(path).param("source","WORKFLOW").param("search",marker).param("limit","1").with(user(viewer)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].issue.id").value(secondIssue))
+                .andExpect(jsonPath("$.items[0].employee.name").doesNotExist())
+                .andExpect(jsonPath("$.next.id").value(secondIssue));
+        mvc.perform(get(path).param("source","WORKFLOW").param("search",marker).param("limit","1").param("beforeSource","WORKFLOW")
+                        .param("beforeId",Long.toString(secondIssue)).with(user(viewer)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].issue.id").value(firstIssue))
+                .andExpect(jsonPath("$.next").doesNotExist());
+        mvc.perform(get(path).param("search",hidden.requestCode()).with(user(viewer))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(0));
+        grant(viewer,"ORGANIZATION","overtime.view_protected");
+        mvc.perform(get(path).param("search",hidden.requestCode()).with(user(viewer))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[0].requestId").value(hidden.id()))
+                .andExpect(jsonPath("$.items[0].acknowledgementConfirmationId").doesNotExist());
     }
 
     @Test void protectedDatesAreFilteredBeforePaginationAndRecheckedForOldDrafts() {

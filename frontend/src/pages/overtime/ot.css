@@ -305,6 +305,56 @@ fieldset.personal-ot-editor {
 .actual-ot-fields > div { display: grid; gap: 4px; min-width: 0; }
 .actual-ot-fields > p { grid-column: 1 / -1; }
 .actual-ot-audit { display: grid; gap: 12px; margin: 0; padding-inline-start: 20px; }
+.overtime-issue-filters { grid-template-columns: minmax(0,2fr) repeat(2,minmax(0,1fr)); }
+.overtime-policy-filter {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 12px 18px;
+}
+.overtime-policy-filter .check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+}
+.overtime-policy-filter .check input {
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+}
+.overtime-policy-selection { max-width: 540px; }
+.overtime-policy-heading { align-items: center; }
+.overtime-policy-heading h2 { margin-inline-end: auto; }
+.overtime-policy-limits {
+  display: grid;
+  grid-template-columns: repeat(3,minmax(0,1fr));
+  gap: 10px 16px;
+}
+.overtime-policy-limits > div { display: block; }
+.overtime-policy-limits dd { margin-block-start: 4px; }
+.overtime-policy-editor-dialog .am-detail { overflow: visible; }
+.overtime-policy-editor-dialog .am-detail > .ws-tools {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  padding: 10px 0;
+}
+.overtime-policy-window-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  border-bottom: 1px solid var(--border);
+  padding: 8px 0;
+}
+.overtime-policy-window-row small { display: block; color: var(--muted); }
+.overtime-policy-usage { max-width: 330px; }
 
 @media (max-width: 950px) {
   .management-ot-filters, .actual-ot-filters, .actual-ot-overview { grid-template-columns: repeat(2,minmax(0,1fr)); }
@@ -313,4 +363,5 @@ fieldset.personal-ot-editor {
 @media (max-width: 620px) {
   .management-ot-filters, .management-ot-order, .actual-ot-filters { grid-template-columns: minmax(0,1fr); }
   .management-ot-detail-metrics { grid-template-columns: repeat(auto-fit,minmax(130px,1fr)); }
+  .overtime-policy-limits { grid-template-columns: repeat(2,minmax(0,1fr)); }
 }

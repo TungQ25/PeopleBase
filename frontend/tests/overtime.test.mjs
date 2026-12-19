@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { checkLines, creditAction, overtimeDuration } from "../src/pages/overtime/model.ts";
+import { conversionContexts, decimal, policyStatus, validatePolicyWindow } from "../src/pages/overtime/policyModel.ts";
 import { postLoginPath } from "../src/routes/navigation.ts";
 import { businessClockInstant } from "../src/utils/localDateTime.ts";
 const line = (startTime, endTime, workDate = "2026-12-21") => ({
@@ -38,6 +39,26 @@ test("OT compares intervals exactly when a stored time includes seconds", () => 
   assert.throws(() => checkLines([line("18:00", "19:00:00.000001"), line("19:00", "20:00")]), /trùng nhau/);
   assert.throws(() => checkLines([line("19:00", "19:00:00")]), /sau giờ bắt đầu/);
 });
+test("OT policy windows use half-open microsecond boundaries per schedule, day and benefit", () => {
+  const window = { scheduleId: 1, dayContext: "NORMAL_WORKING_DAY", compensationType: "PAID", startTime: "06:00", endTime: "09:00" };
+  const adjacent = { ...window, startTime: "09:00", endTime: "22:00" };
+  assert.doesNotThrow(() => validatePolicyWindow(adjacent, [window]));
+  assert.throws(() => validatePolicyWindow({ ...adjacent, startTime: "08:59:59.999999" }, [window]), /chồng/);
+  assert.throws(() => validatePolicyWindow({ ...window, startTime: "05:59:59.999999" }, []), /06:00/);
+  assert.throws(() => validatePolicyWindow({ ...window, endTime: "06:29:59.999999" }, [], 30), /tối thiểu/);
+  const comp = { ...window, compensationType: "COMPENSATORY_LEAVE" };
+  assert.doesNotThrow(() => validatePolicyWindow(comp, [window]));
+  assert.deepEqual(conversionContexts([window, comp, { ...comp, scheduleId: 2 }]), ["NORMAL_WORKING_DAY"]);
+});
+test("OT policy preserves decimal precision and honors exclusive effective end dates", () => {
+  assert.equal(decimal("12345678,123456789012"), "12345678.123456789012");
+  assert.throws(() => decimal("0"), /dương/);
+  assert.throws(() => decimal("1.1234567890123"), /thập phân/);
+  const policy = { effectiveFrom: "2027-01-01", effectiveTo: "2027-02-01" };
+  assert.equal(policyStatus(policy, "2026-12-31"), "Sắp hiệu lực");
+  assert.equal(policyStatus(policy, "2027-01-01"), "Đang áp dụng");
+  assert.equal(policyStatus(policy, "2027-02-01"), "Hết hiệu lực");
+});
 test("OT credit checks delta, blocks repeats and separates reductions", () => {
   assert.equal(creditAction(3600, 0, false, true, false), "credits");
   assert.equal(creditAction(60, 300, false, true, false), "reconciliations");
@@ -61,6 +82,8 @@ test("OT personal eligibility and management scope remain separate", () => {
     "/dashboard",
   );
   assert.equal(postLoginPath("/overtime", self, context), "/dashboard");
+  assert.equal(postLoginPath("/overtime", [{ permission:"overtime.manage_policy", scope:"TEAM" }], context), "/dashboard");
+  assert.equal(postLoginPath("/overtime", [{ permission:"overtime.manage_policy", scope:"ORGANIZATION" }], context), "/overtime");
   assert.equal(
     postLoginPath(
       "/overtime",

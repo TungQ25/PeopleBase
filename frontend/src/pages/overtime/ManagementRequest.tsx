@@ -12,7 +12,7 @@ import { History } from "./History";
 import { Send } from "./Form";
 import { OvertimeRequestEditor } from "./OvertimeRequestEditor";
 import { OvertimeStatus } from "./PersonalRequestContent";
-import { confirmationLabels, dayLabels, overtimeDuration, states, types, type Context, type Line, type Order, type Row } from "./model";
+import { confirmationLabels, dayLabels, overtimeDuration, states, types, type Context, type Line, type Order } from "./model";
 
 const columns = ["Ngày làm thêm", "Đề nghị", "Khung đã duyệt", "Căn cứ chấm công", "Đã tính", "Đã xác nhận", "Phiên xác nhận"];
 function interval(start: string | null, end: string | null) {
@@ -26,11 +26,11 @@ function evidence(line: Line) {
   return line.evidenceMatched ? "Có cặp chấm công" : line.calculationId ? "Chưa đủ cặp chấm công" : "—";
 }
 
-export function ManagementDetail({ row, ctx, employee, canEdit, review, actual }: {
-  row: Row; ctx: Context; employee: string; canEdit: boolean; review: () => void; actual: (detail: number) => void;
+export function ManagementDetail({ id, ctx, employee, canEdit, review, actual }: {
+  id: number; ctx: Context; employee: string; canEdit: boolean; review: () => void; actual: (detail: number) => void;
 }) {
   const { account } = useAuth();
-  const { data: order, state } = useData<Order>(ctx.url + "/" + row.id);
+  const { data: order, state } = useData<Order>(ctx.url + "/" + id);
   const [entry, setEntry] = useState<"edit" | "send">();
   const editable = order && order.status === "DRAFT" && canEdit && order.requesterId === account?.accountId;
   const dialogCtx = { ...ctx, close:() => setEntry(undefined) };

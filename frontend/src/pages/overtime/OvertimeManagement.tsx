@@ -2,7 +2,7 @@ import { useId, useState, type FormEvent } from "react";
 import { Alert, EmptyState, Modal, PageHeader, Pagination, TableScroll } from "../../components/Common";
 import { DateTimeField } from "../../components/DateTimeField";
 import { useAuth } from "../../context/AuthContext";
-import { nonSelfScopes } from "../../routes/permissions";
+import { nonSelfScopes, organizationScope } from "../../routes/permissions";
 import { useData } from "../my-attendance/data";
 import { date } from "../my-attendance/format";
 import { confirmationLabels, overtimeDuration, states, types, type Context, type Row } from "./model";
@@ -10,6 +10,8 @@ import { OvertimeStatus } from "./PersonalRequestContent";
 import { ManagementDetail, ReviewRequest } from "./ManagementRequest";
 import { OvertimeRequestEditor } from "./OvertimeRequestEditor";
 import { ConfirmationDesk } from "./ConfirmationDesk";
+import { ExceptionDesk } from "./ExceptionDesk";
+import { PolicyDesk } from "./PolicyDesk";
 import type { ActualTarget } from "./actualModel";
 
 type Department = { id: number; name: string };
@@ -32,24 +34,38 @@ const employeeLabel = (employee: Employee) => [employee.name,employee.code].filt
 const columns = ["Mã đơn", "Ngày làm thêm", "Đề nghị", "Đã duyệt", "Đã xác nhận", "Trạng thái", "Thao tác"];
 
 export function OvertimeManagement() {
-  const { data, state } = useData<ManagementPage>(overviewUrl);
-  return data ? <Workspace initial={data} /> : (
+  const { can } = useAuth();
+  const viewRequests = can("overtime.view",nonSelfScopes);
+  const managePolicy = can("overtime.manage_policy",organizationScope);
+  if (viewRequests) return <RequestWorkspace managePolicy={managePolicy} />;
+  return <div className="page ot management-ot">
+    <PageHeader title="Quản lý tăng ca" description="Quản lý phiên bản chính sách, khung giờ và hạn mức áp dụng." />
+    {managePolicy && <PolicyDesk />}
+  </div>;
+}
+
+function RequestWorkspace({ managePolicy }: { managePolicy: boolean }) {
+  const { data,state } = useData<ManagementPage>(overviewUrl);
+  return data ? <Workspace initial={data} managePolicy={managePolicy} /> : (
     <div className="page ot"><PageHeader title="Quản lý tăng ca" />{state}</div>
   );
 }
 
-function Workspace({ initial }: { initial: ManagementPage }) {
+type RequestTarget = { requestId: number; employee: Employee };
+
+function Workspace({ initial, managePolicy }: { initial: ManagementPage; managePolicy: boolean }) {
   const { can, account } = useAuth();
-  const [tab, switchTab] = useState<"requests" | "approval" | "confirmation">("requests");
+  const [tab, switchTab] = useState<"requests" | "approval" | "confirmation" | "exceptions" | "policies">("requests");
   const queue = tab === "approval";
+  const listing = tab === "requests" || queue;
   const [filters, change] = useState<Filters>({
     search:"",month:initial.month,departmentId:"",status:"",confirmation:"",compensation:"",
   });
   const [pages, turn] = useState<number[]>([]);
   const [revision, refresh] = useState(0);
   const [notice, show] = useState<Notice>();
-  const [detail, view] = useState<ManagementRow>();
-  const [review, inspect] = useState<ManagementRow>();
+  const [detail, view] = useState<RequestTarget>();
+  const [review, inspect] = useState<RequestTarget>();
   const [creating, create] = useState(false);
   const [actual, openActual] = useState<ActualTarget>();
   const params = new URLSearchParams({ limit:String(pageSize) });
@@ -60,7 +76,7 @@ function Workspace({ initial }: { initial: ManagementPage }) {
   const endpoint = api + (queue ? "/approval-queue?" : "/requests?") + params;
   const useInitial = !queue && revision === 0 && !pages.length &&
     !Object.entries(filters).some(([key,value]) => key === "month" ? value !== initial.month : !!value);
-  const result = useData<ManagementPage>(useInitial || tab === "confirmation" ? null : endpoint,revision);
+  const result = useData<ManagementPage>(useInitial || !listing ? null : endpoint,revision);
   const data = useInitial ? initial : result.data;
 
   const filter = (name: keyof Filters,value: string) => {
@@ -86,24 +102,35 @@ function Workspace({ initial }: { initial: ManagementPage }) {
     done:complete, close:() => view(undefined),
   });
   const first = pages.length * pageSize + 1;
+  const description = {
+    requests:"Theo dõi các đơn tăng ca trong phạm vi được cấp.",
+    approval:"Xử lý các đơn tăng ca chờ phê duyệt.",
+    confirmation:"Đối soát chấm công và xác nhận thực tế theo từng khoảng.",
+    exceptions:"Kiểm tra nguồn và xử lý ngoại lệ trong phạm vi được cấp.",
+    policies:"Quản lý phiên bản chính sách, khung giờ và hạn mức áp dụng.",
+  }[tab];
   return (
     <div className="page ot management-ot">
-      <PageHeader title="Quản lý tăng ca" description={tab === "confirmation" ?
-        "Đối soát chấm công và xác nhận thực tế theo từng khoảng." : "Theo dõi đơn và xử lý hàng đợi phê duyệt trong phạm vi được cấp."} />
+      <PageHeader title="Quản lý tăng ca" description={description} />
       <nav className="management-ot-tabs" aria-label="Quản lý tăng ca">
         <button type="button" aria-current={tab === "requests" && "page"} onClick={() => selectTab("requests")}>Tất cả đơn</button>
         {initial.approvalQueueAvailable && can("overtime.approve",nonSelfScopes) &&
           <button type="button" aria-current={queue && "page"} onClick={() => selectTab("approval")}>Hàng đợi phê duyệt</button>}
         <button type="button" aria-current={tab === "confirmation" && "page"} onClick={() => selectTab("confirmation")}>Hàng đợi xác nhận</button>
+        <button type="button" aria-current={tab === "exceptions" && "page"} onClick={() => selectTab("exceptions")}>Ngoại lệ</button>
+        {managePolicy && <button type="button" aria-current={tab === "policies" && "page"} onClick={() => selectTab("policies")}>Chính sách và khung giờ</button>}
       </nav>
       {notice && <Alert type={notice.type} onClose={() => show(undefined)}>{notice.text}</Alert>}
-      {tab === "confirmation" ? <ConfirmationDesk target={actual} select={openActual} revision={revision}
+      {tab === "policies" && managePolicy ? <PolicyDesk /> :
+      tab === "exceptions" && !detail ? <ExceptionDesk revision={revision}
+        changed={(text) => complete(text)} openRequest={view} /> :
+      tab === "confirmation" ? <ConfirmationDesk target={actual} select={openActual} revision={revision}
         changed={() => refresh((value) => value+1)} /> :
-      detail ? <ManagementDetail row={detail.request} ctx={ctx(detail.employee)} employee={employeeLabel(detail.employee)}
+      detail ? <ManagementDetail id={detail.requestId} ctx={ctx(detail.employee)} employee={employeeLabel(detail.employee)}
         canEdit={can("overtime.create_for_others",nonSelfScopes) && account?.employeeId !== detail.employee.id}
         review={() => inspect(detail)} actual={(detailId) => {
           selectTab("confirmation");
-          openActual({ employeeId:detail.employee.id,requestId:detail.request.id,detailId });
+          openActual({ employeeId:detail.employee.id,requestId:detail.requestId,detailId });
         }} /> : <>
         {data && <dl className="personal-ot-metrics" aria-label="Tổng quan tăng ca">
           <div className="panel"><dt>Giờ đề nghị</dt><dd>{overtimeDuration(data.totals.requestedSeconds)}</dd></div>
@@ -129,9 +156,10 @@ function Workspace({ initial }: { initial: ManagementPage }) {
                     {row.confirmed > 0 && row.confirmed < row.details && <small>{row.confirmed}/{row.details} khoảng</small>}</td>
                   <td><OvertimeStatus value={row.status} label={states[row.status]} /></td>
                   <td><div className="personal-ot-row-actions">
-                    <button type="button" className="text-button" aria-label={"Xem đơn " + row.requestCode} onClick={() => view(item)}>Chi tiết</button>
+                    <button type="button" className="text-button" aria-label={"Xem đơn " + row.requestCode}
+                      onClick={() => view({ employee:item.employee,requestId:row.id })}>Chi tiết</button>
                     {item.canReview && <button type="button" className="text-button" aria-label={"Xét duyệt " + row.requestCode}
-                      onClick={() => inspect(item)}>Xét duyệt</button>}
+                      onClick={() => inspect({ employee:item.employee,requestId:row.id })}>Xét duyệt</button>}
                   </div></td>
                 </tr>;
               })}</tbody>
@@ -147,7 +175,7 @@ function Workspace({ initial }: { initial: ManagementPage }) {
           {!!pages.length && <Pagination label="Phân trang quản lý tăng ca" onPrevious={() => turn(pages.slice(0,-1))}>Trang {pages.length+1}</Pagination>}
         </>)}
       </>}
-      {review && <ReviewRequest id={review.request.id} ctx={ctx(review.employee)} employee={employeeLabel(review.employee)}
+      {review && <ReviewRequest id={review.requestId} ctx={ctx(review.employee)} employee={employeeLabel(review.employee)}
         close={() => inspect(undefined)} blocked={(text) => complete(text,"warning")} />}
       {creating && <CreateOnBehalf close={() => create(false)} complete={complete} />}
     </div>
