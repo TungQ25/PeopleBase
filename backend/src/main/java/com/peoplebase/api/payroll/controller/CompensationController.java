@@ -4,6 +4,7 @@ import com.peoplebase.api.payroll.dto.CompensationDtos.*;
 import com.peoplebase.api.payroll.service.CompensationService;
 import com.peoplebase.api.payroll.service.CompensationQueryService;
 import com.peoplebase.api.payroll.service.SalarySegmentPreviewService;
+import com.peoplebase.api.payroll.service.AllowancePreviewService;
 import jakarta.validation.Valid;
 import java.time.LocalDate;
 import java.util.List;
@@ -19,6 +20,13 @@ public class CompensationController {
     private final CompensationService compensation;
     private final CompensationQueryService queries;
     private final SalarySegmentPreviewService salaryPreview;
+    private final AllowancePreviewService allowancePreview;
+
+    @GetMapping("/allowance-preview")
+    public AllowancePreview allowancePreview(@RequestParam long employeeId, @RequestParam long periodId,
+                                             @RequestParam AllowanceCode componentCode, Authentication actor) {
+        return allowancePreview.preview(actor.getName(), periodId, employeeId, componentCode);
+    }
 
     @GetMapping("/salary-preview")
     public SalarySegmentPreview salaryPreview(@RequestParam long employeeId, @RequestParam long periodId,

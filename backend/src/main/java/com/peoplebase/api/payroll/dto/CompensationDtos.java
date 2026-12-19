@@ -23,6 +23,14 @@ public final class CompensationDtos {
         MEAL_ALLOWANCE, TRANSPORT_ALLOWANCE, PHONE_ALLOWANCE, POSITION_ALLOWANCE
     }
 
+    public record AllowancePreviewRow(long assignmentId, LocalDate effectiveFrom, LocalDate effectiveTo,
+                                      long decisionAssetId, String rate, int units, String amount) {}
+
+    public record AllowancePreview(long employeeId, long periodId, AllowanceCode componentCode,
+                                   LocalDate startDate, LocalDate endDate, long workCreditPolicyId,
+                                   int workCreditPolicyVersion, Integer divisor, Integer units, String amount,
+                                   List<AllowancePreviewRow> assignments, List<String> blockers) {}
+
     public record Assign(@NotNull @Positive Long employeeId, @Positive Long contractId,
                          @NotNull @PositiveOrZero BigDecimal rate,
                          @NotNull LocalDate effectiveFrom, LocalDate effectiveTo,

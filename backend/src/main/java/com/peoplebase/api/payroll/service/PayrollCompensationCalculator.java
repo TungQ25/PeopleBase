@@ -7,6 +7,7 @@ import java.math.*;
 import java.time.LocalDate;
 import java.util.*;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -89,16 +90,24 @@ public class PayrollCompensationCalculator {
     }
 
     public static BigDecimal actualSeconds(List<PayrollOfficialWorkCreditService.Credit> credits) {
-        return credits.stream().map(c -> c.allocation().evidence()).filter(Objects::nonNull)
+        return actualSeconds(credits.stream().map(c -> c.allocation().evidence()));
+    }
+
+    static BigDecimal actualSeconds(Stream<WorkCreditSourceService.Shift> shifts) {
+        return shifts.filter(Objects::nonNull)
                 .map(WorkCreditSourceService.Shift::attendance)
                 .filter(a -> "ATTENDED".equals(a.presence()) && "COMPLETE".equals(a.completion()))
                 .map(a -> a.normalSeconds()).reduce(BigDecimal.ZERO, BigDecimal::add);
     }
 
+    static boolean meetsMealThreshold(BigDecimal seconds) {
+        return seconds.compareTo(BigDecimal.valueOf(240L * 60)) > 0;
+    }
+
     private static int mealUnits(PayrollCalculationSnapshot snapshot, PayrollEmployeeSnapshotService.Day day,
             List<PayrollOfficialWorkCreditService.Credit> allocations, BigDecimal seconds) {
         if ("PART_TIME".equals(day.placement().employeeType())) throw invalid("PART_TIME_MEAL_EXCLUDED");
-        if (seconds.compareTo(BigDecimal.valueOf(240L*60)) <= 0) return 0;
+        if (!meetsMealThreshold(seconds)) return 0;
         if (allocations.isEmpty() || snapshot.mealSchedules() == null) throw invalid("MEAL_FULL_TIME_CONFIGURATION_REQUIRED");
         long schedule = allocations.getFirst().day().schedule().scheduleId();
         var matched = snapshot.mealSchedules().stream().filter(p -> p.workCreditPolicyId()==snapshot.policy().workCreditId()

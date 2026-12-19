@@ -120,6 +120,7 @@
 .pp-preview-segments li { padding: 10px 0; border-bottom: 1px solid var(--border); }
 .pp-preview-segments small { display: block; color: var(--muted); margin: 4px 0 10px; }
 .pp-preview-segments .pp-preview-facts { grid-template-columns: repeat(3,minmax(0,1fr)); }
+.pp-allowance-form { display: grid; gap: 12px; }
 .pp-work-policy > form.ws-tools > label { flex: 0 1 240px; }
 .pp-work-rules { width: 100%; }
 .pp-work-rules th { text-align: left; }
@@ -132,4 +133,5 @@
 }
 @media (max-width: 580px) {
   .pp-catalog-filters { grid-template-columns: minmax(0,1fr); }
+  .pp-allowance-form .pp-assignment-form-grid { grid-template-columns: minmax(0,1fr); }
 }

@@ -4534,6 +4534,101 @@ class ManualAttendanceIntegrationTests {
         return "/api/payroll/compensation/salary-preview?periodId=" + period + "&employeeId=" + employee;
     }
 
+    private static String allowancePreviewPath(long period, long employee, AllowanceCode code) {
+        return "/api/payroll/compensation/allowance-preview?periodId=" + period + "&employeeId=" + employee
+                + "&componentCode=" + code.name();
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(ints = {240, 241})
+    void allowancePreviewUsesEffectiveRatesAndRequiresFinalizedWorkOnlyWhereApplicable(int minutes) throws Exception {
+        long salary = openSalaryPeriod();
+        var start = LocalDate.of(2031, 2, 1);
+        var last = start.plusDays(2);
+        var fixture = fixture(false, true, false, DAY, LocalTime.of(8, 0).plusMinutes(minutes));
+        var employee = fixture.employee();
+        assignInputPlan(employee);
+        long contract = laborContract(employee, DAY, null);
+        for (var code : AllowanceCode.values()) {
+            int rate = switch (code) {
+                case MEAL_ALLOWANCE -> 35000;
+                case TRANSPORT_ALLOWANCE -> 30000;
+                case PHONE_ALLOWANCE -> 2800;
+                case POSITION_ALLOWANCE -> 24 * minutes;
+            };
+            compensationService.assignAllowance(code, new Assign(employee, contract, BigDecimal.valueOf(rate),
+                    DAY, code == AllowanceCode.PHONE_ALLOWANCE ? start.plusDays(1) : null,
+                    payrollDecision(ownerId), "Initial allowance"), OWNER);
+        }
+        compensationService.assignAllowance(AllowanceCode.PHONE_ALLOWANCE, new Assign(employee, contract,
+                BigDecimal.valueOf(5600), start.plusDays(1), null, payrollDecision(ownerId), "Next phone rate"), OWNER);
+        workCalendar.create(new CreateCalendarDayRequest(last, CalendarDayType.PUBLIC_HOLIDAY,
+                "Holiday", "Approved"), OWNER);
+        generation.generate(employee, new GenerateRequest(start, last.plusDays(1), "February"), OWNER);
+        approveExit(employee, last);
+        long attendance = id("""
+                insert into attendance_periods(cycle_id,start_date,end_date,created_by_id)
+                select cycle_id,?,?,? from attendance_cycle_schedules where schedule_id=? returning id
+                """, start, last, ownerId, fixture.schedule());
+        clock.time.set(at(last.plusDays(1), 1, 0, 0));
+        manual.create(employee, new CreateManualLogRequest(start, CHECK_IN, at(start, 8, 0, 0),
+                "Start", code(), null), OWNER);
+        manual.create(employee, new CreateManualLogRequest(start, CHECK_OUT, at(start, 12, minutes - 240, 0),
+                "Done", code(), null), OWNER);
+        calculations.calculate(employee, new CalculateRequest(last, "Holiday"), OWNER);
+        periodService.review(attendance, new StartReview(0L, "Review"), OWNER);
+
+        String phone = allowancePreviewPath(salary, employee, AllowanceCode.PHONE_ALLOWANCE);
+        String meal = allowancePreviewPath(salary, employee, AllowanceCode.MEAL_ALLOWANCE);
+        String transport = allowancePreviewPath(salary, employee, AllowanceCode.TRANSPORT_ALLOWANCE);
+        String position = allowancePreviewPath(salary, employee, AllowanceCode.POSITION_ALLOWANCE);
+        mvc.perform(get(phone)).andExpect(status().isUnauthorized());
+        String actor = member();
+        grant(actor, "ORGANIZATION", WorkCreditFoundation.VIEW);
+        mvc.perform(get(phone).with(user(actor))).andExpect(status().isForbidden());
+        grant(actor, "SELF", CompensationFoundation.VIEW);
+        mvc.perform(get(phone).with(user(actor))).andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", CompensationFoundation.VIEW);
+        mvc.perform(get(phone).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.divisor").value(28)).andExpect(jsonPath("$.units").value(3))
+                .andExpect(jsonPath("$.amount").value("500")).andExpect(jsonPath("$.assignments.length()").value(2))
+                .andExpect(jsonPath("$.assignments[0].amount").value("100"))
+                .andExpect(jsonPath("$.assignments[1].amount").value("400"));
+        mvc.perform(get(transport).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.amount").doesNotExist())
+                .andExpect(jsonPath("$.assignments").isEmpty())
+                .andExpect(jsonPath("$.blockers").value(org.hamcrest.Matchers.hasItem("MISSING_FINALIZED_ATTENDANCE")));
+        mvc.perform(get(phone.replace("PHONE_ALLOWANCE", "BASE_SALARY")).with(user(actor)))
+                .andExpect(status().isBadRequest());
+        periodService.finalizePeriod(attendance, new FinalizeRequest(1L, "Close"), OWNER);
+
+        if (minutes == 241) {
+            mvc.perform(get(meal).with(user(actor))).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.blockers[0]").value("MEAL_FULL_TIME_CONFIGURATION_REQUIRED"))
+                    .andExpect(jsonPath("$.assignments").isEmpty());
+            long work = id("""
+                    select v.work_credit_policy_id from payroll_periods p join payroll_policies v on v.id=p.policy_id where p.id=?
+                    """, salary);
+            var decision = new com.peoplebase.api.payroll.dto.PayrollMealScheduleDtos.Register(
+                    fixture.schedule(), true, payrollDecision(ownerId), "Approved full-time schedule");
+            mvc.perform(post("/api/payroll/work-credit-policies/" + work + "/meal-schedules").with(user(OWNER))
+                    .contentType("application/json").content(json.writeValueAsString(decision))).andExpect(status().isCreated());
+        }
+        long auditBefore = count("select count(*) from audit_logs");
+        mvc.perform(get(meal).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.units").value(minutes == 241 ? 1 : 0))
+                .andExpect(jsonPath("$.amount").value(minutes == 241 ? "35000" : "0"));
+        mvc.perform(get(transport).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.units").value(1)).andExpect(jsonPath("$.amount").value("30000"));
+        mvc.perform(get(position).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.divisor").value(24 * minutes))
+                .andExpect(jsonPath("$.units").value(2 * minutes))
+                .andExpect(jsonPath("$.amount").value(Integer.toString(2 * minutes)));
+        assertThat(count("select count(*) from payroll_work_credit_results")).isZero();
+        assertThat(count("select count(*) from payroll_runs")).isZero();
+        assertThat(count("select count(*) from audit_logs")).isEqualTo(auditBefore);
+    }
+
     private void verifySalarySegmentPreview(long period, long employee) throws Exception {
         String path = salaryPreviewPath(period, employee);
         long untouched = count("select count(*) from audit_logs");
@@ -6392,6 +6487,8 @@ class ManualAttendanceIntegrationTests {
         mvc.perform(get(salaryPreviewPath(period, employee)).with(user(actor))).andExpect(status().isForbidden());
         grant(actor, "ORGANIZATION", CompensationFoundation.VIEW);
         mvc.perform(get(salaryPreviewPath(period, employee)).with(user(actor))).andExpect(status().isForbidden());
+        mvc.perform(get(allowancePreviewPath(period, employee, AllowanceCode.PHONE_ALLOWANCE)).with(user(actor)))
+                .andExpect(status().isForbidden());
         grant(actor, "ORGANIZATION", CompensationFoundation.VIEW_PROTECTED);
         mvc.perform(get(path).with(user(actor))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.days.length()").value(28));
@@ -11879,6 +11976,9 @@ from attendance_manual_revision_days where revision_id=?
         return fixture(materialize,withPolicy,broad,DAY);
     }
     private Fixture fixture(boolean materialize, boolean withPolicy, boolean broad, LocalDate fixtureDay) {
+        return fixture(materialize, withPolicy, broad, fixtureDay, LocalTime.NOON);
+    }
+    private Fixture fixture(boolean materialize, boolean withPolicy, boolean broad, LocalDate fixtureDay, LocalTime end) {
         long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
         var shift =
                 catalogs.createShift(
@@ -11889,7 +11989,7 @@ from attendance_manual_revision_days where revision_id=?
                                 LocalDate.of(2020, 1, 1),
                                 null,
                                 LocalTime.of(8, 0),
-                                LocalTime.NOON,
+                                end,
                                 LocalTime.of(7, 30),
                                 LocalTime.of(8, 30),
                                 broad ? LocalTime.of(7, 30) : LocalTime.of(11, 30),

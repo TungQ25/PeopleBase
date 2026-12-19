@@ -71,7 +71,7 @@ export function AssignmentEditor({ operation = "new",current,close,done }: {
   </Command>;
 }
 
-function AssignmentEmployee() {
+export function AssignmentEmployee() {
   const { can } = useAuth();
   const [employee, select] = useState("");
   const [text, type] = useState("");

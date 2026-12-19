@@ -4,6 +4,7 @@ import { PageHeader } from "../../components/Common";
 import { useAuth } from "../../context/AuthContext";
 import { Plans } from "./Plans";
 import { WorkCreditPolicies } from "./WorkCreditPolicies";
+import { AllowancePolicies } from "./AllowancePolicies";
 import { Assignments } from "./Assignments";
 import { nonSelfScopes, organizationScope } from "../../routes/permissions";
 import { Catalog } from "./Catalog";
@@ -28,14 +29,15 @@ function Workspace() {
   const catalog = can("payroll.manage_pay_component", organizationScope);
   const policy = can("payroll.view", organizationScope);
   const compensation = can("payroll.view_compensation", nonSelfScopes);
+  const previewAllowance = compensation && can("payroll.view", nonSelfScopes);
   const tabs = [
     "Tổng quan",
     ...(catalog ? ["Khoản trả"] : []),
     ...(compensation ? ["Mức hưởng"] : []),
     ...(can("payroll.view_plan_assignment", nonSelfScopes) ? ["Phân bổ"] : []),
-    ...(policy
-      ? ["Quy đổi công", "Căn cứ OT", "Chính sách lương"]
-      : []),
+    ...(policy ? ["Quy đổi công"] : []),
+    ...(policy || compensation ? ["Phụ cấp"] : []),
+    ...(policy ? ["Căn cứ OT", "Chính sách lương"] : []),
   ];
   const [tab, select] = useState(tabs[0]);
   const [selected, open] = useState<string>();
@@ -47,6 +49,7 @@ function Workspace() {
         description={tab === "Khoản trả" ? selected ? "Chi tiết khoản trả · " + selected
           : "Tra cứu danh mục thu nhập và khấu trừ."
           : tab === "Mức hưởng" ? "Tra cứu mức lương, phụ cấp và các khoảng hiệu lực theo nhân viên."
+          : tab === "Phụ cấp" ? "Căn cứ tính, điều kiện hưởng và mức phụ cấp theo hiệu lực."
             : "Tra cứu cấu hình, mức hưởng và thời gian áp dụng."}
       />
       <nav className="page-tabs" aria-label="Cấu hình lương">
@@ -66,6 +69,7 @@ function Workspace() {
       </nav>
       {tab === "Tổng quan" && <PolicyOverview catalog={catalog} policy={policy} compensation={compensation} />}
       {tab === "Quy đổi công" && <WorkCreditPolicies />}
+      {tab === "Phụ cấp" && <AllowancePolicies canPreview={previewAllowance} pickPeriod={policy} />}
       {tab === "Phân bổ" && <Plans />}
       {tab === "Mức hưởng" && <Assignments />}
       {tab === "Căn cứ OT" && <BasisPolicies />}
