@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { Alert, Modal } from "../../components/Common";
 import { useAuth } from "../../context/AuthContext";
+import { ApiRequestError } from "../../api/client";
 import { timestamp } from "../../utils/localDateTime";
 import { clearRegistration, createDeviceKey, readCandidate, readCredential, readRegistration, saveCandidate, saveCredential, saveRegistration } from "./credential";
 import { message, post, root, useData } from "./data";
@@ -8,22 +9,31 @@ import { label } from "./format";
 
 export interface Device {id:number;employeeId:number;label:string;status:string;createdAt:string;activatedAt:string|null;revokedAt:string|null;proofReady:boolean}
 export interface Change {id:number;employeeId:number;requesterId:number;oldDeviceId:number|null;newDeviceId:number;status:string;version:number;submittedAt:string|null;decidedAt:string|null}
-export function Devices({revision,saved}:{revision:number;saved:(m:string)=>void}) {
+export function Devices({revision,saved,companyNetwork,verifiedDeviceId,requestChange}:{
+  revision:number;saved:(m:string)=>void;companyNetwork:string;verifiedDeviceId?:number|null;requestChange?:()=>void;
+}) {
   const {account,can}=useAuth();
   const active=useData<Device[]>(root+"devices?status=ACTIVE&limit=1",revision);
   const changes=useData<Change[]>(can("attendance.create_device_change",["SELF"]) ? root+"device-change-requests?limit=20" : null,revision);
-  const [modal,setModal]=useState<"register"|"change"|Change|null>(null);
+  const [modal,setModal]=useState<"register"|Change|null>(null);
   const [showHistory,setHistory]=useState(false);
   const candidate=readCandidate(account!.accountId,account!.employeeId!);
   const candidateRecord=useData<Device>(candidate ? root+`devices/${candidate.deviceId}` : null,revision);
   const current=active.data?.[0];
   const proof=readCredential(account!.accountId,account!.employeeId!,current?.id);
   const unfinished=changes.data?.find(c=>c.status==="DRAFT"||c.status==="PENDING");
-  return <section className="panel ma-panel"><h2>Thiết bị chấm công</h2>
-    {active.state ?? <><dl className="ma-detail"><dt>Thiết bị hoạt động</dt><dd>{current ? current.label : "Chưa có thiết bị hoạt động"}</dd><dt>Trình duyệt này</dt><dd>{current && proof?.deviceId===current.id ? "Đã lưu thông tin xác thực cho thiết bị hiện hành" : candidate ? "Đã đăng ký ứng viên, chờ được duyệt" : "Chưa đăng ký trên trình duyệt này"}</dd></dl>
+  return <section className="panel ma-panel ma-today" aria-label="Thiết bị chấm công"><h2>Thiết bị chấm công</h2>
+    {active.state ?? <><dl className="ma-today-facts">
+      <dt>Thiết bị hiện hành</dt><dd>{current?.label ?? "Chưa có"}</dd>
+      {current && <><dt>Trạng thái thiết bị</dt><dd>{label(current.status)}</dd></>}
+      <dt>Trình duyệt này</dt><dd>{current && current.id === verifiedDeviceId
+        ? "Đã xác thực" : proof ? "Đã lưu thông tin xác thực"
+        : candidate ? "Có yêu cầu hoặc ứng viên đã đăng ký" : "Chưa có thông tin xác thực"}</dd>
+      <dt>Mạng công ty</dt><dd>{companyNetwork}</dd>
+    </dl>
       {candidate && candidate.deviceId!==current?.id && <p>Ứng viên trên trình duyệt này: {candidate.label} · {candidateRecord.data ? label(candidateRecord.data.status) : "Đang xác minh"}. Chưa được phép chấm công bằng ứng viên.</p>}
       <div className="ma-toolbar">{can("attendance.register_device",["SELF"]) && <button className="button button-secondary" disabled={!!unfinished || !!candidate && candidate.deviceId!==current?.id && candidateRecord.data?.status!=="REVOKED" && !readRegistration(account!.accountId,account!.employeeId!)} onClick={()=>setModal("register")}>{readRegistration(account!.accountId,account!.employeeId!) ? "Tiếp tục đăng ký trình duyệt" : "Đăng ký trình duyệt này"}</button>}
-        {can("attendance.create_device_change",["SELF"]) && <button className="button button-primary" disabled={candidateRecord.data?.status!=="PENDING"||candidate?.deviceId===current?.id||!!unfinished} onClick={()=>setModal("change")}>Yêu cầu đổi thiết bị</button>}
+        {requestChange && <button className="button button-primary" onClick={requestChange}>Yêu cầu đổi thiết bị</button>}
       </div></>}
     {changes.state}
     {candidateRecord.state}
@@ -31,9 +41,20 @@ export function Devices({revision,saved}:{revision:number;saved:(m:string)=>void
     <button className="text-button" onClick={()=>setHistory(!showHistory)}>{showHistory ? "Ẩn lịch sử thiết bị" : "Lịch sử thiết bị"}</button>
     {showHistory && <DeviceHistory revision={revision}/>}
     {modal==="register" && <RegisterDevice activeId={current?.id} saved={saved} close={()=>setModal(null)}/>}
-    {modal==="change" && candidate && <ChangeDevice current={current} candidate={candidate} saved={saved} close={()=>setModal(null)}/>}
     {modal && typeof modal==="object" && <DeviceCommand change={modal} saved={saved} close={()=>setModal(null)}/>}
   </section>;
+}
+async function registerCandidate(accountId:number,employeeId:number,activeId:number|undefined,deviceLabel:string) {
+  const previous=readCandidate(accountId,employeeId);
+  if(activeId && previous?.deviceId===activeId)saveCredential(accountId,employeeId,previous);
+  const registration=readRegistration(accountId,employeeId) ??
+    {requestKey:crypto.randomUUID(),label:deviceLabel,deviceKey:createDeviceKey()};
+  // Persist before sending so a lost response can be retried with the same proof.
+  saveRegistration(accountId,employeeId,registration);
+  const device=await post<Device>(root+"devices",registration);
+  saveCandidate(accountId,employeeId,{deviceId:device.id,key:registration.deviceKey,label:device.label});
+  clearRegistration(accountId,employeeId);
+  return device;
 }
 function RegisterDevice({activeId,saved,close}:{activeId?:number;saved:(m:string)=>void;close:()=>void}) {
   const {account}=useAuth();const a=account!.accountId,e=account!.employeeId!;
@@ -42,12 +63,7 @@ function RegisterDevice({activeId,saved,close}:{activeId?:number;saved:(m:string
   return <Modal title="Đăng ký trình duyệt chấm công" containerClassName="ma-dialog ma-form" onClose={()=>{if(!lock.current)close();}}>
     <form onSubmit={async event=>{event.preventDefault();if(lock.current)return;const f=new FormData(event.currentTarget);lock.current=true;setBusy(true);setError("");
       try {
-        const previous=readCandidate(a,e);if(activeId && previous?.deviceId===activeId)saveCredential(a,e,previous);
-        const registration=readRegistration(a,e)??{requestKey:crypto.randomUUID(),label:String(f.get("label")).trim(),deviceKey:createDeviceKey()};
-        // Persist before sending, so a lost response can be retried without losing the bearer proof.
-        saveRegistration(a,e,registration);
-        const device=await post<Device>(root+"devices",registration);
-        saveCandidate(a,e,{deviceId:device.id,key:registration.deviceKey,label:device.label});clearRegistration(a,e);
+        await registerCandidate(a,e,activeId,String(f.get("label")).trim());
         saved("Đã đăng ký ứng viên cho trình duyệt này. Cần gửi yêu cầu và chờ người có thẩm quyền duyệt để sử dụng.");close();
       } catch(error){setError(message(error));}
       finally{lock.current=false;setBusy(false);}
@@ -57,28 +73,113 @@ function RegisterDevice({activeId,saved,close}:{activeId?:number;saved:(m:string
     </form>
   </Modal>;
 }
-function ChangeDevice({current,candidate,saved,close}:{current?:Device;candidate:{deviceId:number;label:string};saved:(m:string)=>void;close:()=>void}) {
-  const [busy,setBusy]=useState(false),[error,setError]=useState("");const lock=useRef(false);
-  const pending=useRef<{reason:string;draftKey:string;submitKey:string;draft?:Change}|null>(null);
+export function DeviceChangeRequest({revision,close,saved}:{
+  revision:number;close:()=>void;saved:(m:string)=>void;
+}) {
+  const {account,can}=useAuth();
+  const accountId=account!.accountId,employeeId=account!.employeeId!;
+  const active=useData<Device[]>(root+"devices?status=ACTIVE&limit=1",revision);
+  const changes=useData<Change[]>(root+"device-change-requests?limit=20",revision);
+  const current=active.data?.[0];
+  const local=readCandidate(accountId,employeeId);
+  const candidateId=local && active.data && local.deviceId!==current?.id ? local.deviceId : null;
+  const lookup=useData<Device>(candidateId ? root+`devices/${candidateId}` : null,revision);
+  const candidate=lookup.data?.status==="PENDING" && lookup.data.proofReady ? lookup.data : undefined;
+  const unfinished=changes.data?.find(c=>c.status==="DRAFT"||c.status==="PENDING");
+  const matchingDraft=unfinished?.status==="DRAFT" && unfinished.newDeviceId===candidate?.id
+    && unfinished.oldDeviceId===(current?.id ?? null) ? unfinished : undefined;
+  const blocked=unfinished && !matchingDraft;
+  const details=useData<{request:Change;reason:string}>(matchingDraft ? root+`device-change-requests/${matchingDraft.id}` : null,revision);
+  const resume=details.data?.request.status==="DRAFT" ? details.data : undefined;
+  const existingRegistration=readRegistration(accountId,employeeId);
+  const canRegister=can("attendance.register_device",["SELF"]) && !!active.data && !!changes.data &&
+    !unfinished && !candidate && (!candidateId || lookup.data?.status==="REVOKED");
+  const disabled=!candidate || !changes.data || !!blocked || (!!matchingDraft && !resume);
+  const [busy,setBusy]=useState<"register"|"submit">();
+  const [error,setError]=useState("");
+  const lock=useRef(false);
+  const pending=useRef<{draftKey:string;submitKey:string;draft?:Change;reason:string}|null>(null);
   const [draft,setDraft]=useState<Change>();
-  const [attempted,setAttempted]=useState(false);
-  return <Modal title="Yêu cầu đổi thiết bị" containerClassName="ma-dialog ma-form" onClose={()=>{if(!lock.current)close();}}>
-    <dl className="ma-detail"><dt>Thiết bị hiện hành</dt><dd>{current?.label??"Chưa có"}</dd><dt>Ứng viên mới</dt><dd>{candidate.label} · Trình duyệt này</dd></dl>
-    <form onSubmit={async event=>{event.preventDefault();if(lock.current)return;
-      const reason=String(new FormData(event.currentTarget).get("reason")).trim();
-      if(!pending.current || (!pending.current.draft && pending.current.reason!==reason))pending.current={reason,draftKey:crypto.randomUUID(),submitKey:crypto.randomUUID()};
-      lock.current=true;setBusy(true);setAttempted(true);setError("");
-      try {
+  const [unconfirmed,setUnconfirmed]=useState(false);
+  const [deviceLabel,setDeviceLabel]=useState(existingRegistration?.label ?? "");
+  const [reason,setReason]=useState("");
+
+  async function register() {
+    if(lock.current || !canRegister)return;
+    const name=deviceLabel.trim();
+    if(!name) {setError("Cần nhập tên thiết bị.");return;}
+    lock.current=true;
+    setBusy("register");
+    setError("");
+    try {
+      await registerCandidate(accountId,employeeId,current?.id,name);
+    } catch(error) {
+      setError(message(error));
+    } finally {
+      lock.current=false;
+      setBusy(undefined);
+    }
+  }
+
+  return <Modal title="Yêu cầu đổi thiết bị" containerClassName="ma-form ma-request-form" onClose={()=>{if(!lock.current)close();}}>
+    <div className="ma-request-fields">
+      {active.state}
+      {changes.state}
+      {lookup.state}
+      {details.state}
+      <form onSubmit={async event=>{
+        event.preventDefault();
+        if(lock.current || disabled || !candidate)return;
+        const text=(resume?.reason ?? reason).trim();
+        if(!text) {setError("Cần nhập lý do.");return;}
+        if(!pending.current || (!pending.current.draft && pending.current.reason!==text))
+          pending.current={draftKey:crypto.randomUUID(),submitKey:crypto.randomUUID(),draft:resume?.request,reason:text};
         const p=pending.current;
-        p.draft??=await post<Change>(root+"device-change-requests",{requestKey:p.draftKey,newDeviceId:candidate.deviceId,reason:p.reason});setDraft(p.draft);
-        const receipt=await post<Change>(`/api/attendance/device-change-requests/${p.draft.id}/commands`,{requestKey:p.submitKey,expectedVersion:p.draft.version,action:"SUBMIT",reason:p.reason});
-        saved(`Đã gửi đơn đổi thiết bị #${receipt.id} · ${label(receipt.status)}.`);close();
-      }catch(error){setError(message(error));}finally{lock.current=false;setBusy(false);}
-    }}><label>Lý do<textarea name="reason" required maxLength={2000} rows={3} disabled={busy} readOnly={attempted} onChange={event=>event.target.setCustomValidity(event.target.value.trim()?"":"Cần nhập lý do.")}/></label>
-      <p>Người có thẩm quyền duyệt một bước. Khi được duyệt, thiết bị cũ bị thu hồi và thiết bị mới được kích hoạt cùng giao dịch.</p>
-      {draft && <Alert type="info">Bản nháp #{draft.id} đã được lưu. Có thể gửi lại tại đây hoặc tiếp tục từ đơn của tôi sau khi tải lại.</Alert>}
-      {error && <Alert>{error}</Alert>}<footer className="ma-toolbar"><button type="button" className="button button-secondary" disabled={busy} onClick={close}>Đóng</button><button className="button button-primary" disabled={busy}>{busy?"Đang gửi…":"Gửi yêu cầu đổi"}</button></footer>
-    </form>
+        lock.current=true;
+        setBusy("submit");
+        setError("");
+        try {
+          p.draft??=await post<Change>(root+"device-change-requests",
+            {requestKey:p.draftKey,newDeviceId:candidate.id,reason:p.reason});
+          setDraft(p.draft);
+          const receipt=await post<Change>(`/api/attendance/device-change-requests/${p.draft.id}/commands`,
+            {requestKey:p.submitKey,expectedVersion:p.draft.version,action:"SUBMIT",reason:p.reason});
+          saved(`Đã gửi đơn đổi thiết bị #${receipt.id} · ${receipt.status==="PENDING" ? "Chờ duyệt" : label(receipt.status)}.`);
+          close();
+        } catch(error) {
+          setUnconfirmed(error instanceof ApiRequestError && (error.status===0 || error.status>=500));
+          setError(message(error));
+        } finally {
+          lock.current=false;
+          setBusy(undefined);
+        }
+      }}>
+        <label>Thiết bị hiện hành<input readOnly value={current ? `${current.label} · ${label(current.status)}` : active.data ? "Chưa có" : ""}/></label>
+        {canRegister ? (
+          <>
+            <label>Thiết bị mới<input value={existingRegistration?.label ?? deviceLabel} maxLength={120}
+              placeholder="Tên của thiết bị đang dùng"
+              readOnly={!!existingRegistration} disabled={!!busy} onChange={event=>{setDeviceLabel(event.target.value);setError("");}}/></label>
+            <button type="button" className="button button-secondary" disabled={!!busy} onClick={()=>void register()}>
+              {busy==="register" ? "Đang đăng ký…" : existingRegistration ? "Tiếp tục đăng ký" : "Đăng ký ứng viên"}
+            </button>
+          </>
+        ) : <label>Thiết bị mới<input readOnly value={candidate ? `${candidate.label} · Chờ duyệt kích hoạt` : "Chưa có ứng viên đủ điều kiện"}/></label>}
+        <label>Lý do<textarea required maxLength={2000} rows={3} disabled={!!busy || !!blocked}
+          readOnly={!!resume || !!draft || unconfirmed} value={resume?.reason ?? reason} onChange={event=>{setReason(event.target.value);setError("");}}/></label>
+        <p>Yêu cầu được duyệt một bước. Thiết bị hiện hành tiếp tục hoạt động trong khi chờ duyệt.</p>
+        {blocked && <Alert type="warning">Đơn #{unfinished.id} · {label(unfinished.status)}. Cần xử lý đơn hiện có trước khi tạo đơn mới.</Alert>}
+        {!canRegister && !candidate && !blocked && !lookup.state && active.data && changes.data &&
+          <p>Mở biểu mẫu bằng trình duyệt đã đăng ký ứng viên để gửi yêu cầu.</p>}
+        {(draft || matchingDraft) && <Alert type="info">Có thể tiếp tục gửi bản nháp #{draft?.id ?? matchingDraft?.id} tại đây.</Alert>}
+        {unconfirmed && <p>Chưa nhận được xác nhận. Gửi lại sẽ dùng cùng mã yêu cầu.</p>}
+        {error && <Alert>{error}</Alert>}
+        <footer className="ma-toolbar">
+          <button data-cancel type="button" className="button button-secondary" disabled={!!busy} onClick={close}>Hủy</button>
+          <button className="button button-primary" disabled={!!busy || disabled}>{busy==="submit" ? "Đang gửi…" : "Gửi yêu cầu đổi"}</button>
+        </footer>
+      </form>
+    </div>
   </Modal>;
 }
 export function DeviceCommand({change,saved,close}:{change:Change;saved:(m:string)=>void;close:()=>void}) {

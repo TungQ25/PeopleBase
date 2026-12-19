@@ -7,7 +7,9 @@ export function readCredential(accountId: number, employeeId: number, activeDevi
   if (activeDeviceId && candidate?.deviceId === activeDeviceId) return candidate;
   try {
     const c = JSON.parse(localStorage.getItem(storageKey(accountId, employeeId)) ?? "null");
-    return c && Number.isSafeInteger(c.deviceId) && c.deviceId > 0 && /^[A-Za-z0-9_-]{43}$/.test(c.key) ? c : null;
+    return c && Number.isSafeInteger(c.deviceId) && c.deviceId > 0 &&
+      (activeDeviceId === undefined || c.deviceId === activeDeviceId) &&
+      /^[A-Za-z0-9_-]{43}$/.test(c.key) ? c : null;
   } catch { return null; }
 }
 export function readCandidate(accountId:number,employeeId:number):CandidateCredential|null {

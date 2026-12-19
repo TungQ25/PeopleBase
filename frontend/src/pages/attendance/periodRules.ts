@@ -7,6 +7,12 @@ export type Period = {
   version: number;
   currentFinalizedVersionNo: number | null;
 };
+export type CycleInclusion = {
+  id: number;
+  scheduleId: number;
+  effectiveFrom: string;
+  effectiveTo: string | null;
+};
 export type Cycle = {
   id: number;
   code: string;
@@ -16,12 +22,11 @@ export type Cycle = {
   endMonthOffset: number;
   effectiveFrom: string;
   effectiveTo: string | null;
-  inclusions: {
-    id: number;
-    scheduleId: number;
-    effectiveFrom: string;
-    effectiveTo: string | null;
-  }[];
+  organizationSettingsId: number;
+  businessTimezone: string;
+  createdById: number | null;
+  createdAt: string;
+  inclusions: CycleInclusion[];
 };
 export function cycleEnd(c: Cycle, start: string) {
   if (!start || Number(start.slice(-2)) !== c.startDay)

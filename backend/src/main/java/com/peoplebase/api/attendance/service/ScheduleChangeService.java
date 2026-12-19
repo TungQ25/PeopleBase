@@ -136,20 +136,21 @@ select exists(select 1 from scheduled_shifts where shift_id=:id and work_date>=:
             for (var p : pattern)
                 proposed.computeIfAbsent(
                         p.getShiftId(), revisions::findByShiftIdOrderByRevisionNoAsc);
+            var days = pattern.stream()
+                    .map(p -> new WorkScheduleDayRequest(
+                            p.getId().getWeekday(), p.getId().getSlot(), p.getShiftId()))
+                    .toList();
+            WorkSchedule version = em.find(WorkSchedule.class, schedule);
+            proposed.put(shiftId, List.of(next));
+            // New work-hour validation concerns the proposed revision. Prior intervals remain historical.
+            ScheduleCatalogService.validateWorkHours(
+                    days, proposed, version.getAvailableFrom(),
+                    version.getCode() + " · v" + version.getRevisionNo());
             List<ShiftRevision> replacement = new ArrayList<>(all);
             old.setEffectiveTo(definition.effectiveFrom());
             replacement.add(next);
             proposed.put(shiftId, replacement);
-            catalog.validateAmbiguity(
-                    pattern.stream()
-                            .map(
-                                    p ->
-                                            new WorkScheduleDayRequest(
-                                                    p.getId().getWeekday(),
-                                                    p.getId().getSlot(),
-                                                    p.getShiftId()))
-                            .toList(),
-                    proposed);
+            catalog.validateAmbiguity(days, proposed);
         }
         old.setEffectiveTo(definition.effectiveFrom());
         em.flush();
@@ -220,6 +221,8 @@ select exists(select 1 from scheduled_shifts where shift_id=:id and work_date>=:
                                                             .isBefore(r.getEffectiveTo()))))
                 throw new ConflictException("Shift chưa có revision tại ngày hiệu lực lịch.");
         }
+        ScheduleCatalogService.validateWorkHours(
+                request.days(), configured, request.effectiveFrom(), old.getCode());
         catalog.validateAmbiguity(request.days(), configured);
         WorkSchedule next = new WorkSchedule();
         next.setCode(old.getCode());

@@ -79,6 +79,20 @@ public class MissingAttendanceService {
         return grants.proof(actor, CREATE, List.of(today, workDay));
     }
 
+    void checkOnBehalf(AuthorizationService.Access actor, Long employee, LocalDate date) {
+        authorize(actor,employee,true);
+        grantForDates(actor,employee,date);
+    }
+
+    boolean canSubmitOnBehalf(AuthorizationService.Access actor,Long employee,LocalDate date) {
+        try {
+            checkOnBehalf(actor,employee,date);
+            return true;
+        } catch (org.springframework.security.access.AccessDeniedException denied) {
+            return false;
+        }
+    }
+
     private Receipt submit(Long target, SelfRequest input, OnBehalfRequest hr, String username) {
         accounts.lockByType(AccountType.SYSTEM_OWNER).orElseThrow(AuthorizationService::denied);
         var actor = auth.access(username);

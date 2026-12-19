@@ -9,12 +9,14 @@ export function Command({
   submit,
   done,
   close,
+  containerClassName,
 }: {
   title: string;
   children: ReactNode;
   submit: (f: FormData, key: string, reason: string) => Promise<string>;
   done: (notice: string) => void;
   close: () => void;
+  containerClassName?: string;
 }) {
   const [busy, set] = useState(false),
     [error, fail] = useState("");
@@ -22,6 +24,7 @@ export function Command({
   return (
     <Modal
       title={title}
+      containerClassName={containerClassName}
       onClose={() => {
         if (!busy) close();
       }}

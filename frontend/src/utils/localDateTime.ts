@@ -21,9 +21,9 @@ export function parseValue(text: string, kind: FieldKind) {
   return kind === "month" ? iso.slice(0, 7) : iso;
 }
 
-export function timestamp(value: string) {
+export function timestamp(value: string, timeZone = "Asia/Ho_Chi_Minh") {
   return new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Asia/Ho_Chi_Minh",
+    timeZone,
     day: "2-digit",
     month: "2-digit",
     year: "numeric",

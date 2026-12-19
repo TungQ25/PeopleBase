@@ -32,10 +32,11 @@ public class MyAttendanceRequestService {
     private Access linked(String username) {
         var actor=auth.access(username);if(actor.employeeId()==null)throw AuthorizationService.denied();return actor;
     }
-    public RequestList list(LocalDate from,LocalDate to,String type,String status,int page,int size,String username) {
+    public RequestList list(LocalDate from,LocalDate to,String type,String status,String approvalStatus,int page,int size,String username) {
         ScheduleGenerationService.validateRange(from,to);
         if(page<0||size<1||size>100||!Set.of("ALL",MISSING,DEVICE).contains(type)
-                || status!=null&&!Set.of("DRAFT","PENDING","APPROVED","REJECTED","CANCELLED","COMPLETED").contains(status))
+                || status!=null&&!Set.of("DRAFT","PENDING","APPROVED","REJECTED","CANCELLED","COMPLETED").contains(status)
+                || approvalStatus!=null&&!Set.of("DRAFT","PENDING","APPROVED","REJECTED","CANCELLED").contains(approvalStatus))
             throw new BusinessRuleException("Bộ lọc hoặc phân trang đơn không hợp lệ.");
         var actor=linked(username);
         var available=new ArrayList<String>();
@@ -47,11 +48,17 @@ public class MyAttendanceRequestService {
                 select w.id,w.request_type,w.requester_id,w.created_at,w.submitted_at,w.status,w.version,
                        s.work_date,s.slot,m.event_type,m.intake_source,coalesce(r.business_date,s.work_date) resource_date,
                        exists(select from attendance_logs l where l.missing_request_id=w.id)
-                         or exists(select from attendance_device_change_applications a where a.request_id=w.id) applied
+                         or exists(select from attendance_device_change_applications a where a.request_id=w.id) applied,
+                       coalesce(p.state='FINALIZED',false) period_finalized
                 from workflow_requests w
                 left join missing_attendance_requests m on m.request_id=w.id
                 left join scheduled_shifts s on s.id=m.scheduled_shift_id
                 left join attendance_device_change_receipts r on r.request_id=w.id
+                left join missing_attendance_schedule_sources pin on pin.request_id=m.request_id
+                left join schedule_source_corrections c on c.id=pin.source_correction_id
+                left join attendance_cycle_schedules cs on w.status='APPROVED'
+                  and cs.schedule_id=coalesce(c.schedule_id,s.schedule_id) and cs.effective_period @> s.work_date
+                left join attendance_periods p on p.cycle_id=cs.cycle_id and p.period_span @> s.work_date
                 where w.target_employee_id=? and w.created_at>=? and w.created_at<?
                   and ((w.request_type='MISSING_ATTENDANCE' and m.request_id is not null)
                     or (w.request_type='DEVICE_CHANGE' and r.request_id is not null and w.requester_id=?))
@@ -59,12 +66,13 @@ public class MyAttendanceRequestService {
                 """,(rs,n)->new Row(rs.getLong(1),rs.getString(2),rs.getLong(3),rs.getTimestamp(4).toInstant(),
                         rs.getTimestamp(5)==null?null:rs.getTimestamp(5).toInstant(),rs.getString(6),rs.getLong(7),
                         rs.getObject(8,LocalDate.class),rs.getString(9),rs.getString(10),rs.getString(11),
-                        rs.getObject(12,LocalDate.class),rs.getBoolean(13)),actor.employeeId(),
+                        rs.getObject(12,LocalDate.class),rs.getBoolean("applied"),rs.getBoolean("period_finalized")),actor.employeeId(),
                 Timestamp.from(from.atStartOfDay(zone).toInstant()),Timestamp.from(to.atStartOfDay(zone).toInstant()),actor.accountId());
         var cache=new HashMap<String,Boolean>();
         var visible=new ArrayList<RequestSummary>();
         for(var row:rows) {
-            if(!available.contains(row.type())||!"ALL".equals(type)&&!type.equals(row.type())||status!=null&&!status.equals(row.status()))continue;
+            if(!available.contains(row.type())||!"ALL".equals(type)&&!type.equals(row.type())
+                    ||status!=null&&!status.equals(row.status())||approvalStatus!=null&&!approvalStatus.equals(row.approvalStatus()))continue;
             boolean device=DEVICE.equals(row.type());
             String permission=device?CREATE_DEVICE:AttendanceReadService.VIEW;
             String protectedPermission=device?"attendance.create_device_change_protected":AttendanceReadService.PROTECTED;
@@ -74,14 +82,24 @@ public class MyAttendanceRequestService {
                     &&can(actor,MissingAttendanceService.CREATE,null,row.resourceDate(),true);
             visible.add(new RequestSummary(row.id(),row.type(),row.workDate(),row.slot(),row.event(),row.created(),row.submitted(),
                     row.status(),row.version(),row.applied(),withdraw,device&&own&&"DRAFT".equals(row.status()),
-                    device&&own&&Set.of("DRAFT","PENDING").contains(row.status())));
+                    device&&own&&Set.of("DRAFT","PENDING").contains(row.status()),row.approvalStatus(),row.applicationStatus()));
         }
         // Authorization and filtering precede both count and pagination, across both request sources.
         int first=(int)Math.min((long)page*size,visible.size()),last=Math.min(first+size,visible.size());
         return new RequestList(from,to,zone.getId(),List.copyOf(available),new Page<>(page,size,visible.size(),List.copyOf(visible.subList(first,last))));
     }
     private record Row(long id,String type,long requester,Instant created,Instant submitted,String status,long version,
-                       LocalDate workDate,String slot,String event,String intakeSource,LocalDate resourceDate,boolean applied) {}
+                       LocalDate workDate,String slot,String event,String intakeSource,LocalDate resourceDate,
+                       boolean applied,boolean periodFinalized) {
+        String approvalStatus() {
+            return "COMPLETED".equals(status) ? "APPROVED" : status;
+        }
+        ApplicationStatus applicationStatus() {
+            if(applied) return ApplicationStatus.APPLIED;
+            if(periodFinalized) return ApplicationStatus.AWAITING_REOPEN;
+            return "APPROVED".equals(approvalStatus()) ? ApplicationStatus.PENDING_APPLICATION : ApplicationStatus.NOT_APPLIED;
+        }
+    }
     private boolean can(Access actor,String permission,String protectedPermission,LocalDate date,boolean selfOnly) {
         if(date==null||selfOnly&&!auth.canSelf(actor,permission,actor.employeeId()))return false;
         try {

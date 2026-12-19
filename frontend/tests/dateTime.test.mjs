@@ -59,3 +59,21 @@ test("shift errors identify the specific invalid interval", () => {
     /hiệu lực/,
   );
 });
+
+test("shift windows reject 24:00 and keep existing LocalTime precision", () => {
+  const shift = {
+    startTime: "08:00",
+    endTime: "12:00",
+    checkinFrom: "00:00",
+    checkinTo: "08:00:00.000000",
+    checkoutFrom: "12:00:00.000000",
+    checkoutTo: "23:59",
+  };
+  assert.doesNotThrow(() => validateShift(shift));
+  for (const endpoint of ["checkinTo", "checkoutTo"])
+    assert.throws(() => validateShift({ ...shift, [endpoint]: "24:00" }), /24:00/);
+  assert.throws(
+    () => validateShift({ ...shift, checkoutFrom: "12:00:00.000001" }),
+    /kết thúc ca/,
+  );
+});
