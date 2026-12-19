@@ -9,6 +9,7 @@ import com.peoplebase.api.common.exception.*;
 import com.peoplebase.api.employee.entity.Employee;
 import com.peoplebase.api.employee.enums.EmployeeStatus;
 import com.peoplebase.api.leave.dto.LeaveBalanceDtos.*;
+import com.peoplebase.api.leave.dto.LeaveQueryDtos.RequestBalance;
 import com.peoplebase.api.leave.entity.*;
 import com.peoplebase.api.leave.repository.*;
 import com.peoplebase.api.organization.enums.ManagementLevel;
@@ -65,11 +66,36 @@ public class LeaveBalanceService {
         return summarize(employee, start, actor, ADMIN, PROTECTED);
     }
 
-    Balance personal(AuthorizationService.Access actor) {
+    Balance personal(AuthorizationService.Access actor, LocalDate start) {
         Long employee = actor.employeeId();
         if (employee == null || !auth.canSelf(actor, "leave.view", employee)) throw AuthorizationService.denied();
+        if (start != null) {
+            validateYear(start);
+            if (!auth.canEmployee(actor,"leave.view","leave.view_protected",employee,start)) throw AuthorizationService.denied();
+            return summarize(employee,start,actor,"leave.view","leave.view_protected");
+        }
         return years.findCoveringDate(employee, actor.date()).map(y ->
                 summarize(employee, y.getYearStart(), actor, "leave.view", "leave.view_protected")).orElse(null);
+    }
+
+    List<RequestBalance> requestBalances(Access actor,long employee,long request,List<LocalDate> dates) {
+        if (!actor.hasOrganization(ADMIN) || !auth.canEmployee(actor,ADMIN,PROTECTED,employee,actor.date())) return List.of();
+        var starts = new TreeSet<LocalDate>();
+        dates.forEach(date -> years.findCoveringDate(employee,date).ifPresent(year -> starts.add(year.getYearStart())));
+        var result = new ArrayList<RequestBalance>();
+        for (var start : starts) {
+            if (!auth.canEmployee(actor,ADMIN,PROTECTED,employee,start)) continue;
+            var account = load(employee,start,false);
+            if (!account.rows().stream().allMatch(row -> auth.canEmployee(actor,ADMIN,PROTECTED,employee,row.getBusinessDate()))) continue;
+            var balance = summarize(account,employee,actor,ADMIN,PROTECTED);
+            var outcomes = journal.outcomes(account.id());
+            var held = account.rows().stream().filter(row -> row.getTransactionKind()==RESERVE
+                    && Objects.equals(row.getRelatedLeaveRequestId(),request) && !outcomes.containsKey(row.getId().getEntryNo()))
+                    .map(row -> row.getDays().negate()).reduce(ZERO,BigDecimal::add);
+            result.add(new RequestBalance(balance.yearStart(),balance.nextYearStart(),balance.entitled(),balance.used(),
+                    balance.available(),balance.pending(),held,balance.closed()));
+        }
+        return List.copyOf(result);
     }
 
     private Balance summarize(Long employee, LocalDate start, AuthorizationService.Access actor,

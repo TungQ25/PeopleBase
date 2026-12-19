@@ -3,7 +3,7 @@ import { Annual } from "./Annual";
 import { Assignments } from "./Assignments";
 import { Policies } from "./Policies";
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { Alert, PageHeader } from "../../components/Common";
 import { useAuth } from "../../context/AuthContext";
 import { navigationItems, navigationState } from "../../routes/navigation";
@@ -17,6 +17,7 @@ const approvals = navigationItems.find((item) => item.id === "leave-approvals");
 
 export default function LeaveBalances() {
   const { can, account } = useAuth();
+  const [params] = useSearchParams();
   const canOpenApprovals = approvals && navigationState(
     account?.grants, approvals, undefined, account?.navigationContext,
   ) === "enabled";
@@ -28,7 +29,8 @@ export default function LeaveBalances() {
     { name: "Quỹ nghỉ bù", permission: "view_compensatory" },
     { name: "Đối soát", permission: "administer_balance" },
   ].filter((t) => can("leave." + t.permission, ["ORGANIZATION"]));
-  const [tab, set] = useState(""),
+  const [tab, set] = useState(() => params.get("tab") === "annual" ? "Quỹ phép năm"
+    : params.get("tab") === "compensatory" ? "Quỹ nghỉ bù" : ""),
     [notice, show] = useState(""),
     [revision, refresh] = useState(0);
   const [reconciliation, setReconciliation] = useState<AnnualSelection>();

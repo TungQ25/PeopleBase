@@ -5,6 +5,7 @@ import com.peoplebase.api.leave.dto.LeavePolicyDtos.*;
 import com.peoplebase.api.leave.dto.LeaveBalanceDtos.*;
 import com.peoplebase.api.leave.dto.LeaveRequestDtos.*;
 import com.peoplebase.api.leave.dto.LeaveWorkflowDtos;
+import com.peoplebase.api.leave.dto.LeaveQueryDtos;
 import com.peoplebase.api.leave.dto.CompensatoryLeaveDtos.Credit;
 import com.peoplebase.api.leave.dto.LeaveWorkflowDtos.Operation;
 import com.peoplebase.api.leave.dto.LeaveWorkflowDtos.Result;
@@ -61,6 +62,7 @@ class LeavePolicyIntegrationTests {
     @Autowired AnnualBalanceDirectory annualDirectory;
     @Autowired LeaveRequestService requests;
     @Autowired LeaveWorkflowService workflow;
+    @Autowired LeaveQueryService queries;
     @Autowired CompensatoryLeaveService comp;
     @Autowired CompensatoryReconciliationService compReconciliation;
     @Autowired com.peoplebase.api.overtime.service.OvertimeConfirmationService otConfirmations;
@@ -757,18 +759,35 @@ class LeavePolicyIntegrationTests {
         placement(m2,"DEPARTMENT_MANAGER",department,team,LocalDate.of(2020,1,1),null);
         jdbc.update("insert into manager_assignments(manager_id,department_id,effective_from,management_level) values (?,?,DATE '2020-01-01','DEPARTMENT_MANAGER')",m2,department);
         grant(username,"DEPARTMENT","leave.approve_manager");
+        grant(username,"DEPARTMENT","leave.view");
         var sent = submit(requests.save(employee,null,draft(Type.UNPAID_LEAVE,new Detail(TODAY,Unit.MORNING_SHIFT)),OWNER));
         assertThat(sent.status()).isEqualTo("PENDING_MANAGER_APPROVAL");
+        assertThat(queries.queue(false,LeaveQueryDtos.QueueStage.MANAGER,LeaveQueryDtos.QueueMode.MINE,null,username).items())
+                .extracting(row -> row.request().id()).containsExactly(sent.id());
+        assertThat(queries.queue(false,LeaveQueryDtos.QueueStage.HR,null,null,username).items()).isEmpty();
+        assertThat(queries.detail(employee,sent.id(),username).review()).singleElement().satisfies(action -> {
+            assertThat(action.approve()).isTrue();
+            assertThat(action.reject()).isFalse();
+        });
         assertThat(id("select assigned_to_id from approval_tasks where request_id=? and step_no=1",sent.id()))
                 .isEqualTo(id("select id from user_accounts where employee_id=?",m2));
         assertThat(id("select count(*) from approval_tasks where request_id=? and status='WAITING'",sent.id())).isOne();
         var next = workflow.act(employee,sent.id(),action(sent.version(),Operation.APPROVE),username);
         assertThat(next.status()).isEqualTo("PENDING_HR_APPROVAL");
         assertThat(id("select count(*) from leave_approval_evidence where request_id=?",sent.id())).isZero();
-        var finalActor = authorized("leave.approve_hr");
-        var dispatcher = authorized("leave.reroute");
+        var finalActor = authorized("leave.approve_hr","leave.view");
+        var dispatcher = authorized("leave.reroute","leave.view");
+        long replacement = id("select id from user_accounts where username=?",finalActor);
+        assertThat(queries.detail(employee,sent.id(),dispatcher).review()).singleElement().satisfies(action -> {
+            assertThat(action.reroute()).isTrue();
+            assertThat(action.candidates()).extracting(LeaveQueryDtos.Approver::id).contains(replacement);
+        });
         var assigned = workflow.act(employee,sent.id(),new LeaveWorkflowDtos.Command(UUID.randomUUID(),next.version(),
-                Operation.REROUTE,id("select id from user_accounts where username=?",finalActor),"cover"),dispatcher);
+                Operation.REROUTE,replacement,"cover"),dispatcher);
+        assertThat(queries.detail(employee,sent.id(),dispatcher).routing()).singleElement()
+                .satisfies(event -> assertThat(event.alternate()).isEqualTo(replacement));
+        assertThat(queries.queue(false,LeaveQueryDtos.QueueStage.HR,LeaveQueryDtos.QueueMode.MINE,null,finalActor).items())
+                .extracting(row -> row.request().id()).containsExactly(sent.id());
         var approved = workflow.act(employee,sent.id(),action(assigned.version(),Operation.APPROVE),finalActor);
         assertThat(approved.status()).isEqualTo("APPROVED");
         assertThat(id("select count(*) from approval_decisions where request_id=?",sent.id())).isEqualTo(2);
@@ -817,8 +836,12 @@ class LeavePolicyIntegrationTests {
         assertThat(balance.pending()).isZero();
         assertThatThrownBy(() -> workflow.act(employee,pending.id(),action(approved.version(),Operation.WITHDRAW),OWNER))
                 .isInstanceOf(ConflictException.class);
-        var cancel = workflow.act(employee,pending.id(),action(approved.version(),Operation.REQUEST_CANCEL),OWNER);
+        var cancelCommand = action(approved.version(),Operation.REQUEST_CANCEL);
+        var cancel = workflow.act(employee,pending.id(),cancelCommand,OWNER);
         assertThat(cancel.status()).isEqualTo("PENDING_CANCELLATION_APPROVAL");
+        assertThat(workflow.act(employee,pending.id(),cancelCommand,OWNER)).isEqualTo(cancel);
+        assertThatThrownBy(() -> workflow.act(employee,pending.id(),action(cancel.originalVersion(),Operation.REQUEST_CANCEL),OWNER))
+                .isInstanceOf(ConflictException.class).hasMessage("Đơn đã có yêu cầu hủy đang chờ duyệt.");
         var reviewer = authorized("leave.cancel_approve","leave.reject");
         var refused = workflow.act(employee,cancel.workflowId(),action(cancel.version(),Operation.REJECT),reviewer);
         assertThat(refused.originalStatus()).isEqualTo("APPROVED");
@@ -861,6 +884,7 @@ class LeavePolicyIntegrationTests {
         assertThatThrownBy(() -> workflow.act(employee,pending.id(),cancel,authorized("leave.create_for_others")))
                 .isInstanceOf(AccessDeniedException.class);
         assertThat(workflow.act(employee,pending.id(),cancel,OWNER).status()).isEqualTo("CANCELLED");
+        assertThat(queries.detail(employee,pending.id(),OWNER).withdrawal().reason()).isEqualTo(cancel.reason());
         assertThat(balances.balance(employee,YEAR,OWNER).priorYearPendingReserve()).isZero();
         assertThat(balances.balance(employee,next,OWNER).carryForward()).isEqualByComparingTo("1.5");
         assertThat(balances.balance(employee,next,OWNER).available()).isEqualByComparingTo("0.5");
@@ -896,7 +920,14 @@ class LeavePolicyIntegrationTests {
         var ready = route(pending,actor);
         var approved = workflow.act(pending.employeeId(),pending.id(),action(ready.version(),Operation.APPROVE),actor);
         var cancel = workflow.act(pending.employeeId(),pending.id(),action(approved.version(),Operation.REQUEST_CANCEL),OWNER);
+        var cancellationReviewer = authorized("leave.cancel_approve","leave.view");
+        assertThat(queries.detail(pending.employeeId(),pending.id(),cancellationReviewer).review()).singleElement()
+                .satisfies(review -> assertThat(review.approve()).isTrue());
         clock.time = LocalTime.of(8,0);
+        assertThat(queries.detail(pending.employeeId(),pending.id(),cancellationReviewer).review()).singleElement().satisfies(review -> {
+            assertThat(review.approve()).isFalse();
+            assertThat(review.approvalBlocker()).contains("Đơn đã bắt đầu");
+        });
         assertThatThrownBy(() -> workflow.act(pending.employeeId(),cancel.workflowId(),action(cancel.version(),Operation.APPROVE),
                 authorized("leave.cancel_approve"))).isInstanceOf(ConflictException.class);
         assertThat(balances.balance(pending.employeeId(),YEAR,OWNER).used()).isEqualByComparingTo("1");
@@ -1374,6 +1405,15 @@ class LeavePolicyIntegrationTests {
         mvc.perform(get(url).with(user(reader)).param("limit","101")).andExpect(status().isBadRequest());
         mvc.perform(get(url).with(user(reader)).param("from",gap).param("to",TODAY.toString()))
                 .andExpect(status().isBadRequest());
+        String workspace = "/api/leave/management-requests";
+        mvc.perform(get(workspace).with(user(reader)).param("limit","1")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.counts.visible").value(2))
+                .andExpect(jsonPath("$.items[0].request.id").value(second.id()))
+                .andExpect(jsonPath("$.items[0].employee.name").isEmpty())
+                .andExpect(jsonPath("$.nextBeforeId").value(second.id()));
+        mvc.perform(get(workspace).with(user(reader)).param("search",first.requestCode()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.counts.visible").value(1))
+                .andExpect(jsonPath("$.items[0].request.id").value(first.id()));
     }
 
     @Test void requestHistoryRequiresScopeAndProtectedPermission() throws Exception {
@@ -1384,6 +1424,7 @@ class LeavePolicyIntegrationTests {
         String self = member();
         grant(self,"SELF","leave.view");
         mvc.perform(get(url).with(user(self))).andExpect(status().isForbidden());
+        mvc.perform(get("/api/leave/management-requests").with(user(self))).andExpect(status().isForbidden());
         var reader = authorized("leave.view");
         mvc.perform(get("/api/leave/employees/"+employee(true)+"/requests/"+pending.id()).with(user(reader)))
                 .andExpect(status().isNotFound());
@@ -1399,13 +1440,17 @@ class LeavePolicyIntegrationTests {
         var ready = route(pending,reviewer);
         long employee = pending.employeeId();
         var approved = workflow.act(employee,pending.id(),action(ready.version(),Operation.APPROVE),reviewer);
-        var cancel = workflow.act(employee,pending.id(),action(approved.version(),Operation.REQUEST_CANCEL),OWNER);
+        var cancelCommand = action(approved.version(),Operation.REQUEST_CANCEL);
+        var cancel = workflow.act(employee,pending.id(),cancelCommand,OWNER);
         workflow.act(employee,cancel.workflowId(),action(cancel.version(),Operation.APPROVE),authorized("leave.cancel_approve"));
         mvc.perform(get("/api/leave/employees/"+employee+"/requests/"+pending.id()).with(user(authorized("leave.view"))))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.request.status").value("CANCELLED"))
                 .andExpect(jsonPath("$.shifts[0].unit").value("MORNING_SHIFT"))
                 .andExpect(jsonPath("$.shifts[1].unit").value("AFTERNOON_SHIFT"))
                 .andExpect(jsonPath("$.cancellations[0].status").value("APPROVED"))
+                .andExpect(jsonPath("$.cancellations[0].requestCode").value("LC-"+cancelCommand.requestKey()))
+                .andExpect(jsonPath("$.cancellations[0].reason").value(cancelCommand.reason()))
+                .andExpect(jsonPath("$.cancellations[0].submittedAt").isNotEmpty())
                 .andExpect(jsonPath("$.events.length()").value(6))
                 .andExpect(jsonPath("$.events[4].operation").value("REQUEST_CANCEL"))
                 .andExpect(jsonPath("$.events[4].workflowId").value(cancel.workflowId()))
@@ -1482,8 +1527,12 @@ class LeavePolicyIntegrationTests {
         workflow.act(employee,pending.id(),action(ready.version(),Operation.APPROVE),reviewer);
         long original = id("select scheduled_shift_id from leave_request_days where request_id=?",pending.id());
         var input = new Correction(UUID.randomUUID(),0L,original,new Detail(TODAY.plusDays(1),Unit.AFTERNOON_SHIFT),evidence(),"move");
+        assertThat(queries.reconciliation(employee,pending.id(),OWNER).slots()).singleElement()
+                .satisfies(slot -> assertThat(slot.correctable()).isFalse());
         assertThatThrownBy(() -> corrections.correct(employee,pending.id(),input,OWNER)).isInstanceOf(BusinessRuleException.class);
         clock.day = TODAY.plusDays(2);
+        assertThat(queries.reconciliation(employee,pending.id(),OWNER).slots()).singleElement()
+                .satisfies(slot -> assertThat(slot.correctable()).isTrue());
         assertThatThrownBy(() -> corrections.correct(employee,pending.id(),input,reviewer)).isInstanceOf(AccessDeniedException.class);
         var result = corrections.correct(employee,pending.id(),input,OWNER);
         assertThat(corrections.correct(employee,pending.id(),input,OWNER)).isEqualTo(result);
@@ -1491,6 +1540,7 @@ class LeavePolicyIntegrationTests {
         assertThat(id("select scheduled_shift_id from leave_effective_slots where request_id=?",pending.id())).isEqualTo(result.afterShiftId());
         mvc.perform(get("/api/leave/employees/"+employee+"/requests/"+pending.id()).with(user(OWNER)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.corrections[0].revision").value(1))
+                .andExpect(jsonPath("$.corrections[0].reason").value("move"))
                 .andExpect(jsonPath("$.effectiveShifts[0].scheduledShiftId").value(result.afterShiftId()))
                 .andExpect(jsonPath("$.shifts[0].scheduledShiftId").value(original));
         var reverse = new Correction(UUID.randomUUID(),1L,result.afterShiftId(),result.before(),evidence(),"undo");
