@@ -1,12 +1,8 @@
 import { useState } from "react";
-import { request } from "../../api/client";
-import { Alert, EmptyState, TableScroll } from "../../components/Common";
-import { timestamp } from "../../utils/localDateTime";
-import { Command } from "../attendance/Command";
-import { field } from "../attendance/field";
+import { Alert, EmptyState, Modal, TableScroll } from "../../components/Common";
 import { useData } from "../my-attendance/data";
 import {
-  componentCatalog, componentName, componentSource, directionLabel, filterCatalog, methodLabel, presentation, sources,
+  componentCatalog, componentName, componentSource, directionLabel, filterCatalog, methodLabel, componentDetail, sources,
   type CatalogEntry,
 } from "./catalogData";
 import { names } from "./model";
@@ -19,11 +15,10 @@ export function Catalog({ selected, select }: { selected?: string; select: (code
   const [search, find] = useState("");
   const [direction, group] = useState("");
   const [source, setSource] = useState("");
-  const [revision, refresh] = useState(0);
-  const result = useData<CatalogEntry[]>(selected ? null : componentCatalog,revision);
+  const result = useData<CatalogEntry[]>(selected ? null : componentCatalog);
   const rows = result.data && filterCatalog(result.data,search,direction,source)
-    .sort((a,b) => priority(a.component.code)-priority(b.component.code));
-  if (selected) return <ComponentDetail key={selected} code={selected} back={() => select(undefined)} changed={() => refresh((n) => n+1)} />;
+    .sort((a,b) => priority(a.code)-priority(b.code));
+  if (selected) return <ComponentDetail key={selected} code={selected} back={() => select(undefined)} />;
 
   return <section className="pp-catalog" aria-label="Danh mục khoản trả">
     <div className="panel pp-catalog-filters">
@@ -45,11 +40,10 @@ export function Catalog({ selected, select }: { selected?: string; select: (code
         <table>
           <thead><tr>{["Khoản trả","Nhóm","Phương pháp tính","Nguồn cấu hình"].map((column) =>
             <th key={column} scope="col">{column}</th>)}</tr></thead>
-          <tbody>{rows.map((entry) => {
-            const c = entry.component;
+          <tbody>{rows.map((c) => {
             return <tr key={c.code}>
               <td><button type="button" className="text-button" onClick={() => select(c.code)}
-                aria-label={"Xem chi tiết " + c.code}>{componentName(entry)}</button><small>{c.code}</small></td>
+                aria-label={"Xem chi tiết " + c.code}>{componentName(c)}</button><small>{c.code}</small></td>
               <td>{directionLabel(c.direction)}</td>
               <td>{methodLabel(c.calculationMethod)}</td>
               <td>{sources[componentSource(c)]}</td>
@@ -62,52 +56,43 @@ export function Catalog({ selected, select }: { selected?: string; select: (code
   </section>;
 }
 
-function ComponentDetail({ code, back, changed }: { code: string; back: () => void; changed: () => void }) {
-  const [editing, edit] = useState(false);
+function ComponentDetail({ code, back }: { code: string; back: () => void }) {
+  const [showConfig, setShowConfig] = useState(false);
   const [revision, refresh] = useState(0);
-  const [notice, show] = useState("");
-  const { data, state } = useData<CatalogEntry>(presentation(code),revision);
+  const { data, state } = useData<CatalogEntry>(componentDetail(code),revision);
   return <section className="pp-catalog" aria-label="Chi tiết khoản trả">
     <div><button type="button" className="button button-secondary" onClick={back}>Về danh mục</button></div>
-    {notice && <Alert type="success" onClose={() => show("")}>{notice}</Alert>}
     {state}
     {data && <>
       <h2>{componentName(data)}</h2>
       <dl className="panel pp-catalog-facts">
         <div><dt>Mã khoản</dt><dd>{code}</dd></div>
-        <div><dt>Nhóm</dt><dd>{directionLabel(data.component.direction)}</dd></div>
-        <div><dt>Phương pháp tính</dt><dd>{methodLabel(data.component.calculationMethod)}</dd></div>
-        <div><dt>Mức áp dụng</dt><dd>{sources[componentSource(data.component)]}</dd></div>
+        <div><dt>Nhóm</dt><dd>{directionLabel(data.direction)}</dd></div>
+        <div><dt>Phương pháp tính</dt><dd>{methodLabel(data.calculationMethod)}</dd></div>
+        <div><dt>Mức áp dụng</dt><dd>{sources[componentSource(data)]}</dd></div>
       </dl>
       {code === "MEAL_ALLOWANCE" && <Alert type="info">
         <strong>Điều kiện hưởng tiền ăn ca.</strong> {mealRule} Giờ tăng ca, nghỉ phép và giờ nghỉ giữa ca không được tính.
       </Alert>}
-      <dl className="panel pp-catalog-facts pp-catalog-revision">
-        <div><dt>Thời điểm đổi tên</dt><dd>{data.display.changedAt ? timestamp(data.display.changedAt) : "Chưa đổi tên"}</dd></div>
-        <div><dt>Lý do đổi tên</dt><dd>{data.display.reason ?? "—"}</dd></div>
-        <div><dt>Phiên tên hiển thị</dt><dd>{data.display.revision || "Mặc định"}</dd></div>
-      </dl>
       <div className="ws-tools">
-        <button type="button" className="button button-primary" onClick={() => edit(true)}>Sửa tên khoản trả</button>
-        <button type="button" className="button button-secondary" onClick={() => { show(""); refresh((n) => n+1); }}>Tải lại chi tiết</button>
+        <button type="button" className="button button-primary" onClick={() => setShowConfig(true)}>Xem cấu hình</button>
+        <button type="button" className="button button-secondary" onClick={() => refresh((n) => n+1)}>Tải lại chi tiết</button>
       </div>
-      {editing && <Command title="Sửa tên khoản trả" containerClassName="pp-catalog-dialog" submitLabel="Lưu tên khoản trả"
-        close={() => edit(false)} done={(text) => { show(text); refresh((n) => n+1); changed(); }}
-        submit={async (form,_,reason) => {
-          const name = field(form,"name");
-          if (!name) throw Error("Nhập tên hiển thị.");
-          if (name === componentName(data)) throw Error("Tên hiển thị chưa thay đổi.");
-          const updated = await request<CatalogEntry>(presentation(code), {
-            method:"PATCH", headers:{ "If-Match":`"${data.display.revision}"` }, body:JSON.stringify({ name,reason }),
-          });
-          return `Đã lưu tên ${componentName(updated)} · Phiên ${updated.display.revision}.`;
-        }}>
-        <label>Mã khoản / Nhóm<input readOnly value={code + " / " + directionLabel(data.component.direction)} /></label>
-        <label>Phương pháp tính<input readOnly value={methodLabel(data.component.calculationMethod)} /></label>
-        <label>Tên hiển thị<input name="name" required maxLength={150} defaultValue={componentName(data)} /></label>
-        <label>Mức áp dụng<input readOnly value={sources[componentSource(data.component)]} /></label>
-        {code === "MEAL_ALLOWANCE" && <p className="pp-note">{mealRule}</p>}
-      </Command>}
+      {showConfig && <Modal title="Cấu hình khoản trả" containerClassName="pp-catalog-dialog"
+        description="Tên khoản trả được xác định theo mã danh mục. Hiện chưa hỗ trợ đổi tên."
+        onClose={() => setShowConfig(false)}>
+        <div className="am-detail">
+          <label>Mã khoản / Nhóm<input readOnly value={code + " / " + directionLabel(data.direction)} /></label>
+          <label>Phương pháp tính<input readOnly value={methodLabel(data.calculationMethod)} /></label>
+          <label>Tên hiển thị<input readOnly value={componentName(data)} /></label>
+          <label>Mức áp dụng<input readOnly value={sources[componentSource(data)]} /></label>
+          {code === "MEAL_ALLOWANCE" && <p className="pp-note">{mealRule}</p>}
+          <div className="ws-tools">
+            <button type="button" className="button button-secondary" onClick={() => setShowConfig(false)}>Đóng</button>
+            <button type="button" className="button button-primary" disabled>Lưu khoản trả</button>
+          </div>
+        </div>
+      </Modal>}
     </>}
   </section>;
 }
