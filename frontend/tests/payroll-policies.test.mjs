@@ -8,6 +8,7 @@ import {
   latest,
 } from "../src/pages/payroll-policies/model.ts";
 import { postLoginPath } from "../src/routes/navigation.ts";
+import { componentName, componentSource, filterCatalog } from "../src/pages/payroll-policies/catalogData.ts";
 
 test("payroll access follows the specific read grant and its scope", () => {
   const path = "/payroll-policies";
@@ -18,6 +19,7 @@ test("payroll access follows the specific read grant and its scope", () => {
     ["view_compensation", "SELF", false],
     ["view_plan_assignment", "DEPARTMENT", true],
     ["manage_pay_component", "ORGANIZATION", true],
+    ["manage_pay_component", "DEPARTMENT", false],
     ["manage_compensation", "TEAM", false],
     ["run", "ORGANIZATION", false],
   ])
@@ -30,6 +32,20 @@ test("payroll access follows the specific read grant and its scope", () => {
       ),
       ok ? path : "/dashboard",
     );
+});
+test("pay component search uses the displayed label and intersects group and source", () => {
+  const entries = [
+    { component: { code:"MEAL_ALLOWANCE",direction:"EARNING",calculationMethod:"PER_ATTENDED_DAY",rateBased:true },
+      display: { name:"Ăn giữa ca" } },
+    { component: { code:"PERSONAL_INCOME_TAX",direction:"DEDUCTION",calculationMethod:"CONFIRMED_EXTERNAL_AMOUNT",rateBased:false },
+      display: { name:null } },
+  ];
+  assert.equal(componentName(entries[1]),"Thuế thu nhập cá nhân");
+  assert.equal(componentSource(entries[0].component),"assignment");
+  assert.deepEqual(filterCatalog(entries," an giua ca ","EARNING","assignment"),[entries[0]]);
+  assert.deepEqual(filterCatalog(entries,"meal_allowance","DEDUCTION",""),[]);
+  assert.deepEqual(filterCatalog(entries,"thue","DEDUCTION","external"),[entries[1]]);
+  assert.deepEqual(filterCatalog(entries,"thue","DEDUCTION","approval"),[]);
 });
 test("pay rates accept whole VND including explicit zero", () => {
   assert.equal(readRate("0"), 0);

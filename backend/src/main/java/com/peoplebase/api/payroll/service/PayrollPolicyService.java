@@ -22,6 +22,13 @@ public class PayrollPolicyService {
     private final PayrollPolicyDecision decision;
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public EffectiveSummary effectiveSummary(String username) {
+        foundation.viewConfiguration(username);
+        var date = decision.businessDate();
+        return new EffectiveSummary(date,store.list(null,date).size());
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public List<Policy> list(String planCode, LocalDate effectiveOn, String username) {
         foundation.viewConfiguration(username);
         String plan = planCode == null ? null : planCode.strip();

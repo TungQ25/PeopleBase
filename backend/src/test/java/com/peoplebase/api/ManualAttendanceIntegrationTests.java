@@ -1975,6 +1975,61 @@ class ManualAttendanceIntegrationTests {
                 .isInstanceOf(org.springframework.dao.DataAccessException.class);
     }
 
+    @Test
+    void payComponentDisplayEditsKeepFixedCatalogAndSeparateIncomePermissions() throws Exception {
+        String path = "/api/payroll/pay-components";
+        String route = path + "/MEAL_ALLOWANCE/presentation";
+        String actor = member();
+        grant(actor,"DEPARTMENT",CompensationFoundation.CATALOG);
+        grant(actor,"ORGANIZATION",CompensationFoundation.VIEW);
+        mvc.perform(get(path + "/catalog").with(user(actor))).andExpect(status().isForbidden());
+        mvc.perform(get(route).with(user(actor))).andExpect(status().isForbidden());
+        String input = """
+                {"name":"Phụ cấp bữa trưa","reason":"Cập nhật tên danh mục"}
+                """;
+        mvc.perform(patch(route).header("If-Match","\"0\"").contentType("application/json").content(input)
+                .with(user(actor))).andExpect(status().isForbidden());
+        String editor = member();
+        grant(editor,"ORGANIZATION",CompensationFoundation.CATALOG);
+        mvc.perform(get("/api/payroll/policies/effective-summary").with(user(editor))).andExpect(status().isForbidden());
+        mvc.perform(get("/api/payroll/policies/effective-summary").with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.businessDate").isString()).andExpect(jsonPath("$.count").isNumber());
+        mvc.perform(get("/api/payroll/compensation/assignments").param("employeeId","1").with(user(editor)))
+                .andExpect(status().isForbidden());
+        mvc.perform(get(path + "/catalog").with(user(editor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(13))
+                .andExpect(jsonPath("$[0].component.rate").doesNotExist());
+        mvc.perform(get(route).with(user(editor))).andExpect(status().isOk()).andExpect(header().string("ETag","\"0\""))
+                .andExpect(jsonPath("$.display.revision").value(0));
+        mvc.perform(patch(route).contentType("application/json").content(input)
+                .with(user(editor))).andExpect(status().isBadRequest());
+        mvc.perform(patch(route).header("If-Match","\"0\"").contentType("application/json")
+                .content("{\"name\":\"Khác\",\"reason\":\"QA\",\"rateBased\":false}")
+                .with(user(editor))).andExpect(status().isBadRequest());
+        mvc.perform(patch(route).header("If-Match","\"0\"").contentType("application/json").content(input)
+                .with(user(editor))).andExpect(status().isOk()).andExpect(header().string("ETag","\"1\""))
+                .andExpect(jsonPath("$.display.name").value("Phụ cấp bữa trưa"))
+                .andExpect(jsonPath("$.component.calculationMethod").value("PER_ATTENDED_DAY"));
+        mvc.perform(patch(route).header("If-Match","\"0\"").contentType("application/json").content(input)
+                .with(user(editor))).andExpect(status().isConflict());
+        mvc.perform(patch(route).header("If-Match","\"1\"").contentType("application/json").content(input)
+                .with(user(editor))).andExpect(status().isOk()).andExpect(header().string("ETag","\"1\""));
+        mvc.perform(patch(route).header("If-Match","\"1\"").contentType("application/json")
+                .content("{\"name\":\"Phụ cấp ăn giữa ca\",\"reason\":\"Làm rõ tên khoản\"}")
+                .with(user(editor))).andExpect(status().isOk()).andExpect(header().string("ETag","\"2\""));
+        assertThat(jdbc.queryForList("""
+                select display_name from pay_component_display_versions where component_code='MEAL_ALLOWANCE' order by revision
+                """,String.class)).containsExactly("Phụ cấp bữa trưa","Phụ cấp ăn giữa ca");
+        assertThat(count("""
+                select count(*) from audit_logs where action='PAY_COMPONENT_RENAME'
+                and after_data->'values'->>'code'='MEAL_ALLOWANCE'
+                """)).isEqualTo(2);
+        assertThatThrownBy(() -> jdbc.update("update pay_component_display_versions set display_name='rewrite'"))
+                .isInstanceOf(org.springframework.dao.DataAccessException.class);
+        mvc.perform(get(path + "/MEAL_ALLOWANCE").with(user(editor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(4)).andExpect(jsonPath("$.rateBased").value(true));
+    }
+
     private long laborContract(long employee, LocalDate start, LocalDate end) {
         long contract = id("""
                 insert into contracts(contract_code,employee_id,contract_type,start_date,end_date,signed_date,updated_by_id)

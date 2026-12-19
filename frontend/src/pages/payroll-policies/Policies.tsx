@@ -6,8 +6,8 @@ import { Plans } from "./Plans";
 import { Work } from "./Settings";
 import { Assignments } from "./Assignments";
 import { nonSelfScopes, organizationScope } from "../../routes/permissions";
-import { useData } from "../my-attendance/data";
-import { root, names, methods } from "./model";
+import { Catalog } from "./Catalog";
+import { PolicyOverview } from "./PolicyOverview";
 import "../schedules/schedule.css";
 import "../attendance/management.css";
 import "./policies.css";
@@ -25,30 +25,36 @@ export default function Policies() {
 }
 function Workspace() {
   const { can } = useAuth();
+  const catalog = can("payroll.manage_pay_component", organizationScope);
+  const policy = can("payroll.view", organizationScope);
+  const compensation = can("payroll.view_compensation", nonSelfScopes);
   const tabs = [
-    ...(can("payroll.view", organizationScope)
-      ? ["Quy đổi công", "Căn cứ OT", "Chính sách lương"]
-      : []),
+    "Tổng quan",
+    ...(catalog ? ["Khoản trả"] : []),
+    ...(compensation ? ["Mức hưởng"] : []),
     ...(can("payroll.view_plan_assignment", nonSelfScopes) ? ["Phân bổ"] : []),
-    ...(can("payroll.view_compensation", nonSelfScopes) ? ["Mức hưởng"] : []),
-    ...(can("payroll.manage_pay_component", organizationScope)
-      ? ["Khoản lương"]
+    ...(policy
+      ? ["Quy đổi công", "Căn cứ OT", "Chính sách lương"]
       : []),
   ];
   const [tab, select] = useState(tabs[0]);
+  const [selected, open] = useState<string>();
 
   return (
     <div className="page am pp">
       <PageHeader
-        title="Lương và chính sách"
-        description="Tra cứu cấu hình, mức hưởng và thời gian áp dụng."
+        title="Chính sách lương và phúc lợi"
+        description={tab === "Khoản trả" ? selected ? "Chi tiết khoản trả · " + selected
+          : "Tra cứu danh mục thu nhập và khấu trừ." : "Tra cứu cấu hình, mức hưởng và thời gian áp dụng."}
       />
       <nav className="page-tabs" aria-label="Cấu hình lương">
         {tabs.map((t) => (
           <button
             key={t}
-            aria-pressed={tab === t}
+            type="button"
+            aria-current={tab === t ? "page" : undefined}
             onClick={() => {
+              open(undefined);
               select(t);
             }}
           >
@@ -56,84 +62,13 @@ function Workspace() {
           </button>
         ))}
       </nav>
+      {tab === "Tổng quan" && <PolicyOverview catalog={catalog} policy={policy} compensation={compensation} />}
       {tab === "Quy đổi công" && <Work />}
       {tab === "Phân bổ" && <Plans />}
       {tab === "Mức hưởng" && <Assignments />}
       {tab === "Căn cứ OT" && <BasisPolicies />}
       {tab === "Chính sách lương" && <PayPolicies />}
-      {tab === "Khoản lương" && <Catalog />}
+      {tab === "Khoản trả" && catalog && <Catalog selected={selected} select={open} />}
     </div>
-  );
-}
-type Component = {
-  code: string;
-  direction: string;
-  calculationMethod: string;
-  rateBased: boolean;
-};
-function Catalog() {
-  const [kind, filter] = useState(""),
-    [search, find] = useState("");
-  const { state, data } = useData<Component[]>(root + "pay-components");
-  const rows = data?.filter(
-    (r) =>
-      (!kind || kind === r.direction) &&
-      (r.code + " " + names[r.code])
-        .toLowerCase()
-        .includes(search.toLowerCase().trim()),
-  );
-  return (
-    <section className="panel ws-panel">
-      <div className="ws-tools">
-        <label>
-          Tìm khoản lương
-          <input
-            type="search"
-            value={search}
-            placeholder="Tên hoặc mã"
-            onChange={(e) => find(e.target.value)}
-          />
-        </label>
-        <label>
-          Phân loại
-          <select value={kind} onChange={(e) => filter(e.target.value)}>
-            <option value="">Tất cả</option>
-            <option value="EARNING">Thu nhập</option>
-            <option value="DEDUCTION">Khấu trừ</option>
-          </select>
-        </label>
-      </div>
-      {state}
-      {rows && (
-        <>
-          <div className="summary-grid">
-            {["EARNING", "DEDUCTION", "RATE"].map((k, i) => (
-              <div key={k}>
-                {["Thu nhập", "Khấu trừ", "Gán mức theo nhân viên"][i]}
-                <strong>
-                  {
-                    rows.filter((r) =>
-                      i === 2 ? r.rateBased : r.direction === k,
-                    ).length
-                  }
-                </strong>
-              </div>
-            ))}
-          </div>
-          {!rows.length && <p>Không có khoản phù hợp.</p>}
-          {rows.map((r) => (
-            <div className="pp-row" key={r.code}>
-              <div>
-                <strong>{names[r.code] ?? r.code}</strong>
-                <small>{r.code}</small>
-              </div>
-              <span>{r.direction === "EARNING" ? "Thu nhập" : "Khấu trừ"}</span>
-              <span>{methods[r.calculationMethod] ?? r.calculationMethod}</span>
-              <span>{r.rateBased ? "Gán theo nhân viên" : "Theo nguồn"}</span>
-            </div>
-          ))}
-        </>
-      )}
-    </section>
   );
 }
