@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   checkMonth,
+  calendarMonth,
+  policyCoversMonth,
   expectedVersion,
   lockReady,
   money,
@@ -37,6 +39,16 @@ test("period checks leap day and exclusive policy end", () => {
       effectiveFrom: "2028-02-02",
     }),
   );
+});
+test("creation only offers policies that cover the full selected calendar month", () => {
+  assert.equal(calendarMonth(""), null);
+  assert.equal(calendarMonth("2028-13"), null);
+  assert.equal(calendarMonth("0000-01"), null);
+  const month = calendarMonth("2028-02");
+  assert.deepEqual(month, { start: "2028-02-01", end: "2028-02-29" });
+  assert.equal(policyCoversMonth({ effectiveFrom: "2028-02-01", effectiveTo: "2028-03-01" }, month), true);
+  assert.equal(policyCoversMonth({ effectiveFrom: "2028-02-01", effectiveTo: "2028-02-29" }, month), false);
+  assert.equal(policyCoversMonth({ effectiveFrom: "2028-02-02", effectiveTo: null }, month), false);
 });
 test("missing amounts are not zero", () =>
   assert.notEqual(money(null), money(0)));

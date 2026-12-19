@@ -1571,6 +1571,9 @@ class ManualAttendanceIntegrationTests {
         mvc.perform(get(path).with(user(actor))).andExpect(status().isForbidden());
         grant(actor, "ORGANIZATION", "payroll.view");
         mvc.perform(get(path).with(user(actor))).andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(0));
+        mvc.perform(get("/api/payroll/periods/" + period).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.period.status").value("OPEN"))
+                .andExpect(jsonPath("$.metadataEditable").value(true));
         for (var bad : List.of(body.replace("{", "{\"payoutTargetDate\":\"2031-04-01\","),
                 body.replace("{", "{\"status\":\"CLOSED\","), body.replace("February", " "), body.replace("Preparation", "")))
             mvc.perform(put(path).with(user(actor)).contentType("application/json").content(bad))
@@ -1602,6 +1605,9 @@ class ManualAttendanceIntegrationTests {
         lockPayroll();
         long period = id("select id from payroll_periods");
         var input = new UpdateMetadata(0L, "Locked", null, "Should fail");
+        mvc.perform(get("/api/payroll/periods/" + period).with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.period.status").value("INPUT_LOCKED"))
+                .andExpect(jsonPath("$.metadataEditable").value(false));
         mvc.perform(put("/api/payroll/periods/" + period + "/metadata").with(user(OWNER))
                 .contentType("application/json").content(json.writeValueAsString(input))).andExpect(status().isConflict());
         assertThatThrownBy(() -> salaryPeriods.updateMetadata(999999L, input, OWNER))
@@ -5081,6 +5087,9 @@ class ManualAttendanceIntegrationTests {
             assertThat(count("select count(*) from payroll_issues where code='CALCULATION_BLOCKED' and state='OPEN'")).isOne();
             inputLocks.change(period,com.peoplebase.api.payroll.service.PayrollInputLockFoundation.Action.UNLOCK,
                     new PayrollInputLockDtos.Change(1,"Correct missing source"),OWNER);
+            mvc.perform(get("/api/payroll/periods/" + period).with(user(OWNER))).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.period.status").value("OPEN"))
+                    .andExpect(jsonPath("$.metadataEditable").value(false));
             inputConfirmations.manual(period,manual,new ConfirmInput(employee,true,true),OWNER);
             var seal=inputLocks.change(period,com.peoplebase.api.payroll.service.PayrollInputLockFoundation.Action.LOCK,
                     new PayrollInputLockDtos.Change(1,"Relock corrected source"),OWNER);
