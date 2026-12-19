@@ -114,7 +114,7 @@ public class OvertimeManagementQuery {
                 Objects.toString(filter.compensation(),null),status);
     }
 
-    private Access viewer(String username) {
+    Access viewer(String username) {
         var actor = auth.access(username).withoutSelfGrants();
         if (!actor.has("overtime.view")) throw AuthorizationService.denied();
         return actor;
@@ -129,7 +129,7 @@ public class OvertimeManagementQuery {
         }
     }
 
-    private EmployeeLabel label(Access actor,long employee) {
+    EmployeeLabel label(Access actor,long employee) {
         if (!auth.canEmployee(actor,"employee.view","employee.view_protected",employee,actor.date()))
             return new EmployeeLabel(employee,null,null,null);
         return jdbc.queryForObject("""
@@ -171,7 +171,7 @@ public class OvertimeManagementQuery {
         }
     }
 
-    private static String normalized(String value) {
+    static String normalized(String value) {
         return Normalizer.normalize(Objects.toString(value,"").strip(),Normalizer.Form.NFD)
                 .replaceAll("\\p{M}","").toLowerCase(Locale.ROOT).replace('đ','d');
     }

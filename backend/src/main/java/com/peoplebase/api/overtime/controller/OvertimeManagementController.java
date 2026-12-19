@@ -1,6 +1,9 @@
 package com.peoplebase.api.overtime.controller;
 
 import com.peoplebase.api.overtime.dto.OvertimeQueryDtos.*;
+import com.peoplebase.api.overtime.dto.OvertimeConfirmationDtos.QueueFilter;
+import com.peoplebase.api.overtime.dto.OvertimeConfirmationDtos.QueuePage;
+import com.peoplebase.api.overtime.service.OvertimeActualQuery;
 import com.peoplebase.api.overtime.service.OvertimeManagementQuery;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Size;
@@ -14,6 +17,12 @@ import org.springframework.web.bind.annotation.*;
 @RequiredArgsConstructor
 public class OvertimeManagementController {
     private final OvertimeManagementQuery queries;
+    private final OvertimeActualQuery actual;
+
+    @GetMapping("/confirmation-queue")
+    public QueuePage confirmationQueue(@Valid @ModelAttribute QueueFilter filter, Authentication actor) {
+        return actual.queue(filter,actor.getName());
+    }
 
     @GetMapping("/requests")
     public ManagementPage requests(@Valid @ModelAttribute ManagementFilter filter, Authentication actor) {

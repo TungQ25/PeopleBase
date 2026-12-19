@@ -7,7 +7,6 @@ import { post, useData } from "../my-attendance/data";
 import { date, time } from "../my-attendance/format";
 import { timestamp } from "../../utils/localDateTime";
 import { Actions } from "./Actions";
-import { Actual } from "./Actual";
 import { Benefits } from "./Benefits";
 import { History } from "./History";
 import { Send } from "./Form";
@@ -27,8 +26,8 @@ function evidence(line: Line) {
   return line.evidenceMatched ? "Có cặp chấm công" : line.calculationId ? "Chưa đủ cặp chấm công" : "—";
 }
 
-export function ManagementDetail({ row, ctx, employee, canEdit, review }: {
-  row: Row; ctx: Context; employee: string; canEdit: boolean; review: () => void;
+export function ManagementDetail({ row, ctx, employee, canEdit, review, actual }: {
+  row: Row; ctx: Context; employee: string; canEdit: boolean; review: () => void; actual: (detail: number) => void;
 }) {
   const { account } = useAuth();
   const { data: order, state } = useData<Order>(ctx.url + "/" + row.id);
@@ -65,7 +64,7 @@ export function ManagementDetail({ row, ctx, employee, canEdit, review }: {
           <TableScroll label="Chi tiết các khoảng tăng ca">
             <table>
               <thead><tr>{columns.map((column) => <th scope="col" key={column}>{column}</th>)}</tr></thead>
-              <tbody>{order.details.map((line) => <tr key={line.id}>
+              <tbody>{order.details.map((line,index) => <tr key={line.id}>
                 <td><strong>{date(line.workDate)}</strong><small>{dayLabels[line.dayContext]}</small></td>
                 <td>{interval(line.requestedStart,line.requestedEnd)}</td>
                 <td>{interval(line.approvedStart,line.approvedEnd)}</td>
@@ -75,11 +74,13 @@ export function ManagementDetail({ row, ctx, employee, canEdit, review }: {
                     {timestamp(line.calculatedStart,line.timezone).slice(-5)} – {timestamp(line.calculatedEnd,line.timezone).slice(-5)}
                   </small>}</td><td>{overtimeDuration(line.confirmedSeconds)}</td>
                 <td>{line.currentVersion != null ? "Phiên " + line.currentVersion : "—"}
-                  {line.confirmationStatus && <small>{confirmationLabels[line.confirmationStatus] ?? line.confirmationStatus}</small>}</td>
+                  {line.confirmationStatus && <small>{confirmationLabels[line.confirmationStatus] ?? line.confirmationStatus}</small>}
+                  {line.approvedStart && ["APPROVED","COMPLETED"].includes(order.status) &&
+                    <button type="button" className="text-button" aria-label={"Đối soát khoảng " + (index+1)}
+                      onClick={() => actual(line.id)}>Đối soát</button>}</td>
               </tr>)}</tbody>
             </table>
           </TableScroll>
-          {order.details.map((line) => <Actual key={line.id} ctx={ctx} r={order} d={line} />)}
         </section>
         {order.details.some((line) => line.confirmationId) && <section className="panel ws-panel"><h2>Kết quả hưởng</h2>
           <Benefits ctx={ctx} r={order} /></section>}

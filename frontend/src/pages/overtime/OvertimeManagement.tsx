@@ -9,6 +9,8 @@ import { confirmationLabels, overtimeDuration, states, types, type Context, type
 import { OvertimeStatus } from "./PersonalRequestContent";
 import { ManagementDetail, ReviewRequest } from "./ManagementRequest";
 import { OvertimeRequestEditor } from "./OvertimeRequestEditor";
+import { ConfirmationDesk } from "./ConfirmationDesk";
+import type { ActualTarget } from "./actualModel";
 
 type Department = { id: number; name: string };
 type Employee = { id: number; name: string | null; code: string | null; department?: Department };
@@ -38,7 +40,8 @@ export function OvertimeManagement() {
 
 function Workspace({ initial }: { initial: ManagementPage }) {
   const { can, account } = useAuth();
-  const [queue, switchQueue] = useState(false);
+  const [tab, switchTab] = useState<"requests" | "approval" | "confirmation">("requests");
+  const queue = tab === "approval";
   const [filters, change] = useState<Filters>({
     search:"",month:initial.month,departmentId:"",status:"",confirmation:"",compensation:"",
   });
@@ -48,6 +51,7 @@ function Workspace({ initial }: { initial: ManagementPage }) {
   const [detail, view] = useState<ManagementRow>();
   const [review, inspect] = useState<ManagementRow>();
   const [creating, create] = useState(false);
+  const [actual, openActual] = useState<ActualTarget>();
   const params = new URLSearchParams({ limit:String(pageSize) });
   Object.entries(filters).forEach(([key,value]) => {
     if (value && !(queue && key === "status")) params.set(key,value);
@@ -56,17 +60,18 @@ function Workspace({ initial }: { initial: ManagementPage }) {
   const endpoint = api + (queue ? "/approval-queue?" : "/requests?") + params;
   const useInitial = !queue && revision === 0 && !pages.length &&
     !Object.entries(filters).some(([key,value]) => key === "month" ? value !== initial.month : !!value);
-  const result = useData<ManagementPage>(useInitial ? null : endpoint,revision);
+  const result = useData<ManagementPage>(useInitial || tab === "confirmation" ? null : endpoint,revision);
   const data = useInitial ? initial : result.data;
 
   const filter = (name: keyof Filters,value: string) => {
     change((before) => ({ ...before, [name]:value }));
     turn([]);
   };
-  const selectTab = (value: boolean) => {
-    switchQueue(value);
+  const selectTab = (value: typeof tab) => {
+    switchTab(value);
     turn([]);
     view(undefined);
+    openActual(undefined);
   };
   const complete = (text: string,type: Notice["type"] = "success") => {
     view(undefined);
@@ -83,16 +88,23 @@ function Workspace({ initial }: { initial: ManagementPage }) {
   const first = pages.length * pageSize + 1;
   return (
     <div className="page ot management-ot">
-      <PageHeader title="Quản lý tăng ca" description="Theo dõi đơn và xử lý hàng đợi phê duyệt trong phạm vi được cấp." />
+      <PageHeader title="Quản lý tăng ca" description={tab === "confirmation" ?
+        "Đối soát chấm công và xác nhận thực tế theo từng khoảng." : "Theo dõi đơn và xử lý hàng đợi phê duyệt trong phạm vi được cấp."} />
       <nav className="management-ot-tabs" aria-label="Quản lý tăng ca">
-        <button type="button" aria-current={!queue && "page"} onClick={() => selectTab(false)}>Tất cả đơn</button>
+        <button type="button" aria-current={tab === "requests" && "page"} onClick={() => selectTab("requests")}>Tất cả đơn</button>
         {initial.approvalQueueAvailable && can("overtime.approve",nonSelfScopes) &&
-          <button type="button" aria-current={queue && "page"} onClick={() => selectTab(true)}>Hàng đợi phê duyệt</button>}
+          <button type="button" aria-current={queue && "page"} onClick={() => selectTab("approval")}>Hàng đợi phê duyệt</button>}
+        <button type="button" aria-current={tab === "confirmation" && "page"} onClick={() => selectTab("confirmation")}>Hàng đợi xác nhận</button>
       </nav>
       {notice && <Alert type={notice.type} onClose={() => show(undefined)}>{notice.text}</Alert>}
-      {detail ? <ManagementDetail row={detail.request} ctx={ctx(detail.employee)} employee={employeeLabel(detail.employee)}
+      {tab === "confirmation" ? <ConfirmationDesk target={actual} select={openActual} revision={revision}
+        changed={() => refresh((value) => value+1)} /> :
+      detail ? <ManagementDetail row={detail.request} ctx={ctx(detail.employee)} employee={employeeLabel(detail.employee)}
         canEdit={can("overtime.create_for_others",nonSelfScopes) && account?.employeeId !== detail.employee.id}
-        review={() => inspect(detail)} /> : <>
+        review={() => inspect(detail)} actual={(detailId) => {
+          selectTab("confirmation");
+          openActual({ employeeId:detail.employee.id,requestId:detail.request.id,detailId });
+        }} /> : <>
         {data && <dl className="personal-ot-metrics" aria-label="Tổng quan tăng ca">
           <div className="panel"><dt>Giờ đề nghị</dt><dd>{overtimeDuration(data.totals.requestedSeconds)}</dd></div>
           <div className="panel"><dt>Giờ đã duyệt</dt><dd>{overtimeDuration(data.totals.approvedSeconds)}</dd></div>

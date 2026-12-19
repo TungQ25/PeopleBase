@@ -2,10 +2,17 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { checkLines, creditAction, overtimeDuration } from "../src/pages/overtime/model.ts";
 import { postLoginPath } from "../src/routes/navigation.ts";
+import { businessClockInstant } from "../src/utils/localDateTime.ts";
 const line = (startTime, endTime, workDate = "2026-12-21") => ({
   startTime,
   endTime,
   workDate,
+});
+test("manual confirmation uses the work timezone and rejects ambiguous local times", () => {
+  assert.equal(businessClockInstant("2026-12-18", "20:30", "Asia/Ho_Chi_Minh"), "2026-12-18T13:30:00.000Z");
+  assert.equal(businessClockInstant("2026-12-18", "06:00", "Asia/Kathmandu"), "2026-12-18T00:15:00.000Z");
+  assert.throws(() => businessClockInstant("2026-10-25", "01:30", "Europe/London"), /không xác định duy nhất/);
+  assert.throws(() => businessClockInstant("2026-12-18", "24:00", "Asia/Ho_Chi_Minh"), /không hợp lệ/);
 });
 test("OT display distinguishes absent and zero durations and preserves fractional seconds", () => {
   assert.equal(overtimeDuration(null), "—");

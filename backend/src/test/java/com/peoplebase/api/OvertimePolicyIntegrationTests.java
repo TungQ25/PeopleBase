@@ -101,10 +101,27 @@ class OvertimePolicyIntegrationTests {
                 "OT end",code(),null),OWNER);
         var previous = calculations.calculate(t.id(),past.id(),detail,OWNER);
         assertThat(previous.exceptionCode()).isNull();
+        String actual = "/api/overtime/employees/"+t.id()+"/requests/"+past.id()+"/details/"+detail+"/actual";
+        var viewer = member();
+        grant(viewer,"ORGANIZATION","overtime.view");
+        mvc.perform(get(actual).with(user(viewer))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.row.line.calculation.seconds").value(7200))
+                .andExpect(jsonPath("$.row.line.calculation.evidenceMatched").value(true))
+                .andExpect(jsonPath("$.row.line.calculation.evidence").doesNotExist())
+                .andExpect(jsonPath("$.row.line.calculation.outsideSeconds").doesNotExist())
+                .andExpect(jsonPath("$.canConfirm").value(false));
+        grant(viewer,"ORGANIZATION","attendance.view");
+        mvc.perform(get(actual).with(user(viewer))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.row.line.calculation.evidence.start").value(start.toString()))
+                .andExpect(jsonPath("$.row.line.calculation.outsideSeconds").value(0));
         String open = "select id from attendance_issues where log_id=? and state='OPEN'";
         long oldIssue = count(open,in.id());
         manual.create(t.id(),new CreateManualLogRequest(date,AttendanceEventType.CHECK_IN,start.plusSeconds(9000),
                 "Separate evidence",code(),null),OWNER);
+        mvc.perform(get(actual).with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.row.line.calculation.stale").value(true))
+                .andExpect(jsonPath("$.canCalculate").value(true))
+                .andExpect(jsonPath("$.canConfirm").value(false));
         long issue = count(open,in.id());
         assertThat(issue).isNotEqualTo(oldIssue);
         String actor = member();
@@ -1036,6 +1053,13 @@ class OvertimePolicyIntegrationTests {
         attendancePolicy();
         base(detail,1);
         long calc = calculations.calculate(t.id(),past.id(),detail,OWNER).calculationId();
+        String actual = "/api/overtime/employees/"+t.id()+"/requests/"+past.id()+"/details/"+detail+"/actual";
+        grant(actor,"ORGANIZATION","overtime.view");
+        mvc.perform(get(actual).with(user(t.username()))).andExpect(status().isForbidden());
+        mvc.perform(get(actual).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.row.line.calculation.seconds").doesNotExist())
+                .andExpect(jsonPath("$.canConfirm").value(true))
+                .andExpect(jsonPath("$.versions.length()").value(0));
         var zero = new OvertimeConfirmationDtos.Command(UUID.randomUUID(),CONFIRM_NO_OVERTIME,0,calc,null,null,null,"no work");
         var first = confirmations.act(t.id(),past.id(),detail,zero,actor);
         assertThat(first.status()).isEqualTo("CONFIRMED_NO_OVERTIME");
@@ -1065,7 +1089,14 @@ class OvertimePolicyIntegrationTests {
         var open = new OvertimeConfirmationDtos.Command(UUID.randomUUID(),UNCONFIRM,1,calc,null,null,null,"review evidence");
         assertThatThrownBy(() -> confirmations.act(t.id(),past.id(),detail,open,actor)).isInstanceOf(AccessDeniedException.class);
         grant(actor,"ORGANIZATION","overtime.unconfirm");
+        mvc.perform(get(actual).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.row.line.currentVersion").value(1))
+                .andExpect(jsonPath("$.versions[0].seconds").value(0))
+                .andExpect(jsonPath("$.canUnconfirm").value(true));
         assertThat(confirmations.act(t.id(),past.id(),detail,open,actor).status()).isEqualTo("OVERDUE_CONFIRMATION");
+        mvc.perform(get(actual).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.row.line.currentVersion").doesNotExist())
+                .andExpect(jsonPath("$.versions[0].reopenReason").value("review evidence"));
         var reopened = payrollSources.resolve(OWNER,salary,t.id()).sources().getFirst();
         assertThat(reopened.detail().current()).isNull();
         assertThat(reopened.detail().lastVersion()).isOne();
@@ -1090,6 +1121,15 @@ class OvertimePolicyIntegrationTests {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.version").value(2))
                 .andExpect(jsonPath("$.limitIssueId").isNumber());
         assertThat(count("select confirmed_seconds from overtime_confirmation_versions where detail_id=? and version_no=2",detail)).isEqualTo(28801);
+        mvc.perform(get("/api/overtime/management/confirmation-queue").param("workDate",date.toString())
+                        .param("search",past.requestCode()).param("confirmation","CONFIRMED").with(user(actor)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].line.currentVersion").value(2));
+        mvc.perform(get(actual).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.versions.length()").value(2))
+                .andExpect(jsonPath("$.versions[0].seconds").value(28801))
+                .andExpect(jsonPath("$.versions[0].adjustmentEvidence").value(true))
+                .andExpect(jsonPath("$.versions[1].outcome").value("CONFIRMED_NO_OVERTIME"));
         var correctedOverview = queries.personalOverview(month,t.username());
         assertThat(correctedOverview.totals().approvedSeconds()).isEqualByComparingTo("7200");
         assertThat(correctedOverview.totals().confirmedSeconds()).isEqualByComparingTo("28801");

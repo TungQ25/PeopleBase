@@ -291,12 +291,26 @@ fieldset.personal-ot-editor {
 .management-ot-review > div { grid-template-columns: minmax(0,1fr); gap: 4px; }
 .management-ot-dialog .modal { width: min(680px,100%); }
 .management-ot-intervals { margin: 0; padding-inline-start: 22px; }
+.actual-ot-filters {
+  display: grid;
+  grid-template-columns: repeat(3,minmax(0,1fr)) auto;
+  align-items: end;
+  gap: 10px;
+  padding: 14px;
+}
+.actual-ot-filters > div { display: grid; gap: 6px; }
+.actual-ot-filters > * { min-width: 0; }
+.actual-ot-overview { grid-template-columns: repeat(3,minmax(0,1fr)); }
+.actual-ot-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 6px 12px; }
+.actual-ot-fields > div { display: grid; gap: 4px; min-width: 0; }
+.actual-ot-fields > p { grid-column: 1 / -1; }
+.actual-ot-audit { display: grid; gap: 12px; margin: 0; padding-inline-start: 20px; }
 
 @media (max-width: 950px) {
-  .management-ot-filters { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .management-ot-filters, .actual-ot-filters, .actual-ot-overview { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .management-ot-filters > :nth-child(n+5) { grid-column: auto; }
 }
 @media (max-width: 620px) {
-  .management-ot-filters, .management-ot-order { grid-template-columns: minmax(0,1fr); }
+  .management-ot-filters, .management-ot-order, .actual-ot-filters { grid-template-columns: minmax(0,1fr); }
   .management-ot-detail-metrics { grid-template-columns: repeat(auto-fit,minmax(130px,1fr)); }
 }
