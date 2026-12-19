@@ -32,4 +32,14 @@ public final class PayrollPayslipDtos {
     public record PublishedPayslip(Version version,PublishedDocument document) {}
     public record SelfHistory(List<PublishedPayslip> items,Long nextBeforeId) {}
     public record SelfDetail(Detail payslip,PublishedDocument document) {}
+
+    public record PublishedVersion(long payslipId, long employeeId, long periodId, String periodCode,
+                                   int runVersion, int snapshotVersion, boolean selected, LocalDate periodStart,
+                                   LocalDate periodEnd, Document latestDocument) {}
+    public record PublishedHistory(List<PublishedVersion> items, Integer nextBeforeRunVersion) {}
+    public record PublishedLine(long id, String component, String direction, String amount, String rate,
+                                long sourceReferenceId, String sourceKind) {}
+    public record PublishedDetail(PublishedVersion version, String currency, Integer standardMinutes,
+                                  int payableMinutes, String gross, String deductions, String net,
+                                  List<PublishedLine> items, List<Document> documents, Integer nextBeforeDocumentRevision) {}
 }

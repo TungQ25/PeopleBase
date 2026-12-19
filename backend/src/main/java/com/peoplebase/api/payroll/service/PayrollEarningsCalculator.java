@@ -47,8 +47,7 @@ public class PayrollEarningsCalculator {
                         || !equal(paid.multiplier(),detail.paidMultiplier()) || date.planAssignmentId()!=paid.planAssignmentId()
                         || date.contract().id()!=paid.contractId() || "CEO".equals(date.placement().level())
                         || !date.placement().employeeType().equals(detail.employeeType())) throw invalid("INVALID_OR_DUPLICATE_PAID_OT");
-                var amount=confirmed.seconds().multiply(hourly).multiply(paid.multiplier())
-                        .divide(BigDecimal.valueOf(3600),0,RoundingMode.HALF_UP);
+                var amount=paidOvertimeAmount(confirmed.seconds(), hourly, paid.multiplier());
                 lines.add(new PayrollCalculationLine(employee,"OVERTIME_PAY","EARNING",amount,
                         new Source("PAID_OT",detail.detailId(),null,null),confirmed.seconds(),hourly,paid.multiplier(),
                         "confirmed seconds / 3600 * HALF_UP(month earned * 3600 / actual normal seconds) * multiplier; HALF_UP VND"
@@ -83,6 +82,10 @@ public class PayrollEarningsCalculator {
                     "confirmed approved one-time input; exact source/version; no proration",null,null));
         }
         return List.copyOf(lines);
+    }
+
+    static BigDecimal paidOvertimeAmount(BigDecimal seconds, BigDecimal hourly, BigDecimal multiplier) {
+        return seconds.multiply(hourly).multiply(multiplier).divide(BigDecimal.valueOf(3600), 0, RoundingMode.HALF_UP);
     }
 
     private static boolean equal(BigDecimal a,BigDecimal b) { return a!=null && b!=null && a.compareTo(b)==0; }

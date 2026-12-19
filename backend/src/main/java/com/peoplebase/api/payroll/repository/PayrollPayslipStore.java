@@ -14,6 +14,12 @@ import org.springframework.transaction.annotation.*;
 public class PayrollPayslipStore {
     private final JdbcTemplate jdbc;
     public List<Version> versions(long period,long employee,Integer version,Integer before,int limit) {
+        return versions(period,employee,version,before,limit,false);
+    }
+    public List<Version> publishedVersions(long period,long employee,Integer version,Integer before,int limit) {
+        return versions(period,employee,version,before,limit,true);
+    }
+    private List<Version> versions(long period,long employee,Integer version,Integer before,int limit,boolean publishedOnly) {
         return jdbc.query("""
                 select s.id,p.id,p.code,s.employee_id,r.id,r.version_no,x.version_no,r.status,p.selected_run_id=r.id,
                     (r.workflow_version=1 and c.run_id is not null),p.start_date,p.end_date,s.original_due_date,
@@ -21,11 +27,14 @@ public class PayrollPayslipStore {
                 from payroll_payslips s join payroll_runs r on r.id=s.run_id join payroll_periods p on p.id=s.period_id
                 join payroll_source_snapshots x on x.id=s.snapshot_id left join payroll_calculation_receipts c on c.run_id=r.id
                 where p.id=? and s.employee_id=? and (?::int is null or r.version_no=?) and (?::int is null or r.version_no<?)
+                    and (not ? or (r.status='APPROVED' and r.workflow_version=1 and c.run_id is not null
+                        and exists(select from payroll_payslip_document_events e
+                                   where e.payslip_id=s.id and e.operation='PUBLISH')))
                 order by r.version_no desc limit ?
                 """,(rs,n)->new Version(rs.getLong(1),rs.getLong(2),rs.getString(3),rs.getLong(4),rs.getLong(5),rs.getInt(6),rs.getInt(7),
                     rs.getString(8),rs.getBoolean(9),rs.getBoolean(10),rs.getObject(11,java.time.LocalDate.class),
                     rs.getObject(12,java.time.LocalDate.class),rs.getObject(13,java.time.LocalDate.class),rs.getBigDecimal(14),
-                    rs.getBigDecimal(15),rs.getBigDecimal(16)),period,employee,version,version,before,before,limit);
+                    rs.getBigDecimal(15),rs.getBigDecimal(16)),period,employee,version,version,before,before,publishedOnly,limit);
     }
     public Version version(long period,long employee,int version) {
         return versions(period,employee,version,null,1).stream().findFirst()

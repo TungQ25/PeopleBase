@@ -1,8 +1,11 @@
 package com.peoplebase.api.payroll.service;
 
 import com.peoplebase.api.common.exception.BusinessRuleException;
+import com.peoplebase.api.common.exception.ResourceNotFoundException;
 import com.peoplebase.api.payroll.dto.PayrollPayslipDtos.*;
 import com.peoplebase.api.payroll.repository.PayrollPayslipStore;
+import com.peoplebase.api.payroll.repository.PayrollPayslipDocumentStore;
+import java.math.BigDecimal;
 import java.util.*;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -14,6 +17,7 @@ import org.springframework.transaction.annotation.*;
 public class PayrollPayslipQueryService {
     private final PayrollPayslipFoundation access;
     private final PayrollPayslipStore store;
+    private final PayrollPayslipDocumentStore documents;
     private final PayrollFoundation payroll;
     public History history(long period,long employee,Integer before,int limit,String purpose,String username) {
         validate(period,employee,purpose);
@@ -30,6 +34,48 @@ public class PayrollPayslipQueryService {
         var authority=access.staff(username,period,List.of(employee),"payroll.view_payslip",false);
         var result=store.detail(store.version(period,employee,version));
         audit(authority,result.version().payslipId(),employee,"VIEW",purpose); return result;
+    }
+
+    public PublishedHistory publishedHistory(long period, long employee, Integer before, int limit,
+                                              String purpose, String username) {
+        validate(period, employee, purpose);
+        if (limit < 1 || limit > 100 || before != null && before < 1)
+            throw new BusinessRuleException("Con trỏ hoặc giới hạn không hợp lệ.");
+        var authority = access.staff(username, period, List.of(employee), "payroll.view_payslip", false);
+        var rows = store.publishedVersions(period, employee, null, before, limit + 1);
+        var items = rows.stream().limit(limit).map(v -> publishedVersion(v, documents.latest(v.payslipId()))).toList();
+        audit(authority, period, employee, "HISTORY", purpose, Map.of("publishedHistory", "true"));
+        return new PublishedHistory(items, rows.size() > limit ? items.getLast().runVersion() : null);
+    }
+
+    public PublishedDetail publishedDetail(long period, long employee, int version, Integer beforeDocumentRevision,
+                                            String purpose, String username) {
+        validate(period, employee, purpose);
+        if (version < 1 || beforeDocumentRevision != null && beforeDocumentRevision < 1)
+            throw new BusinessRuleException("Phiên bản không hợp lệ.");
+        var authority = access.staff(username, period, List.of(employee), "payroll.view_payslip", false);
+        var v = store.publishedVersions(period, employee, version, null, 1).stream().findFirst()
+                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy phiên bản phiếu đã phát hành."));
+        var result = store.detail(v);
+        var events = documents.history(v.payslipId(), null, beforeDocumentRevision, 21);
+        var items = List.copyOf(events.subList(0, Math.min(20, events.size())));
+        var latest = beforeDocumentRevision == null ? items.getFirst() : documents.latest(v.payslipId());
+        audit(authority, v.payslipId(), employee, "VIEW", purpose, Map.of("publishedHistory", "true"));
+        return new PublishedDetail(publishedVersion(v, latest), result.currency(), result.standardMinutes(),
+                result.payableMinutes(), decimal(v.gross()), decimal(v.deductions()), decimal(v.net()),
+                result.items().stream().map(line -> new PublishedLine(line.id(), line.component(), line.direction(),
+                        decimal(line.amount()), decimal(line.rate()),
+                        line.sourceReferenceId(), line.sourceKind())).toList(), items,
+                events.size() > 20 ? items.getLast().revision() : null);
+    }
+
+    private PublishedVersion publishedVersion(Version v, Document latest) {
+        return new PublishedVersion(v.payslipId(), v.employeeId(), v.periodId(), v.periodCode(), v.runVersion(),
+                v.snapshotVersion(), v.selected(), v.periodStart(), v.periodEnd(), latest);
+    }
+
+    private static String decimal(BigDecimal value) {
+        return value == null ? null : value.stripTrailingZeros().toPlainString();
     }
     public Source source(long period,long employee,int version,long reference,String purpose,String username) {
         validate(period,employee,purpose);

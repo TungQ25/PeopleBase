@@ -11,6 +11,7 @@ import com.peoplebase.api.payroll.repository.CompensationRepository;
 import java.time.LocalDate;
 import java.util.*;
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -83,7 +84,10 @@ public class CompensationFoundation {
 
     // One grant must cover the whole result, even across different effective intervals.
     void checkReadScope(String username, long employee, LocalDate effectiveOn, List<Target> ranges, String permission) {
-        var actor = auth.access(username);
+        checkReadScope(auth.access(username),employee,effectiveOn,ranges,permission);
+    }
+
+    void checkReadScope(Access actor,long employee,LocalDate effectiveOn,List<Target> ranges,String permission) {
         if (!actor.has(permission) || !employees.existsById(employee)) throw AuthorizationService.denied();
         var dates = new TreeSet<LocalDate>();
         dates.add(actor.date());
@@ -102,6 +106,25 @@ public class CompensationFoundation {
             }
         }
         authorizeDates(actor, employee, dates, permission, VIEW_PROTECTED);
+    }
+
+    boolean canReadScope(Access actor,Target target,LocalDate effectiveOn) {
+        try {
+            checkReadScope(actor,target.employeeId(),effectiveOn,List.of(target),VIEW);
+            return true;
+        } catch (AccessDeniedException denied) {
+            return false;
+        }
+    }
+
+    boolean canChangeScope(Access actor, Target original) {
+        if (Objects.equals(actor.employeeId(),original.employeeId())) return false;
+        try {
+            authorize(actor,original,MANAGE,UPDATE_PROTECTED);
+            return true;
+        } catch (AccessDeniedException denied) {
+            return false;
+        }
     }
 
     private Authority authorize(Access actor, Target target, String permission, String protectedPermission) {

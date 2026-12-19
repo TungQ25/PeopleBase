@@ -73,6 +73,10 @@ export function canReadPayrollReport(grants: readonly EffectiveGrant[] | undefin
   return ["payroll.view", "payroll.view_report", "payroll.view_payslip"].every(p => hasGrant(grants, p, nonSelfScopes));
 }
 
+export function canViewPayrollHistory(grants: readonly EffectiveGrant[] | undefined) {
+  return hasGrant(grants, "payroll.view", nonSelfScopes) && hasGrant(grants, "payroll.view_payslip", nonSelfScopes);
+}
+
 export function canExportPayrollReport(grants: readonly EffectiveGrant[] | undefined) {
   return canReadPayrollReport(grants) && hasGrant(grants, "payroll.export", nonSelfScopes);
 }
@@ -82,6 +86,7 @@ export function canOpenRoute(grants: readonly EffectiveGrant[] | undefined, rout
   if (route === "schedules" && canViewPeriods(grants)) return true;
   if (route === "leaveApprovals" && !hasGrant(grants,"leave.view",nonSelfScopes)) return false;
   if (route === "reports" && canReadPayrollReport(grants)) return true;
+  if (route === "payrollPolicies" && canViewPayrollHistory(grants)) return true;
   if (route === "overview") return true;
   const requirements: readonly RequiredGrant[] = routePermissions[route];
   if (route === "tasks" && !canOpenRoute(grants, "personnelChanges")) return false;

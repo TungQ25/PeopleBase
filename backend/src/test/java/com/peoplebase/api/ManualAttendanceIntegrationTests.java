@@ -1029,7 +1029,7 @@ class ManualAttendanceIntegrationTests {
     }
 
     @Test
-    void payrollOvertimeProtectsInteriorDateAndRejectsUnverifiedBasis() {
+    void payrollOvertimeProtectsInteriorDateAndRejectsUnverifiedBasis() throws Exception {
         long period = openSalaryPeriod();
         long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
         var mid = LocalDate.of(2031, 2, 12);
@@ -1040,9 +1040,14 @@ class ManualAttendanceIntegrationTests {
         grant(actor, "ORGANIZATION", PayrollOvertimeFoundation.VIEW);
         assertThatThrownBy(() -> tx().execute(s -> payrollOvertime.view(actor, period, employee)))
                 .isInstanceOf(AccessDeniedException.class);
+        grant(actor, "ORGANIZATION", CompensationFoundation.VIEW);
+        mvc.perform(get(overtimePayPreviewPath(period, employee)).with(user(actor))).andExpect(status().isForbidden());
         grant(actor, "ORGANIZATION", CompensationFoundation.VIEW_PROTECTED);
         var context = tx().execute(s -> payrollOvertime.view(actor, period, employee));
         assertThat(context.authority().protectedGrant()).isNotNull();
+        mvc.perform(get(overtimePayPreviewPath(period, employee)).with(user(actor)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.amount").doesNotExist())
+                .andExpect(jsonPath("$.blockers[0]").value("OT_NO_ELIGIBLE_PAID_SOURCE"));
         long invalid = id("""
                 insert into overtime_basis_policies(version_no,effective_period,basis_component_codes,
                     decision_asset_id,approved_by_id,approved_at)
@@ -1052,6 +1057,7 @@ class ManualAttendanceIntegrationTests {
         long bad = salaryPeriods.create(new Create("BAD", "2031-02", policy, mid.plusMonths(1), "Legacy"), OWNER).id();
         assertThatThrownBy(() -> tx().execute(s -> payrollOvertime.view(actor, bad, employee)))
                 .isInstanceOf(ConflictException.class);
+        mvc.perform(get(overtimePayPreviewPath(bad, employee)).with(user(actor))).andExpect(status().isConflict());
     }
 
     @Test
@@ -1975,6 +1981,23 @@ class ManualAttendanceIntegrationTests {
                 .isInstanceOf(org.springframework.dao.DataAccessException.class);
     }
 
+    @Test
+    void catalogAndPolicySummaryKeepIncomePermissionsSeparate() throws Exception {
+        String actor = member();
+        grant(actor,"DEPARTMENT",CompensationFoundation.CATALOG);
+        grant(actor,"ORGANIZATION",CompensationFoundation.VIEW);
+        mvc.perform(get("/api/payroll/pay-components").with(user(actor))).andExpect(status().isForbidden());
+        String editor = member();
+        grant(editor,"ORGANIZATION",CompensationFoundation.CATALOG);
+        mvc.perform(get("/api/payroll/policies/effective-summary").with(user(editor))).andExpect(status().isForbidden());
+        mvc.perform(get("/api/payroll/policies/effective-summary").with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.businessDate").isString()).andExpect(jsonPath("$.count").isNumber());
+        mvc.perform(get("/api/payroll/compensation/assignments").param("employeeId","1").with(user(editor)))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/api/payroll/pay-components").with(user(editor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(13));
+    }
+
     private long laborContract(long employee, LocalDate start, LocalDate end) {
         long contract = id("""
                 insert into contracts(contract_code,employee_id,contract_type,start_date,end_date,signed_date,updated_by_id)
@@ -2301,14 +2324,24 @@ class ManualAttendanceIntegrationTests {
     }
 
     @Test
-    void compensationRevisionProtectsRemovedTailBeyondReplacement() {
+    void compensationRevisionProtectsRemovedTailBeyondReplacement() throws Exception {
         long period = openSalaryPeriod();
         long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
         long contract = laborContract(employee, DAY, null);
         long asset = payrollDecision(ownerId);
         long id = compensationService.assignBaseSalary(new Assign(employee, contract, BigDecimal.ONE, DAY,
                 null, asset, "Salary"), OWNER).id();
+        String workspace = "/api/payroll/compensation/workspace/" + id + "?employeeId=" + employee;
+        mvc.perform(get(workspace).with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.canChange").value(true)).andExpect(jsonPath("$.lockedThrough").doesNotExist());
         prepareSalarySnapshot(period);
+        LocalDate locked = jdbc.queryForObject("select end_date from payroll_periods where id=?", LocalDate.class, period);
+        mvc.perform(get(workspace).with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.lockedThrough").value(locked.toString()));
+        String viewer = member();
+        grant(viewer, "ORGANIZATION", CompensationFoundation.VIEW);
+        mvc.perform(get(workspace).with(user(viewer))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.canChange").value(false)).andExpect(jsonPath("$.lockedThrough").doesNotExist());
         var next = new Assign(employee, contract, BigDecimal.TEN, DAY.plusDays(1), DAY.plusDays(3), asset, "Short");
         assertThatThrownBy(() -> compensationService.revise(id, new Revise(DAY, next), OWNER))
                 .isInstanceOf(ConflictException.class);
@@ -2316,6 +2349,10 @@ class ManualAttendanceIntegrationTests {
                 new End(employee, DAY, DAY.plusDays(1), asset, "Stop"), OWNER)).isInstanceOf(ConflictException.class);
         assertThat(count("select count(*) from compensation_assignments where id=? and effective_to is null", id)).isOne();
         assertThat(count("select count(*) from audit_logs where entity_type='CompensationAssignment'")).isOne();
+        compensationService.end(id, new End(employee, DAY, locked.plusDays(1), asset, "Adjacent to snapshot"), OWNER);
+        mvc.perform(get(workspace).with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.row.assignment.effectiveTo").value(locked.plusDays(1).toString()))
+                .andExpect(jsonPath("$.canChange").value(false));
     }
 
     @Test
@@ -2483,15 +2520,34 @@ class ManualAttendanceIntegrationTests {
         compensationService.end(phone, new End(employee, DAY, cut, decision, "Stop"), OWNER);
         String path = "/api/payroll/compensation/assignments";
         String history = path + "/" + first + "/history";
+        String workspace = "/api/payroll/compensation/workspace";
         String actor = member();
         String emp = Long.toString(employee);
         mvc.perform(get(path).param("employeeId", emp)).andExpect(status().isUnauthorized());
         grant(actor, "ORGANIZATION", CompensationFoundation.MANAGE);
         grant(actor, "ORGANIZATION", "payroll.view");
         grant(actor, "SELF", CompensationFoundation.VIEW);
+        mvc.perform(get(workspace).with(user(actor))).andExpect(status().isForbidden());
         for (String url : List.of(path, history))
             mvc.perform(get(url).param("employeeId", emp).with(user(actor))).andExpect(status().isForbidden());
         grant(actor, "ORGANIZATION", CompensationFoundation.VIEW);
+        mvc.perform(get(workspace).param("employeeId",emp).param("limit","1").with(user(actor)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.active").value(0))
+                .andExpect(jsonPath("$.future").value(3))
+                .andExpect(jsonPath("$.items[0].assignment.id").value(second))
+                .andExpect(jsonPath("$.items[0].employee.name").doesNotExist())
+                .andExpect(jsonPath("$.items[0].rateText").value("1"))
+                .andExpect(jsonPath("$.nextBeforeId").value(second));
+        mvc.perform(get(workspace).param("search","#"+emp).param("beforeId",Long.toString(second))
+                        .param("effectiveOn",DAY.toString()).with(user(actor)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(2));
+        mvc.perform(get(workspace+"/"+first).param("employeeId",emp).with(user(actor)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.canChange").value(false))
+                .andExpect(jsonPath("$.events[1].successorId").value(second));
+        mvc.perform(get(workspace+"/"+second).param("employeeId",emp).with(user(actor)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.canChange").value(true))
+                .andExpect(jsonPath("$.predecessorId").value(first));
         mvc.perform(get(path).param("employeeId", emp).with(user(actor)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(3))
                 .andExpect(jsonPath("$[0].id").value(second)).andExpect(jsonPath("$[1].id").value(first))
@@ -2542,10 +2598,19 @@ class ManualAttendanceIntegrationTests {
         String path = "/api/payroll/compensation/assignments";
         String history = path + "/" + id + "/history";
         String emp = Long.toString(employee);
+        String workspace = "/api/payroll/compensation/workspace";
+        mvc.perform(get(workspace).param("employeeId",emp).param("limit","1").with(user(actor)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(0))
+                .andExpect(jsonPath("$.future").value(0)).andExpect(jsonPath("$.nextBeforeId").doesNotExist());
+        mvc.perform(get(workspace+"/"+id).param("employeeId",emp).with(user(actor)))
+                .andExpect(status().isNotFound());
         mvc.perform(get(path).param("employeeId", emp).param("effectiveOn", DAY.minusDays(1).toString())
                 .with(user(actor))).andExpect(status().isForbidden());
         mvc.perform(get(history).param("employeeId", emp).with(user(actor))).andExpect(status().isForbidden());
         grant(actor, "ORGANIZATION", CompensationFoundation.VIEW_PROTECTED);
+        mvc.perform(get(workspace+"/"+id).param("employeeId",emp).with(user(actor)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.row.assignment.id").value(id))
+                .andExpect(jsonPath("$.canChange").value(false));
         mvc.perform(get(history).param("employeeId", emp).with(user(actor))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.assignment.id").value(id)).andExpect(jsonPath("$.events.length()").value(0));
     }
@@ -4129,6 +4194,11 @@ class ManualAttendanceIntegrationTests {
         verifyWorkCreditCalculation(mode);
     }
 
+    @Test
+    void salarySegmentPreviewRoundsOnceAcrossEffectiveRatesAndSharesWholeMonthDenominator() throws Exception {
+        verifyWorkCreditCalculation("SEGMENT_ROUNDING");
+    }
+
     @ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings={"EXECUTE","RACE","ROLLBACK","NEGATIVE","ZERO","SOURCE"})
     void payrollRunExecutesM01AtomicallyAndRetriesByRequest(String mode) throws Exception {
@@ -4302,6 +4372,10 @@ class ManualAttendanceIntegrationTests {
         if(multiple) start.datesUntil(end).filter(d->d.getDayOfWeek()!=DayOfWeek.SUNDAY && !d.equals(workDate))
                 .forEach(d->calculations.calculate(secondEmployee,new CalculateRequest(d,"Second month final source"),OWNER));
         periodService.review(attendance,new StartReview(0L,"Review"),OWNER);
+        String overtimePreview = overtimePayPreviewPath(salary, employee);
+        if (!managed) mvc.perform(get(overtimePreview).with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.amount").doesNotExist()).andExpect(jsonPath("$.rows[0].amount").doesNotExist())
+                .andExpect(jsonPath("$.blockers").value(org.hamcrest.Matchers.hasItem("MISSING_FINALIZED_ATTENDANCE")));
         periodService.finalizePeriod(attendance,new FinalizeRequest(1L,"Finalize"),OWNER);
         if(managed) {
             var bonus=bonusFixture(employee,reviewer,kpiApprover);
@@ -4318,12 +4392,13 @@ class ManualAttendanceIntegrationTests {
             payrollInputs.enterDeductions(salary,new EnterDeductions(secondEmployee,0,BigDecimal.ZERO,BigDecimal.ZERO,BigDecimal.ZERO,BigDecimal.ZERO,"Second confirmed statement"),OWNER);
             inputConfirmations.deductions(salary,1,new ConfirmInput(secondEmployee,true,true),OWNER);
         }
-        var seal=inputLocks.change(salary,com.peoplebase.api.payroll.service.PayrollInputLockFoundation.Action.LOCK,
-                new PayrollInputLockDtos.Change(0,"Lock historical source"),OWNER);
         int standard=Math.toIntExact(start.datesUntil(end).filter(d->d.getDayOfWeek()!=DayOfWeek.SUNDAY).count()*240);
         var expectedSalary=BigDecimal.valueOf(5760000L*(compLeave?480:240)).divide(BigDecimal.valueOf(standard),0,java.math.RoundingMode.HALF_UP);
         var expectedHourly=expectedSalary.divide(BigDecimal.valueOf(4),0,java.math.RoundingMode.HALF_UP);
         var expectedOt=expectedHourly.multiply(BigDecimal.valueOf(2));
+        assertOvertimePayPreview(overtimePreview, expectedSalary, expectedHourly, expectedOt, request, compLeave, reviewer);
+        var seal=inputLocks.change(salary,com.peoplebase.api.payroll.service.PayrollInputLockFoundation.Action.LOCK,
+                new PayrollInputLockDtos.Change(0,"Lock historical source"),OWNER);
         var preview=calculationEngine.preview(salary,1,OWNER);
         assertThat(preview.result().gross()).isEqualByComparingTo(expectedSalary.multiply(BigDecimal.valueOf(multiple?2:1)).add(expectedOt).add(managed?BigDecimal.valueOf(100000):BigDecimal.ZERO));
         if(managed) {
@@ -4443,6 +4518,12 @@ class ManualAttendanceIntegrationTests {
 
     private void exerciseEmployeePayslip(long period,long employee,String ownAccount,String other) throws Exception {
         long slip=id("select id from payroll_payslips where employee_id=? and period_id=?",employee,period);
+        String history = publishedHistoryPath(period, employee);
+        mvc.perform(get(history).param("purpose", "Check unpublished")).andExpect(status().isUnauthorized());
+        mvc.perform(get(history).with(user(OWNER)).param("purpose", "Check unpublished")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items").isEmpty());
+        mvc.perform(get(history + "/1").with(user(OWNER)).param("purpose", "Check unpublished"))
+                .andExpect(status().isNotFound());
         mvc.perform(get("/api/me/payslips")).andExpect(status().isUnauthorized());
         mvc.perform(get("/api/me/payslips").with(user(ownAccount))).andExpect(status().isForbidden());
         jdbc.update("""
@@ -4450,9 +4531,30 @@ class ManualAttendanceIntegrationTests {
                 select 'EMPLOYEE',id,'SELF' from permissions where code='payslip.view_self'
                 """);
         mvc.perform(get("/api/me/payslips").with(user(ownAccount))).andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty());
+        mvc.perform(get(history).with(user(ownAccount)).param("purpose", "SELF cannot access staff history"))
+                .andExpect(status().isForbidden());
         mvc.perform(get("/api/me/payslips/"+slip).with(user(ownAccount))).andExpect(status().isNotFound());
         var published=payslipPublications.change(period,employee,1,new com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Publish(UUID.randomUUID(),0,
                 com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Operation.PUBLISH,"Employee publication"),OWNER);
+        grant(other, "ORGANIZATION", "payroll.view");
+        mvc.perform(get(history).with(user(other)).param("purpose", "Check staff grants"))
+                .andExpect(status().isForbidden());
+        grant(other, "SELF", "payroll.view_payslip");
+        mvc.perform(get(history + "/1").with(user(other)).param("purpose", "Check staff scope"))
+                .andExpect(status().isForbidden());
+        grant(other, "ORGANIZATION", "payroll.view_payslip");
+        mvc.perform(get(history).with(user(other)).param("purpose", "Historical publication review"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].payslipId").value(slip))
+                .andExpect(jsonPath("$.items[0].latestDocument.operation").value("PUBLISH"))
+                .andExpect(jsonPath("$.items[0].net").doesNotExist());
+        mvc.perform(get(history).with(user(other)).param("purpose", "Earlier history").param("beforeRunVersion", "1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty());
+        var historicalNet = jdbc.queryForObject("select net_amount from payroll_payslips where id=?", BigDecimal.class, slip);
+        mvc.perform(get(history + "/1").with(user(other)).param("purpose", "Historical snapshot review"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.version.snapshotVersion").value(1))
+                .andExpect(jsonPath("$.net").value(historicalNet.stripTrailingZeros().toPlainString()))
+                .andExpect(jsonPath("$.items[0].sourceReferenceId").isNumber())
+                .andExpect(jsonPath("$.settlement").doesNotExist());
         var response=mvc.perform(get("/api/me/payslips/"+slip).with(user(ownAccount))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.payslip.version.employeeId").value(employee)).andExpect(jsonPath("$.document.revision").value(1)).andReturn();
         assertThat(response.getResponse().getContentAsString()).doesNotContain("storageKey","actorId","reviewerComment","Statement","sha256");
@@ -4468,6 +4570,11 @@ class ManualAttendanceIntegrationTests {
                 .andExpect(status().isOk()).andExpect(content().string(org.hamcrest.Matchers.containsString("Bản hiển thị: 2")));
         payslipPublications.change(period,employee,1,new com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Publish(UUID.randomUUID(),2,
                 com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Operation.WITHDRAW,"Withdraw display"),OWNER);
+        mvc.perform(get(history + "/1").with(user(other)).param("purpose", "Historical withdrawal review")
+                        .param("beforeDocumentRevision", "3"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.version.latestDocument.operation").value("WITHDRAW"))
+                .andExpect(jsonPath("$.documents[0].revision").value(2))
+                .andExpect(jsonPath("$.net").value(historicalNet.stripTrailingZeros().toPlainString()));
         mvc.perform(get("/api/me/payslips/"+slip+"/document").with(user(ownAccount))).andExpect(status().isNotFound());
         assertThat(ownPayslips.history(null,20,ownAccount).items()).isEmpty();
         payslipPublications.change(period,employee,1,new com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Publish(UUID.randomUUID(),3,
@@ -4478,9 +4585,180 @@ class ManualAttendanceIntegrationTests {
         assertThat(payslipPublications.download(period,employee,1,4,"Authorized delivery preparation",OWNER)).isNotEmpty();
         assertThat(jdbc.queryForObject("select status from user_accounts where username=?",String.class,ownAccount)).isEqualTo("DISABLED");
         assertThat(count("select count(*) from audit_logs where action='PAYSLIP_SELF_DOWNLOAD'")).isEqualTo(2);
+        assertThat(count("""
+                select count(*) from audit_logs where action='PAYSLIP_VIEW'
+                    and after_data->'values'->>'publishedHistory'='true'
+                """)).isEqualTo(2);
+    }
+
+    private static String publishedHistoryPath(long period, long employee) {
+        return "/api/payroll/periods/" + period + "/employees/" + employee + "/payslips/published-history";
+    }
+
+    private static String overtimePayPreviewPath(long period, long employee) {
+        return "/api/payroll/periods/" + period + "/employees/" + employee + "/overtime-sources/pay-preview";
+    }
+
+    private void assertOvertimePayPreview(String path, BigDecimal wage, BigDecimal hourly, BigDecimal overtime,
+                                          long request, boolean compLeave, String actor) throws Exception {
+        long audit = count("select count(*) from audit_logs");
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        grant(actor, "ORGANIZATION", PayrollOvertimeFoundation.VIEW);
+        mvc.perform(get(path).with(user(actor))).andExpect(status().isForbidden());
+        grant(actor, "SELF", CompensationFoundation.VIEW);
+        mvc.perform(get(path).with(user(actor))).andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", CompensationFoundation.VIEW);
+        var result = mvc.perform(get(path).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.actualSeconds").value("14400"))
+                .andExpect(jsonPath("$.earnedAmount").value(wage.toPlainString()))
+                .andExpect(jsonPath("$.hourlyRate").value(hourly.toPlainString()))
+                .andExpect(jsonPath("$.amount").value(overtime.toPlainString()))
+                .andExpect(jsonPath("$.rows[0].requestId").value(request))
+                .andExpect(jsonPath("$.rows[0].approvedSeconds").value("3600"))
+                .andExpect(jsonPath("$.rows[0].confirmedSeconds").value("3600"))
+                .andExpect(jsonPath("$.rows[0].confirmationVersion").value(1))
+                .andExpect(jsonPath("$.rows[0].multiplier").value("2"))
+                .andExpect(jsonPath("$.rows[0].amount").value(overtime.toPlainString()))
+                .andExpect(jsonPath("$.blockers").isEmpty());
+        if (compLeave) result.andExpect(jsonPath("$.rows[1].status").value("EXCLUDED"))
+                .andExpect(jsonPath("$.rows[1].amount").doesNotExist());
+        assertThat(count("select count(*) from payroll_runs")).isZero();
+        assertThat(count("select count(*) from payroll_earning_claims")).isZero();
+        assertThat(count("select count(*) from payroll_source_snapshots")).isZero();
+        assertThat(count("select count(*) from audit_logs")).isEqualTo(audit);
+    }
+
+    private static String salaryPreviewPath(long period, long employee) {
+        return "/api/payroll/compensation/salary-preview?periodId=" + period + "&employeeId=" + employee;
+    }
+
+    private static String allowancePreviewPath(long period, long employee, AllowanceCode code) {
+        return "/api/payroll/compensation/allowance-preview?periodId=" + period + "&employeeId=" + employee
+                + "&componentCode=" + code.name();
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(ints = {240, 241})
+    void allowancePreviewUsesEffectiveRatesAndRequiresFinalizedWorkOnlyWhereApplicable(int minutes) throws Exception {
+        long salary = openSalaryPeriod();
+        var start = LocalDate.of(2031, 2, 1);
+        var last = start.plusDays(2);
+        var fixture = fixture(false, true, false, DAY, LocalTime.of(8, 0).plusMinutes(minutes));
+        var employee = fixture.employee();
+        assignInputPlan(employee);
+        long contract = laborContract(employee, DAY, null);
+        for (var code : AllowanceCode.values()) {
+            int rate = switch (code) {
+                case MEAL_ALLOWANCE -> 35000;
+                case TRANSPORT_ALLOWANCE -> 30000;
+                case PHONE_ALLOWANCE -> 2800;
+                case POSITION_ALLOWANCE -> 24 * minutes;
+            };
+            compensationService.assignAllowance(code, new Assign(employee, contract, BigDecimal.valueOf(rate),
+                    DAY, code == AllowanceCode.PHONE_ALLOWANCE ? start.plusDays(1) : null,
+                    payrollDecision(ownerId), "Initial allowance"), OWNER);
+        }
+        compensationService.assignAllowance(AllowanceCode.PHONE_ALLOWANCE, new Assign(employee, contract,
+                BigDecimal.valueOf(5600), start.plusDays(1), null, payrollDecision(ownerId), "Next phone rate"), OWNER);
+        workCalendar.create(new CreateCalendarDayRequest(last, CalendarDayType.PUBLIC_HOLIDAY,
+                "Holiday", "Approved"), OWNER);
+        generation.generate(employee, new GenerateRequest(start, last.plusDays(1), "February"), OWNER);
+        approveExit(employee, last);
+        long attendance = id("""
+                insert into attendance_periods(cycle_id,start_date,end_date,created_by_id)
+                select cycle_id,?,?,? from attendance_cycle_schedules where schedule_id=? returning id
+                """, start, last, ownerId, fixture.schedule());
+        clock.time.set(at(last.plusDays(1), 1, 0, 0));
+        manual.create(employee, new CreateManualLogRequest(start, CHECK_IN, at(start, 8, 0, 0),
+                "Start", code(), null), OWNER);
+        manual.create(employee, new CreateManualLogRequest(start, CHECK_OUT, at(start, 12, minutes - 240, 0),
+                "Done", code(), null), OWNER);
+        calculations.calculate(employee, new CalculateRequest(last, "Holiday"), OWNER);
+        periodService.review(attendance, new StartReview(0L, "Review"), OWNER);
+
+        String phone = allowancePreviewPath(salary, employee, AllowanceCode.PHONE_ALLOWANCE);
+        String meal = allowancePreviewPath(salary, employee, AllowanceCode.MEAL_ALLOWANCE);
+        String transport = allowancePreviewPath(salary, employee, AllowanceCode.TRANSPORT_ALLOWANCE);
+        String position = allowancePreviewPath(salary, employee, AllowanceCode.POSITION_ALLOWANCE);
+        mvc.perform(get(phone)).andExpect(status().isUnauthorized());
+        String actor = member();
+        grant(actor, "ORGANIZATION", WorkCreditFoundation.VIEW);
+        mvc.perform(get(phone).with(user(actor))).andExpect(status().isForbidden());
+        grant(actor, "SELF", CompensationFoundation.VIEW);
+        mvc.perform(get(phone).with(user(actor))).andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", CompensationFoundation.VIEW);
+        mvc.perform(get(phone).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.divisor").value(28)).andExpect(jsonPath("$.units").value(3))
+                .andExpect(jsonPath("$.amount").value("500")).andExpect(jsonPath("$.assignments.length()").value(2))
+                .andExpect(jsonPath("$.assignments[0].amount").value("100"))
+                .andExpect(jsonPath("$.assignments[1].amount").value("400"));
+        mvc.perform(get(transport).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.amount").doesNotExist())
+                .andExpect(jsonPath("$.assignments").isEmpty())
+                .andExpect(jsonPath("$.blockers").value(org.hamcrest.Matchers.hasItem("MISSING_FINALIZED_ATTENDANCE")));
+        mvc.perform(get(phone.replace("PHONE_ALLOWANCE", "BASE_SALARY")).with(user(actor)))
+                .andExpect(status().isBadRequest());
+        periodService.finalizePeriod(attendance, new FinalizeRequest(1L, "Close"), OWNER);
+
+        if (minutes == 241) {
+            mvc.perform(get(meal).with(user(actor))).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.blockers[0]").value("MEAL_FULL_TIME_CONFIGURATION_REQUIRED"))
+                    .andExpect(jsonPath("$.assignments").isEmpty());
+            long work = id("""
+                    select v.work_credit_policy_id from payroll_periods p join payroll_policies v on v.id=p.policy_id where p.id=?
+                    """, salary);
+            var decision = new com.peoplebase.api.payroll.dto.PayrollMealScheduleDtos.Register(
+                    fixture.schedule(), true, payrollDecision(ownerId), "Approved full-time schedule");
+            mvc.perform(post("/api/payroll/work-credit-policies/" + work + "/meal-schedules").with(user(OWNER))
+                    .contentType("application/json").content(json.writeValueAsString(decision))).andExpect(status().isCreated());
+        }
+        long auditBefore = count("select count(*) from audit_logs");
+        mvc.perform(get(meal).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.units").value(minutes == 241 ? 1 : 0))
+                .andExpect(jsonPath("$.amount").value(minutes == 241 ? "35000" : "0"));
+        mvc.perform(get(transport).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.units").value(1)).andExpect(jsonPath("$.amount").value("30000"));
+        mvc.perform(get(position).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.divisor").value(24 * minutes))
+                .andExpect(jsonPath("$.units").value(2 * minutes))
+                .andExpect(jsonPath("$.amount").value(Integer.toString(2 * minutes)));
+        assertThat(count("select count(*) from payroll_work_credit_results")).isZero();
+        assertThat(count("select count(*) from payroll_runs")).isZero();
+        assertThat(count("select count(*) from audit_logs")).isEqualTo(auditBefore);
+    }
+
+    private void verifySalarySegmentPreview(long period, long employee) throws Exception {
+        String path = salaryPreviewPath(period, employee);
+        long untouched = count("select count(*) from audit_logs");
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        String viewer = member();
+        grant(viewer, "ORGANIZATION", CompensationFoundation.VIEW);
+        mvc.perform(get(path).with(user(viewer))).andExpect(status().isForbidden());
+        grant(viewer, "SELF", WorkCreditFoundation.VIEW);
+        mvc.perform(get(path).with(user(viewer))).andExpect(status().isForbidden());
+        grant(viewer, "ORGANIZATION", WorkCreditFoundation.VIEW);
+        mvc.perform(get(path).with(user(viewer))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.standardMinutes").value(5760))
+                .andExpect(jsonPath("$.payableMinutes").value(479))
+                .andExpect(jsonPath("$.amount").value("719001"))
+                .andExpect(jsonPath("$.blockers").isEmpty())
+                .andExpect(jsonPath("$.segments.length()").value(2))
+                .andExpect(jsonPath("$.segments[0].effectiveFrom").value("2031-02-01"))
+                .andExpect(jsonPath("$.segments[0].effectiveTo").value("2031-02-02"))
+                .andExpect(jsonPath("$.segments[0].monthlyRate").value("5760012"))
+                .andExpect(jsonPath("$.segments[0].amount").value("239000"))
+                .andExpect(jsonPath("$.segments[0].payableMinutes").value(239))
+                .andExpect(jsonPath("$.segments[1].effectiveTo").value("2031-02-04"))
+                .andExpect(jsonPath("$.segments[1].monthlyRate").value("11520011"))
+                .andExpect(jsonPath("$.segments[1].amount").value("480001"))
+                .andExpect(jsonPath("$.segments[1].payableMinutes").value(240));
+        assertThat(count("select count(*) from payroll_work_credit_results")).isZero();
+        assertThat(count("select count(*) from payroll_runs")).isZero();
+        assertThat(count("select count(*) from audit_logs")).isEqualTo(untouched);
     }
 
     private void verifyWorkCreditCalculation(String mode) throws Exception {
+        boolean rounding = "SEGMENT_ROUNDING".equals(mode);
         long salary = openSalaryPeriod();
         var start = LocalDate.of(2031, 2, 1);
         var last = start.plusDays(2);
@@ -4490,9 +4768,19 @@ class ManualAttendanceIntegrationTests {
         long employee = f.employee();
         assignInputPlan(employee);
         long contract = laborContract(employee, DAY, null);
-        compensationService.assignBaseSalary(new Assign(employee, contract, BigDecimal.valueOf(5760000),
-                DAY, start.plusDays(1), payrollDecision(ownerId), "First"), OWNER);
-        compensationService.assignBaseSalary(new Assign(employee, contract, BigDecimal.valueOf(11520000),
+        long firstDecision = payrollDecision(ownerId);
+        if (rounding) {
+            // Represent a legacy rate without an explicit contract. The daily source resolves the contract.
+            jdbc.update("""
+                    insert into compensation_assignments(employee_id,component_code,rate,effective_from,effective_to,
+                        decision_asset_id,decided_by_id,decided_at)
+                    select ?,'BASE_SALARY',5760012,?,?,id,?,uploaded_at from document_assets where id=?
+                    """, employee, DAY, start.plusDays(1), ownerId, firstDecision);
+        } else {
+            compensationService.assignBaseSalary(new Assign(employee, contract, BigDecimal.valueOf(5760000),
+                    DAY, start.plusDays(1), firstDecision, "First"), OWNER);
+        }
+        compensationService.assignBaseSalary(new Assign(employee, contract, BigDecimal.valueOf(rounding ? 11520011 : 11520000),
                 start.plusDays(1), null, payrollDecision(ownerId), "Next"), OWNER);
         String calculationActor="SECURITY".equals(mode) || mode.startsWith("M02_APPROVE") || mode.startsWith("M03_") ? calculationReviewer(salary) : null;
         generation.generate(employee, new GenerateRequest(start, last.plusDays(1), "February"), OWNER);
@@ -4508,7 +4796,17 @@ class ManualAttendanceIntegrationTests {
                 "Done", code(), null), OWNER);
         calculations.calculate(employee, new CalculateRequest(last, "Holiday"), OWNER);
         periodService.review(period, new StartReview(0L, "Review"), OWNER);
+        if ("PREVIEW".equals(mode)) {
+            mvc.perform(get(salaryPreviewPath(salary, employee)).with(user(OWNER))).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.segments").isEmpty())
+                    .andExpect(jsonPath("$.amount").doesNotExist())
+                    .andExpect(jsonPath("$.blockers").value(org.hamcrest.Matchers.hasItem("MISSING_FINALIZED_ATTENDANCE")));
+        }
         periodService.finalizePeriod(period, new FinalizeRequest(1L, "Close"), OWNER);
+        if (rounding) {
+            verifySalarySegmentPreview(salary, employee);
+            return;
+        }
         var preview = payableWork.preview(OWNER, salary, employee);
         assertThat(preview.blockers()).isEmpty();
         assertThat(preview.source().standardMinutes()).isEqualTo(24 * 240);
@@ -6278,15 +6576,29 @@ class ManualAttendanceIntegrationTests {
         String actor = member();
         grant(actor, "ORGANIZATION", WorkCreditFoundation.VIEW);
         grant(actor, "ORGANIZATION", WorkCreditFoundation.RESOLVE);
+        grant(actor, "ORGANIZATION", "payroll.view_payslip");
+        String history = publishedHistoryPath(period, employee);
+        mvc.perform(get(history).with(user(actor)).param("purpose", "Protected historical period"))
+                .andExpect(status().isForbidden());
         assertThatThrownBy(() -> tx().execute(s -> credits.view(actor, period, employee)))
                 .isInstanceOf(AccessDeniedException.class);
         assertThatThrownBy(() -> payrollReadiness.read(period, actor)).isInstanceOf(AccessDeniedException.class);
         String path = "/api/payroll/periods/" + period + "/employees/" + employee + "/work-credit";
         mvc.perform(get(path).with(user(actor))).andExpect(status().isForbidden());
         mvc.perform(get(path + "-decisions").with(user(actor))).andExpect(status().isForbidden());
+        mvc.perform(get(salaryPreviewPath(period, employee)).with(user(actor))).andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", CompensationFoundation.VIEW);
+        mvc.perform(get(salaryPreviewPath(period, employee)).with(user(actor))).andExpect(status().isForbidden());
+        mvc.perform(get(allowancePreviewPath(period, employee, AllowanceCode.PHONE_ALLOWANCE)).with(user(actor)))
+                .andExpect(status().isForbidden());
         grant(actor, "ORGANIZATION", CompensationFoundation.VIEW_PROTECTED);
+        mvc.perform(get(history).with(user(actor)).param("purpose", "Protected historical period"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty());
         mvc.perform(get(path).with(user(actor))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.days.length()").value(28));
+        mvc.perform(get(salaryPreviewPath(period, employee)).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.amount").doesNotExist())
+                .andExpect(jsonPath("$.segments").isEmpty());
         mvc.perform(get(path + "-decisions").with(user(actor))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.items").isEmpty());
         assertThat(payrollReadiness.read(period, actor).workCreditComplete()).isFalse();
@@ -11768,6 +12080,9 @@ from attendance_manual_revision_days where revision_id=?
         return fixture(materialize,withPolicy,broad,DAY);
     }
     private Fixture fixture(boolean materialize, boolean withPolicy, boolean broad, LocalDate fixtureDay) {
+        return fixture(materialize, withPolicy, broad, fixtureDay, LocalTime.NOON);
+    }
+    private Fixture fixture(boolean materialize, boolean withPolicy, boolean broad, LocalDate fixtureDay, LocalTime end) {
         long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
         var shift =
                 catalogs.createShift(
@@ -11778,7 +12093,7 @@ from attendance_manual_revision_days where revision_id=?
                                 LocalDate.of(2020, 1, 1),
                                 null,
                                 LocalTime.of(8, 0),
-                                LocalTime.NOON,
+                                end,
                                 LocalTime.of(7, 30),
                                 LocalTime.of(8, 30),
                                 broad ? LocalTime.of(7, 30) : LocalTime.of(11, 30),

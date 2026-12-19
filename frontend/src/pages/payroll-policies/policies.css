@@ -64,3 +64,86 @@
 .pp-row .text-button {
   white-space: normal;
 }
+.pp-catalog {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+.pp-catalog-table { min-width: 0; }
+.pp-catalog-table table { min-width: 650px; }
+.pp-catalog-table td, .pp-catalog-table th { white-space: normal; }
+.pp-catalog-table td:first-child .text-button { text-align: left; }
+.pp-overview-cards, .pp-catalog-facts, .pp-catalog-filters {
+  display: grid;
+  grid-template-columns: repeat(4,minmax(0,1fr));
+  gap: 12px;
+  margin: 0;
+}
+.pp-overview-cards > div, .pp-catalog-facts, .pp-catalog-filters { padding: 14px; }
+.pp-overview-cards dt, .pp-catalog-facts dt { color: var(--muted); }
+.pp-overview-cards dd, .pp-catalog-facts dd { margin: 6px 0 0; overflow-wrap: anywhere; }
+.pp-overview-cards dd { font-size: 22px; font-weight: 600; }
+.pp-catalog-filters { grid-template-columns: minmax(0,2fr) repeat(2,minmax(0,1fr)); }
+.pp-catalog-filters label { min-width: 0; }
+.pp-catalog-dialog .modal { width: min(680px,100%); }
+.pp-catalog-dialog input[readonly] { background: var(--surface-soft, #f2f5fa); }
+.pp-assignment-cards { grid-template-columns: repeat(3,minmax(0,1fr)); }
+.pp-assignment-filters { grid-template-columns: minmax(0,2fr) repeat(2,minmax(0,1fr)) auto; align-items: end; }
+.pp-assignment-form-grid, .pp-assignment-compare {
+  display: grid;
+  grid-template-columns: repeat(2,minmax(0,1fr));
+  gap: 12px;
+}
+.pp-assignment-compare { background: var(--surface-soft, #f2f5fa); }
+.pp-assignment-person { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: end; gap: 8px; }
+.pp-assignment-dialog .am-detail { overflow: visible; }
+.pp-assignment-dialog .am-detail > .ws-tools {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  padding-block: 10px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+.pp-preview-controls {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) auto;
+  align-items: end;
+  gap: 12px;
+}
+.pp-preview-facts, .pp-preview-total { display: grid; gap: 12px; margin: 0; }
+.pp-preview-facts dt, .pp-preview-total dt { color: var(--muted); }
+.pp-preview-facts dd, .pp-preview-total dd { margin: 4px 0 0; overflow-wrap: anywhere; }
+.pp-preview-summary { grid-template-columns: repeat(2,minmax(0,1fr)); }
+.pp-preview-total dd { font-size: 22px; font-weight: 600; }
+.pp-preview-segments { margin: 0; padding: 0; list-style: none; }
+.pp-preview-segments li { padding: 10px 0; border-bottom: 1px solid var(--border); }
+.pp-preview-segments small { display: block; color: var(--muted); margin: 4px 0 10px; }
+.pp-preview-segments .pp-preview-facts { grid-template-columns: repeat(3,minmax(0,1fr)); }
+.pp-allowance-form { display: grid; gap: 12px; }
+.pp-policy-version { display: block; min-width: 0; padding: 14px; }
+.pp-policy-period { width: min(100%, 360px); }
+.pp-history-form { display: grid; gap: 12px; padding: 14px; }
+.pp-exception-table table { min-width: 0; table-layout: fixed; width: 100%; }
+.pp-exception-table th { width: 46%; overflow-wrap: anywhere; }
+.pp-policy-version select { max-width: min(100%, 540px); }
+.pp-policy-version > .pp-catalog-facts { padding: 12px 0 0; }
+.pp-ot-source-table { min-width: 520px; }
+.pp-ot-source-table td, .pp-ot-source-table th { white-space: normal; }
+.pp-ot-source-table small { display: block; color: var(--muted); }
+.pp-work-policy > form.ws-tools > label { flex: 0 1 240px; }
+.pp-work-rules { width: 100%; }
+.pp-work-rules th { text-align: left; }
+.pp-work-rules tbody th { font-weight: 550; }
+.pp-work-rules th, .pp-work-rules td { white-space: normal; padding: 8px 12px; }
+.pp-work-rules th:first-child { width: 32%; }
+@media (max-width: 760px) {
+  .pp-overview-cards, .pp-catalog-facts { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .pp-assignment-filters { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@media (max-width: 580px) {
+  .pp-catalog-filters { grid-template-columns: minmax(0,1fr); }
+  .pp-allowance-form .pp-assignment-form-grid { grid-template-columns: minmax(0,1fr); }
+  .pp-allowance-form .pp-preview-controls { grid-template-columns: minmax(0,1fr); }
+  .pp-history-form .pp-assignment-form-grid { grid-template-columns: minmax(0,1fr); }
+}

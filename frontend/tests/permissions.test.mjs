@@ -1,11 +1,24 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { canOpenRoute, hasGrant, organizationScope } from "../src/routes/permissions.ts";
+import { canOpenRoute, canViewPayrollHistory, hasGrant, organizationScope } from "../src/routes/permissions.ts";
 import { postLoginPath } from "../src/routes/navigation.ts";
 
 function grant(permission, scope) {
   return { permission, scope, source: "TEST" };
 }
+
+test("policy access and staff publication history use separate grants", () => {
+  const config = [grant("payroll.view", "ORGANIZATION")];
+  assert.equal(canOpenRoute(config, "payrollPolicies"), true);
+  assert.equal(canViewPayrollHistory(config), false);
+  assert.equal(canViewPayrollHistory([...config, grant("payroll.view_compensation", "ORGANIZATION")]), false);
+  assert.equal(canViewPayrollHistory([...config, grant("payroll.view_payslip", "SELF")]), false);
+  const scoped = [grant("payroll.view", "DEPARTMENT"), grant("payroll.view_payslip", "DEPARTMENT")];
+  assert.equal(canViewPayrollHistory(scoped), true);
+  assert.equal(canOpenRoute(scoped, "payrollPolicies"), true);
+  assert.equal(canOpenRoute(scoped, "payroll"), false);
+  assert.equal(canViewPayrollHistory([grant("payslip.view_self", "SELF")]), false);
+});
 
 test("sign-in only returns to internal destinations allowed by current grants", () => {
   for (const path of [undefined, null, 4, "https://example.test", "//example.test", "/unknown", "/login", "/employees\\evil"])
