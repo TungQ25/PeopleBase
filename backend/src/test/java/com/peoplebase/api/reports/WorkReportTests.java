@@ -48,7 +48,7 @@ class WorkReportTests {
             when(leave.list(1,new Filter(day,end,null,null,i==2?null:2L,100),"viewer"))
                     .thenReturn(new Page(List.of(r),i==2?2L:null));
             when(leave.detail(1,i,"viewer")).thenReturn(new History(r,"",slots,List.of(),List.of(),List.of(),
-                    i==2?slots:List.of(),false,List.of(),List.of(),null,"Asia/Ho_Chi_Minh",null,null,null,null,List.of()));
+                    i==2?slots:List.of(),false,List.of(),List.of(),null,"Asia/Ho_Chi_Minh",null,null,null,null,List.of(),List.of(),List.of()));
         }
         var result=reports.leave(1,day,end,"viewer");
         assertEquals(2,result.requests().size());

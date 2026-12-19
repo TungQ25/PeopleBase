@@ -1,11 +1,12 @@
 import { Command } from "../attendance/Command";
+import { Alert, TableScroll } from "../../components/Common";
 import { field } from "../attendance/field";
 import { post } from "../my-attendance/data";
 import { useAuth } from "../../context/AuthContext";
 import { nonSelfScopes } from "../../routes/permissions";
 import { days } from "../leave-balances/annualData";
 import { date } from "../my-attendance/format";
-import { path, types, statuses, units, type Details, type Context } from "./data";
+import { leaveYearLabel, path, stepLabels, types, statuses, units, type Details, type Context } from "./data";
 
 export type Choice = {
   operation: string;
@@ -48,57 +49,24 @@ export function Buttons({
       workflowId: r.id,
       version: r.version,
     });
-  for (const s of data.steps) {
-    if (s.code === "CANCELLATION") {
-      const cancel = data.cancellations.find((c) => c.id === s.workflowId);
-      if (
-        cancel &&
-        ctx.management &&
-        other &&
-        !s.mine &&
-        grant("cancel_approve") &&
-        (!s.assigned || s.assigned === account?.accountId)
-      ) {
-        const target = { workflowId: cancel.id, version: cancel.version };
-        if (!s.blocked)
-          actions.push({ ...target, operation: "APPROVE", title: "Duyệt hủy" });
-        if (grant("reject"))
-          actions.push({
-            ...target,
-            operation: "REJECT",
-            title: "Từ chối hủy",
-          });
-      }
-      continue;
-    }
-    if (!ctx.management || !other || s.mine) continue;
-    const add = (operation: string, title: string) =>
-      actions.push({
-        operation,
-        title,
-        workflowId: s.workflowId,
-        version: r.version,
-      });
-    if (grant("reroute") && s.assigned !== account?.accountId)
-      add("REROUTE", "Đổi người duyệt");
-    const qualified =
-      s.code === "HR"
-        ? grant("approve_hr")
-        : s.code === "MANAGER"
-          ? grant("approve_manager")
-          : s.code === "CEO_MANAGER_HR" &&
-            grant("approve_hr") &&
-            grant("approve_manager");
-    if (qualified && s.assigned === account?.accountId) {
-      if (!s.blocked) add("APPROVE", "Duyệt đơn");
-      if (grant("reject")) add("REJECT", "Từ chối đơn");
-    }
+  for (const review of data.review) {
+    const step = data.steps.find((item) => item.workflowId === review.workflowId);
+    if (!step) continue;
+    const child = data.cancellations.find((item) => item.id === review.workflowId);
+    const version = child?.version ?? r.version;
+    const target = { workflowId: review.workflowId, version };
+    if (review.approve) actions.push({ ...target, operation: "APPROVE", title: child ? "Duyệt hủy"
+      : step.code === "MANAGER" ? "Duyệt bước quản lý" : step.code === "HR" ? "Duyệt cuối HR" : "Duyệt đơn" });
+    if (review.reject) actions.push({ ...target, operation: "REJECT", title: child ? "Từ chối hủy" : "Từ chối đơn" });
+    if (review.reroute) actions.push({ ...target, operation: "REROUTE", title: "Đổi người duyệt" });
   }
   return (
+    <>
+    {data.review.map((item) => item.approvalBlocker && <Alert key={item.workflowId} type="warning">{item.approvalBlocker}</Alert>)}
     <div className="ws-tools">
       {actions.map((a) => (
         <button
-          key={a.operation}
+          key={a.workflowId + "/" + a.operation}
           className={
             "button " +
             (a.operation === "APPROVE" ? "button-primary" : "button-secondary")
@@ -109,6 +77,7 @@ export function Buttons({
         </button>
       ))}
     </div>
+    </>
   );
 }
 export function Action({
@@ -123,11 +92,31 @@ export function Action({
   close: () => void;
 }) {
   const { operation, workflowId, version: expectedVersion, title } = choice;
+  const r = data.request;
+  const child = data.cancellations.find((item) => item.id === workflowId);
+  const step = data.steps.find((item) => item.workflowId === workflowId);
+  const review = data.review.find((item) => item.workflowId === workflowId);
+  const reroute = operation === "REROUTE";
+  const manager = step?.code === "MANAGER" && operation === "APPROVE";
+  const decision = operation === "APPROVE" || operation === "REJECT";
+  const balancePreview = !child && decision && !manager ? data.requestBalances.filter((item) => !item.closed && item.requestPending > 0) : [];
+  const impact = reroute ? "Giữ nguyên bước duyệt, trạng thái đơn và số dư. Chỉ thay người được phân công."
+    : child ? operation === "APPROVE" ? "Đơn gốc chuyển sang Đã hủy. Hệ thống hoàn quỹ đủ điều kiện theo nguồn đã ghi."
+      : "Đơn gốc giữ trạng thái Đã duyệt và quỹ giữ nguyên."
+    : manager ? "Đơn chuyển sang bước HR. Khoản giữ chỗ và số dư giữ nguyên."
+    : operation === "APPROVE" ? "Khi duyệt cuối, quỹ đang giữ chỗ chuyển sang đã dùng theo nguồn đã ghi."
+    : operation === "REJECT" ? "Đơn chuyển sang Đã từ chối. Quỹ đang giữ chỗ được giải phóng theo điều kiện của từng kỳ."
+    : operation === "REQUEST_CANCEL" ? "Đơn gốc còn hiệu lực trong khi yêu cầu hủy chờ duyệt."
+    : "Đơn chuyển sang Đã hủy. Nếu đã giữ chỗ, quỹ được giải phóng theo quy định.";
   return (
     <Command
-      title={title + " #" + workflowId}
+      title={title}
       close={close}
       done={ctx.done}
+      containerClassName="management-leave-dialog leave-review-dialog"
+      cancelLabel="Quay lại"
+      submitLabel={"Xác nhận " + title.charAt(0).toLocaleLowerCase("vi-VN") + title.slice(1)}
+      submitDisabled={reroute && !review?.candidates.length}
       submit={async (f, requestKey, reason) => {
         const alternateAccountId =
           operation === "REROUTE" ? Number(field(f, "alternate")) : undefined;
@@ -143,38 +132,58 @@ export function Action({
         );
         return (
           title +
-          " · #" +
-          v.workflowId +
+          " · " +
+          (child?.requestCode ?? r.requestCode) +
           " · " +
           (statuses[v.status] ?? v.status)
         );
       }}
     >
-      <p>
-        Nhân viên #{ctx.employee} · {types[data.request.leaveType]} ·{" "}
-        {data.request.requestedDays} ngày
-      </p>
-      {operation === "REQUEST_CANCEL" && (
-        <p>Đơn đã duyệt còn hiệu lực cho tới khi yêu cầu hủy được duyệt.</p>
-      )}
-      {operation === "REROUTE" && (
+      <dl className="personal-leave-facts">
+        <div><dt>Đơn nghỉ</dt><dd>{r.requestCode} · {statuses[r.status]}</dd></div>
+        <div><dt>Nhân viên</dt><dd>{ctx.employeeLabel ?? "Nhân viên #" + ctx.employee}</dd></div>
+        <div><dt>Loại nghỉ</dt><dd>{types[r.leaveType]} · {days(r.requestedDays)}</dd></div>
+        <div><dt>Ngày nghỉ</dt><dd>{date(r.firstDate)}{r.firstDate !== r.lastDate && " – " + date(r.lastDate)}</dd></div>
+        {step && <div><dt>Bước xử lý</dt><dd>{stepLabels[step.code] ?? step.code}</dd></div>}
+        {child && <><div><dt>Yêu cầu hủy</dt><dd>{child.requestCode} · {statuses[child.status]}</dd></div>
+          <div><dt>Lý do yêu cầu hủy</dt><dd>{child.reason}</dd></div></>}
+      </dl>
+      {reroute && (
         <>
-          <p>
-            Chỉ thay người duyệt khi chưa phân công hoặc người hiện tại không
-            còn đủ điều kiện.
-          </p>
+          <dl className="personal-leave-facts">
+            <div><dt>Người duyệt gốc</dt><dd>{review?.originalApprover ? "Tài khoản #" + review.originalApprover : "Chưa xác định"}</dd></div>
+            <div><dt>Đang phân công</dt><dd>{step?.assigned ? "Tài khoản #" + step.assigned : "Chưa phân công"}</dd></div>
+          </dl>
+          {!review?.candidates.length && <Alert type="warning">Chưa tìm được người thay thế đủ điều kiện.</Alert>}
           <label>
-            ID tài khoản thay thế
-            <input
-              type="number"
-              name="alternate"
-              min="1"
-              max={Number.MAX_SAFE_INTEGER}
-              required
-            />
+            Người duyệt thay thế
+            <select name="alternate" required defaultValue="">
+              <option value="">Chọn người đủ điều kiện</option>
+              {review?.candidates.map((candidate) => <option key={candidate.id} value={candidate.id}>
+                {candidate.label ?? "Tài khoản #" + candidate.id}</option>)}
+            </select>
           </label>
         </>
       )}
+      <section className="personal-leave-detail-section" aria-label="Tác động của thao tác">
+        <h3>Tác động của thao tác</h3>
+        <p>{impact}</p>
+        {decision && <p>Máy chủ kiểm lại phiên bản, quyền và điều kiện hiện hành trước khi ghi quyết định.</p>}
+      </section>
+      {balancePreview.map((balance) => <section key={balance.yearStart} className="personal-leave-detail-section"
+        aria-label={"Dự kiến quỹ phép " + leaveYearLabel(balance)}>
+        <h3>Dự kiến quỹ phép · {leaveYearLabel(balance)}</h3>
+        <TableScroll label="So sánh quỹ phép">
+          <table className="personal-leave-detail-table">
+            <thead><tr><th scope="col">Quỹ phép</th><th scope="col">Hiện tại</th><th scope="col">Dự kiến</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Đã dùng</th><td>{days(balance.used)}</td><td>{days(balance.used + (operation === "APPROVE" ? balance.requestPending : 0))}</td></tr>
+              <tr><th scope="row">Giữ chỗ</th><td>{days(balance.pending)}</td><td>{days(balance.pending-balance.requestPending)}</td></tr>
+              <tr><th scope="row">Khả dụng</th><td>{days(balance.available)}</td><td>{days(balance.available + (operation === "REJECT" ? balance.requestPending : 0))}</td></tr>
+            </tbody>
+          </table>
+        </TableScroll>
+      </section>)}
     </Command>
   );
 }

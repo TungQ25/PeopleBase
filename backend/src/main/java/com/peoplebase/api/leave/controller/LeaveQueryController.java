@@ -35,8 +35,9 @@ public class LeaveQueryController {
     @GetMapping("/approval-queue")
     public QueuePage queue(@RequestParam(defaultValue="false") boolean cancellations,
                            @RequestParam(required=false) QueueStage stage, @RequestParam(required=false) QueueMode mode,
+                           @RequestParam(defaultValue="") @Size(max=150) String search,
                            @RequestParam(required=false) Long beforeId, Authentication actor) {
-        return queries.queue(cancellations,stage,mode,beforeId,actor.getName());
+        return queries.queue(cancellations,stage,mode,beforeId,search,actor.getName());
     }
 
     @GetMapping("/employees/{employeeId}/requests/{id}/reconciliation")

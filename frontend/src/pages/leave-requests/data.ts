@@ -54,7 +54,11 @@ export type Step = {
 };
 export type Department = { id: number; name: string };
 export type EmployeeLabel = { id: number; code: string | null; name: string | null; department: Department | null };
-export type ManagementRow = { employee: EmployeeLabel; request: Summary; units: string[]; cancellationStatus?: string | null; step?: Step };
+type Cancellation = { id: number; status: string; version: number; requestCode: string; reason: string; submittedAt: string | null };
+export type ManagementRow = { employee: EmployeeLabel; request: Summary; units: string[];
+  cancellationStatus?: string | null; step?: Step; cancellation?: Cancellation | null };
+export type Review = { workflowId: number; approve: boolean; reject: boolean; reroute: boolean; approvalBlocker: string | null;
+  originalApprover: number | null; candidates: { id: number; label: string | null }[] };
 export const stepLabels: Record<string,string> = {
   MANAGER: "Quản lý",
   HR: "Nhân sự",
@@ -72,6 +76,7 @@ export type Details = {
     decidedAt: string;
     reason: string;
     stepCode: string | null;
+    actorId: number | null;
   }[];
   request: Summary;
   reason: string;
@@ -81,7 +86,9 @@ export type Details = {
   pendingSeconds: number | null;
   withdrawal: { reason: string; withdrawnAt: string } | null;
   personalActions: { canWithdraw: boolean; canRequestCancellation: boolean; cancellationBlocked: string | null } | null;
-  requestBalances: (LeaveYear & { earned: number; used: number; pending: number; available: number })[];
+  requestBalances: (LeaveYear & { earned: number; used: number; pending: number; available: number; requestPending: number; closed: boolean })[];
+  review: Review[];
+  routing: { step: string; previous: number | null; alternate: number; actor: number; reason: string; at: string }[];
   shifts: Shift[];
   effectiveShifts: Shift[];
   events: {
@@ -91,12 +98,13 @@ export type Details = {
     recordedAt: string;
     status: string;
   }[];
-  cancellations: { id: number; status: string; version: number; requestCode: string; reason: string; submittedAt: string | null }[];
+  cancellations: Cancellation[];
   corrections: {
     revision: number;
     before: Shift;
     after: Shift;
     recordedAt: string;
+    reason: string;
   }[];
 };
 export type Context = {

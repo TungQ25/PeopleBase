@@ -65,6 +65,7 @@ export function PersonalDetailContent({ data, creator, employee }: { data: Detai
         {decisions.map((decision,index) => (
           <p key={index}>{decision.stepCode && (stepLabels[decision.stepCode] ?? decision.stepCode) + " · "}
             {operations[decision.decision] ?? decision.decision} · {timestamp(decision.decidedAt,data.timezone)}
+            {decision.actorId && " · Tài khoản #" + decision.actorId}
             {decision.reason && " · " + decision.reason}</p>
         ))}
         {step && <p>{stepLabels[step.code] ?? step.code} · {statuses[request.status]}
@@ -88,6 +89,7 @@ export function PersonalDetailContent({ data, creator, employee }: { data: Detai
             {cancellation.status === "REJECTED" && <p>Lần từ chối này giữ nguyên hiệu lực đơn nghỉ gốc.</p>}
             {data.decisions.filter((decision) => decision.workflowId === cancellation.id).map((decision,index) => (
               <p key={index}>{operations[decision.decision] ?? decision.decision} hủy · {timestamp(decision.decidedAt,data.timezone)}
+                {decision.actorId && " · Tài khoản #" + decision.actorId}
                 {decision.reason && " · " + decision.reason}</p>
             ))}
           </div>

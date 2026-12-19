@@ -278,6 +278,24 @@
   width: min(680px, 100%);
 }
 
+.leave-review-dialog .am-detail {
+  padding: 16px 22px 22px;
+  overflow-wrap: anywhere;
+}
+
+.leave-reconciliation-table {
+  min-width: 570px;
+}
+
+.leave-reconciliation-table :is(th,td) {
+  white-space: normal;
+}
+
+.leave-reconciliation-table small {
+  display: block;
+  color: var(--muted);
+}
+
 .management-leave-cards,
 .management-leave-filters {
   display: grid;

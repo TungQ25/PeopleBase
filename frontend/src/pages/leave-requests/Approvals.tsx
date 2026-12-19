@@ -14,7 +14,7 @@ import "../schedules/schedule.css";
 import "../attendance/management.css";
 import "./leave.css";
 
-const tabs = { all: "Tất cả đơn", manager: "Chờ quản lý", hr: "Chờ nhân sự", cancellation: "Yêu cầu hủy" };
+const tabs = { all: "Tất cả đơn", manager: "Chờ quản lý", hr: "Chờ nhân sự", routing: "Vướng định tuyến", cancellation: "Yêu cầu hủy" };
 const cards = {
   visible: "Đơn trong phạm vi", pendingManager: "Chờ quản lý", pendingHr: "Chờ nhân sự",
   approved: "Đã duyệt", rejectedOrCancelled: "Đã từ chối / đã hủy",
@@ -42,6 +42,7 @@ function Workspace() {
   const hr = can("leave.approve_hr",nonSelfScopes) || can("leave.reroute",nonSelfScopes);
   const cancellation = can("leave.cancel_approve",nonSelfScopes);
   const available: Tab[] = ["all", ...(manager ? ["manager" as const] : []), ...(hr ? ["hr" as const] : []),
+    ...(can("leave.reroute",nonSelfScopes) ? ["routing" as const] : []),
     ...(cancellation ? ["cancellation" as const] : [])];
   const [tab, setTab] = useState<Tab>(mine && manager ? "manager" : mine && hr ? "hr" : "all");
   const [revision, refresh] = useState(0);
@@ -68,6 +69,7 @@ function Workspace() {
 function RequestList({ tab, initialMode, revision, done }: Refresh & { tab: Tab; initialMode: string }) {
   const overview = tab === "all";
   const [query,setQuery] = useState("");
+  const [search,setSearch] = useState("");
   const [department,chooseDepartment] = useState<Department>();
   const [mode,setMode] = useState(initialMode);
   const [pages,turn] = useState<number[]>([]);
@@ -78,8 +80,10 @@ function RequestList({ tab, initialMode, revision, done }: Refresh & { tab: Tab;
   const params = new URLSearchParams(overview ? query : "");
   if (overview) params.set("limit","15");
   else if (tab === "cancellation") params.set("cancellations","true");
-  else params.set("stage",tab.toUpperCase());
-  if (!overview && mode) params.set("mode",mode);
+  else if (tab !== "routing") params.set("stage",tab.toUpperCase());
+  if (tab === "routing") params.set("mode","ROUTING");
+  else if (!overview && mode) params.set("mode",mode);
+  if (!overview && search) params.set("search",search);
   if (cursor !== undefined) params.set("beforeId",String(cursor));
   const endpoint = overview ? "/api/leave/management-requests" : "/api/leave/approval-queue";
   const { data,state } = useData<ManagementPage>(endpoint + "?" + params,revision);
@@ -134,14 +138,21 @@ function RequestList({ tab, initialMode, revision, done }: Refresh & { tab: Tab;
               <button type="reset" className="text-button">Xóa bộ lọc</button>
             </div>
           </form>
-        ) : <div className="ws-tools">
-          <label>Phân công<select value={mode} onChange={(event) => { setMode(event.target.value); turn([]); }}>
+        ) : <form className="ws-tools" onSubmit={(event) => {
+          event.preventDefault();
+          setSearch(String(new FormData(event.currentTarget).get("search") ?? "").trim());
+          turn([]);
+        }}>
+          {(tab === "routing" || tab === "cancellation") && <label>Tìm kiếm<input type="search" name="search"
+            placeholder="Nhân viên hoặc mã đơn" maxLength={150} /></label>}
+          {tab !== "routing" && <label>Phân công<select value={mode} onChange={(event) => { setMode(event.target.value); turn([]); }}>
             <option value="">Tất cả</option>
             <option value="MINE">Giao cho tôi</option>
             <option value="BLOCKED">Vướng định tuyến hoặc bị chặn</option>
-          </select></label>
+          </select></label>}
+          {(tab === "routing" || tab === "cancellation") && <button type="submit" className="button button-secondary">Tìm kiếm</button>}
           <button type="button" className="button button-secondary" onClick={() => done("Đã tải lại hàng đợi.")}>Tải lại</button>
-        </div>}
+        </form>}
         {error && <Alert>{error}</Alert>}
         {state}
         {data && (data.items.length ? <TableScroll label={tabs[tab]}>
@@ -149,7 +160,8 @@ function RequestList({ tab, initialMode, revision, done }: Refresh & { tab: Tab;
             <thead><tr>{["Mã đơn", "Nhân viên", "Loại nghỉ", "Ngày / ca", "Số ngày", "Trạng thái", "Thao tác"]
               .map((caption) => <th key={caption} scope="col">{caption}</th>)}</tr></thead>
             <tbody>{data.items.map((item) => <tr key={item.step?.workflowId ?? item.request.id}>
-              <td className="personal-leave-code"><strong>{item.request.requestCode}</strong></td>
+              <td className="personal-leave-code"><strong>{item.request.requestCode}</strong>
+                {item.cancellation && <small>Yêu cầu hủy · {item.cancellation.requestCode}</small>}</td>
               <td>{employeeLabel(item.employee)}{item.employee.department && <small>{item.employee.department.name}</small>}</td>
               <td>{types[item.request.leaveType] ?? item.request.leaveType}</td>
               <td>{date(item.request.firstDate)}{item.request.firstDate !== item.request.lastDate && " – " + date(item.request.lastDate)}
@@ -160,6 +172,7 @@ function RequestList({ tab, initialMode, revision, done }: Refresh & { tab: Tab;
                   "Tài khoản #" + item.step.assigned : item.step.code === "CANCELLATION" ? "Theo quyền duyệt hủy" : "Chưa phân công"}
                   {item.step.blocked && " · Bị chặn"}</small>}
                 {item.cancellationStatus && <small>Yêu cầu hủy · {statuses[item.cancellationStatus]}</small>}
+                {item.cancellation && <small>{statuses[item.cancellation.status]}</small>}
               </td>
               <td><button type="button" className="text-button" aria-label={"Xem đơn " + item.request.requestCode}
                 onClick={() => select(item)}>Chi tiết</button></td>

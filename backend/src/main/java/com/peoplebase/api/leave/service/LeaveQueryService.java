@@ -40,7 +40,14 @@ public class LeaveQueryService {
     private record VisiblePage(List<Row> rows, Long nextBeforeId) {}
 
     public Reconciliation reconciliation(long employee,long id,String username) {
-        detail(employee,id,username); // Includes current and historical resource-date scope and protected target.
+        var history=detail(employee,id,username); // Includes current and historical resource-date scope and protected target.
+        var actor=auth.access(username);
+        var time=guard.businessTime();
+        var attendance=actor.withoutSelfGrants();
+        boolean canCorrect="APPROVED".equals(history.request().status()) && history.steps().isEmpty()
+                && !Objects.equals(actor.employeeId(),employee) && actor.hasOrganization("leave.correct_request")
+                && auth.canEmployee(actor,"leave.correct_request","leave.approve_protected",employee,time.date());
+        boolean consumed=canCorrect && workflow.consumptionBlocker(id)!=null;
         var slots=jdbc.query("""
                 select l.scheduled_shift_id,l.work_date,l.slot,l.correction_revision,c.id correction_id,
                   e.actual_join_date is null or l.work_date<e.actual_join_date or e.onboarding_closed_at is not null before_join,
@@ -56,9 +63,17 @@ public class LeaveQueryService {
                     or exists(select from kpi_evidence where leave_request_id=l.request_id) downstream,
                   exists(select from scheduled_shifts s join attendance_cycle_schedules cs on cs.schedule_id=s.schedule_id
                       and cs.effective_period @> l.work_date join attendance_periods p on p.cycle_id=cs.cycle_id
-                    where s.id=l.scheduled_shift_id and p.period_span @> l.work_date and p.state='FINALIZED') sealed
+                    where s.id=l.scheduled_shift_id and p.period_span @> l.work_date and p.state='FINALIZED') sealed,
+                  lower(l.leave_span) started_at,period.id as period_id,period.state as period_state,actual.presence
                 from leave_workflow_slots l join employees e on e.id=l.employee_id left join current_schedule_source_corrections c
-                  on c.employee_id=l.employee_id and c.work_date=l.work_date where l.request_id=? order by l.work_date,l.slot
+                  on c.employee_id=l.employee_id and c.work_date=l.work_date
+                left join lateral (select p.id,p.state from scheduled_shifts s
+                    join attendance_cycle_schedules cs on cs.schedule_id=s.schedule_id and cs.effective_period @> l.work_date
+                    join attendance_periods p on p.cycle_id=cs.cycle_id and p.period_span @> l.work_date
+                    where s.id=l.scheduled_shift_id order by (p.state='FINALIZED') desc,p.id desc limit 1) period on true
+                left join lateral (select r.presence from attendance_results r where r.scheduled_shift_id=l.scheduled_shift_id
+                    order by r.revision_no desc limit 1) actual on true
+                where l.request_id=? order by l.work_date,l.slot
                 """,(r,n)->{
             var blockers=new ArrayList<String>();
             if(r.getBoolean("before_join")) blockers.add("EMPLOYMENT_CONTEXT_INVALID");
@@ -68,11 +83,19 @@ public class LeaveQueryService {
             if(r.getObject("correction_id")!=null) blockers.add("SCHEDULE_SOURCE_REQUIRES_RECONCILIATION");
             if(r.getBoolean("downstream")) blockers.add("DOWNSTREAM_CORRECTION_REQUIRED");
             if(r.getBoolean("sealed")) blockers.add("ATTENDANCE_REOPEN_REQUIRED");
-            return new ReconciliationSlot(r.getLong(1),r.getObject(2,LocalDate.class),Unit.valueOf(r.getString(3)),
-                    r.getLong(4),r.getObject(5,Long.class),List.copyOf(blockers));
+            if(consumed && blockers.isEmpty()) blockers.add("LINKED_RESULT_REQUIRES_REVIEW");
+            var date=r.getObject(2,LocalDate.class);
+            boolean allowed=canCorrect && blockers.isEmpty() && !r.getTimestamp("started_at").toInstant().isAfter(time.checkedAt())
+                    && auth.canEmployee(actor,"leave.correct_request","leave.approve_protected",employee,date);
+            boolean showAttendance=auth.canEmployee(attendance,"attendance.view","attendance.view_protected",employee,time.date())
+                    && auth.canEmployee(attendance,"attendance.view","attendance.view_protected",employee,date);
+            return new ReconciliationSlot(r.getLong(1),date,Unit.valueOf(r.getString(3)),
+                    r.getLong(4),r.getObject(5,Long.class),List.copyOf(blockers),allowed,
+                    showAttendance?r.getObject("period_id",Long.class):null,showAttendance?r.getString("period_state"):null,
+                    showAttendance?r.getString("presence"):null);
         },id);
         return jdbc.queryForObject("select status,actual_join_date,termination_date from employees where id=?",
-                (r,n)->new Reconciliation(id,r.getString(1),r.getObject(2,LocalDate.class),r.getObject(3,LocalDate.class),slots),employee);
+                (r,n)->new Reconciliation(id,r.getString(1),r.getObject(2,LocalDate.class),r.getObject(3,LocalDate.class),time.date(),slots),employee);
     }
 
     private Access viewer(String username, long employee) {
@@ -268,8 +291,14 @@ public class LeaveQueryService {
                 ) events order by recorded_at,workflow,4
                 """,(rs,n) -> new Event(rs.getLong(1),rs.getString(2),rs.getString(3),rs.getLong(4),
                         rs.getTimestamp(5).toInstant()),id,id,id);
-        var corrections = jdbc.query(LeaveCorrectionService.HISTORY+" where c.request_id=? order by c.revision",
-                LeaveCorrectionService::revision,id);
+        var manager=actor.withoutSelfGrants();
+        boolean managementAudit=!Objects.equals(actor.employeeId(),employee) && allowed(manager,employee,actor.date())
+                && row.dates().stream().allMatch(date -> allowed(manager,employee,date));
+        var corrections = jdbc.query(LeaveCorrectionService.HISTORY+" where c.request_id=? order by c.revision",(rs,n) -> {
+            var revision = LeaveCorrectionService.revision(rs,n);
+            return managementAudit ? revision : new com.peoplebase.api.leave.dto.LeaveRequestDtos.Revision(revision.revision(),
+                    revision.beforeShiftId(),revision.afterShiftId(),revision.before(),revision.after(),revision.recordedAt(),null);
+        },id);
         var effective = jdbc.query("""
                 select work_date,slot,scheduled_shift_id from leave_effective_slots where request_id=?
                 order by work_date,case slot when 'MORNING_SHIFT' then 1 else 2 end
@@ -277,11 +306,12 @@ public class LeaveQueryService {
         boolean mine = Boolean.TRUE.equals(jdbc.queryForObject(
                 "select requester_id=? from workflow_requests where id=?",Boolean.class,actor.accountId(),id));
         var decisions = jdbc.query("""
-                select d.request_id,d.decision,d.reason,d.decided_at,t.step_code from approval_decisions d
+                select d.request_id,d.decision,d.reason,d.decided_at,t.step_code,d.actor_id from approval_decisions d
                 left join approval_tasks t on t.id=d.task_id
                 where d.request_id=? or d.request_id in (select request_id from leave_cancellation_requests
                     where original_leave_request_id=?) order by d.decided_at,d.id
-                """,(r,n)->new Decision(r.getLong(1),r.getString(2),r.getString(3),r.getTimestamp(4).toInstant(),r.getString(5)),id,id);
+                """,(r,n)->new Decision(r.getLong(1),r.getString(2),r.getString(3),r.getTimestamp(4).toInstant(),r.getString(5),
+                managementAudit?r.getLong(6):null),id,id);
         BigDecimal pendingDays = null, pendingSeconds = null;
         if (actor.employeeId() != null && actor.employeeId() == employee && row.personalStatus().startsWith("PENDING")) {
             if (row.summary().leaveType() == Type.ANNUAL_LEAVE) {
@@ -298,11 +328,19 @@ public class LeaveQueryService {
                     (rs,n) -> new Withdrawal(rs.getString(1),rs.getTimestamp(2).toInstant()),id) : null;
         var time = guard.businessTime();
         var requestBalances = row.summary().leaveType()==Type.ANNUAL_LEAVE && !Objects.equals(actor.employeeId(),employee)
-                ? balances.requestBalances(actor,employee,(effective.isEmpty()?shifts:effective).stream().map(Shift::date).distinct().toList())
+                ? balances.requestBalances(actor,employee,id,(effective.isEmpty()?shifts:effective).stream().map(Shift::date).distinct().toList())
                 : List.<RequestBalance>of();
+        var steps = steps(actor,id);
+        var reviews = managementAudit ? steps.stream().flatMap(s -> workflow.review(actor,employee,id,s,time,true).stream()).toList() : List.<Review>of();
+        var routing = managementAudit ? jdbc.query("""
+                select t.step_code,e.from_account_id,e.to_account_id,e.actor_id,e.reason,e.occurred_at
+                from approval_routing_events e join approval_tasks t on t.id=e.task_id
+                where e.request_id=? order by e.occurred_at,e.id
+                """,(r,n)->new RoutingEvent(r.getString(1),r.getObject(2,Long.class),r.getLong(3),r.getLong(4),r.getString(5),
+                r.getTimestamp(6).toInstant()),id) : List.<RoutingEvent>of();
         return new History(row.summary(),row.reason(),shifts,cancellations,events,corrections,effective,
-                mine,steps(actor,id),decisions,row.createdAt(),time.timezone(),pendingDays,pendingSeconds,withdrawal,
-                personalActions(actor,employee,row,cancellations,time),requestBalances);
+                mine,steps,decisions,row.createdAt(),time.timezone(),pendingDays,pendingSeconds,withdrawal,
+                personalActions(actor,employee,row,cancellations,time),requestBalances,reviews,routing);
     }
 
     private PersonalActions personalActions(Access actor,long employee,Row row,List<Cancellation> cancellations,BusinessDateContext time) {
@@ -335,11 +373,18 @@ public class LeaveQueryService {
     }
 
     public QueuePage queue(boolean cancellations, QueueStage stage, QueueMode mode, Long beforeId, String username) {
+        return queue(cancellations,stage,mode,beforeId,"",username);
+    }
+
+    public QueuePage queue(boolean cancellations, QueueStage stage, QueueMode mode, Long beforeId, String search, String username) {
         var actor = managementViewer(username);
         if (java.util.stream.Stream.of("leave.approve_hr","leave.approve_manager",
                 "leave.reject","leave.cancel_approve","leave.reroute").noneMatch(actor::has))
             throw AuthorizationService.denied();
         if (beforeId!=null && beforeId<1) throw new BusinessRuleException("Mốc phân trang không hợp lệ.");
+        if (mode==QueueMode.ROUTING && !actor.has("leave.reroute")) throw AuthorizationService.denied();
+        var time=guard.businessTime();
+        var term=searchText(search.strip());
         record Candidate(long id,long employee,long original) {}
         long cursor=beforeId==null?Long.MAX_VALUE:beforeId;
         var result=new ArrayList<QueueRow>();
@@ -377,8 +422,18 @@ public class LeaveQueryService {
                 boolean routing=!cancellations && resourceDates.stream().allMatch(d->
                         auth.canEmployee(actor,"leave.reroute","leave.approve_protected",employee,d));
                 if (!decision && !routing) continue;
+                if (mode==QueueMode.ROUTING && (!routing || !workflow.review(actor,employee,candidate.original(),step,time,false)
+                        .map(Review::reroute).orElse(false))) continue;
+                var person=label(actor,employee);
+                var cancellation=cancellations?jdbc.queryForObject("""
+                        select id,version,request_code,reason,submitted_at from workflow_requests where id=?
+                        """,(rs,n)->new Cancellation(rs.getLong(1),"PENDING_CANCELLATION_APPROVAL",rs.getLong(2),
+                        rs.getString(3),rs.getString(4),rs.getTimestamp(5).toInstant()),candidate.id()):null;
+                if (!term.isEmpty() && !matches(row,null,term) && !searchText(Objects.toString(person.code(),"")).contains(term)
+                        && !searchText(Objects.toString(person.name(),"")).contains(term)
+                        && (cancellation==null || !searchText(cancellation.requestCode()).contains(term))) continue;
                 if (result.size()==20) return new QueuePage(result,result.getLast().step().workflowId());
-                result.add(new QueueRow(employee,row.summary(),step,label(actor,employee),row.units()));
+                result.add(new QueueRow(employee,row.summary(),step,person,row.units(),cancellation));
             }
             if(batch.size()<50) return new QueuePage(result,null);
         }

@@ -78,7 +78,7 @@ public class LeaveBalanceService {
                 summarize(employee, y.getYearStart(), actor, "leave.view", "leave.view_protected")).orElse(null);
     }
 
-    List<RequestBalance> requestBalances(Access actor,long employee,List<LocalDate> dates) {
+    List<RequestBalance> requestBalances(Access actor,long employee,long request,List<LocalDate> dates) {
         if (!actor.hasOrganization(ADMIN) || !auth.canEmployee(actor,ADMIN,PROTECTED,employee,actor.date())) return List.of();
         var starts = new TreeSet<LocalDate>();
         dates.forEach(date -> years.findCoveringDate(employee,date).ifPresent(year -> starts.add(year.getYearStart())));
@@ -88,7 +88,12 @@ public class LeaveBalanceService {
             var account = load(employee,start,false);
             if (!account.rows().stream().allMatch(row -> auth.canEmployee(actor,ADMIN,PROTECTED,employee,row.getBusinessDate()))) continue;
             var balance = summarize(account,employee,actor,ADMIN,PROTECTED);
-            result.add(new RequestBalance(balance.yearStart(),balance.nextYearStart(),balance.entitled(),balance.used(),balance.available(),balance.pending()));
+            var outcomes = journal.outcomes(account.id());
+            var held = account.rows().stream().filter(row -> row.getTransactionKind()==RESERVE
+                    && Objects.equals(row.getRelatedLeaveRequestId(),request) && !outcomes.containsKey(row.getId().getEntryNo()))
+                    .map(row -> row.getDays().negate()).reduce(ZERO,BigDecimal::add);
+            result.add(new RequestBalance(balance.yearStart(),balance.nextYearStart(),balance.entitled(),balance.used(),
+                    balance.available(),balance.pending(),held,balance.closed()));
         }
         return List.copyOf(result);
     }

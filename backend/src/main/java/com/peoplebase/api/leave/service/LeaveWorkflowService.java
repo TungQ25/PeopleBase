@@ -11,6 +11,9 @@ import com.peoplebase.api.common.exception.*;
 import com.peoplebase.api.common.snapshot.Snapshots.*;
 import com.peoplebase.api.employee.service.EmployeeIdentityService;
 import com.peoplebase.api.employee.service.EmployeeIdentityService.BusinessDateContext;
+import com.peoplebase.api.leave.dto.LeaveQueryDtos.Approver;
+import com.peoplebase.api.leave.dto.LeaveQueryDtos.Review;
+import com.peoplebase.api.leave.dto.LeaveQueryDtos.Step;
 import com.peoplebase.api.leave.dto.LeaveWorkflowDtos.*;
 import com.peoplebase.api.leave.service.LeaveApprovalAuthority.*;
 import com.peoplebase.api.leave.service.LeaveSettlementService.Kind;
@@ -134,15 +137,72 @@ public class LeaveWorkflowService {
     }
 
     private Task current(Action a) {
+        return task(a.id(),true).orElseThrow(() -> new ConflictException("Đơn không còn bước chờ duyệt."));
+    }
+
+    private Optional<Task> task(long workflowId, boolean lock) {
         return jdbc.query("""
                 select t.id,t.step_no,t.step_code,p.id,p.code,t.assigned_to_id,
                     exists(select from approval_routing_events e where e.task_id=t.id and e.to_account_id=t.assigned_to_id)
                 from approval_tasks t join workflow_requests w on w.id=t.request_id and w.current_step_no=t.step_no
                 join permissions p on p.id=t.required_permission_id
-                where w.id=? and w.status='PENDING' and t.status='PENDING' for update of t
-                """,(rs,n) -> new Task(rs.getLong(1),rs.getInt(2),rs.getString(3),rs.getLong(4),
-                rs.getString(5),rs.getObject(6,Long.class),rs.getBoolean(7)),a.id()).stream().findFirst()
-                .orElseThrow(() -> new ConflictException("Đơn không còn bước chờ duyệt."));
+                where w.id=? and w.status='PENDING' and t.status='PENDING'
+                """+(lock?" for update of t":""),(rs,n) -> new Task(rs.getLong(1),rs.getInt(2),rs.getString(3),rs.getLong(4),
+                rs.getString(5),rs.getObject(6,Long.class),rs.getBoolean(7)),workflowId).stream().findFirst();
+    }
+
+    Optional<Review> review(Access actor,long employee,long original,Step step,BusinessDateContext time,boolean includeCandidates) {
+        if (Objects.equals(actor.employeeId(),employee) || step.mine()) return Optional.empty();
+        boolean cancellation = "CANCELLATION".equals(step.code());
+        if (!actor.has("leave.reroute") && !actor.has("leave.reject") && !actor.has("leave.approve_manager")
+                && !actor.has("leave.approve_hr") && !actor.has("leave.cancel_approve")) return Optional.empty();
+        var task = task(step.workflowId(),false).orElse(null);
+        if (task==null) return Optional.empty();
+        var requester = jdbc.queryForObject("select requester_id from workflow_requests where id=?",Long.class,step.workflowId());
+        var dates = new ArrayList<>(requests.stored(original).stream().map(s -> s.detail().date()).distinct().toList());
+        dates.addFirst(time.date());
+        boolean assigned = Objects.equals(task.assigned(),actor.accountId()) || cancellation && task.assigned()==null;
+        boolean approve = assigned && qualifies(actor,task,requester,employee,dates,false,task.alternate());
+        boolean reject = assigned && qualifies(actor,task,requester,employee,dates,true,task.alternate());
+        String blocker = approve && step.blocked() ? "Đơn còn vấn đề chặn duyệt." : null;
+        if (approve && cancellation && blocker==null) blocker=cancellationBlocker(original,time);
+        var dispatcher = !cancellation && dates.stream().allMatch(date ->
+                auth.canEmployee(actor,"leave.reroute","leave.approve_protected",employee,date));
+        boolean reroute = dispatcher && (task.assigned()==null || !accounts.findById(task.assigned()).map(account ->
+                qualifies(account.getUsername(),task,requester,employee,dates,task.alternate())).orElse(false));
+        if (!approve && !reject && !reroute) return Optional.empty();
+        var originalApprover = jdbc.queryForObject("select original_approver_id from approval_tasks where id=?",Long.class,task.id());
+        List<Approver> candidates = reroute && includeCandidates ? jdbc.query("""
+                select a.id,a.username,a.employee_id,concat_ws(' ',e.first_name,e.last_name)
+                from user_accounts a left join employees e on e.id=a.employee_id
+                where a.status='ACTIVE' and a.id not in (?,?) and a.id<>coalesce(cast(? as bigint),-1)
+                    and (a.employee_id is null or a.employee_id<>?) order by a.id
+                """,(rs,n) -> {
+            long id=rs.getLong(1);
+            if (!qualifies(rs.getString(2),task,requester,employee,dates,true)) return null;
+            var target=rs.getObject(3,Long.class);
+            var label=target!=null && auth.canEmployee(actor,"account.view","account.manage_protected",target,time.date())
+                    ? rs.getString(4) : null;
+            return new Approver(id,label);
+        },actor.accountId(),requester,task.assigned(),employee).stream().filter(Objects::nonNull).toList() : List.of();
+        return Optional.of(new Review(step.workflowId(),approve && blocker==null,reject,reroute,blocker,originalApprover,candidates));
+    }
+
+    private boolean qualifies(String username,Task task,long requester,long employee,List<LocalDate> dates,boolean alternate) {
+        try {
+            return qualifies(auth.access(username),task,requester,employee,dates,false,alternate);
+        } catch (AccessDeniedException denied) {
+            return false;
+        }
+    }
+
+    private boolean qualifies(Access actor,Task task,long requester,long employee,List<LocalDate> dates,boolean reject,boolean alternate) {
+        try {
+            authority.qualify(actor,task,requester,employee,dates,reject,alternate);
+            return true;
+        } catch (AccessDeniedException denied) {
+            return false;
+        }
     }
 
     private void withdraw(Action a) {
@@ -181,7 +241,7 @@ public class LeaveWorkflowService {
         if (blocker!=null) throw new ConflictException(blocker);
     }
 
-    private String consumptionBlocker(long original) {
+    String consumptionBlocker(long original) {
         if (Boolean.TRUE.equals(jdbc.queryForObject("""
                 select exists(select from attendance_results where approved_leave_request_id=?)
                   or exists(select from payroll_source_references where leave_request_id=?)

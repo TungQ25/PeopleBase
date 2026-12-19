@@ -31,15 +31,20 @@ public final class LeaveQueryDtos {
     public record Withdrawal(String reason, Instant withdrawnAt) {}
     public record PersonalActions(boolean canWithdraw, boolean canRequestCancellation, String cancellationBlocked) {}
     public record RequestBalance(LocalDate yearStart, LocalDate nextYearStart, BigDecimal earned, BigDecimal used,
-                                 BigDecimal available, BigDecimal pending) {}
+                                 BigDecimal available, BigDecimal pending, BigDecimal requestPending, boolean closed) {}
+    public record Approver(long id, String label) {}
+    public record Review(long workflowId, boolean approve, boolean reject, boolean reroute,
+                         String approvalBlocker, Long originalApprover, List<Approver> candidates) {}
+    public record RoutingEvent(String step, Long previous, long alternate, long actor, String reason, Instant at) {}
     public record History(Summary request, String reason, List<Shift> shifts,
                           List<Cancellation> cancellations, List<Event> events,
                           List<LeaveRequestDtos.Revision> corrections, List<Shift> effectiveShifts, boolean createdByMe,
                           List<Step> steps, List<Decision> decisions, Instant createdAt, String timezone,
                           BigDecimal pendingDays, BigDecimal pendingSeconds, Withdrawal withdrawal,
-                          PersonalActions personalActions, List<RequestBalance> requestBalances) {}
+                          PersonalActions personalActions, List<RequestBalance> requestBalances, List<Review> review,
+                          List<RoutingEvent> routing) {}
     public record Step(long workflowId, String code, Long assigned, boolean mine, boolean blocked, String reason) {}
-    public record Decision(long workflowId, String decision, String reason, Instant decidedAt, String stepCode) {}
+    public record Decision(long workflowId, String decision, String reason, Instant decidedAt, String stepCode, Long actorId) {}
     public record Department(long id, String name) {}
     public record EmployeeLabel(long id, String code, String name, Department department) {}
     public record ManagementFilter(LocalDate from, LocalDate to, Type leaveType, PersonalStatus status,
@@ -50,11 +55,13 @@ public final class LeaveQueryDtos {
     public record ManagementPage(List<ManagementRow> items, Long nextBeforeId, ManagementCounts counts,
                                  List<Department> departments) {}
     public enum QueueStage { MANAGER, HR }
-    public enum QueueMode { MINE, BLOCKED }
-    public record QueueRow(long employeeId, Summary request, Step step, EmployeeLabel employee, List<Unit> units) {}
+    public enum QueueMode { MINE, BLOCKED, ROUTING }
+    public record QueueRow(long employeeId, Summary request, Step step, EmployeeLabel employee, List<Unit> units,
+                           Cancellation cancellation) {}
     public record QueuePage(List<QueueRow> items, Long nextBeforeId) {}
     public record Reconciliation(long requestId, String employeeStatus, LocalDate actualJoinDate,
-                                 LocalDate terminationDate, List<ReconciliationSlot> slots) {}
+                                 LocalDate terminationDate, LocalDate businessDate, List<ReconciliationSlot> slots) {}
     public record ReconciliationSlot(long scheduledShiftId, LocalDate date, Unit unit,
-                                     long revision, Long correctionId, List<String> blockers) {}
+                                     long revision, Long correctionId, List<String> blockers, boolean correctable,
+                                     Long periodId, String periodState, String attendanceStatus) {}
 }
