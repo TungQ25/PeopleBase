@@ -24,34 +24,37 @@ class OvertimeApprovalAuthority {
     Authority require(Access actor, long employee, Header header, Operation operation, List<LocalDate> dates) {
         boolean self = Objects.equals(actor.employeeId(),employee);
         boolean creator = header.requester()==actor.accountId();
-        String permission;
-        String extra;
-        switch (operation) {
+        return switch (operation) {
             case WITHDRAW -> {
                 if (!self && !creator) throw AuthorizationService.denied();
-                permission = self ? "overtime.create" : "overtime.create_for_others";
-                extra = "overtime.request_protected";
+                yield require(actor,employee,dates,self ? "overtime.create" : "overtime.create_for_others","overtime.request_protected");
             }
-            case CANCEL -> {
-                permission = "overtime.cancel";
-                extra = "overtime.cancel_protected";
-            }
-            default -> {
-                if (self || creator) throw AuthorizationService.denied();
-                permission = "overtime.approve";
-                extra = "overtime.approve_protected";
-            }
-        }
-        return require(actor,employee,dates,permission,extra);
+            case CANCEL -> cancel(actor,employee,dates);
+            default -> review(actor,employee,header.requester(),dates);
+        };
+    }
+
+    Authority review(Access actor,long employee,long requester,List<LocalDate> dates) {
+        if (Objects.equals(actor.employeeId(),employee) || requester==actor.accountId())
+            throw AuthorizationService.denied();
+        return require(actor,employee,dates,"overtime.approve","overtime.approve_protected");
     }
 
     void view(Access actor,long employee,List<LocalDate> dates) {
         require(actor,employee,dates,"overtime.view","overtime.view_protected");
     }
 
+    Authority cancel(Access actor,long employee,List<LocalDate> dates) {
+        return require(actor,employee,dates,"overtime.cancel","overtime.cancel_protected");
+    }
+
     Authority compensation(Access actor,long employee,Header header,List<LocalDate> dates,String permission) {
+        return compensation(actor,employee,header.requester(),dates,permission);
+    }
+
+    Authority compensation(Access actor,long employee,long requester,List<LocalDate> dates,String permission) {
         if (!permission.equals("overtime.view") && (Objects.equals(actor.employeeId(),employee)
-                || actor.accountId()==header.requester())) throw AuthorizationService.denied();
+                || actor.accountId()==requester)) throw AuthorizationService.denied();
         return require(actor,employee,dates,permission,permission+"_protected");
     }
 

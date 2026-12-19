@@ -13,9 +13,12 @@ import { compUrl, compPolicyLabel, compDuration, compHours, number, type CompRos
 import { Ledger } from "./Ledger";
 import type { Props } from "./Policies";
 
-export function Compensatory({ revision, done }: Props) {
+export function Compensatory({ revision, done, initialEmployee, initialConfirmation }: Props & {
+  initialEmployee?: number; initialConfirmation?: number;
+}) {
   const [tab, view] = useState<"balances" | "policies">("balances");
-  const [selected, open] = useState<number>();
+  const [selected, open] = useState(initialEmployee);
+  const [fromOvertime, setFromOvertime] = useState(initialConfirmation);
   return (
     <section className="leave-compensatory" aria-label="Quỹ nghỉ bù">
       <nav className="page-tabs page-tabs-filled" aria-label="Nghiệp vụ nghỉ bù">
@@ -23,7 +26,8 @@ export function Compensatory({ revision, done }: Props) {
         <button type="button" aria-current={tab === "policies" ? "page" : undefined} onClick={() => view("policies")}>Chính sách nghỉ bù</button>
       </nav>
       {tab === "policies" ? <CompPolicies /> : selected ? (
-        <CompAccount key={selected} id={selected} revision={revision} done={done} back={() => open(undefined)} />
+        <CompAccount key={selected} id={selected} revision={revision} done={done}
+          initialConfirmation={fromOvertime} back={() => { open(undefined); setFromOvertime(undefined); }} />
       ) : <CompDirectory revision={revision} open={(id) => { open(id); window.scrollTo(0, 0); }} />}
     </section>
   );
@@ -138,13 +142,15 @@ function CompDirectory({ revision, open }: { revision: number; open: (id: number
   );
 }
 
-function CompAccount({ id, revision, done, back }: Props & { id: number; back: () => void }) {
+function CompAccount({ id, revision, done, back, initialConfirmation }: Props & {
+  id: number; back: () => void; initialConfirmation?: number;
+}) {
   const { can, account } = useAuth();
   const url = compUrl(id);
   const { data, state } = useData<Workspace>(url + "/workspace",revision);
-  const [selectSource, showSources] = useState(false);
-  const [selection, select] = useState("");
-  const sources = useData<OtSource[]>(selectSource ? url + "/ot-sources" : null,revision);
+  const [selectSource, showSources] = useState(initialConfirmation != null);
+  const [selection, select] = useState(initialConfirmation == null ? "" : String(initialConfirmation));
+  const sources = useData<OtSource[]>(selectSource && data ? url + "/ot-sources" : null,revision);
   const selected = sources.data?.find((row) => String(row.confirmationId) === selection);
   const writable = Boolean(selected && (selected.canCredit || selected.canReconcile));
   const active = data?.history.find((row) => row.policy);
@@ -196,6 +202,7 @@ function CompAccount({ id, revision, done, back }: Props & { id: number; back: (
               <p>{employeeLabel(data.employee)}</p>
               {sources.state}
               {sources.data?.length === 0 && <Alert type="info">Chưa có nguồn OT đã xác nhận đủ điều kiện tra cứu.</Alert>}
+              {selection && !!sources.data?.length && !selected && <Alert type="warning">Phiên từ liên kết đã đổi hoặc ngoài phạm vi truy cập. Chọn nguồn hiện hành để tra cứu.</Alert>}
               {!!sources.data?.length && (
                 <label>Nguồn OT<select aria-label="Nguồn OT" value={selection} onChange={(event) => select(event.target.value)}>
                   <option value="">Chọn xác nhận OT</option>

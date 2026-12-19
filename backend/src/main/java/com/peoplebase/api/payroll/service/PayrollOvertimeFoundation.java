@@ -36,10 +36,13 @@ public class PayrollOvertimeFoundation {
         var range = periods.period(period);
         if (range.start().getDayOfMonth() != 1 || !YearMonth.from(range.start()).atEndOfMonth().equals(range.end()))
             throw new ConflictException("Kỳ lương không trọn tháng dương lịch.");
-        var target = new Target(employee, range.start(), range.end().plusDays(1));
-        var authority = scope.view(username, target, VIEW);
+        var authority = sourceAuthority(username,employee,range.start(),range.end());
         return new Context(authority, verifiedBasis(period).orElseThrow(
                 () -> new ConflictException("Thiếu chính sách hoặc chứng từ căn cứ tính OT hợp lệ.")));
+    }
+
+    public Authority sourceAuthority(String username,long employee,java.time.LocalDate from,java.time.LocalDate to) {
+        return scope.view(username,new Target(employee,from,to.plusDays(1)),VIEW);
     }
 
     Optional<PeriodBasis> verifiedBasis(long period) {

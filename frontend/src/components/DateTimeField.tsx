@@ -9,6 +9,7 @@ const formats = { date: "DD/MM/YYYY", month: "MM/YYYY", time: "HH:mm" };
 const examples = { date: "04/01/2027", month: "01/2027", time: "13:30" };
 
 type Props = {
+  id?: string;
   kind?: FieldKind;
   name?: string;
   defaultValue?: string;
@@ -21,6 +22,7 @@ type Props = {
 // Render a fixed format even when the browser defaults to US dates and AM/PM.
 // Keep the API value separate so FormData always uses local ISO dates.
 export function DateTimeField({
+  id,
   kind = "date",
   name,
   defaultValue = "",
@@ -29,7 +31,7 @@ export function DateTimeField({
   readOnly,
   onValue,
 }: Props) {
-  const id = useId();
+  const errorId = useId();
   const initial = displayValue(defaultValue, kind);
   const [text, setText] = useState(initial);
   const [touched, touch] = useState(false);
@@ -52,6 +54,7 @@ export function DateTimeField({
   return (
     <>
       <input
+        id={id}
         className="date-time-input"
         type="text"
         inputMode="numeric"
@@ -62,7 +65,7 @@ export function DateTimeField({
         readOnly={readOnly}
         disabled={disabled}
         aria-invalid={!!error && touched}
-        aria-describedby={touched && error ? id : undefined}
+        aria-describedby={touched && error ? errorId : undefined}
         ref={(node) => {
           node?.setCustomValidity(error);
         }}
@@ -94,7 +97,7 @@ export function DateTimeField({
         />
       )}
       {touched && error && (
-        <span className="field-error" id={id}>
+        <span className="field-error" id={errorId}>
           {error}
         </span>
       )}
