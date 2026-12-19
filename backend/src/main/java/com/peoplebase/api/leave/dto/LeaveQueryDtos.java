@@ -16,6 +16,14 @@ public final class LeaveQueryDtos {
     public record Summary(long id, String requestCode, Type leaveType, String status, long version,
                           LocalDate firstDate, LocalDate lastDate, BigDecimal requestedDays) {}
     public record Page(List<Summary> items, Long nextBeforeId) {}
+    public enum PersonalStatus { DRAFT, PENDING, PENDING_MANAGER_APPROVAL, PENDING_HR_APPROVAL,
+        APPROVED, REJECTED, CANCELLED, PENDING_CANCELLATION_APPROVAL }
+    public record PersonalFilter(LocalDate from, LocalDate to, Type leaveType, PersonalStatus status,
+                                 @Size(max=150) String search, @Positive Long beforeId, @Min(1) @Max(100) Integer limit) {}
+    public record PersonalRequest(long id, String requestCode, Type leaveType, String status, LocalDate firstDate,
+                                  LocalDate lastDate, BigDecimal requestedDays, String reason, Instant createdAt,
+                                  List<Unit> units, String cancellationStatus) {}
+    public record PersonalPage(List<PersonalRequest> items, Long nextBeforeId, String timezone) {}
     public record Shift(LocalDate date, Unit unit, long scheduledShiftId) {}
     public record Event(long workflowId, String operation, String status, long version, Instant recordedAt) {}
     public record Cancellation(long id, String status, long version) {}

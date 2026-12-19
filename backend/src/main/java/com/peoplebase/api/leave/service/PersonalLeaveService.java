@@ -2,6 +2,7 @@ package com.peoplebase.api.leave.service;
 
 import com.peoplebase.api.auth.service.AuthorizationService;
 import com.peoplebase.api.leave.dto.LeaveBalanceDtos.Balance;
+import com.peoplebase.api.leave.dto.CompensatoryLeaveDtos;
 import com.peoplebase.api.leave.dto.LeaveQueryDtos.Shift;
 import com.peoplebase.api.leave.dto.LeaveRequestDtos.Unit;
 import com.peoplebase.api.leave.repository.CompensatoryJournal;
@@ -28,11 +29,13 @@ public class PersonalLeaveService {
     public record Policy(long assignmentId, String name, BigDecimal monthly, BigDecimal carry, LocalDate start,
                          LocalDate end, String verification) {}
     public record Window(LocalDate last, LocalTime morning, LocalTime afternoon, LocalTime day) {}
+    public record Year(LocalDate yearStart, LocalDate nextYearStart) {}
     public record Overview(LocalDate today, Window window, List<String> types, List<Shift> calendar,
-                           Policy policy, Balance annual, BigDecimal compensatorySeconds) {}
+                           Policy policy, Balance annual, BigDecimal compensatorySeconds, List<Year> years,
+                           CompensatoryLeaveDtos.Balance compensatory) {}
 
     @Transactional(readOnly=true, isolation=Isolation.REPEATABLE_READ)
-    public Overview read(String username, YearMonth month) {
+    public Overview read(String username, YearMonth month, LocalDate yearStart) {
         var actor = auth.access(username);
         Long employee = actor.employeeId();
         if (employee == null || !auth.canSelf(actor, "leave.view", employee)) throw AuthorizationService.denied();
@@ -58,6 +61,12 @@ public class PersonalLeaveService {
                 """,(r,n) -> new Shift(r.getObject(1,LocalDate.class),Unit.valueOf(r.getString(2)),r.getLong(3)),
                 employee,first,first.plusMonths(1));
         var types = jdbc.queryForList("select code from leave_types where status='ACTIVE' order by code",String.class);
-        return new Overview(today,window,types,shifts,policy,balances.personal(actor),compensatory.balance(employee).availableSeconds());
+        var years = jdbc.query("""
+                select year_start,next_year_start from leave_entitlements where employee_id=? order by year_start desc
+                """,(r,n) -> new Year(r.getObject(1,LocalDate.class),r.getObject(2,LocalDate.class)),employee).stream()
+                .filter(year -> auth.canEmployee(actor,"leave.view","leave.view_protected",employee,year.yearStart())).toList();
+        var comp = compensatory.hasAccount(employee) ? compensatory.balance(employee) : null;
+        return new Overview(today,window,types,shifts,policy,balances.personal(actor,yearStart),
+                comp == null ? BigDecimal.ZERO : comp.availableSeconds(),years,comp);
     }
 }

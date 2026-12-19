@@ -65,9 +65,14 @@ public class LeaveBalanceService {
         return summarize(employee, start, actor, ADMIN, PROTECTED);
     }
 
-    Balance personal(AuthorizationService.Access actor) {
+    Balance personal(AuthorizationService.Access actor, LocalDate start) {
         Long employee = actor.employeeId();
         if (employee == null || !auth.canSelf(actor, "leave.view", employee)) throw AuthorizationService.denied();
+        if (start != null) {
+            validateYear(start);
+            if (!auth.canEmployee(actor,"leave.view","leave.view_protected",employee,start)) throw AuthorizationService.denied();
+            return summarize(employee,start,actor,"leave.view","leave.view_protected");
+        }
         return years.findCoveringDate(employee, actor.date()).map(y ->
                 summarize(employee, y.getYearStart(), actor, "leave.view", "leave.view_protected")).orElse(null);
     }

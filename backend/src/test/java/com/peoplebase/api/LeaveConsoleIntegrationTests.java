@@ -43,6 +43,38 @@ class LeaveConsoleIntegrationTests {
                 .andExpect(status().isForbidden());
     }
 
+    @Test void personalListFiltersBeforePaginationAndIgnoresForeignTarget() throws Exception {
+        long employee = jdbc.queryForObject("select employee_id from user_accounts where username='fe06qa'",Long.class);
+        long other = jdbc.queryForObject("select id from employees where employee_code='FE06DEMO'",Long.class);
+        long rejected = jdbc.queryForObject("""
+                select w.id from workflow_requests w join leave_requests r on r.request_id=w.id
+                where r.employee_id=? and w.status='REJECTED' and r.leave_type_code='ANNUAL_LEAVE'
+                order by w.id desc limit 1
+                """,Long.class,employee);
+        String path = "/api/me/leave/requests";
+        mvc.perform(get(path).param("employeeId",Long.toString(other)).param("search","PHEP NAM")
+                        .param("status","REJECTED").param("limit","1").with(user("fe06qa")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].id").value(rejected))
+                .andExpect(jsonPath("$.items[0].status").value("REJECTED"))
+                .andExpect(jsonPath("$.items[0].createdAt").isNotEmpty()).andExpect(jsonPath("$.nextBeforeId").doesNotExist());
+        mvc.perform(get(path).param("from","2026-12-31").param("to","2026-12-01").with(user("fe06qa")))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get(path).with(user("fe01owner"))).andExpect(status().isForbidden());
+    }
+
+    @Test void personalYearUsesStoredOwnInterval() throws Exception {
+        String start = jdbc.queryForObject("""
+                select e.year_start::text from leave_entitlements e join user_accounts a on a.employee_id=e.employee_id
+                where a.username='fe06qa' order by e.year_start desc limit 1
+                """,String.class);
+        mvc.perform(get("/api/me/leave").param("yearStart",start).with(user("fe06qa")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.annual.yearStart").value(start))
+                .andExpect(jsonPath("$.years[0].yearStart").value(start))
+                .andExpect(jsonPath("$.compensatory").doesNotExist());
+        mvc.perform(get("/api/me/leave").param("yearStart","2020-01-01").with(user("fe06qa")))
+                .andExpect(status().isNotFound());
+    }
+
     @Test void queueRequiresReviewPermission() throws Exception {
         String path = "/api/leave/approval-queue";
         mvc.perform(get(path).with(user("fe06qa"))).andExpect(status().isForbidden());

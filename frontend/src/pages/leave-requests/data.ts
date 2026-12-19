@@ -1,3 +1,6 @@
+import type { AnnualBalance } from "../leave-balances/annualData";
+import { date, nextDate } from "../my-attendance/format";
+
 export const types: Record<string, string> = {
   ANNUAL_LEAVE: "Phép năm",
   UNPAID_LEAVE: "Nghỉ không lương",
@@ -83,3 +86,6 @@ export type Context = {
   done: (text: string) => void;
 };
 export const path = (id: number) => "/api/leave/employees/" + id + "/requests";
+export type LeaveYear = Pick<AnnualBalance, "yearStart" | "nextYearStart">;
+export type CompensatoryBalance = { availableSeconds: number; pendingSeconds: number; usedSeconds: number };
+export const leaveYearLabel = (year: LeaveYear) => date(year.yearStart) + " – " + date(nextDate(year.nextYearStart, -1));

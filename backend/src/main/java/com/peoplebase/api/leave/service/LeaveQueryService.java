@@ -8,8 +8,11 @@ import com.peoplebase.api.leave.dto.LeaveQueryDtos.*;
 import com.peoplebase.api.leave.dto.LeaveRequestDtos.Type;
 import com.peoplebase.api.leave.dto.LeaveRequestDtos.Unit;
 import java.math.BigDecimal;
+import java.text.Normalizer;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.*;
+import java.util.function.Predicate;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -22,8 +25,11 @@ import org.springframework.transaction.annotation.Transactional;
 public class LeaveQueryService {
     private final JdbcTemplate jdbc;
     private final AuthorizationService auth;
+    private final LeavePolicyGuard guard;
 
-    private record Row(Summary summary, String reason, List<LocalDate> dates) {}
+    private record Row(Summary summary, String reason, List<LocalDate> dates, Instant createdAt,
+                       List<Unit> units, String personalStatus, String cancellationStatus) {}
+    private record VisiblePage(List<Row> rows, Long nextBeforeId) {}
 
     public Reconciliation reconciliation(long employee,long id,String username) {
         detail(employee,id,username); // Includes current and historical resource-date scope and protected target.
@@ -73,10 +79,54 @@ public class LeaveQueryService {
 
     public Page list(long employee, Filter filter, String username) {
         var actor = viewer(username,employee);
+        var page = visiblePage(employee,filter,actor,row -> true);
+        return new Page(page.rows().stream().map(Row::summary).toList(),page.nextBeforeId());
+    }
+
+    public PersonalPage personal(PersonalFilter filter, String username) {
+        var actor = auth.access(username);
+        Long employee = actor.employeeId();
+        if (employee == null || !auth.canSelf(actor,"leave.view",employee)) throw AuthorizationService.denied();
+        var term = searchText(Objects.toString(filter.search(),"").strip());
+        var dates = new Filter(filter.from(),filter.to(),filter.leaveType(),null,filter.beforeId(),filter.limit());
+        var page = visiblePage(employee,dates,actor,row -> matches(row,filter.status(),term));
+        return new PersonalPage(page.rows().stream().map(row -> {
+            var request = row.summary();
+            return new PersonalRequest(request.id(),request.requestCode(),request.leaveType(),row.personalStatus(),
+                    request.firstDate(),request.lastDate(),request.requestedDays(),row.reason(),row.createdAt(),
+                    row.units(),row.cancellationStatus());
+        }).toList(),page.nextBeforeId(),guard.businessTime().timezone());
+    }
+
+    private boolean matches(Row row, PersonalStatus status, String term) {
+        if (status != null) {
+            boolean included = switch (status) {
+                case PENDING -> row.personalStatus().startsWith("PENDING");
+                case PENDING_CANCELLATION_APPROVAL -> status.name().equals(row.cancellationStatus());
+                default -> status.name().equals(row.personalStatus());
+            };
+            if (!included) return false;
+        }
+        var summary = row.summary();
+        return term.isEmpty() || searchText(summary.requestCode()).contains(term) || Long.toString(summary.id()).equals(term)
+                || searchText(summary.leaveType().name()).contains(term)
+                || switch (summary.leaveType()) {
+                    case ANNUAL_LEAVE -> "phep nam".contains(term);
+                    case COMPENSATORY_LEAVE -> "nghi bu".contains(term);
+                    case UNPAID_LEAVE -> "nghi khong luong".contains(term);
+                };
+    }
+
+    private String searchText(String value) {
+        return Normalizer.normalize(value.toLowerCase(Locale.ROOT),Normalizer.Form.NFD)
+                .replaceAll("\\p{M}+","").replace('đ','d').replace('_',' ');
+    }
+
+    private VisiblePage visiblePage(long employee, Filter filter, Access actor, Predicate<Row> matches) {
         if (filter.from()!=null && filter.to()!=null && filter.from().isAfter(filter.to()))
             throw new BusinessRuleException("Ngày bắt đầu phải trước hoặc bằng ngày kết thúc.");
         int limit = filter.limit()==null ? 20 : filter.limit();
-        var items = new ArrayList<Summary>();
+        var items = new ArrayList<Row>();
         var checked = new HashMap<LocalDate,Boolean>();
         Long before = filter.beforeId();
         // Apply resource-date scope before counting results or exposing a cursor.
@@ -84,12 +134,13 @@ public class LeaveQueryService {
             var batch = rows(employee,filter,before,null,limit+1);
             for (var row : batch) {
                 before = row.summary().id();
+                if (!matches.test(row)) continue;
                 if (!row.dates().stream().allMatch(d -> checked.computeIfAbsent(d,x -> allowed(actor,employee,x))))
                     continue;
-                if (items.size()==limit) return new Page(items,items.getLast().id());
-                items.add(row.summary());
+                if (items.size()==limit) return new VisiblePage(items,items.getLast().summary().id());
+                items.add(row);
             }
-            if (batch.size()<=limit) return new Page(items,null);
+            if (batch.size()<=limit) return new VisiblePage(items,null);
         }
     }
 
@@ -192,10 +243,14 @@ public class LeaveQueryService {
 
     private List<Row> rows(long employee, Filter f, Long before, Long id, int limit) {
         return jdbc.query("""
-                select w.id,w.request_code,l.leave_type_code,w.version,w.reason,
+                select w.id,w.request_code,l.leave_type_code,w.version,w.reason,w.created_at,w.status,t.step_code,
                     case when w.status<>'PENDING' then w.status when t.step_code='HR' then 'PENDING_HR_APPROVAL'
                         else 'PENDING_MANAGER_APPROVAL' end as state,
                     array_agg(d.work_date order by d.work_date) as dates,
+                    array_agg(distinct d.slot order by d.slot) as units,
+                    (select case when v.status='PENDING' then 'PENDING_CANCELLATION_APPROVAL' else v.status end
+                        from leave_cancellation_requests c join workflow_requests v on v.id=c.request_id
+                        where c.original_leave_request_id=w.id order by v.id desc limit 1) as cancellation_status,
                     array(select a.work_date from leave_shift_corrections c join scheduled_shifts a
                         on a.id in (c.before_shift_id,c.after_shift_id) where c.request_id=w.id) as corrected
                 from leave_requests l join workflow_requests w on w.id=l.request_id
@@ -217,7 +272,12 @@ public class LeaveQueryService {
             var history = new ArrayList<>(dates);
             Arrays.stream((java.sql.Date[])rs.getArray("corrected").getArray())
                     .map(java.sql.Date::toLocalDate).forEach(history::add);
-            return new Row(summary,rs.getString("reason"),history);
+            var units = Arrays.stream((String[])rs.getArray("units").getArray()).map(Unit::valueOf).toList();
+            var status = rs.getString("status");
+            if ("PENDING".equals(status) && List.of("HR","MANAGER").contains(Objects.toString(rs.getString("step_code"),"")))
+                status = summary.status();
+            return new Row(summary,rs.getString("reason"),history,rs.getTimestamp("created_at").toInstant(),
+                    units,status,rs.getString("cancellation_status"));
         },employee,before,id,Objects.toString(f.leaveType(),null),Objects.toString(f.status(),null),f.from(),f.to(),limit);
     }
 }

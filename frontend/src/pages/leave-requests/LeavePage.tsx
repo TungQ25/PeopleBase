@@ -4,9 +4,13 @@ import { PageHeader, Alert } from "../../components/Common";
 import { DateTimeField } from "../../components/DateTimeField";
 import { useData } from "../my-attendance/data";
 import { date, time } from "../my-attendance/format";
+import type { AnnualBalance } from "../leave-balances/annualData";
 import { seconds } from "../leave-balances/units";
-import { types, units, statuses, path, type Shift, type Summary } from "./data";
-import { Requests } from "./Requests";
+import { types, units, statuses, path, leaveYearLabel, type Shift, type Summary,
+  type CompensatoryBalance, type LeaveYear } from "./data";
+import { Draft } from "./Draft";
+import { PersonalBalances } from "./PersonalBalances";
+import { PersonalRequests } from "./PersonalRequests";
 import "../schedules/schedule.css";
 import "../attendance/management.css";
 import "./leave.css";
@@ -23,14 +27,10 @@ type Overview = {
     end: string | null;
     verification: string;
   } | null;
-  annual: {
-    available: number;
-    pending: number;
-    used: number;
-    yearStart: string;
-    closed: boolean;
-  } | null;
+  annual: AnnualBalance | null;
   compensatorySeconds: number;
+  years: LeaveYear[];
+  compensatory: CompensatoryBalance | null;
 };
 export default function LeavePage() {
   const { account } = useAuth();
@@ -42,12 +42,19 @@ export default function LeavePage() {
   ) : null;
 }
 function Personal({ employee }: { employee: number }) {
+  const { can } = useAuth();
   const [tab, select] = useState("Đơn của tôi"),
     [month, set] = useState(""),
     [revision, refresh] = useState(0),
     [notice, show] = useState("");
+  const [yearStart, selectYear] = useState("");
+  const [creating, open] = useState(false);
+  const requests = tab === "Đơn của tôi";
+  const params = new URLSearchParams();
+  if (month) params.set("month",month);
+  if (requests && yearStart) params.set("yearStart",yearStart);
   const { data, state } = useData<Overview>(
-    "/api/me/leave" + (month ? "?month=" + month : ""),
+    "/api/me/leave" + (params.size ? "?" + params : ""),
     revision,
   );
   const ctx = {
@@ -58,11 +65,30 @@ function Personal({ employee }: { employee: number }) {
       refresh((n) => n + 1);
     },
   };
+  const currentYear = data?.years.find((year) => year.yearStart <= data.today && year.nextYearStart > data.today);
+  const otherYears = data?.years.filter((year) => year.yearStart !== currentYear?.yearStart);
   return (
     <div className="page ws am lr">
       <PageHeader
         title="Nghỉ phép của tôi"
         description="Theo dõi đơn nghỉ, lịch theo ca và quyền lợi đang áp dụng."
+        action={requests && (
+          <div className="personal-leave-toolbar">
+            <label>Năm phép
+              <select aria-label="Năm phép" value={yearStart} disabled={!data && !yearStart}
+                onChange={(event) => selectYear(event.target.value)}>
+                <option value="">{currentYear ? leaveYearLabel(currentYear) : "Kỳ hiện tại"}</option>
+                {otherYears?.map((year) => <option key={year.yearStart} value={year.yearStart}>{leaveYearLabel(year)}</option>)}
+                {yearStart && !otherYears?.some((year) => year.yearStart === yearStart) && (
+                  <option value={yearStart}>Từ {date(yearStart)}</option>
+                )}
+              </select>
+            </label>
+            {data && can("leave.create", ["SELF"]) && (
+              <button type="button" className="button button-primary" onClick={() => open(true)}>Tạo đơn nghỉ</button>
+            )}
+          </div>
+        )}
       />
       <nav className="page-tabs page-tabs-filled" aria-label="Nghỉ phép cá nhân">
         {["Đơn của tôi", "Lịch nghỉ", "Chính sách"].map((t) => (
@@ -81,7 +107,10 @@ function Personal({ employee }: { employee: number }) {
         </Alert>
       )}
       {state}
-      {data && (
+      {data && requests && <PersonalBalances annual={data.annual} compensatory={data.compensatory} />}
+      {requests && <PersonalRequests {...ctx} />}
+      {data && requests && creating && <Draft {...ctx} available={data.types} close={() => open(false)} />}
+      {data && !requests && (
         <>
           <div className="summary-grid">
             {Object.entries({
@@ -145,9 +174,6 @@ function Personal({ employee }: { employee: number }) {
               change={set}
               shifts={data.calendar}
             />
-          )}
-          {tab === "Đơn của tôi" && (
-            <Requests {...ctx} available={data.types} />
           )}
         </>
       )}
