@@ -4,7 +4,7 @@ import { DateTimeField } from "../../components/DateTimeField";
 import { useAuth } from "../../context/AuthContext";
 import { date } from "../my-attendance/format";
 import { useData } from "../my-attendance/data";
-import { Editor } from "./Form";
+import { PersonalRequestEditor } from "./PersonalRequestEditor";
 import { overtimeDuration, states, type Context, type Row } from "./model";
 import { OvertimeStatus } from "./PersonalRequestContent";
 
@@ -18,7 +18,7 @@ type Overview = {
   currentMonth: Usage;
   currentYear: Usage;
 };
-type Props = { employee: number; renderDetail: (id: number, ctx: Context, write: boolean) => ReactNode };
+type Props = { employee: number; renderDetail: (id: number, ctx: Context, write: boolean, cancel: boolean) => ReactNode };
 const root = "/api/me/overtime";
 const monthLabel = (value: string) => value.split("-").reverse().join("/");
 const columns = ["Mã đơn", "Ngày làm thêm", "Đề nghị", "Đã duyệt", "Đã xác nhận", "Trạng thái", "Thao tác"];
@@ -43,7 +43,7 @@ function Workspace({ employee, renderDetail, overview, revision, reload, notice 
   const [month, chooseMonth] = useState(overview.month);
   const [status, chooseStatus] = useState("");
   const [pages, turn] = useState<number[]>([]);
-  const [id, open] = useState<number>();
+  const [selection, open] = useState<{ id: number; cancel?: boolean }>();
   const selected = useData<Overview>(month !== overview.month || revision > 0 ? root + "?month=" + month : null,revision);
   const { data, state } = useData<{items: Row[]; nextBeforeId: number | null}>(root + "/requests?" + new URLSearchParams({
     month, limit:String(pageSize), ...(status && {status}), ...(pages.length && {beforeId:String(pages.at(-1))}),
@@ -59,7 +59,7 @@ function Workspace({ employee, renderDetail, overview, revision, reload, notice 
   return (
     <div className="page ot personal-ot">
       <PageHeader title="Tăng ca của tôi" description="Theo dõi đơn và thời gian làm thêm đã xác nhận."
-        action={write && <button type="button" className="button button-primary" onClick={() => open(0)}>Tạo đơn tăng ca</button>} />
+        action={write && <button type="button" className="button button-primary" onClick={() => open({ id: 0 })}>Tạo đơn tăng ca</button>} />
       {notice && <Alert type="success">{notice}</Alert>}
       {selected.state}
       {totals && <dl className="personal-ot-metrics" aria-label={"Tổng quan tháng " + monthLabel(month)}>
@@ -95,7 +95,11 @@ function Workspace({ employee, renderDetail, overview, revision, reload, notice 
                 {row.overdue > 0 && <small>{row.overdue} khoảng quá hạn</small>}
                 {row.confirmed > 0 && row.confirmed < row.details && <small>{row.confirmed}/{row.details} khoảng</small>}</td>
               <td><OvertimeStatus value={row.status} label={states[row.status]} /></td>
-              <td><button type="button" className="text-button" aria-label={"Xem đơn " + row.requestCode} onClick={() => open(row.id)}>Chi tiết</button></td>
+              <td><div className="personal-ot-row-actions">
+                <button type="button" className="text-button" aria-label={"Xem đơn " + row.requestCode} onClick={() => open({ id: row.id })}>Chi tiết</button>
+                {row.canCancel && <button type="button" className="text-button" aria-label={"Hủy đơn " + row.requestCode}
+                  onClick={() => open({ id: row.id, cancel: true })}>Hủy đơn</button>}
+              </div></td>
             </tr>)}</tbody>
           </table>
         </TableScroll> : <EmptyState title="Không có đơn tăng ca phù hợp" description="Chọn tháng hoặc trạng thái khác để xem lịch sử." />)}
@@ -105,8 +109,8 @@ function Workspace({ employee, renderDetail, overview, revision, reload, notice 
           {data?.items.length ? `${first}–${first+data.items.length-1} đơn` : `Trang ${pages.length+1}`}
         </Pagination>}
       </section>
-      {id === 0 && write && <Editor ctx={ctx} />}
-      {id !== undefined && id > 0 && renderDetail(id,ctx,write)}
+      {selection?.id === 0 && write && <PersonalRequestEditor ctx={ctx} />}
+      {selection && selection.id > 0 && renderDetail(selection.id,ctx,write,!!selection.cancel)}
     </div>
   );
 }

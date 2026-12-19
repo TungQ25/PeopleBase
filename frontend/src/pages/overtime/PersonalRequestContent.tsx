@@ -2,13 +2,12 @@ import { Alert } from "../../components/Common";
 import { timestamp } from "../../utils/localDateTime";
 import { date, eventTime, time } from "../my-attendance/format";
 import { useData } from "../my-attendance/data";
-import { overtimeDuration, states, types, type Line, type Order } from "./model";
+import { dayLabels, overtimeDuration, states, types, type Line, type Order } from "./model";
 
 const confirmationLabels: Record<string,string> = {
   PENDING_CONFIRMATION:"Chờ xác nhận", OVERDUE_CONFIRMATION:"Quá hạn xác nhận", CONFIRMED:"Đã xác nhận",
   CONFIRMED_NO_OVERTIME:"Đã xác nhận không có tăng ca", CONFIRMATION_EXCEPTION:"Có ngoại lệ xác nhận",
 };
-const dayLabels: Record<string,string> = { NORMAL_WORKING_DAY:"Ngày làm việc", SCHEDULED_DAY_OFF:"Ngày nghỉ theo lịch", HOLIDAY:"Ngày lễ" };
 const benefitLabels: Record<string,string> = {
   NONE:"Không phát sinh quyền lợi", REVIEW_REQUIRED:"Cần đối soát nguồn",
   PAYROLL_SOURCE_PENDING:"Chờ ghi nguồn lương", PAYROLL_SOURCE_RECORDED:"Đã ghi nguồn lương", PAYROLL_SOURCE_REVERSED:"Đã đảo nguồn lương",

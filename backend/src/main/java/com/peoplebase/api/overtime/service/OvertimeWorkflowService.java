@@ -21,6 +21,7 @@ import java.time.*;
 import java.util.*;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.*;
 import org.springframework.validation.annotation.Validated;
@@ -157,15 +158,31 @@ public class OvertimeWorkflowService {
         return result;
     }
 
-    private Result cancel(Action a,Task task) {
-        if ("APPROVED".equals(a.header().status()) && Boolean.TRUE.equals(jdbc.queryForObject("""
+    boolean canCancelSelf(Access actor,long employee,long request,String status,List<LocalDate> dates) {
+        if (!Objects.equals(actor.employeeId(),employee) || !auth.canSelf(actor,"overtime.cancel",employee)
+                || !Set.of("DRAFT","PENDING_APPROVAL","APPROVED").contains(status)) return false;
+        try {
+            authority.cancel(actor,employee,dates);
+        } catch (AccessDeniedException denied) {
+            return false;
+        }
+        return !"APPROVED".equals(status) || !approvedCancellationBlocked(request);
+    }
+
+    private boolean approvedCancellationBlocked(long id) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
                 select exists(select from overtime_request_details d where d.request_id=? and (
                     lower(d.approved_span)<=clock_timestamp() or d.last_confirmation_no>0
                     or exists(select from attendance_log_matches m where m.overtime_detail_id=d.id)
                     or exists(select from attendance_cycle_schedules cs join attendance_periods p on p.cycle_id=cs.cycle_id
                         where cs.schedule_id=d.schedule_id and cs.effective_period @> d.work_date
                           and p.period_span @> d.work_date and p.state='FINALIZED')))
-                """,Boolean.class,a.id()))) throw new ConflictException("OT đã bắt đầu, có bằng chứng hoặc kỳ đã chốt.");
+                """,Boolean.class,id));
+    }
+
+    private Result cancel(Action a,Task task) {
+        if ("APPROVED".equals(a.header().status()) && approvedCancellationBlocked(a.id()))
+            throw new ConflictException("OT đã bắt đầu, có bằng chứng hoặc kỳ đã chốt.");
         stopTask(task,a);
         long version = jdbc.queryForObject("""
                 update workflow_requests set status='CANCELLED',current_step_no=null,decided_at=null,cancelled_at=?,

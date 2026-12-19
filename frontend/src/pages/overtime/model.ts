@@ -22,6 +22,7 @@ export type Row = {
   confirmedSeconds: number;
   requestedSeconds: number;
   approvedSeconds: number | null;
+  canCancel: boolean;
 };
 export type Line = {
   id: number;
@@ -64,6 +65,7 @@ export type Order = {
   originalType: string;
   decisionReason: string | null;
   policyVersion: number;
+  canCancel: boolean;
   details: Line[];
   issues: {
     id: number;
@@ -83,6 +85,12 @@ export type Context = {
   close: () => void;
 };
 
+export const dayLabels: Record<string,string> = {
+  NORMAL_WORKING_DAY: "Ngày làm việc",
+  SCHEDULED_DAY_OFF: "Ngày nghỉ theo lịch",
+  HOLIDAY: "Ngày lễ",
+};
+
 export function overtimeDuration(seconds?: number | null) {
   if (seconds == null) return "—";
   const hours = Math.floor(seconds/3600);
@@ -91,13 +99,18 @@ export function overtimeDuration(seconds?: number | null) {
   return [hours ? `${hours} giờ` : "", minutes ? `${minutes} phút` : "",
     rest ? `${rest.toLocaleString("vi-VN",{ maximumFractionDigits:6 })} giây` : ""].filter(Boolean).join(" ") || "0 phút";
 }
-export function checkLines(
-  rows: { workDate: string; startTime: string; endTime: string }[],
-) {
+export type RequestInterval = { workDate: string; startTime: string; endTime: string };
+export function timeSeconds(time: string) {
+  const [hours, minutes, seconds = 0] = time.split(":").map(Number);
+  return hours * 3600 + minutes * 60 + seconds;
+}
+
+export function checkLines(rows: RequestInterval[]) {
   for (const [i, r] of rows.entries()) {
     if (!r.workDate || !r.startTime || !r.endTime)
       throw Error("Nhập đầy đủ ngày và giờ ở dòng " + (i + 1));
-    if (r.startTime >= r.endTime)
+    const start = timeSeconds(r.startTime), end = timeSeconds(r.endTime);
+    if (start >= end)
       throw Error(
         "Giờ kết thúc phải sau giờ bắt đầu trong cùng ngày ở dòng " + (i + 1),
       );
@@ -107,8 +120,8 @@ export function checkLines(
         .some(
           (x) =>
             x.workDate === r.workDate &&
-            x.startTime < r.endTime &&
-            x.endTime > r.startTime,
+            timeSeconds(x.startTime) < end &&
+            timeSeconds(x.endTime) > start,
         )
     )
       throw Error("Khoảng giờ trùng nhau ở dòng " + (i + 1));

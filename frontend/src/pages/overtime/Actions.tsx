@@ -32,11 +32,12 @@ export function Actions({ ctx, r }: { ctx: Context; r: Order }) {
         ? can("overtime.create", ["SELF"])
         : creator && can("overtime.create_for_others", nonSelfScopes)),
     CANCEL:
-      (pending || ["DRAFT", "APPROVED"].includes(r.status)) &&
+      ctx.management && (pending || ["DRAFT", "APPROVED"].includes(r.status)) &&
       !r.details.some((d) => d.confirmationId) &&
       can("overtime.cancel", self ? ["SELF"] : nonSelfScopes),
   };
   const url = ctx.url + "/" + r.id;
+  if (!Object.values(allowed).some(Boolean)) return null;
   return (
     <div className="ws-tools">
       {Object.entries(allowed).map(

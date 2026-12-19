@@ -32,10 +32,7 @@ class OvertimeApprovalAuthority {
                 permission = self ? "overtime.create" : "overtime.create_for_others";
                 extra = "overtime.request_protected";
             }
-            case CANCEL -> {
-                permission = "overtime.cancel";
-                extra = "overtime.cancel_protected";
-            }
+            case CANCEL -> { return cancel(actor,employee,dates); }
             default -> {
                 if (self || creator) throw AuthorizationService.denied();
                 permission = "overtime.approve";
@@ -47,6 +44,10 @@ class OvertimeApprovalAuthority {
 
     void view(Access actor,long employee,List<LocalDate> dates) {
         require(actor,employee,dates,"overtime.view","overtime.view_protected");
+    }
+
+    Authority cancel(Access actor,long employee,List<LocalDate> dates) {
+        return require(actor,employee,dates,"overtime.cancel","overtime.cancel_protected");
     }
 
     Authority compensation(Access actor,long employee,Header header,List<LocalDate> dates,String permission) {

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useAuth } from "../../context/AuthContext";
 import { PageHeader, Alert, Modal } from "../../components/Common";
-import { useData } from "../my-attendance/data";
+import { post, useData } from "../my-attendance/data";
 import { date } from "../my-attendance/format";
 import { timestamp } from "../../utils/localDateTime";
 import { seconds } from "../leave-balances/units";
@@ -11,6 +11,7 @@ import { History } from "./History";
 import { Actual } from "./Actual";
 import { Actions } from "./Actions";
 import { Editor, Send } from "./Form";
+import { Command } from "../attendance/Command";
 import "../schedules/schedule.css";
 import "../attendance/management.css";
 import "./ot.css";
@@ -18,6 +19,7 @@ import { EmployeePicker } from "../schedules/EmployeePicker";
 import { nonSelfScopes } from "../../routes/permissions";
 import { PersonalOvertime } from "./PersonalOvertime";
 import { PersonalRequestContent } from "./PersonalRequestContent";
+import { PersonalRequestEditor } from "./PersonalRequestEditor";
 export default function Overtime({
   management = false,
 }: {
@@ -40,7 +42,8 @@ export default function Overtime({
       </div>
     );
   return account?.employeeId ? <PersonalOvertime key={JSON.stringify([account.accountId,account.grants])}
-    employee={account.employeeId} renderDetail={(id,ctx,write) => <Detail id={id} ctx={ctx} write={write} />} /> : null;
+    employee={account.employeeId} renderDetail={(id,ctx,write,cancel) =>
+      <Detail id={id} ctx={ctx} write={write} beginCancel={cancel} />} /> : null;
 }
 function List({
   employee,
@@ -181,30 +184,47 @@ function Detail({
   id,
   ctx,
   write,
+  beginCancel = false,
 }: {
   id: number;
   ctx: Context;
   write: boolean;
+  beginCancel?: boolean;
 }) {
   const { account } = useAuth();
   const { data: r, state } = useData<Order>(ctx.url + "/" + id);
-  const [mode, set] = useState("");
-  if (r && mode === "edit") return <Editor ctx={ctx} order={r} />;
-  if (r && mode === "send") return <Send ctx={ctx} order={r} />;
+  const [mode, set] = useState(beginCancel ? "cancel" : "");
+  if (r && !ctx.management && mode === "edit" && write && r.status === "DRAFT")
+    return <PersonalRequestEditor ctx={{ ...ctx, close: () => set("") }} order={r} />;
+  if (r && !ctx.management && mode === "cancel" && r.canCancel) return (
+    <Command title="Hủy đơn tăng ca" submitLabel="Xác nhận hủy đơn" cancelLabel="Quay lại"
+      close={beginCancel ? ctx.close : () => set("")} done={ctx.done}
+      submit={async (_,requestKey,reason) => {
+        await post(ctx.url + "/" + r.id + "/actions", { requestKey, expectedVersion:r.version, reason, operation:"CANCEL" });
+        return "Đã hủy đơn " + r.requestCode + ".";
+      }}>
+      <p><strong>{r.requestCode}</strong> · {r.details.length} khoảng giờ</p>
+      <p>Thao tác hủy áp dụng cho toàn bộ đơn. Lịch sử xử lý vẫn được lưu.</p>
+    </Command>
+  );
+  if (r && mode === "edit" && ctx.management) return <Editor ctx={ctx} order={r} />;
+  if (r && mode === "send" && write && r.status === "DRAFT") return <Send ctx={ctx} order={r} />;
   if (!ctx.management) return (
     <Modal title="Chi tiết đơn tăng ca" containerClassName="personal-ot-dialog" onClose={ctx.close}>
       <div className="personal-ot-detail">
         {state}
         {r && <>
           <PersonalRequestContent order={r} url={ctx.url} employeeName={account?.fullName} />
-          <Actions ctx={ctx} r={r} />
           <div className="ws-tools personal-ot-footer">
+            <Actions ctx={ctx} r={r} />
+            {r.canCancel && <button type="button" className="button button-secondary" onClick={() => set("cancel")}>Hủy đơn</button>}
             {write && r.status === "DRAFT" && <>
               <button type="button" className="button button-secondary" onClick={() => set("edit")}>Sửa nháp</button>
               <button type="button" className="button button-primary" onClick={() => set("send")}>Gửi duyệt</button>
             </>}
             <button type="button" className="button button-secondary" data-cancel onClick={ctx.close}>Quay lại</button>
           </div>
+          {mode === "cancel" && !r.canCancel && <Alert type="warning">Đơn hiện không đủ điều kiện hủy.</Alert>}
         </>}
       </div>
     </Modal>

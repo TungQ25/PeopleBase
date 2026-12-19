@@ -203,3 +203,47 @@
   .personal-ot-limit-grid, .personal-ot-detail-grid { grid-template-columns: minmax(0,1fr); }
   .personal-ot-filters h2 { flex-basis: 100%; }
 }
+
+.personal-ot-editor,
+.personal-ot-editor-grid {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+fieldset.personal-ot-editor {
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+
+.personal-ot-editor-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.personal-ot-editor .personal-ot-editor-grid > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 4px;
+}
+
+.personal-ot-editor textarea { min-height: 64px; }
+.personal-ot-add { justify-self: start; }
+.personal-ot-row-actions { display: flex; flex-wrap: wrap; gap: 6px 10px; }
+
+.personal-ot-editor .personal-ot-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  padding: 10px 0;
+}
+
+@media (max-width: 620px) {
+  .personal-ot-editor-grid { grid-template-columns: minmax(0, 1fr); }
+  .personal-ot-editor .personal-ot-facts.personal-ot-editor-grid > div {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}

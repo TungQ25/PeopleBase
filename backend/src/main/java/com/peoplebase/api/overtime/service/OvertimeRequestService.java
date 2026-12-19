@@ -47,6 +47,17 @@ public class OvertimeRequestService {
                           long version, String status) {}
     record Stored(long id, Source source) {}
 
+    public List<EditorDay> personalEditorContext(List<LocalDate> dates, String username) {
+        var actor = auth.access(username);
+        var employee = actor.employeeId();
+        if (employee==null || !auth.canSelf(actor,"overtime.create",employee)) throw AuthorizationService.denied();
+        check(actor,employee,actor.date());
+        if (dates.isEmpty()) throw new BusinessRuleException("Cần chọn ngày làm thêm.");
+        var distinct = dates.stream().distinct().sorted().toList();
+        distinct.forEach(date -> check(actor,employee,date));
+        return sources.editorDays(employee,distinct,calendar.lockBusinessDate(clock));
+    }
+
     public RequestView save(Long employee, Long id, @NotNull @Valid Draft draft, String username) {
         if ((id==null)!=(draft.expectedVersion()==null))
             throw new BusinessRuleException("Chỉ khi sửa đơn mới phải gửi phiên bản.");

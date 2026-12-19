@@ -11,7 +11,7 @@ public final class OvertimeQueryDtos {
     public enum Status { DRAFT, PENDING_APPROVAL, APPROVED, REJECTED, CANCELLED, COMPLETED }
     public record Summary(long id, String requestCode, String status, long version, LocalDate firstDate,
                           LocalDate lastDate, int details, int confirmed, int overdue, BigDecimal confirmedSeconds,
-                          BigDecimal requestedSeconds, BigDecimal approvedSeconds) {}
+                          BigDecimal requestedSeconds, BigDecimal approvedSeconds, boolean canCancel) {}
     public record Page(List<Summary> items, Long nextBeforeId) {}
     public record Totals(BigDecimal requestedSeconds, BigDecimal approvedSeconds, BigDecimal confirmedSeconds,
                          int pendingConfirmation) {}
@@ -34,7 +34,7 @@ public final class OvertimeQueryDtos {
     public record Request(long id, long employeeId, String requestCode, long requesterId, String reason,
                           String status, long version, Instant submittedAt, Long decisionId, Long decidedBy,
                           Instant decidedAt, String decision, String decisionReason, long policyId, int policyVersion,
-                          String originalType, List<Detail> details, List<Issue> issues) {}
+                          String originalType, List<Detail> details, List<Issue> issues, boolean canCancel) {}
     public record Event(String operation, long actorId, Instant at, Long detailId, String reason,
                         String status, Long issueId, Long decisionId, RequestView snapshot) {}
     public record Calculation(long id, long detailId, long attendanceRunId, Long inMatchId, Long outMatchId,

@@ -26,6 +26,11 @@ test("OT rejects cross-midnight and overlap while allowing adjacent times", () =
     3,
   );
 });
+test("OT compares intervals exactly when a stored time includes seconds", () => {
+  assert.doesNotThrow(() => checkLines([line("18:00", "19:00:00"), line("19:00", "20:00")]));
+  assert.throws(() => checkLines([line("18:00", "19:00:00.000001"), line("19:00", "20:00")]), /trùng nhau/);
+  assert.throws(() => checkLines([line("19:00", "19:00:00")]), /sau giờ bắt đầu/);
+});
 test("OT credit checks delta, blocks repeats and separates reductions", () => {
   assert.equal(creditAction(3600, 0, false, true, false), "credits");
   assert.equal(creditAction(60, 300, false, true, false), "reconciliations");

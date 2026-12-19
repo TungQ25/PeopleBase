@@ -840,6 +840,46 @@ class OvertimePolicyIntegrationTests {
         assertThat(count("select count(*) from approval_tasks where request_id=? and status='CANCELLED'",pending.id())).isOne();
     }
 
+    @Test void personalEditorAndCancellationUseIndependentSelfPermissions() throws Exception {
+        var today = LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"));
+        var t = target(true,today);
+        var editor = "/api/me/overtime/editor-context";
+        grant(t.username(),"SELF","overtime.view");
+        mvc.perform(get(editor).param("date",today.toString()).with(user(t.username()))).andExpect(status().isForbidden());
+        mvc.perform(get(editor).param("date",today.toString()).with(user(OWNER))).andExpect(status().isForbidden());
+        grant(t.username(),"SELF","overtime.create");
+        mvc.perform(get(editor).param("date",today.toString(),today.plusDays(1).toString(),today.toString())
+                        .with(user(t.username())))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[0].workDate").value(today.toString()))
+                .andExpect(jsonPath("$[0].maxDetails").isNumber())
+                .andExpect(jsonPath("$[0].windows[0].startTime").isString())
+                .andExpect(jsonPath("$[0].windows[0].compensationType").isString());
+        var lineA = hours(today.plusDays(1),18,19);
+        var lineB = hours(today.plusDays(2),18,19);
+        var draft = requests.save(t.id(),null,draft(lineA,lineB),t.username());
+        var pending = requests.submit(t.id(),draft.id(),new Submit(UUID.randomUUID(),draft.version()),t.username());
+        var requestUrl = "/api/overtime/employees/"+t.id()+"/requests/"+pending.id();
+        mvc.perform(get(requestUrl).with(user(t.username()))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.canCancel").value(false));
+        var cancel = action(pending.version(),CANCEL);
+        assertThatThrownBy(() -> workflow.act(t.id(),pending.id(),cancel,t.username()))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(t.username(),"SELF","overtime.cancel");
+        var month = java.time.YearMonth.from(lineA.workDate());
+        mvc.perform(get("/api/me/overtime/requests").param("month",month.toString()).with(user(t.username())))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].canCancel").value(true));
+        mvc.perform(get(requestUrl).with(user(t.username()))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.canCancel").value(true));
+        var result = workflow.act(t.id(),pending.id(),cancel,t.username());
+        assertThat(result.status()).isEqualTo("CANCELLED");
+        assertThat(workflow.act(t.id(),pending.id(),cancel,t.username())).isEqualTo(result);
+        assertThat(count("select count(*) from overtime_request_details where request_id=? and blocks_overlap",pending.id())).isZero();
+        assertThat(count("select count(*) from overtime_workflow_commands where request_id=? and operation='CANCEL'",pending.id())).isOne();
+        mvc.perform(get(requestUrl).with(user(t.username()))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.canCancel").value(false));
+    }
+
     @Test void approvedResignationBlocksApprovalAndCreatesOneAuditedIssue() {
         var t = target(true);
         var pending = pending(t);

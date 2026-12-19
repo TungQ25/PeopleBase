@@ -29,6 +29,7 @@ public class OvertimeQueryService {
     private final ObjectMapper json;
     private final EmployeeIdentityService calendar;
     private final Clock clock;
+    private final OvertimeWorkflowService workflow;
 
     private static Instant instant(ResultSet r,String column) throws SQLException {
         var ts = r.getTimestamp(column);
@@ -64,7 +65,7 @@ public class OvertimeQueryService {
     public Page personalList(YearMonth month, Status status, Long before, int limit, String username) {
         var actor = selfViewer(username);
         var selected = period(month,calendar.businessDateContext(clock).date());
-        return list(actor.employeeId(),selected.atDay(1),selected.atEndOfMonth(),status,before,limit,actor);
+        return list(actor.employeeId(),selected.atDay(1),selected.atEndOfMonth(),status,before,limit,actor,true);
     }
 
     public PersonalOverview personalOverview(YearMonth month, String username) {
@@ -144,10 +145,10 @@ public class OvertimeQueryService {
     }
 
     public Page list(long employee,LocalDate from,LocalDate to,Status filter,Long before,int limit,String username) {
-        return list(employee,from,to,filter,before,limit,viewer(employee,username));
+        return list(employee,from,to,filter,before,limit,viewer(employee,username),false);
     }
 
-    private Page list(long employee,LocalDate from,LocalDate to,Status filter,Long before,int limit,Access actor) {
+    private Page list(long employee,LocalDate from,LocalDate to,Status filter,Long before,int limit,Access actor,boolean personal) {
         if (limit<1 || limit>100 || before!=null && before<=0 || from!=null && to!=null && from.isAfter(to))
             throw new BusinessRuleException("Khoảng ngày, mốc phân trang hoặc kích thước trang không hợp lệ.");
         String state = filter==null ? null : filter==Status.PENDING_APPROVAL ? "PENDING" : filter.name();
@@ -171,13 +172,19 @@ public class OvertimeQueryService {
                     order by w.id desc limit 100
                     """,(r,n) -> new Candidate(new Summary(r.getLong(1),r.getString(2),status(r.getString(3)),
                     r.getLong(4),r.getObject(5,LocalDate.class),r.getObject(6,LocalDate.class),r.getInt(7),
-                    r.getInt(8),r.getInt(9),r.getBigDecimal(10),r.getBigDecimal(12),r.getBigDecimal(13)),
+                    r.getInt(8),r.getInt(9),r.getBigDecimal(10),r.getBigDecimal(12),r.getBigDecimal(13),false),
                     dates(r,"dates")),employee,before,state,from,to);
             for (var row : rows) {
                 before = row.summary().id();
                 if (!visibility.computeIfAbsent(row.dates(),dates -> visible(actor,employee,dates))) continue;
                 if (items.size()==limit) return new Page(items,items.getLast().id());
-                items.add(row.summary());
+                var summary = row.summary();
+                if (personal && workflow.canCancelSelf(actor,employee,summary.id(),summary.status(),row.dates())) {
+                    summary = new Summary(summary.id(),summary.requestCode(),summary.status(),summary.version(),
+                            summary.firstDate(),summary.lastDate(),summary.details(),summary.confirmed(),summary.overdue(),
+                            summary.confirmedSeconds(),summary.requestedSeconds(),summary.approvedSeconds(),true);
+                }
+                items.add(summary);
             }
             if (rows.size()<100) return new Page(items,null);
         }
@@ -194,7 +201,7 @@ public class OvertimeQueryService {
     }
 
     public Request request(long employee,long id,String username) {
-        check(employee,id,username);
+        var actor = check(employee,id,username);
         var details = jdbc.query("""
                 select d.*,t.deadline,coalesce(v.outcome_status,t.effective_status) as effective_status,c.id as calculation_id,c.exception_code,
                     lower(c.calculated_span) as calculated_start,upper(c.calculated_span) as calculated_end,
@@ -235,7 +242,7 @@ public class OvertimeQueryService {
                 r.getBigDecimal("requested_seconds"),r.getBigDecimal("approved_seconds"),r.getBigDecimal("calculated_seconds"),
                 r.getBoolean("evidence_matched"),r.getString("compensation_state")),id);
         var issues = issues(id);
-        return jdbc.queryForObject("""
+        var order = jdbc.queryForObject("""
                 select w.request_code,w.requester_id,w.reason,w.status,w.version,w.submitted_at,
                     a.id,a.actor_id,a.decided_at,a.decision,a.reason,o.policy_id,p.revision_no,o.compensation_type
                 from workflow_requests w join overtime_requests o on o.request_id=w.id
@@ -244,7 +251,12 @@ public class OvertimeQueryService {
                 """,(r,n) -> new Request(id,employee,r.getString(1),r.getLong(2),r.getString(3),status(r.getString(4)),
                 r.getLong(5),instant(r,"submitted_at"),r.getObject(7,Long.class),r.getObject(8,Long.class),
                 instant(r,"decided_at"),r.getString(10),r.getString(11),r.getLong(12),r.getInt(13),r.getString(14),
-                details,issues),id,employee);
+                details,issues,false),id,employee);
+        if (!workflow.canCancelSelf(actor,employee,id,order.status(),details.stream().map(Detail::workDate).distinct().toList()))
+            return order;
+        return new Request(order.id(),order.employeeId(),order.requestCode(),order.requesterId(),order.reason(),order.status(),
+                order.version(),order.submittedAt(),order.decisionId(),order.decidedBy(),order.decidedAt(),order.decision(),
+                order.decisionReason(),order.policyId(),order.policyVersion(),order.originalType(),details,issues,true);
     }
 
     private List<Issue> issues(long id) {
