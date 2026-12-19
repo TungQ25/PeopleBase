@@ -114,6 +114,8 @@ public class LeaveWorkflowService {
         var op = a.input().operation();
         if (op==WITHDRAW || op==REQUEST_CANCEL) {
             if (a.state().cancellation() || (!self && a.actorId()!=a.state().requester())) throw AuthorizationService.denied();
+            if (self && op==WITHDRAW && !auth.canSelf(a.actor(),"leave.create",a.employee()))
+                throw AuthorizationService.denied();
             for (var date : a.dates()) {
                 if (!self) sources.authorize(a.actor(),a.employee(),date);
                 if (op==REQUEST_CANCEL && !auth.canEmployee(a.actor(),"leave.cancel_request","leave.request_protected",a.employee(),date))
