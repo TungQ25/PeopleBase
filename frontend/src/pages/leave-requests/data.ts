@@ -52,6 +52,17 @@ export type Step = {
   blocked: boolean;
   reason: string;
 };
+export type Department = { id: number; name: string };
+export type EmployeeLabel = { id: number; code: string | null; name: string | null; department: Department | null };
+export type ManagementRow = { employee: EmployeeLabel; request: Summary; units: string[]; cancellationStatus?: string | null; step?: Step };
+export const stepLabels: Record<string,string> = {
+  MANAGER: "Quản lý",
+  HR: "Nhân sự",
+  CEO_MANAGER_HR: "Quản lý và nhân sự",
+  CANCELLATION: "Duyệt hủy",
+};
+export const employeeLabel = (employee: EmployeeLabel) =>
+  employee.name ? employee.name + (employee.code ? " · " + employee.code : "") : "Nhân viên #" + employee.id;
 export type Details = {
   createdByMe: boolean;
   steps: Step[];
@@ -70,6 +81,7 @@ export type Details = {
   pendingSeconds: number | null;
   withdrawal: { reason: string; withdrawnAt: string } | null;
   personalActions: { canWithdraw: boolean; canRequestCancellation: boolean; cancellationBlocked: string | null } | null;
+  requestBalances: (LeaveYear & { earned: number; used: number; pending: number; available: number })[];
   shifts: Shift[];
   effectiveShifts: Shift[];
   events: {
@@ -90,6 +102,7 @@ export type Details = {
 export type Context = {
   management?: boolean;
   employee: number;
+  employeeLabel?: string;
   revision: number;
   done: (text: string) => void;
 };

@@ -78,8 +78,7 @@ public class PersonalLeaveService {
         if (!auth.canSelf(actor,"leave.create",employee)) throw AuthorizationService.denied();
         var today = actor.date();
         var window = window(today);
-        var shifts = registeredShifts(employee,today,window.last().plusDays(1)).stream()
-                .filter(shift -> auth.canEmployee(actor,"leave.create","leave.request_protected",employee,shift.date())).toList();
+        var shifts = draftShifts(actor,employee,"leave.create",window);
         var years = jdbc.queryForList("""
                 select year_start from leave_entitlements where employee_id=?
                     and year_start<=? and next_year_start>? order by year_start
@@ -91,6 +90,22 @@ public class PersonalLeaveService {
                 .toList();
         var comp = compensatory.hasAccount(employee) ? compensatory.balance(employee).availableSeconds() : null;
         return new DraftContext(today,window,activeTypes(),shifts,annual,comp);
+    }
+
+    @Transactional(readOnly=true, isolation=Isolation.REPEATABLE_READ)
+    public DraftContext onBehalfContext(long employee, String username) {
+        var actor = auth.access(username).withoutSelfGrants();
+        if (java.util.Objects.equals(actor.employeeId(),employee)
+                || !auth.canEmployee(actor,"leave.view","leave.view_protected",employee,actor.date())
+                || !auth.canEmployee(actor,"leave.create_for_others","leave.request_protected",employee,actor.date()))
+            throw AuthorizationService.denied();
+        var window = window(actor.date());
+        return new DraftContext(actor.date(),window,activeTypes(),draftShifts(actor,employee,"leave.create_for_others",window),List.of(),null);
+    }
+
+    private List<Shift> draftShifts(Access actor,long employee,String permission,Window window) {
+        return registeredShifts(employee,actor.date(),window.last().plusDays(1)).stream()
+                .filter(shift -> auth.canEmployee(actor,permission,"leave.request_protected",employee,shift.date())).toList();
     }
 
     private List<Shift> registeredShifts(long employee, LocalDate first, LocalDate to) {

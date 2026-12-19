@@ -5,6 +5,7 @@ import com.peoplebase.api.auth.service.AuthorizationService.Access;
 import com.peoplebase.api.common.exception.BusinessRuleException;
 import com.peoplebase.api.common.exception.ResourceNotFoundException;
 import com.peoplebase.api.employee.service.EmployeeIdentityService.BusinessDateContext;
+import com.peoplebase.api.employee.entity.Employee;
 import com.peoplebase.api.leave.dto.LeaveQueryDtos.*;
 import com.peoplebase.api.leave.dto.LeaveRequestDtos.Type;
 import com.peoplebase.api.leave.dto.LeaveRequestDtos.Unit;
@@ -15,6 +16,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.*;
 import java.util.function.Predicate;
+import jakarta.persistence.EntityManager;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -30,8 +32,10 @@ public class LeaveQueryService {
     private final LeavePolicyGuard guard;
     private final CompensatoryJournal compensatory;
     private final LeaveWorkflowService workflow;
+    private final LeaveBalanceService balances;
+    private final EntityManager em;
 
-    private record Row(Summary summary, String reason, List<LocalDate> dates, Instant createdAt,
+    private record Row(long employee, Summary summary, String reason, List<LocalDate> dates, Instant createdAt,
                        List<Unit> units, String personalStatus, String cancellationStatus) {}
     private record VisiblePage(List<Row> rows, Long nextBeforeId) {}
 
@@ -85,6 +89,92 @@ public class LeaveQueryService {
         var actor = viewer(username,employee);
         var page = visiblePage(employee,filter,actor,row -> true);
         return new Page(page.rows().stream().map(Row::summary).toList(),page.nextBeforeId());
+    }
+
+    public ManagementPage management(ManagementFilter filter, String username) {
+        var actor = managementViewer(username);
+        if (filter.from()!=null && filter.to()!=null && filter.from().isAfter(filter.to()))
+            throw new BusinessRuleException("Ngày bắt đầu phải trước hoặc bằng ngày kết thúc.");
+        var dates = new Filter(filter.from(),filter.to(),filter.leaveType(),null,null,null);
+        var term = searchText(Objects.toString(filter.search(),"").strip());
+        int limit = filter.limit()==null ? 20 : filter.limit();
+        long visible=0, managers=0, hr=0, approved=0, closed=0;
+        var departments = new TreeMap<Long,Department>();
+        var people = new HashMap<Long,EmployeeLabel>();
+        var scope = new HashMap<Long,Map<LocalDate,Boolean>>();
+        var items = new ArrayList<ManagementRow>();
+        Long cursor = null, next = null;
+        while (true) {
+            var batch = rows(null,dates,cursor,null,100);
+            for (var row : batch) {
+                cursor = row.summary().id();
+                var checked = scope.computeIfAbsent(row.employee(),ignored -> new HashMap<>());
+                if (!checked.computeIfAbsent(actor.date(),day -> allowed(actor,row.employee(),day))
+                        || !row.dates().stream().allMatch(d -> checked.computeIfAbsent(d,day -> allowed(actor,row.employee(),day)))) continue;
+                var person = people.computeIfAbsent(row.employee(),id -> label(actor,id));
+                if (person.department()!=null) departments.put(person.department().id(),person.department());
+                if (filter.departmentId()!=null && (person.department()==null || person.department().id()!=filter.departmentId())) continue;
+                var status = row.summary().status();
+                if (filter.status()!=null && !(filter.status()==PersonalStatus.PENDING && status.startsWith("PENDING"))
+                        && !status.equals(filter.status().name())) continue;
+                if (!term.isEmpty() && !matches(row,null,term)
+                        && !searchText(Objects.toString(person.code(),"")).contains(term)
+                        && !searchText(Objects.toString(person.name(),"")).contains(term)) continue;
+                visible++;
+                switch (status) {
+                    case "PENDING_MANAGER_APPROVAL" -> managers++;
+                    case "PENDING_HR_APPROVAL" -> hr++;
+                    case "APPROVED" -> approved++;
+                    case "REJECTED", "CANCELLED" -> closed++;
+                }
+                if (filter.beforeId()!=null && cursor>=filter.beforeId()) continue;
+                if (items.size()<limit) items.add(new ManagementRow(person,row.summary(),row.units(),row.cancellationStatus()));
+                else if (next==null) next=items.getLast().request().id();
+            }
+            if (batch.size()<100) break;
+        }
+        return new ManagementPage(items,next,new ManagementCounts(visible,managers,hr,approved,closed),
+                departments.values().stream().sorted(Comparator.comparing(Department::name)).toList());
+    }
+
+    public List<EmployeeLabel> draftTargets(String search, String username) {
+        var actor = managementViewer(username);
+        if (!actor.has("leave.create_for_others")) throw AuthorizationService.denied();
+        var cb = em.getCriteriaBuilder();
+        var query = cb.createTupleQuery();
+        var employee = query.from(Employee.class);
+        var id = employee.<Long>get("id");
+        var code = employee.<String>get("employeeCode");
+        var first = employee.<String>get("firstName");
+        var last = employee.<String>get("lastName");
+        query.multiselect(id,code,first,last).where(
+                auth.employeeScope(actor,"leave.create_for_others","leave.request_protected").toPredicate(employee,query,cb),
+                auth.employeeScope(actor,"leave.view","leave.view_protected").toPredicate(employee,query,cb),
+                auth.employeeScope(actor,"employee.view","employee.view_protected").toPredicate(employee,query,cb),
+                actor.employeeId()==null ? cb.conjunction() : cb.notEqual(id,actor.employeeId())
+        ).orderBy(cb.asc(first),cb.asc(last),cb.asc(id));
+        var term = searchText(search.strip());
+        try (var rows = em.createQuery(query).getResultStream()) {
+            return rows.map(row -> new EmployeeLabel(row.get(id),row.get(code),row.get(first)+" "+row.get(last),null))
+                    .filter(person -> searchText(person.code()).contains(term) || searchText(person.name()).contains(term)).limit(25).toList();
+        }
+    }
+
+    private Access managementViewer(String username) {
+        var actor = auth.access(username).withoutSelfGrants();
+        if (!actor.has("leave.view")) throw AuthorizationService.denied();
+        return actor;
+    }
+
+    private EmployeeLabel label(Access actor,long employee) {
+        if (!auth.canEmployee(actor,"employee.view","employee.view_protected",employee,actor.date()))
+            return new EmployeeLabel(employee,null,null,null);
+        return jdbc.queryForObject("""
+                select e.employee_code,concat_ws(' ',e.first_name,e.last_name),d.id,d.name
+                from employees e left join employee_assignments a on a.employee_id=e.id and a.effective_period @> cast(? as date)
+                left join departments d on d.id=a.department_id where e.id=?
+                """,(r,n) -> new EmployeeLabel(employee,r.getString(1),r.getString(2),
+                r.getObject(3,Long.class)==null ? null : new Department(r.getLong(3),r.getString(4))),actor.date(),employee);
     }
 
     public PersonalPage personal(PersonalFilter filter, String username) {
@@ -207,9 +297,12 @@ public class LeaveQueryService {
                 ? jdbc.queryForObject("select cancellation_reason,cancelled_at from workflow_requests where id=?",
                     (rs,n) -> new Withdrawal(rs.getString(1),rs.getTimestamp(2).toInstant()),id) : null;
         var time = guard.businessTime();
+        var requestBalances = row.summary().leaveType()==Type.ANNUAL_LEAVE && !Objects.equals(actor.employeeId(),employee)
+                ? balances.requestBalances(actor,employee,(effective.isEmpty()?shifts:effective).stream().map(Shift::date).distinct().toList())
+                : List.<RequestBalance>of();
         return new History(row.summary(),row.reason(),shifts,cancellations,events,corrections,effective,
                 mine,steps(actor,id),decisions,row.createdAt(),time.timezone(),pendingDays,pendingSeconds,withdrawal,
-                personalActions(actor,employee,row,cancellations,time));
+                personalActions(actor,employee,row,cancellations,time),requestBalances);
     }
 
     private PersonalActions personalActions(Access actor,long employee,Row row,List<Cancellation> cancellations,BusinessDateContext time) {
@@ -238,8 +331,12 @@ public class LeaveQueryService {
     }
 
     public QueuePage queue(boolean cancellations, Long beforeId, String username) {
-        var actor = auth.access(username);
-        if (!actor.has("leave.view") || java.util.stream.Stream.of("leave.approve_hr","leave.approve_manager",
+        return queue(cancellations,null,null,beforeId,username);
+    }
+
+    public QueuePage queue(boolean cancellations, QueueStage stage, QueueMode mode, Long beforeId, String username) {
+        var actor = managementViewer(username);
+        if (java.util.stream.Stream.of("leave.approve_hr","leave.approve_manager",
                 "leave.reject","leave.cancel_approve","leave.reroute").noneMatch(actor::has))
             throw AuthorizationService.denied();
         if (beforeId!=null && beforeId<1) throw new BusinessRuleException("Mốc phân trang không hợp lệ.");
@@ -263,26 +360,33 @@ public class LeaveQueryService {
                 if (row==null||!row.dates().stream().allMatch(d->allowed(actor,employee,d))) continue;
                 var step=steps(actor,candidate.original()).stream().filter(s->s.workflowId()==candidate.id()).findFirst().orElse(null);
                 if (step==null||step.mine()) continue;
+                if (stage==QueueStage.HR && !"HR".equals(step.code()) || stage==QueueStage.MANAGER
+                        && !List.of("MANAGER","CEO_MANAGER_HR").contains(step.code())) continue;
+                if (mode==QueueMode.MINE && !Objects.equals(step.assigned(),actor.accountId())
+                        || mode==QueueMode.BLOCKED && !(step.blocked() || !cancellations && step.assigned()==null)) continue;
                 String needed=switch (step.code()) {
                     case "HR" -> "leave.approve_hr";
                     case "CANCELLATION" -> "leave.cancel_approve";
                     default -> "leave.approve_manager";
                 };
-                boolean decision=row.dates().stream().allMatch(d->
-                        auth.canEmployee(actor,needed,"leave.approve_protected",employee,d));
-                boolean routing=!cancellations && row.dates().stream().allMatch(d->
+                var resourceDates = new HashSet<>(row.dates());
+                resourceDates.add(actor.date());
+                boolean decision=resourceDates.stream().allMatch(d->
+                        auth.canEmployee(actor,needed,"leave.approve_protected",employee,d)
+                        && (!"CEO_MANAGER_HR".equals(step.code()) || auth.canEmployee(actor,"leave.approve_hr","leave.approve_protected",employee,d)));
+                boolean routing=!cancellations && resourceDates.stream().allMatch(d->
                         auth.canEmployee(actor,"leave.reroute","leave.approve_protected",employee,d));
                 if (!decision && !routing) continue;
                 if (result.size()==20) return new QueuePage(result,result.getLast().step().workflowId());
-                result.add(new QueueRow(employee,row.summary(),step));
+                result.add(new QueueRow(employee,row.summary(),step,label(actor,employee),row.units()));
             }
             if(batch.size()<50) return new QueuePage(result,null);
         }
     }
 
-    private List<Row> rows(long employee, Filter f, Long before, Long id, int limit) {
+    private List<Row> rows(Long employee, Filter f, Long before, Long id, int limit) {
         return jdbc.query("""
-                select w.id,w.request_code,l.leave_type_code,w.version,w.reason,w.created_at,w.status,t.step_code,
+                select w.id,l.employee_id,w.request_code,l.leave_type_code,w.version,w.reason,w.created_at,w.status,t.step_code,
                     case when w.status<>'PENDING' then w.status when t.step_code='HR' then 'PENDING_HR_APPROVAL'
                         else 'PENDING_MANAGER_APPROVAL' end as state,
                     array_agg(d.work_date order by d.work_date) as dates,
@@ -295,10 +399,10 @@ public class LeaveQueryService {
                 from leave_requests l join workflow_requests w on w.id=l.request_id
                 join leave_current_days d on d.request_id=l.request_id
                 left join approval_tasks t on t.request_id=w.id and t.step_no=w.current_step_no
-                where l.employee_id=? and w.id<coalesce(cast(? as bigint),9223372036854775807)
+                where l.employee_id=coalesce(cast(? as bigint),l.employee_id) and w.id<coalesce(cast(? as bigint),9223372036854775807)
                     and w.id=coalesce(cast(? as bigint),w.id)
                     and l.leave_type_code=coalesce(?,l.leave_type_code) and w.status=coalesce(?,w.status)
-                group by w.id,l.leave_type_code,t.step_code
+                group by w.id,l.employee_id,l.leave_type_code,t.step_code
                 having bool_or(d.work_date between coalesce(cast(? as date),d.work_date)
                     and coalesce(cast(? as date),d.work_date))
                 order by w.id desc limit ?
@@ -315,7 +419,7 @@ public class LeaveQueryService {
             var status = rs.getString("status");
             if ("PENDING".equals(status) && List.of("HR","MANAGER").contains(Objects.toString(rs.getString("step_code"),"")))
                 status = summary.status();
-            return new Row(summary,rs.getString("reason"),history,rs.getTimestamp("created_at").toInstant(),
+            return new Row(rs.getLong("employee_id"),summary,rs.getString("reason"),history,rs.getTimestamp("created_at").toInstant(),
                     units,status,rs.getString("cancellation_status"));
         },employee,before,id,Objects.toString(f.leaveType(),null),Objects.toString(f.status(),null),f.from(),f.to(),limit);
     }

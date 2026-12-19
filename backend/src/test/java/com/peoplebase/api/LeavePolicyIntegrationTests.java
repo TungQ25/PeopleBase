@@ -5,6 +5,7 @@ import com.peoplebase.api.leave.dto.LeavePolicyDtos.*;
 import com.peoplebase.api.leave.dto.LeaveBalanceDtos.*;
 import com.peoplebase.api.leave.dto.LeaveRequestDtos.*;
 import com.peoplebase.api.leave.dto.LeaveWorkflowDtos;
+import com.peoplebase.api.leave.dto.LeaveQueryDtos;
 import com.peoplebase.api.leave.dto.CompensatoryLeaveDtos.Credit;
 import com.peoplebase.api.leave.dto.LeaveWorkflowDtos.Operation;
 import com.peoplebase.api.leave.dto.LeaveWorkflowDtos.Result;
@@ -758,18 +759,24 @@ class LeavePolicyIntegrationTests {
         placement(m2,"DEPARTMENT_MANAGER",department,team,LocalDate.of(2020,1,1),null);
         jdbc.update("insert into manager_assignments(manager_id,department_id,effective_from,management_level) values (?,?,DATE '2020-01-01','DEPARTMENT_MANAGER')",m2,department);
         grant(username,"DEPARTMENT","leave.approve_manager");
+        grant(username,"DEPARTMENT","leave.view");
         var sent = submit(requests.save(employee,null,draft(Type.UNPAID_LEAVE,new Detail(TODAY,Unit.MORNING_SHIFT)),OWNER));
         assertThat(sent.status()).isEqualTo("PENDING_MANAGER_APPROVAL");
+        assertThat(queries.queue(false,LeaveQueryDtos.QueueStage.MANAGER,LeaveQueryDtos.QueueMode.MINE,null,username).items())
+                .extracting(row -> row.request().id()).containsExactly(sent.id());
+        assertThat(queries.queue(false,LeaveQueryDtos.QueueStage.HR,null,null,username).items()).isEmpty();
         assertThat(id("select assigned_to_id from approval_tasks where request_id=? and step_no=1",sent.id()))
                 .isEqualTo(id("select id from user_accounts where employee_id=?",m2));
         assertThat(id("select count(*) from approval_tasks where request_id=? and status='WAITING'",sent.id())).isOne();
         var next = workflow.act(employee,sent.id(),action(sent.version(),Operation.APPROVE),username);
         assertThat(next.status()).isEqualTo("PENDING_HR_APPROVAL");
         assertThat(id("select count(*) from leave_approval_evidence where request_id=?",sent.id())).isZero();
-        var finalActor = authorized("leave.approve_hr");
+        var finalActor = authorized("leave.approve_hr","leave.view");
         var dispatcher = authorized("leave.reroute");
         var assigned = workflow.act(employee,sent.id(),new LeaveWorkflowDtos.Command(UUID.randomUUID(),next.version(),
                 Operation.REROUTE,id("select id from user_accounts where username=?",finalActor),"cover"),dispatcher);
+        assertThat(queries.queue(false,LeaveQueryDtos.QueueStage.HR,LeaveQueryDtos.QueueMode.MINE,null,finalActor).items())
+                .extracting(row -> row.request().id()).containsExactly(sent.id());
         var approved = workflow.act(employee,sent.id(),action(assigned.version(),Operation.APPROVE),finalActor);
         assertThat(approved.status()).isEqualTo("APPROVED");
         assertThat(id("select count(*) from approval_decisions where request_id=?",sent.id())).isEqualTo(2);
@@ -1380,6 +1387,15 @@ class LeavePolicyIntegrationTests {
         mvc.perform(get(url).with(user(reader)).param("limit","101")).andExpect(status().isBadRequest());
         mvc.perform(get(url).with(user(reader)).param("from",gap).param("to",TODAY.toString()))
                 .andExpect(status().isBadRequest());
+        String workspace = "/api/leave/management-requests";
+        mvc.perform(get(workspace).with(user(reader)).param("limit","1")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.counts.visible").value(2))
+                .andExpect(jsonPath("$.items[0].request.id").value(second.id()))
+                .andExpect(jsonPath("$.items[0].employee.name").isEmpty())
+                .andExpect(jsonPath("$.nextBeforeId").value(second.id()));
+        mvc.perform(get(workspace).with(user(reader)).param("search",first.requestCode()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.counts.visible").value(1))
+                .andExpect(jsonPath("$.items[0].request.id").value(first.id()));
     }
 
     @Test void requestHistoryRequiresScopeAndProtectedPermission() throws Exception {
@@ -1390,6 +1406,7 @@ class LeavePolicyIntegrationTests {
         String self = member();
         grant(self,"SELF","leave.view");
         mvc.perform(get(url).with(user(self))).andExpect(status().isForbidden());
+        mvc.perform(get("/api/leave/management-requests").with(user(self))).andExpect(status().isForbidden());
         var reader = authorized("leave.view");
         mvc.perform(get("/api/leave/employees/"+employee(true)+"/requests/"+pending.id()).with(user(reader)))
                 .andExpect(status().isNotFound());

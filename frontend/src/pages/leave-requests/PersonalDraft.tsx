@@ -33,26 +33,33 @@ const initialRow = { key: 0, date: "", unit: "" };
 const expand = ({ date, unit }: Slot) =>
   (unit === "DAY" ? ["MORNING_SHIFT","AFTERNOON_SHIFT"] : [unit]).map((slot) => date + "/" + slot);
 
-export function PersonalDraft({ detail, employee, revision, close, done }: Context & {
+export function PersonalDraft({ detail, employee, revision, close, done, management, employeeLabel }: Context & {
   detail?: Details;
   close: () => void;
 }) {
-  const { data, state } = useData<DraftContext>("/api/me/leave/request-context",revision);
-  if (data) return <Editor context={data} detail={detail} employee={employee} close={close} done={done} />;
+  const endpoint = management ? "/api/leave/employees/" + employee + "/request-context" : "/api/me/leave/request-context";
+  const { data, state } = useData<DraftContext>(endpoint,revision);
+  const title = detail ? "Sửa đơn nghỉ" : management ? "Tạo đơn nghỉ thay" : "Tạo đơn nghỉ";
+  const dialogClass = management ? "management-leave-dialog" : "personal-leave-dialog";
+  if (data) return <Editor context={data} detail={detail} employee={employee} close={close} done={done}
+    title={title} dialogClass={dialogClass} target={management ? employeeLabel ?? "Nhân viên #" + employee : undefined} />;
   return (
-    <Modal title={detail ? "Sửa đơn nghỉ" : "Tạo đơn nghỉ"} containerClassName="personal-leave-dialog"
+    <Modal title={title} containerClassName={dialogClass}
       onClose={close}>
       <div className="personal-leave-form">{state}</div>
     </Modal>
   );
 }
 
-function Editor({ context, detail, employee, close, done }: {
+function Editor({ context, detail, employee, close, done, title, dialogClass, target }: {
   context: DraftContext;
   detail?: Details;
   employee: number;
   close: () => void;
   done: Context["done"];
+  title: string;
+  dialogClass: string;
+  target?: string;
 }) {
   const [rows,setRows] = useState<Row[]>(() => detail?.shifts.map((shift,index) =>
     ({ key: index, date: shift.date, unit: shift.unit })) ?? [initialRow]);
@@ -154,13 +161,14 @@ function Editor({ context, detail, employee, close, done }: {
   }
 
   return (
-    <Modal title={detail ? "Sửa đơn nghỉ" : "Tạo đơn nghỉ"} containerClassName="personal-leave-dialog" onClose={finishClose}>
+    <Modal title={title} containerClassName={dialogClass} onClose={finishClose}>
     <form className="personal-leave-form" onSubmit={(event) => {
       event.preventDefault();
       const submitter = (event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null;
       void run(submitter?.value === "submit" ? "submit" : "save");
     }}>
       {id && <p className="personal-leave-reference">{saved?.requestCode ?? detail?.request.requestCode}</p>}
+      {target && <dl className="personal-leave-facts"><div><dt>Nhân viên</dt><dd>{target}</dd></div></dl>}
       <fieldset className="personal-leave-editor-fields" disabled={busy || Boolean(retry)}>
         <label>Loại nghỉ
           <select aria-label="Loại nghỉ" value={leaveType} onChange={(event) => { setType(event.target.value); setError(""); }} required>
@@ -170,11 +178,11 @@ function Editor({ context, detail, employee, close, done }: {
             </option>)}
           </select>
         </label>
-        {leaveType === "ANNUAL_LEAVE" && <div className="personal-leave-estimate" aria-label="Quỹ phép đã ghi nhận">
+        {!target && leaveType === "ANNUAL_LEAVE" && <div className="personal-leave-estimate" aria-label="Quỹ phép đã ghi nhận">
           {annual.map((year) => <p key={year.yearStart}>{leaveYearLabel(year)} · {year.closed ? "Đã chốt" : "Khả dụng " + days(year.available)}</p>)}
           {(!annual.length || annualMissing) && <p>Chưa có quỹ phép cho ít nhất một kỳ đã chọn.</p>}
         </div>}
-        {leaveType === "COMPENSATORY_LEAVE" && (
+        {!target && leaveType === "COMPENSATORY_LEAVE" && (
           <p className="personal-leave-estimate">{context.compensatorySeconds === null ? "Chưa có sổ nghỉ bù."
             : "Nghỉ bù khả dụng " + compDuration(context.compensatorySeconds) + "."} Thời lượng trừ theo ca làm việc.</p>
         )}
@@ -210,7 +218,7 @@ function Editor({ context, detail, employee, close, done }: {
         </section>
         <dl className="personal-leave-facts" aria-label="Tổng số ngày">
           <div><dt>Tổng số ngày đề nghị</dt><dd>{complete && validSlots && !duplicate ? days(total) : "—"}</dd></div>
-          {leaveType === "ANNUAL_LEAVE" && complete && validSlots && !duplicate && !annualMissing && annual.filter(year => !year.closed)
+          {!target && leaveType === "ANNUAL_LEAVE" && complete && validSlots && !duplicate && !annualMissing && annual.filter(year => !year.closed)
             .map((year) => {
               const requested = rows.filter((row) => year.yearStart <= row.date && row.date < year.nextYearStart)
                 .reduce((sum,row) => sum + (row.unit === "DAY" ? 1 : .5),0);
@@ -223,6 +231,7 @@ function Editor({ context, detail, employee, close, done }: {
       </fieldset>
       {error && <Alert>{error}</Alert>}
       <p>Lưu nháp chưa giữ chỗ. Khi gửi, hệ thống kiểm tra lại ca, thời hạn và số dư.</p>
+      {target && <p>Đơn tạo thay vẫn đi qua các bước duyệt theo nghiệp vụ. Người tạo thay không được tự duyệt.</p>}
       <div className="ws-tools personal-leave-editor-actions">
         <button type="button" className="button button-secondary" data-cancel disabled={busy} onClick={finishClose}>Hủy</button>
         {retry !== "submit" && <button type="submit" value="save" className="button button-secondary" disabled={busy}>

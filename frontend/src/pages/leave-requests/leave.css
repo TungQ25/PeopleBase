@@ -274,6 +274,75 @@
   width: min(640px, 100%);
 }
 
+.management-leave-dialog .modal {
+  width: min(680px, 100%);
+}
+
+.management-leave-cards,
+.management-leave-filters {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.management-leave-cards {
+  margin: 0;
+}
+
+.management-leave-cards .panel {
+  padding: 12px;
+}
+
+.management-leave-cards dt {
+  color: var(--muted);
+}
+
+.management-leave-cards dd {
+  margin: 4px 0 0;
+  font-size: 1.45rem;
+  font-weight: 600;
+}
+
+.management-leave-filters {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  align-items: end;
+}
+
+.management-leave-filters > fieldset {
+  grid-column: span 2;
+}
+
+.management-leave-filters :is(label,fieldset) {
+  min-width: 0;
+}
+
+.management-leave-requests table {
+  min-width: 780px;
+}
+
+.management-leave-requests td {
+  white-space: normal;
+}
+
+.management-leave-requests td small {
+  display: block;
+  color: var(--muted);
+}
+
+.management-leave-requests .personal-leave-code {
+  min-width: 130px;
+  max-width: 168px;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 1180px) {
+  .management-leave-filters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+@media (max-width: 700px) {
+  .management-leave-cards, .management-leave-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
 .personal-leave-action .modal {
   width: min(540px, 100%);
 }

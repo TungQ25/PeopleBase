@@ -3,13 +3,7 @@ import { timestamp } from "../../utils/localDateTime";
 import { days } from "../leave-balances/annualData";
 import { compDuration } from "../leave-balances/compensatoryData";
 import { date } from "../my-attendance/format";
-import { operations, statuses, types, units, type Details, type Shift } from "./data";
-
-const stepLabels: Record<string,string> = {
-  MANAGER: "Quản lý",
-  HR: "Nhân sự",
-  CEO_MANAGER_HR: "Quản lý và nhân sự",
-};
+import { leaveYearLabel, operations, statuses, stepLabels, types, units, type Details, type Shift } from "./data";
 
 function ShiftTable({ title, shifts }: { title: string; shifts: Shift[] }) {
   return (
@@ -29,7 +23,7 @@ function ShiftTable({ title, shifts }: { title: string; shifts: Shift[] }) {
   );
 }
 
-export function PersonalDetailContent({ data, creator }: { data: Details; creator?: string | null }) {
+export function PersonalDetailContent({ data, creator, employee }: { data: Details; creator?: string | null; employee?: string }) {
   const request = data.request;
   const submitted = data.events.find((event) => event.workflowId === request.id && event.operation === "SUBMIT");
   const decisions = data.decisions.filter((decision) => decision.workflowId === request.id);
@@ -40,9 +34,11 @@ export function PersonalDetailContent({ data, creator }: { data: Details; creato
     <>
       <dl className="personal-leave-facts">
         <div><dt>Mã đơn</dt><dd>{request.requestCode}</dd></div>
+        {employee && <div><dt>Nhân viên</dt><dd>{employee}</dd></div>}
         <div><dt>Loại nghỉ</dt><dd>{types[request.leaveType]}</dd></div>
         <div><dt>Trạng thái</dt><dd>{statuses[request.status]}</dd></div>
-        <div><dt>Người tạo / thời điểm</dt><dd>{data.createdByMe ? creator ?? "Bạn" : "Người tạo hộ"} · {timestamp(data.createdAt,data.timezone)}</dd></div>
+        <div><dt>{employee && !data.createdByMe ? "Thời điểm tạo" : "Người tạo / thời điểm"}</dt>
+          <dd>{data.createdByMe ? (creator ?? "Bạn") + " · " : employee ? "" : "Người tạo hộ · "}{timestamp(data.createdAt,data.timezone)}</dd></div>
         <div><dt>Số ngày đề nghị</dt><dd>{days(originalDays)}</dd></div>
         {reserved !== null && <div><dt>Đang giữ chỗ</dt><dd>{reserved}</dd></div>}
         <div><dt>Lý do nghỉ</dt><dd>{data.reason}</dd></div>
@@ -51,6 +47,17 @@ export function PersonalDetailContent({ data, creator }: { data: Details; creato
       {data.corrections.length > 0 && data.effectiveShifts.length > 0 && (
         <ShiftTable title="Ca có hiệu lực sau hiệu chỉnh" shifts={data.effectiveShifts} />
       )}
+      {employee && data.requestBalances?.map((balance) => (
+        <section key={balance.yearStart} className="personal-leave-detail-section" aria-label={"Quỹ phép năm " + leaveYearLabel(balance)}>
+          <h3>Quỹ phép năm · {leaveYearLabel(balance)}</h3>
+          <dl className="personal-leave-facts">
+            <div><dt>Đã tích lũy</dt><dd>{days(balance.earned)}</dd></div>
+            <div><dt>Đã dùng</dt><dd>{days(balance.used)}</dd></div>
+            <div><dt>Đang giữ chỗ</dt><dd>{days(balance.pending)}</dd></div>
+            <div><dt>Khả dụng</dt><dd>{days(balance.available)}</dd></div>
+          </dl>
+        </section>
+      ))}
       <section className="personal-leave-detail-section" aria-label="Lịch sử phê duyệt">
         <h3>Lịch sử phê duyệt</h3>
         {!submitted && decisions.length === 0 && !step && <p>Chưa có lịch sử phê duyệt.</p>}
@@ -61,7 +68,7 @@ export function PersonalDetailContent({ data, creator }: { data: Details; creato
             {decision.reason && " · " + decision.reason}</p>
         ))}
         {step && <p>{stepLabels[step.code] ?? step.code} · {statuses[request.status]}
-          {step.assigned ? " · Đã phân công người duyệt" : " · Chưa phân công người duyệt"}</p>}
+          {step.assigned ? employee ? " · Tài khoản #" + step.assigned : " · Đã phân công người duyệt" : " · Chưa phân công người duyệt"}</p>}
         {step?.blocked && <Alert type="warning">Bước duyệt đang chờ xử lý điều kiện phân công.</Alert>}
       </section>
       <section className="personal-leave-detail-section" aria-label="Lịch sử rút và hủy">
