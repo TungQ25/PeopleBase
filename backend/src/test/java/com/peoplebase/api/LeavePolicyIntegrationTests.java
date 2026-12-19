@@ -992,6 +992,7 @@ class LeavePolicyIntegrationTests {
 
     @Test void targetWithdrawsDelegatedDraftViaHttp() throws Exception {
         String owner = member();
+        long role = grant(owner,"SELF","leave.create");
         long employee = id("select employee_id from user_accounts where username=?",owner);
         shifts(employee,false,TODAY);
         var draft = requests.save(employee,null,draft(Type.UNPAID_LEAVE,new Detail(TODAY,Unit.MORNING_SHIFT)),OWNER);
@@ -1001,6 +1002,11 @@ class LeavePolicyIntegrationTests {
                 """.formatted(UUID.randomUUID(),draft.version());
         mvc.perform(post(path).with(user(member())).contentType("application/json").content(body))
                 .andExpect(status().isForbidden());
+        jdbc.update("update account_roles set valid_to=CURRENT_TIMESTAMP,revoked_by_id=? where role_id=?",ownerId,role);
+        mvc.perform(post(path).with(user(owner)).contentType("application/json").content(body))
+                .andExpect(status().isForbidden());
+        assertThat(id("select count(*) from workflow_requests where id=? and status='DRAFT' and version=?",draft.id(),draft.version())).isOne();
+        grant(owner,"SELF","leave.create");
         mvc.perform(post(path).with(user(owner)).contentType("application/json").content(body))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CANCELLED"));
         assertThat(id("select count(*) from leave_balance_transactions where employee_id=?",employee)).isZero();
