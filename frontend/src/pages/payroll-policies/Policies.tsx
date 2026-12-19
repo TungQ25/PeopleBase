@@ -37,7 +37,8 @@ function Workspace() {
     ...(can("payroll.view_plan_assignment", nonSelfScopes) ? ["Phân bổ"] : []),
     ...(policy ? ["Quy đổi công"] : []),
     ...(policy || compensation ? ["Phụ cấp"] : []),
-    ...(policy ? ["Căn cứ OT", "Chính sách lương"] : []),
+    ...(policy || previewAllowance ? ["Căn cứ OT"] : []),
+    ...(policy ? ["Chính sách lương"] : []),
   ];
   const [tab, select] = useState(tabs[0]);
   const [selected, open] = useState<string>();

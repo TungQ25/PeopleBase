@@ -3,8 +3,14 @@ package com.peoplebase.api.payroll.service;
 import com.peoplebase.api.common.exception.BusinessRuleException;
 import com.peoplebase.api.payroll.dto.PayrollOvertimeDtos.*;
 import com.peoplebase.api.payroll.repository.PayrollOvertimeSourceStore;
+import com.peoplebase.api.payroll.repository.PayrollOvertimeSourceStore.ApprovedInterval;
+import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -15,6 +21,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
 public class PayrollOvertimeQueryService {
     private final PayrollOvertimeFoundation access;
+    private final CompensationFoundation compensation;
     private final PayrollOvertimeReconciliationService reconciliation;
     private final PayrollOvertimeBasisService hourly;
     private final PayrollOvertimeSourceStore store;
@@ -42,6 +49,50 @@ public class PayrollOvertimeQueryService {
         var policy = result.policy();
         return new Basis(period, employee, policy.basisId(), policy.basisVersion(), policy.componentCodes(),
                 result.actualSeconds(), result.earnedAmount(), result.hourlyRate(), result.blockers());
+    }
+
+    public PayPreview payPreview(long period, long employee, String username) {
+        var context = access.view(username, period, employee);
+        var target = context.authority().target();
+        compensation.view(username, target);
+
+        var basis = hourly.resolve(context);
+        var report = reconciliation.reconcile(context, basis::blockers);
+        var approved = store.approvedIntervals(employee, target.from(), target.to()).stream()
+                .collect(Collectors.toMap(ApprovedInterval::detailId, Function.identity()));
+        var blockers = new LinkedHashSet<>(report.blockers());
+        boolean hasReady = report.entries().stream().anyMatch(e -> e.status() == PayrollOvertimeReconciliationService.Status.READY);
+        if (!hasReady && blockers.isEmpty()) blockers.add("OT_NO_ELIGIBLE_PAID_SOURCE");
+        var rows = report.entries().stream().map(entry -> {
+            var check = entry.evaluation().posting();
+            var detail = check.source().detail();
+            var interval = approved.get(detail.detailId());
+            var confirmation = detail.current();
+            var multiplier = entry.evaluation().multiplier();
+            String outcome = confirmation == null ? null : "CONFIRMED_NO_OVERTIME".equals(confirmation.status())
+                    ? confirmation.status() : confirmation.outcome();
+            String amount = null;
+            if (blockers.isEmpty() && entry.status() == PayrollOvertimeReconciliationService.Status.READY)
+                amount = amountText(PayrollEarningsCalculator.paidOvertimeAmount(
+                        confirmation.seconds(), basis.hourlyRate(), multiplier));
+            return new PreviewRow(detail.requestId(), interval.requestStatus(), detail.detailId(), detail.workDate(),
+                    detail.dayContext(), detail.policyId(), detail.policyRevision(),
+                    confirmation == null ? null : confirmation.windowId(),
+                    confirmation == null ? null : confirmation.version(), amountText(interval.seconds()),
+                    confirmation == null ? null : amountText(confirmation.seconds()),
+                    outcome, amountText(multiplier),
+                    entry.status().name(), amount, entry.blockers());
+        }).toList();
+        String total = blockers.isEmpty() ? rows.stream().map(PreviewRow::amount).filter(Objects::nonNull)
+                .map(BigDecimal::new).reduce(BigDecimal.ZERO, BigDecimal::add).toPlainString() : null;
+        return new PayPreview(period, employee, target.from(), target.to().minusDays(1),
+                context.basis().basisId(), context.basis().basisVersion(), context.basis().componentCodes(),
+                amountText(basis.actualSeconds()), amountText(basis.earnedAmount()), amountText(basis.hourlyRate()),
+                total, rows, List.copyOf(blockers));
+    }
+
+    private static String amountText(BigDecimal value) {
+        return value == null ? null : value.stripTrailingZeros().toPlainString();
     }
 
     public History history(long period, long employee, LocalDate date, Long beforeId, int limit, String username) {

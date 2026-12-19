@@ -1029,7 +1029,7 @@ class ManualAttendanceIntegrationTests {
     }
 
     @Test
-    void payrollOvertimeProtectsInteriorDateAndRejectsUnverifiedBasis() {
+    void payrollOvertimeProtectsInteriorDateAndRejectsUnverifiedBasis() throws Exception {
         long period = openSalaryPeriod();
         long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
         var mid = LocalDate.of(2031, 2, 12);
@@ -1040,9 +1040,14 @@ class ManualAttendanceIntegrationTests {
         grant(actor, "ORGANIZATION", PayrollOvertimeFoundation.VIEW);
         assertThatThrownBy(() -> tx().execute(s -> payrollOvertime.view(actor, period, employee)))
                 .isInstanceOf(AccessDeniedException.class);
+        grant(actor, "ORGANIZATION", CompensationFoundation.VIEW);
+        mvc.perform(get(overtimePayPreviewPath(period, employee)).with(user(actor))).andExpect(status().isForbidden());
         grant(actor, "ORGANIZATION", CompensationFoundation.VIEW_PROTECTED);
         var context = tx().execute(s -> payrollOvertime.view(actor, period, employee));
         assertThat(context.authority().protectedGrant()).isNotNull();
+        mvc.perform(get(overtimePayPreviewPath(period, employee)).with(user(actor)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.amount").doesNotExist())
+                .andExpect(jsonPath("$.blockers[0]").value("OT_NO_ELIGIBLE_PAID_SOURCE"));
         long invalid = id("""
                 insert into overtime_basis_policies(version_no,effective_period,basis_component_codes,
                     decision_asset_id,approved_by_id,approved_at)
@@ -1052,6 +1057,7 @@ class ManualAttendanceIntegrationTests {
         long bad = salaryPeriods.create(new Create("BAD", "2031-02", policy, mid.plusMonths(1), "Legacy"), OWNER).id();
         assertThatThrownBy(() -> tx().execute(s -> payrollOvertime.view(actor, bad, employee)))
                 .isInstanceOf(ConflictException.class);
+        mvc.perform(get(overtimePayPreviewPath(bad, employee)).with(user(actor))).andExpect(status().isConflict());
     }
 
     @Test
@@ -4352,6 +4358,10 @@ class ManualAttendanceIntegrationTests {
         if(multiple) start.datesUntil(end).filter(d->d.getDayOfWeek()!=DayOfWeek.SUNDAY && !d.equals(workDate))
                 .forEach(d->calculations.calculate(secondEmployee,new CalculateRequest(d,"Second month final source"),OWNER));
         periodService.review(attendance,new StartReview(0L,"Review"),OWNER);
+        String overtimePreview = overtimePayPreviewPath(salary, employee);
+        if (!managed) mvc.perform(get(overtimePreview).with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.amount").doesNotExist()).andExpect(jsonPath("$.rows[0].amount").doesNotExist())
+                .andExpect(jsonPath("$.blockers").value(org.hamcrest.Matchers.hasItem("MISSING_FINALIZED_ATTENDANCE")));
         periodService.finalizePeriod(attendance,new FinalizeRequest(1L,"Finalize"),OWNER);
         if(managed) {
             var bonus=bonusFixture(employee,reviewer,kpiApprover);
@@ -4368,12 +4378,13 @@ class ManualAttendanceIntegrationTests {
             payrollInputs.enterDeductions(salary,new EnterDeductions(secondEmployee,0,BigDecimal.ZERO,BigDecimal.ZERO,BigDecimal.ZERO,BigDecimal.ZERO,"Second confirmed statement"),OWNER);
             inputConfirmations.deductions(salary,1,new ConfirmInput(secondEmployee,true,true),OWNER);
         }
-        var seal=inputLocks.change(salary,com.peoplebase.api.payroll.service.PayrollInputLockFoundation.Action.LOCK,
-                new PayrollInputLockDtos.Change(0,"Lock historical source"),OWNER);
         int standard=Math.toIntExact(start.datesUntil(end).filter(d->d.getDayOfWeek()!=DayOfWeek.SUNDAY).count()*240);
         var expectedSalary=BigDecimal.valueOf(5760000L*(compLeave?480:240)).divide(BigDecimal.valueOf(standard),0,java.math.RoundingMode.HALF_UP);
         var expectedHourly=expectedSalary.divide(BigDecimal.valueOf(4),0,java.math.RoundingMode.HALF_UP);
         var expectedOt=expectedHourly.multiply(BigDecimal.valueOf(2));
+        assertOvertimePayPreview(overtimePreview, expectedSalary, expectedHourly, expectedOt, request, compLeave, reviewer);
+        var seal=inputLocks.change(salary,com.peoplebase.api.payroll.service.PayrollInputLockFoundation.Action.LOCK,
+                new PayrollInputLockDtos.Change(0,"Lock historical source"),OWNER);
         var preview=calculationEngine.preview(salary,1,OWNER);
         assertThat(preview.result().gross()).isEqualByComparingTo(expectedSalary.multiply(BigDecimal.valueOf(multiple?2:1)).add(expectedOt).add(managed?BigDecimal.valueOf(100000):BigDecimal.ZERO));
         if(managed) {
@@ -4528,6 +4539,39 @@ class ManualAttendanceIntegrationTests {
         assertThat(payslipPublications.download(period,employee,1,4,"Authorized delivery preparation",OWNER)).isNotEmpty();
         assertThat(jdbc.queryForObject("select status from user_accounts where username=?",String.class,ownAccount)).isEqualTo("DISABLED");
         assertThat(count("select count(*) from audit_logs where action='PAYSLIP_SELF_DOWNLOAD'")).isEqualTo(2);
+    }
+
+    private static String overtimePayPreviewPath(long period, long employee) {
+        return "/api/payroll/periods/" + period + "/employees/" + employee + "/overtime-sources/pay-preview";
+    }
+
+    private void assertOvertimePayPreview(String path, BigDecimal wage, BigDecimal hourly, BigDecimal overtime,
+                                          long request, boolean compLeave, String actor) throws Exception {
+        long audit = count("select count(*) from audit_logs");
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        grant(actor, "ORGANIZATION", PayrollOvertimeFoundation.VIEW);
+        mvc.perform(get(path).with(user(actor))).andExpect(status().isForbidden());
+        grant(actor, "SELF", CompensationFoundation.VIEW);
+        mvc.perform(get(path).with(user(actor))).andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", CompensationFoundation.VIEW);
+        var result = mvc.perform(get(path).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.actualSeconds").value("14400"))
+                .andExpect(jsonPath("$.earnedAmount").value(wage.toPlainString()))
+                .andExpect(jsonPath("$.hourlyRate").value(hourly.toPlainString()))
+                .andExpect(jsonPath("$.amount").value(overtime.toPlainString()))
+                .andExpect(jsonPath("$.rows[0].requestId").value(request))
+                .andExpect(jsonPath("$.rows[0].approvedSeconds").value("3600"))
+                .andExpect(jsonPath("$.rows[0].confirmedSeconds").value("3600"))
+                .andExpect(jsonPath("$.rows[0].confirmationVersion").value(1))
+                .andExpect(jsonPath("$.rows[0].multiplier").value("2"))
+                .andExpect(jsonPath("$.rows[0].amount").value(overtime.toPlainString()))
+                .andExpect(jsonPath("$.blockers").isEmpty());
+        if (compLeave) result.andExpect(jsonPath("$.rows[1].status").value("EXCLUDED"))
+                .andExpect(jsonPath("$.rows[1].amount").doesNotExist());
+        assertThat(count("select count(*) from payroll_runs")).isZero();
+        assertThat(count("select count(*) from payroll_earning_claims")).isZero();
+        assertThat(count("select count(*) from payroll_source_snapshots")).isZero();
+        assertThat(count("select count(*) from audit_logs")).isEqualTo(audit);
     }
 
     private static String salaryPreviewPath(long period, long employee) {

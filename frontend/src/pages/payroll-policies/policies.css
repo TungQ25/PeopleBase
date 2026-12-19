@@ -121,6 +121,12 @@
 .pp-preview-segments small { display: block; color: var(--muted); margin: 4px 0 10px; }
 .pp-preview-segments .pp-preview-facts { grid-template-columns: repeat(3,minmax(0,1fr)); }
 .pp-allowance-form { display: grid; gap: 12px; }
+.pp-policy-version { display: block; min-width: 0; padding: 14px; }
+.pp-policy-version select { max-width: min(100%, 540px); }
+.pp-policy-version > .pp-catalog-facts { padding: 12px 0 0; }
+.pp-ot-source-table { min-width: 520px; }
+.pp-ot-source-table td, .pp-ot-source-table th { white-space: normal; }
+.pp-ot-source-table small { display: block; color: var(--muted); }
 .pp-work-policy > form.ws-tools > label { flex: 0 1 240px; }
 .pp-work-rules { width: 100%; }
 .pp-work-rules th { text-align: left; }
@@ -134,4 +140,5 @@
 @media (max-width: 580px) {
   .pp-catalog-filters { grid-template-columns: minmax(0,1fr); }
   .pp-allowance-form .pp-assignment-form-grid { grid-template-columns: minmax(0,1fr); }
+  .pp-allowance-form .pp-preview-controls { grid-template-columns: minmax(0,1fr); }
 }

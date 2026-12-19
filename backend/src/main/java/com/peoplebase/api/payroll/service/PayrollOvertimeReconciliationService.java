@@ -29,10 +29,14 @@ public class PayrollOvertimeReconciliationService {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Result reconcile(String username, long period, long employee) {
         var context = access.view(username, period, employee);
+        return reconcile(context, () -> basis.blockers(context));
+    }
+
+    Result reconcile(PayrollOvertimeFoundation.Context context, Supplier<List<String>> basisCheck) {
         var target = context.authority().target();
         var checked = eligibility.evaluate(PayrollOvertimePostingService.validate(sources.resolve(context)));
-        var claims = store.claims(employee, target.from(), target.to());
-        return reconcile(checked, claims, () -> basis.blockers(context));
+        var claims = store.claims(target.employeeId(), target.from(), target.to());
+        return reconcile(checked, claims, basisCheck);
     }
 
     // Organization coverage is checked by PayrollReadinessService before resolving any employee.
