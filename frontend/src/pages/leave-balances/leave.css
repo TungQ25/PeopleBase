@@ -27,11 +27,6 @@
   font-weight: 600;
 }
 
-.leave .page-tabs > button:disabled {
-  color: var(--muted);
-  opacity: .6;
-  cursor: default;
-}
 
 .leave-types {
   display: grid;
@@ -203,6 +198,48 @@
   border-radius: 9px;
   background: var(--canvas);
   color: var(--muted);
+}
+
+.reconciliation-employee {
+  min-width: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.leave-reconciliation .leave-assignment-filters {
+  align-items: start;
+}
+
+.reconciliation-search {
+  display: flex;
+  gap: 8px;
+}
+
+.reconciliation-search > input {
+  min-width: 0;
+}
+
+.am-detail .reconciliation-checkbox {
+  display: flex;
+  align-items: center;
+}
+
+.leave .am-detail .reconciliation-checkbox input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  margin: 0;
+}
+
+.carry-cards {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+@media (max-width: 560px) {
+  .carry-cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 @media (max-width: 560px) {

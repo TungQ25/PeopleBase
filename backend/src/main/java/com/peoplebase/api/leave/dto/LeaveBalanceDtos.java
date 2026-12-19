@@ -57,4 +57,19 @@ public final class LeaveBalanceDtos {
     public record AnnualWorkspace(AnnualEmployee employee, LocalDate businessDate, String timezone, LocalDate yearStart,
             LocalDate nextYearStart, AnnualPolicy policy, String initializationBlocker, boolean canAdjust,
             Balance balance, List<AnnualEntry> entries, AnnualOpening opening) {}
+
+    public record ReviewSubject(AnnualEmployee employee, LocalDate businessDate, String timezone) {}
+    public record AccrualPolicy(String code, int revisionNo, BigDecimal annualDays, BigDecimal monthlyDays) {}
+    public record ReviewDecision(String outcome, LocalDate yearStart, LocalDate basisDate, Instant recordedAt, long actorId, String reason,
+            Long entryNo, BigDecimal availableBefore, BigDecimal availableAfter, BigDecimal scheduledDays,
+            BigDecimal qualifyingDays, Long evidenceAssetId, String policyCode, Integer policyRevision) {}
+    public record MonthlyReview(ReviewSubject subject, LocalDate month, LocalDate yearStart, LocalDate basisDate,
+            LocalDate actualJoinDate, LocalDate lastWorkingDate, AccrualPolicy policy, String state, boolean canRecord,
+            List<ReviewDecision> history) {}
+
+    public record CarryTerms(String policyCode, int revisionNo, BigDecimal sourceAvailable, BigDecimal cap, BigDecimal initialCarry) {}
+    public record PriorYearReserve(BigDecimal pending, BigDecimal consumed, BigDecimal released,
+            BigDecimal releasedToTarget, BigDecimal correctedToTarget) {}
+    public record CarryReview(ReviewSubject subject, LocalDate targetStart, LocalDate sourceStart, LocalDate sourceEnd,
+            String state, boolean canRecord, CarryTerms terms, PriorYearReserve reserve, List<ReviewDecision> history) {}
 }

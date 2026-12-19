@@ -1,11 +1,9 @@
 import { useState } from "react";
 import { Alert, EmptyState, Pagination, TableScroll } from "../../components/Common";
-import { useAuth } from "../../context/AuthContext";
 import { timestamp } from "../../utils/localDateTime";
 import { useData } from "../my-attendance/data";
 import { date, nextDate } from "../my-attendance/format";
 import { AnnualAdjustment } from "./AnnualDialogs";
-import { AnnualMovements } from "./AnnualMovements";
 import { employeeLabel } from "./assignmentData";
 import { annualIssueLabels, annualUrl, days, signedDays, type AnnualEntry, type AnnualSelection, type AnnualWorkspace } from "./annualData";
 import type { Props } from "./Policies";
@@ -17,12 +15,12 @@ const kinds: Record<string, string> = {
   REVERSAL: "Bút toán đảo", CANCELLATION_REFUND: "Hoàn do hủy đơn",
 };
 
-export function AnnualAccount({ selection, revision, done, back, initialize }: Props & {
+export function AnnualAccount({ selection, revision, done, back, initialize, reconcile }: Props & {
   selection: AnnualSelection;
   back: () => void;
   initialize: () => void;
+  reconcile: () => void;
 }) {
-  const { account } = useAuth();
   const { data, state } = useData<AnnualWorkspace>(annualUrl(selection) + "/workspace", revision);
   const [action, edit] = useState<AnnualEntry | "new">();
   const [page, turn] = useState(0);
@@ -130,8 +128,7 @@ export function AnnualAccount({ selection, revision, done, back, initialize }: P
                   ))}
                 </ul>
               </section>
-              {!balance.closed && account?.employeeId !== selection.id &&
-                <AnnualMovements selection={selection} done={saved} />}
+              <div><button type="button" className="button button-secondary" onClick={reconcile}>Đối soát năm phép</button></div>
               {data.canAdjust && action && (
                 <AnnualAdjustment workspace={data} balance={balance} entry={action === "new" ? undefined : action}
                   close={() => edit(undefined)} done={saved} />

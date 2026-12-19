@@ -56,6 +56,7 @@ public class LeaveBalanceService {
 
     private record Posting(LeavePolicyGuard.Command context, Account account, Command input, String operation) {}
     private record Initialization(AnnualPolicy policy, String blocker, LocalDate basis) {}
+    private record AccrualBasis(LocalDate date, LocalDate join, LocalDate lastWorkingDate, Long departureId, String issue) {}
 
     @Transactional(readOnly=true, isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public Balance balance(Long employee, LocalDate start, String username) {
@@ -255,35 +256,47 @@ public class LeaveBalanceService {
         }
     }
 
+    private void validateMonth(LocalDate month) {
+        if (month.getDayOfMonth()!=1 || month.getYear()<1 || month.getYear()>9999)
+            throw new BusinessRuleException("Tháng phải bắt đầu từ ngày 01.");
+    }
+
+    private AccrualBasis accrualBasis(Employee employee, LocalDate month) {
+        var end = month.plusMonths(1).minusDays(1);
+        var join = employee.getActualJoinDate();
+        var dates = sources.approvedLastWorkingDates(employee.getId());
+        if (join == null || dates.size()>1 || (!dates.isEmpty() && dates.getFirst().getLastWorkingDate()==null)
+                || (dates.isEmpty() && employee.getStatus()==EmployeeStatus.RESIGNED)
+                || sources.hasUnpublishedPlan(employee.getId(), end))
+            return new AccrualBasis(end, join, null, null, "ISSUE_EMPLOYMENT");
+        var last = dates.isEmpty() ? null : dates.getFirst().getLastWorkingDate();
+        var basis = last != null && last.isBefore(end) ? last : end;
+        String issue = basis.isBefore(month) || basis.isBefore(join) || isCeo(employee.getId(), basis)
+                ? "OUTSIDE_EMPLOYMENT" : null;
+        return new AccrualBasis(basis, join, last, dates.isEmpty() ? null : dates.getFirst().getRequestId(), issue);
+    }
+
     private Decision accrue(Posting post, Accrue input) {
         var ctx = post.context();
         var month = input.month();
-        if (month.getDayOfMonth()!=1 || month.getYear()<1 || month.getYear()>9999)
-            throw new BusinessRuleException("Tháng phải bắt đầu từ ngày 01.");
+        validateMonth(month);
         var end = month.plusMonths(1).minusDays(1);
         if (!end.isBefore(ctx.time().date())) throw new BusinessRuleException("Chưa kết thúc tháng tích lũy.");
         if (post.account().rows().stream().anyMatch(row -> month.equals(row.getAccrualMonth())))
             throw new ConflictException("Tháng đã được ghi nhận.");
         var employee = em.find(Employee.class, ctx.employee());
         em.refresh(employee);
-        var join = employee.getActualJoinDate();
-        var dates = sources.approvedLastWorkingDates(ctx.employee());
-        if (join == null || dates.size()>1 || (!dates.isEmpty() && dates.getFirst().getLastWorkingDate()==null)
-                || (dates.isEmpty() && employee.getStatus()==EmployeeStatus.RESIGNED)
-                || sources.hasUnpublishedPlan(ctx.employee(), end)) {
-            requireBasis(post,end);
-            return finish(post, end, "ISSUE_EMPLOYMENT", null, Map.of("month",month.toString()));
-        }
-        var last = dates.isEmpty() ? null : dates.getFirst().getLastWorkingDate();
-        var basis = last != null && last.isBefore(end) ? last : end;
-        if (basis.isBefore(month) || basis.isBefore(join) || isCeo(ctx.employee(), basis))
+        var context = accrualBasis(employee, month);
+        var basis = context.date();
+        if ("OUTSIDE_EMPLOYMENT".equals(context.issue()))
             throw new BusinessRuleException("Tháng nằm ngoài thời gian được xét phép.");
         requireBasis(post, basis);
+        if (context.issue() != null) return finish(post,basis,context.issue(),null,Map.of("month",month.toString()));
         var data = new LinkedHashMap<String,String>();
         data.put("month",month.toString());
-        data.put("join",join.toString());
-        data.put("lastWorkingDate",Objects.toString(last,"OPEN"));
-        if (!dates.isEmpty()) data.put("resignationId",dates.getFirst().getRequestId().toString());
+        data.put("join",context.join().toString());
+        data.put("lastWorkingDate",Objects.toString(context.lastWorkingDate(),"OPEN"));
+        if (context.departureId() != null) data.put("resignationId",context.departureId().toString());
         var assignment = source(ctx.employee(), basis);
         if (assignment.isEmpty()) return finish(post,basis,"ISSUE_POLICY",null,data);
         var a = assignment.get();
@@ -295,7 +308,7 @@ public class LeaveBalanceService {
         var qualifying = input.qualifyingDays();
         if (scheduled==null || qualifying==null || !journal.evidence(input.evidenceAssetId(), ctx.actor().accountId()))
             return finish(post,basis,"ISSUE_EVIDENCE",null,data);
-        var first = join.isAfter(month) ? join : month;
+        var first = context.join().isAfter(month) ? context.join() : month;
         long possible = first.datesUntil(basis.plusDays(1)).filter(d -> d.getDayOfWeek().getValue()!=7).count();
         long normal = month.datesUntil(end.plusDays(1)).filter(d -> d.getDayOfWeek().getValue()!=7).count();
         if (!halfDay(scheduled) || !halfDay(qualifying) || scheduled.compareTo(valueOf(normal))>0
@@ -383,6 +396,91 @@ public class LeaveBalanceService {
             var check = checks.status(a.getId());
             return check.issue()==null && !"PENDING".equals(check.status());
         });
+    }
+
+    @Transactional(readOnly=true, isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public MonthlyReview monthlyReview(Long id, LocalDate month, String username) {
+        validateMonth(month);
+        var actor = guard.access(username, ADMIN);
+        guardHistoryDate(actor, id, month);
+        var subject = reviewSubject(actor, id);
+        if (!month.plusMonths(1).minusDays(1).isBefore(subject.businessDate()))
+            return new MonthlyReview(subject, month, null, null, null, null, null, "MONTH_OPEN", false, List.of());
+        var context = accrualBasis(em.find(Employee.class, id), month);
+        guardHistoryDate(actor, id, context.date());
+        var history = reviewHistory(actor, id, null, "ACCRUAL", month);
+        var year = years.findCoveringDate(id, context.date()).orElse(null);
+        LocalDate start = year == null ? null : year.getYearStart();
+        if (start != null) guardHistoryDate(actor, id, start);
+        var policy = context.issue() == null ? source(id, context.date()).map(a -> policies.findById(a.getPolicyId()).orElseThrow())
+                .map(p -> new AccrualPolicy(p.getCode(), p.getRevisionNo(), p.getAnnualEntitlementDays(), p.getMonthlyAccrualDays()))
+                .orElse(null) : null;
+        String state;
+        if (history.stream().anyMatch(d -> d.outcome().equals("POSTED"))) state = "POSTED";
+        else if ("OUTSIDE_EMPLOYMENT".equals(context.issue())) state = context.issue();
+        else if (year == null) state = "MISSING_BALANCE";
+        else if (journal.closed(year.getId())) state = "YEAR_CLOSED";
+        else if (context.issue() != null) state = context.issue();
+        else state = policy == null ? "ISSUE_POLICY" : "READY";
+        boolean canRecord = !id.equals(actor.employeeId()) && Set.of("READY", "ISSUE_POLICY", "ISSUE_EMPLOYMENT").contains(state);
+        return new MonthlyReview(subject, month, start, context.date(), context.join(), context.lastWorkingDate(),
+                policy, state, canRecord, history);
+    }
+
+    @Transactional(readOnly=true, isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public CarryReview carryReview(Long id, LocalDate targetStart, String username) {
+        validateYear(targetStart);
+        var actor = guard.access(username, ADMIN);
+        guardHistoryDate(actor, id, targetStart);
+        var subject = reviewSubject(actor, id);
+        var end = targetStart.minusDays(1);
+        var target = years.findByEmployeeIdAndYearStart(id, targetStart).orElse(null);
+        if (target == null) return new CarryReview(subject, targetStart, null, end, "MISSING_TARGET", false, null, null, List.of());
+        if (!end.isBefore(subject.businessDate()))
+            return new CarryReview(subject, targetStart, null, end, "SOURCE_NOT_ENDED", false, null, null, List.of());
+        guardHistoryDate(actor, id, end);
+        var previous = years.findCoveringDate(id, end).orElse(null);
+        var history = reviewHistory(actor, id, target.getId(), "CARRY", null);
+        if (previous == null)
+            return new CarryReview(subject, targetStart, null, end, "MISSING_SOURCE", false, null, null, history);
+        var start = previous.getYearStart();
+        guardHistoryDate(actor, id, start);
+        var summary = summarize(id, start, actor, ADMIN, PROTECTED);
+        var frozen = journal.frozenCarry(previous.getId(), target.getId()).orElse(null);
+        if (frozen != null) {
+            // Audit and reserve outcomes refer to this closing, never the current policy or current year's quỹ.
+            summarize(id, targetStart, actor, ADMIN, PROTECTED);
+            return new CarryReview(subject, targetStart, start, end, "POSTED", false, frozen,
+                    journal.reserveReview(previous.getId(), target.getId()), history);
+        }
+        if (summary.closed() || journal.closed(target.getId()) || !summary.issues().isEmpty()) {
+            String state = summary.closed() || journal.closed(target.getId()) ? "YEAR_CLOSED" : "SOURCE_ISSUES";
+            return new CarryReview(subject, targetStart, start, end, state, false, null, null, history);
+        }
+        var terms = source(id, end).map(a -> policies.findById(a.getPolicyId()).orElseThrow())
+                .map(p -> new CarryTerms(p.getCode(), p.getRevisionNo(), summary.available(), p.getMaxCarryForwardDays(),
+                        summary.available().min(p.getMaxCarryForwardDays()))).orElse(null);
+        return new CarryReview(subject, targetStart, start, end, terms == null ? "ISSUE_POLICY" : "READY",
+                !id.equals(actor.employeeId()), terms, journal.reserveReview(previous.getId(), null), history);
+    }
+
+    private ReviewSubject reviewSubject(Access actor, Long id) {
+        var employee = em.find(Employee.class, id);
+        if (employee == null) throw new ResourceNotFoundException("Không tìm thấy nhân viên.");
+        var named = auth.canEmployee(actor, "employee.view", "employee.view_protected", id, actor.date());
+        var person = new AnnualEmployee(id, named ? employee.getEmployeeCode() : null,
+                named ? employee.getFirstName() + " " + employee.getLastName() : null);
+        var time = guard.businessTime();
+        return new ReviewSubject(person, time.date(), time.timezone());
+    }
+
+    private List<ReviewDecision> reviewHistory(Access actor, Long employee, Long year, String operation, LocalDate month) {
+        var rows = journal.reviewHistory(employee, year, operation, month, actor.accountId());
+        for (var row : rows) {
+            guardHistoryDate(actor, employee, row.yearStart());
+            guardHistoryDate(actor, employee, row.basisDate());
+        }
+        return rows;
     }
 
     private void requireBasis(Posting post, LocalDate date) {

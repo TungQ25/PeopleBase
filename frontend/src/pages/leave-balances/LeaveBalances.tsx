@@ -9,6 +9,8 @@ import { Alert, PageHeader } from "../../components/Common";
 import { useAuth } from "../../context/AuthContext";
 import { navigationItems, navigationState } from "../../routes/navigation";
 import { LeaveTypes } from "./LeaveTypes";
+import { LeaveReconciliation } from "./LeaveReconciliation";
+import type { AnnualSelection } from "./annualData";
 import "../schedules/schedule.css";
 import "../attendance/management.css";
 import "./leave.css";
@@ -16,7 +18,6 @@ const approvals = navigationItems.find((item) => item.id === "leave-approvals");
 
 export default function LeaveBalances() {
   const { can, account } = useAuth();
-  const canReviewBalances = can("leave.administer_balance", ["ORGANIZATION"]);
   const canOpenApprovals = approvals && navigationState(
     account?.grants, approvals, undefined, account?.navigationContext,
   ) === "enabled";
@@ -26,10 +27,12 @@ export default function LeaveBalances() {
     { name: "Phân công", permission: "manage_assignment" },
     { name: "Quỹ phép năm", permission: "administer_balance" },
     { name: "Quỹ nghỉ bù", permission: "view_compensatory" },
+    { name: "Đối soát", permission: "administer_balance" },
   ].filter((t) => can("leave." + t.permission, ["ORGANIZATION"]));
   const [tab, set] = useState(""),
     [notice, show] = useState(""),
     [revision, refresh] = useState(0);
+  const [reconciliation, setReconciliation] = useState<AnnualSelection>();
   const active = tabs.find((t) => t.name === tab)?.name ?? tabs[0]?.name;
   function done(text: string) {
     show(text);
@@ -43,7 +46,8 @@ export default function LeaveBalances() {
           ? "Thiết lập mức phép năm, tích lũy theo tháng và hạn mức chuyển năm."
           : active === "Phân công" ? "Phân công chính sách phép năm theo ngày hiệu lực và xem lịch sử."
             : active === "Quỹ phép năm" ? "Quỹ phép đã ghi nhận theo từng năm phép của nhân viên."
-              : "Cấu hình loại nghỉ, chính sách và số dư phép của nhân viên."}
+              : active === "Đối soát" ? "Đối soát tích lũy, chuyển năm và phần phép giữ chỗ."
+                : "Cấu hình loại nghỉ, chính sách và số dư phép của nhân viên."}
         action={canOpenApprovals && (
           <Link className="button button-secondary" to={approvals.to}>
             {approvals.label}
@@ -58,15 +62,13 @@ export default function LeaveBalances() {
             aria-current={t.name === active ? "page" : undefined}
             onClick={() => {
               show("");
+              if (active !== t.name) setReconciliation(undefined);
               set(t.name);
             }}
           >
             {t.name}
           </button>
         ))}
-        {canReviewBalances && (
-          <button type="button" disabled>Đối soát</button>
-        )}
       </nav>
       {notice && (
         <Alert type="success" onClose={() => show("")}>
@@ -83,7 +85,16 @@ export default function LeaveBalances() {
           <Assignments revision={revision} done={done} />
         )}
         {active === "Quỹ phép năm" && (
-          <Annual revision={revision} done={done} />
+          <Annual revision={revision} done={done} reconcile={(selection) => {
+            show("");
+            setReconciliation(selection);
+            set("Đối soát");
+            window.scrollTo(0, 0);
+          }} />
+        )}
+        {active === "Đối soát" && (
+          <LeaveReconciliation revision={revision} done={done} initial={reconciliation}
+            approvals={canOpenApprovals ? approvals.to : undefined} />
         )}
         {active === "Quỹ nghỉ bù" && (
           <EmployeePicker>

@@ -12,7 +12,7 @@ import { employeeLabel } from "./assignmentData";
 import { days, signedDays, type AnnualRoster, type AnnualSelection } from "./annualData";
 import type { Props } from "./Policies";
 
-export function Annual({ revision, done }: Props) {
+export function Annual({ revision, done, reconcile }: Props & { reconcile: (selection: AnnualSelection) => void }) {
   const { can } = useAuth();
   const directory = can("employee.view");
   const [filters, setFilters] = useState(new URLSearchParams());
@@ -35,7 +35,7 @@ export function Annual({ revision, done }: Props) {
     <>
       {selected ? (
         <AnnualAccount key={selected.id + "/" + selected.start} selection={selected} revision={revision} done={done}
-          back={() => navigate(undefined)} initialize={() => showOpen(selected)} />
+          back={() => navigate(undefined)} initialize={() => showOpen(selected)} reconcile={() => reconcile(selected)} />
       ) : (
         <section className="annual-account" aria-label="Danh sách quỹ phép năm">
           {directory ? (
