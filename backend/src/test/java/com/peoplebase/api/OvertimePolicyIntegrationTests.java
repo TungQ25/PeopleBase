@@ -389,13 +389,17 @@ class OvertimePolicyIntegrationTests {
     }
 
     private Target target(boolean contract,LocalDate effectiveFrom) {
-        return target(contract,effectiveFrom,false);
+        return target(contract,effectiveFrom,null);
     }
 
-    private Target target(boolean contract,LocalDate effectiveFrom,boolean hrHead) {
+    private Target target(boolean contract,LocalDate effectiveFrom,LocalDate protectedDate) {
         String username = member(true);
         long employee = count("select employee_id from user_accounts where username=?",username);
-        long department = count("insert into departments(code,name,is_hr_department) values (?,?,?) returning id",code(),code(),hrHead);
+        boolean hrHead = protectedDate!=null;
+        long department = hrHead
+                ? jdbc.queryForList("select id from departments where is_hr_department",Long.class).stream().findFirst()
+                    .orElseGet(() -> count("insert into departments(code,name,is_hr_department) values (?,?,true) returning id",code(),code()))
+                : count("insert into departments(code,name) values (?,?) returning id",code(),code());
         long team = count("insert into teams(code,name,department_id) values (?,?,?) returning id",code(),code(),department);
         long position = count("insert into positions(code,name) values (?,?) returning id",code(),code());
         jdbc.update("""
@@ -407,7 +411,7 @@ class OvertimePolicyIntegrationTests {
         if (hrHead) jdbc.update("""
                 insert into manager_assignments(manager_id,department_id,management_level,effective_from,effective_to)
                 values (?,?,'DEPARTMENT_MANAGER',?,?)
-                """,employee,department,START,START.plusDays(1));
+                """,employee,department,protectedDate,protectedDate.plusDays(1));
         if (contract) {
             long id = count("""
                     insert into contracts(contract_code,employee_id,contract_type,start_date,updated_by_id)
@@ -1543,8 +1547,100 @@ class OvertimePolicyIntegrationTests {
         mvc.perform(get(path+"/"+first.id()).with(user(reader))).andExpect(status().isForbidden());
     }
 
+    @Test void managementQueueCountsOnlyReviewableRequestsAndProtectsDirectoryAndDates() throws Exception {
+        var open = target(true);
+        var protectedDate = START.plusDays(2);
+        var protectedTarget = target(true,START,protectedDate);
+        var reviewer = reviewer();
+        grant(reviewer,"ORGANIZATION","overtime.view");
+        grant(reviewer,"ORGANIZATION","overtime.create_for_others");
+        var first = pending(open);
+        var protectedRequest = submit(requests.save(protectedTarget.id(),null,draft(hours(protectedDate,18,20)),OWNER));
+        var created = requests.save(open.id(),null,draft(hours(START.plusDays(1),18,19)),reviewer);
+        var delegated = requests.submit(open.id(),created.id(),new Submit(UUID.randomUUID(),created.version()),reviewer);
+        var dates = java.time.YearMonth.from(START);
+        var protectedMonth = java.time.YearMonth.from(protectedDate);
+        var base = "/api/overtime/management";
+        var listing = base + "/requests";
+        var queue = base + "/approval-queue";
+        grant(open.username(),"SELF","overtime.view");
+        mvc.perform(get(listing).with(user(open.username()))).andExpect(status().isForbidden());
+        mvc.perform(get(queue).with(user(open.username()))).andExpect(status().isForbidden());
+        var otherTeam = target(true);
+        var otherRequest = pending(otherTeam);
+        var teamViewer = member();
+        long manager = count("select employee_id from user_accounts where username=?",teamViewer);
+        jdbc.update("""
+                insert into employee_assignments(employee_id,department_id,team_id,position_id,management_level,effective_from,reason,provenance)
+                select ?,department_id,team_id,position_id,'TEAM_MANAGER',DATE '2020-01-01','fixture','INITIAL_ONBOARDING'
+                from employee_assignments where employee_id=?
+                """,manager,otherTeam.id());
+        jdbc.update("""
+                insert into manager_assignments(manager_id,team_id,management_level,effective_from)
+                select employee_id,team_id,'TEAM_MANAGER',effective_from from employee_assignments where employee_id=?
+                """,manager);
+        grant(teamViewer,"TEAM","overtime.view");
+        mvc.perform(get(listing).param("month",dates.toString()).param("search",first.requestCode()).with(user(teamViewer)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(0))
+                .andExpect(jsonPath("$.totals.requestedSeconds").value(0));
+        mvc.perform(get(listing).param("month",dates.toString()).param("search",otherRequest.requestCode()).with(user(teamViewer)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].request.id").value(otherRequest.id()));
+
+        mvc.perform(get(listing).param("month",dates.toString()).param("search",first.requestCode()).with(user(reviewer)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].canReview").value(true))
+                .andExpect(jsonPath("$.items[0].employee.name").doesNotExist())
+                .andExpect(jsonPath("$.totals.confirmedSeconds").value(0));
+        mvc.perform(get(queue).param("month",dates.toString()).param("search",delegated.requestCode()).with(user(reviewer)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(0))
+                .andExpect(jsonPath("$.totals.requestedSeconds").value(0));
+        var ownAction = action(delegated.version(),APPROVE);
+        assertThatThrownBy(() -> workflow.act(open.id(),delegated.id(),ownAction,reviewer))
+                .isInstanceOf(AccessDeniedException.class);
+        mvc.perform(get(listing).param("month",protectedMonth.toString()).param("search",protectedRequest.requestCode()).with(user(reviewer)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(0))
+                .andExpect(jsonPath("$.totals.requestedSeconds").value(0));
+        grant(reviewer,"ORGANIZATION","overtime.view_protected");
+        mvc.perform(get(listing).param("month",protectedMonth.toString()).param("search",protectedRequest.requestCode()).with(user(reviewer)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].canReview").value(false));
+        mvc.perform(get(queue).param("month",protectedMonth.toString()).param("search",protectedRequest.requestCode()).with(user(reviewer)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(0));
+        grant(reviewer,"ORGANIZATION","overtime.approve_protected");
+        mvc.perform(get(queue).param("month",protectedMonth.toString()).param("search",protectedRequest.requestCode()).with(user(reviewer)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].canReview").value(true));
+
+        mvc.perform(get(base+"/request-targets").with(user(reviewer))).andExpect(status().isForbidden());
+        grant(reviewer,"ORGANIZATION","employee.view");
+        String code = jdbc.queryForObject("select employee_code from employees where id=?",String.class,open.id());
+        mvc.perform(get(base+"/request-targets").param("search",code).with(user(reviewer)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].id").value(open.id()));
+        mvc.perform(get(listing).param("month",dates.toString()).param("search",code).param("limit","1").with(user(reviewer)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].request.id").value(delegated.id()))
+                .andExpect(jsonPath("$.nextBeforeId").value(delegated.id()));
+        mvc.perform(get(listing).param("month",dates.toString()).param("search",code)
+                        .param("beforeId",Long.toString(delegated.id())).with(user(reviewer)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].request.id").value(first.id()))
+                .andExpect(jsonPath("$.nextBeforeId").doesNotExist());
+        mvc.perform(get("/api/overtime/employees/"+open.id()+"/requests/editor-context")
+                        .param("date",START.toString()).with(user(reviewer)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].windows[0].startTime").isString());
+        mvc.perform(get("/api/overtime/employees/"+protectedTarget.id()+"/requests/editor-context")
+                        .param("date",protectedDate.toString()).with(user(reviewer)))
+                .andExpect(status().isForbidden());
+
+        var spanning = requests.save(open.id(),null,
+                draft(hours(dates.atEndOfMonth(),18,19),hours(dates.plusMonths(1).atDay(1),18,20)),OWNER);
+        mvc.perform(get(listing).param("month",dates.toString()).param("search",spanning.requestCode())
+                        .param("compensation","PAID").with(user(reviewer)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].request.requestedSeconds").value(10800))
+                .andExpect(jsonPath("$.totals.requestedSeconds").value(3600));
+        mvc.perform(get(listing).param("month",dates.toString()).param("search",spanning.requestCode())
+                        .param("confirmation","CONFIRMED").with(user(reviewer)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(0));
+    }
+
     @Test void protectedDatesAreFilteredBeforePaginationAndRecheckedForOldDrafts() {
-        var t = target(true,START,true);
+        var t = target(true,START,START);
         var visible = requests.save(t.id(),null,draft(hours(START.plusDays(1),6,7)),OWNER);
         var hidden = requests.save(t.id(),null,draft(hours(START,8,9)),OWNER);
         String reader = member();

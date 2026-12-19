@@ -4,7 +4,7 @@ import { DateTimeField } from "../../components/DateTimeField";
 import { useAuth } from "../../context/AuthContext";
 import { date } from "../my-attendance/format";
 import { useData } from "../my-attendance/data";
-import { PersonalRequestEditor } from "./PersonalRequestEditor";
+import { OvertimeRequestEditor } from "./OvertimeRequestEditor";
 import { overtimeDuration, states, type Context, type Row } from "./model";
 import { OvertimeStatus } from "./PersonalRequestContent";
 
@@ -109,7 +109,7 @@ function Workspace({ employee, renderDetail, overview, revision, reload, notice 
           {data?.items.length ? `${first}–${first+data.items.length-1} đơn` : `Trang ${pages.length+1}`}
         </Pagination>}
       </section>
-      {selection?.id === 0 && write && <PersonalRequestEditor ctx={ctx} />}
+      {selection?.id === 0 && write && <OvertimeRequestEditor ctx={ctx} />}
       {selection && selection.id > 0 && renderDetail(selection.id,ctx,write,!!selection.cancel)}
     </div>
   );

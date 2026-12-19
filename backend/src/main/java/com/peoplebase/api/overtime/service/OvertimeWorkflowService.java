@@ -79,7 +79,7 @@ public class OvertimeWorkflowService {
         boolean pending = "PENDING".equals(header.status());
         if (!pending && (input.operation()!=CANCEL || !Set.of("DRAFT","APPROVED").contains(header.status())))
             throw new ConflictException("Trạng thái đơn không cho phép thao tác này.");
-        var task = pending ? task(id) : null;
+        var task = pending ? task(id,true).orElseThrow(() -> new ConflictException("Bước duyệt không còn chờ xử lý.")) : null;
         if (task!=null && task.assigned()!=null && !task.assigned().equals(actor.accountId())
                 && (input.operation()==APPROVE || input.operation()==REJECT))
             throw AuthorizationService.denied();
@@ -123,14 +123,24 @@ public class OvertimeWorkflowService {
         return result;
     }
 
-    private Task task(long id) {
+    boolean canReview(Access actor,long employee,long request,long requester,String status,List<LocalDate> dates) {
+        if (!"PENDING_APPROVAL".equals(status) || !actor.has("overtime.approve")
+                || Objects.equals(actor.employeeId(),employee) || actor.accountId()==requester) return false;
+        try {
+            authority.review(actor,employee,requester,dates);
+        } catch (AccessDeniedException denied) {
+            return false;
+        }
+        return task(request,false).filter(task -> task.assigned()==null || task.assigned().equals(actor.accountId())).isPresent();
+    }
+
+    private Optional<Task> task(long id,boolean lock) {
         return jdbc.query("""
                 select t.id,p.id,t.assigned_to_id from approval_tasks t join permissions p on p.id=t.required_permission_id
                 where t.request_id=? and t.step_no=1 and t.step_code='OT' and t.status='PENDING'
                     and p.code='overtime.approve' and not exists(select from approval_decisions where request_id=t.request_id)
-                for update of t
-                """,(r,n) -> new Task(r.getLong(1),r.getLong(2),r.getObject(3,Long.class)),id)
-                .stream().findFirst().orElseThrow(() -> new ConflictException("Bước duyệt không còn chờ xử lý."));
+                """+(lock ? " for update of t" : ""),(r,n) -> new Task(r.getLong(1),r.getLong(2),r.getObject(3,Long.class)),id)
+                .stream().findFirst();
     }
 
     private void record(Action a,Result result) {

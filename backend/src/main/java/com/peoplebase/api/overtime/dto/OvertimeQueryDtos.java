@@ -1,6 +1,8 @@
 package com.peoplebase.api.overtime.dto;
 
 import com.peoplebase.api.overtime.dto.OvertimeRequestDtos.RequestView;
+import com.peoplebase.api.overtime.enums.OvertimeCompensationType;
+import jakarta.validation.constraints.*;
 import java.math.BigDecimal;
 import java.time.*;
 import java.util.List;
@@ -20,6 +22,15 @@ public final class OvertimeQueryDtos {
     public record LimitUsage(BigDecimal confirmedSeconds, BigDecimal committedSeconds) {}
     public record PersonalOverview(LocalDate businessDate, String timezone, YearMonth month, Totals totals,
                                    LimitPolicy policy, LimitUsage currentMonth, LimitUsage currentYear) {}
+    public enum ConfirmationFilter { PENDING_CONFIRMATION, OVERDUE_CONFIRMATION, CONFIRMATION_EXCEPTION, CONFIRMED, CONFIRMED_NO_OVERTIME }
+    public record ManagementFilter(YearMonth month, @Size(max=150) String search, @Positive Long departmentId,
+                                   Status status, ConfirmationFilter confirmation, OvertimeCompensationType compensation,
+                                   @Positive Long beforeId, @Min(1) @Max(100) Integer limit) {}
+    public record Department(long id, String name) {}
+    public record EmployeeLabel(long id, String code, String name, Department department) {}
+    public record ManagementRow(EmployeeLabel employee, Summary request, boolean canReview) {}
+    public record ManagementPage(YearMonth month, Totals totals, List<Department> departments,
+                                 boolean approvalQueueAvailable, List<ManagementRow> items, Long nextBeforeId) {}
     public record Detail(long id, int detailNo, LocalDate workDate, String timezone, long scheduleId,
                          String dayContext, long windowId, LocalTime windowStart, LocalTime windowEnd,
                          LocalTime requestedStart, LocalTime requestedEnd, LocalTime approvedStart, LocalTime approvedEnd,
@@ -34,7 +45,7 @@ public final class OvertimeQueryDtos {
     public record Request(long id, long employeeId, String requestCode, long requesterId, String reason,
                           String status, long version, Instant submittedAt, Long decisionId, Long decidedBy,
                           Instant decidedAt, String decision, String decisionReason, long policyId, int policyVersion,
-                          String originalType, List<Detail> details, List<Issue> issues, boolean canCancel) {}
+                          String originalType, List<Detail> details, List<Issue> issues, boolean canCancel, boolean canReview) {}
     public record Event(String operation, long actorId, Instant at, Long detailId, String reason,
                         String status, Long issueId, Long decisionId, RequestView snapshot) {}
     public record Calculation(long id, long detailId, long attendanceRunId, Long inMatchId, Long outMatchId,

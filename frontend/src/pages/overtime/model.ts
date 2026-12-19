@@ -63,9 +63,13 @@ export type Order = {
   status: string;
   version: number;
   originalType: string;
+  submittedAt: string | null;
+  decidedAt: string | null;
+  decidedBy: number | null;
   decisionReason: string | null;
   policyVersion: number;
   canCancel: boolean;
+  canReview: boolean;
   details: Line[];
   issues: {
     id: number;
@@ -89,6 +93,14 @@ export const dayLabels: Record<string,string> = {
   NORMAL_WORKING_DAY: "Ngày làm việc",
   SCHEDULED_DAY_OFF: "Ngày nghỉ theo lịch",
   HOLIDAY: "Ngày lễ",
+};
+
+export const confirmationLabels: Record<string,string> = {
+  PENDING_CONFIRMATION: "Chờ xác nhận",
+  OVERDUE_CONFIRMATION: "Quá hạn xác nhận",
+  CONFIRMATION_EXCEPTION: "Có ngoại lệ xác nhận",
+  CONFIRMED: "Đã xác nhận",
+  CONFIRMED_NO_OVERTIME: "Đã xác nhận không có tăng ca",
 };
 
 export function overtimeDuration(seconds?: number | null) {

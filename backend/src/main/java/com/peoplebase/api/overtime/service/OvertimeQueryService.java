@@ -242,21 +242,22 @@ public class OvertimeQueryService {
                 r.getBigDecimal("requested_seconds"),r.getBigDecimal("approved_seconds"),r.getBigDecimal("calculated_seconds"),
                 r.getBoolean("evidence_matched"),r.getString("compensation_state")),id);
         var issues = issues(id);
-        var order = jdbc.queryForObject("""
+        var dates = details.stream().map(Detail::workDate).distinct().toList();
+        return jdbc.queryForObject("""
                 select w.request_code,w.requester_id,w.reason,w.status,w.version,w.submitted_at,
                     a.id,a.actor_id,a.decided_at,a.decision,a.reason,o.policy_id,p.revision_no,o.compensation_type
                 from workflow_requests w join overtime_requests o on o.request_id=w.id
                 join overtime_policies p on p.id=o.policy_id left join approval_decisions a on a.request_id=w.id
                 where w.id=? and o.employee_id=?
-                """,(r,n) -> new Request(id,employee,r.getString(1),r.getLong(2),r.getString(3),status(r.getString(4)),
-                r.getLong(5),instant(r,"submitted_at"),r.getObject(7,Long.class),r.getObject(8,Long.class),
-                instant(r,"decided_at"),r.getString(10),r.getString(11),r.getLong(12),r.getInt(13),r.getString(14),
-                details,issues,false),id,employee);
-        if (!workflow.canCancelSelf(actor,employee,id,order.status(),details.stream().map(Detail::workDate).distinct().toList()))
-            return order;
-        return new Request(order.id(),order.employeeId(),order.requestCode(),order.requesterId(),order.reason(),order.status(),
-                order.version(),order.submittedAt(),order.decisionId(),order.decidedBy(),order.decidedAt(),order.decision(),
-                order.decisionReason(),order.policyId(),order.policyVersion(),order.originalType(),details,issues,true);
+                """,(r,n) -> {
+            var status = status(r.getString(4));
+            var requester = r.getLong(2);
+            return new Request(id,employee,r.getString(1),requester,r.getString(3),status,
+                    r.getLong(5),instant(r,"submitted_at"),r.getObject(7,Long.class),r.getObject(8,Long.class),
+                    instant(r,"decided_at"),r.getString(10),r.getString(11),r.getLong(12),r.getInt(13),r.getString(14),
+                    details,issues,workflow.canCancelSelf(actor,employee,id,status,dates),
+                    workflow.canReview(actor.withoutSelfGrants(),employee,id,requester,status,dates));
+        },id,employee);
     }
 
     private List<Issue> issues(long id) {

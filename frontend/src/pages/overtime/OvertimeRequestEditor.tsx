@@ -21,7 +21,7 @@ function matchingWindow(day: Day | undefined, interval: RequestInterval, type: s
     timeSeconds(window.endTime) >= timeSeconds(interval.endTime));
 }
 
-export function PersonalRequestEditor({ ctx, order }: { ctx: Context; order?: Order }) {
+export function OvertimeRequestEditor({ ctx, order, employeeLabel }: { ctx: Context; order?: Order; employeeLabel?: string }) {
   const { account } = useAuth();
   const [rows, setRows] = useState<Row[]>(() => order?.details.map((line, key) => ({
     key, interval: { workDate: line.workDate, startTime: line.requestedStart, endTime: line.requestedEnd },
@@ -37,7 +37,8 @@ export function PersonalRequestEditor({ ctx, order }: { ctx: Context; order?: Or
   const lastSubmit = useRef<{ version: number; key: string }>(undefined);
   const workDates = [...new Set(rows.map(({ interval }) => interval.workDate).filter(Boolean))].sort();
   const query = new URLSearchParams(workDates.map((day) => ["date", day]));
-  const context = useData<Day[]>(workDates.length ? "/api/me/overtime/editor-context?" + query : null);
+  const contextPath = ctx.management ? ctx.url + "/editor-context" : "/api/me/overtime/editor-context";
+  const context = useData<Day[]>(workDates.length ? contextPath + "?" + query : null);
   const allowed = Object.keys(types).filter((type) => context.data?.every((day) =>
     day.windows.some((window) => window.compensationType === type)));
   const selected = chosen ?? allowed[0] ?? "";
@@ -127,14 +128,16 @@ export function PersonalRequestEditor({ ctx, order }: { ctx: Context; order?: Or
     }
   }
 
+  const employee = employeeLabel || (!ctx.management && [account?.fullName, account?.employeeCode].filter(Boolean).join(" · ")) || `#${ctx.employee}`;
+  const title = order ? "Sửa đơn tăng ca" : ctx.management ? "Tạo đơn tăng ca thay" : "Tạo đơn tăng ca";
   return (
-    <Modal title={order ? "Sửa đơn tăng ca" : "Tạo đơn tăng ca"} containerClassName="personal-ot-dialog" onClose={close}>
+    <Modal title={title} containerClassName={ctx.management ? "management-ot-dialog" : "personal-ot-dialog"} onClose={close}>
       <div className="personal-ot-detail">
         {context.state}
         <form className="personal-ot-editor" onSubmit={save}>
           <fieldset className="personal-ot-editor" disabled={busy} inert={!!retry}>
             <dl className="personal-ot-facts personal-ot-interval">
-              <div><dt>Nhân viên</dt><dd>{[account?.fullName, account?.employeeCode].filter(Boolean).join(" · ") || `#${ctx.employee}`}</dd></div>
+              <div><dt>Nhân viên</dt><dd>{employee}</dd></div>
             </dl>
             <label>
               Hình thức hưởng
@@ -160,6 +163,7 @@ export function PersonalRequestEditor({ ctx, order }: { ctx: Context; order?: Or
             <section className="personal-ot-interval">
               <h3>Luồng phê duyệt</h3>
               <p>Đơn qua một bước duyệt. Giờ thực tế được xác nhận sau khi làm thêm.</p>
+              {ctx.management && <p>Thời hạn đăng ký hồi tố theo chính sách áp dụng cho ngày làm thêm.</p>}
               <p>Khi gửi, hệ thống kiểm lại hạn mức và các khoảng trùng lịch làm việc, tăng ca hoặc nghỉ phép.</p>
             </section>
           </fieldset>

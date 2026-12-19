@@ -51,6 +51,17 @@ public class OvertimeRequestService {
         var actor = auth.access(username);
         var employee = actor.employeeId();
         if (employee==null || !auth.canSelf(actor,"overtime.create",employee)) throw AuthorizationService.denied();
+        return editorContext(actor,employee,dates);
+    }
+
+    public List<EditorDay> delegatedEditorContext(long employee,List<LocalDate> dates,String username) {
+        var actor = auth.access(username).withoutSelfGrants();
+        if (Objects.equals(employee,actor.employeeId()) || !actor.has("overtime.create_for_others"))
+            throw AuthorizationService.denied();
+        return editorContext(actor,employee,dates);
+    }
+
+    private List<EditorDay> editorContext(Access actor,long employee,List<LocalDate> dates) {
         check(actor,employee,actor.date());
         if (dates.isEmpty()) throw new BusinessRuleException("Cần chọn ngày làm thêm.");
         var distinct = dates.stream().distinct().sorted().toList();
