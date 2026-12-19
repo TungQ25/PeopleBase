@@ -39,7 +39,9 @@ export default function LeaveBalances() {
     <div className="page ws am leave">
       <PageHeader
         title="Loại nghỉ và quỹ phép"
-        description="Cấu hình loại nghỉ, chính sách và số dư phép của nhân viên."
+        description={active === "Chính sách"
+          ? "Thiết lập mức phép năm, tích lũy theo tháng và hạn mức chuyển năm."
+          : "Cấu hình loại nghỉ, chính sách và số dư phép của nhân viên."}
         action={canOpenApprovals && (
           <Link className="button button-secondary" to={approvals.to}>
             {approvals.label}

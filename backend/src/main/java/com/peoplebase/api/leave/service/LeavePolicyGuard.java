@@ -40,6 +40,10 @@ class LeavePolicyGuard {
         return actor;
     }
 
+    LocalDate businessDate() {
+        return calendar.businessDateContext(clock).date();
+    }
+
     void target(Access actor, Long employee, LocalDate date) {
         if (!auth.canEmployee(actor, ASSIGN, PROTECTED, employee, date)) throw AuthorizationService.denied();
     }

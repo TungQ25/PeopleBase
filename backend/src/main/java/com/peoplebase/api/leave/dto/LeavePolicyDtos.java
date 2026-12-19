@@ -5,6 +5,7 @@ import com.peoplebase.api.leave.entity.LeaveType;
 import jakarta.validation.constraints.*;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.List;
 
 public final class LeavePolicyDtos {
     private LeavePolicyDtos() {}
@@ -29,6 +30,8 @@ public final class LeavePolicyDtos {
     public record PolicyView(long id, String code, int revisionNo, String name, String leaveTypeCode,
             LocalDate effectiveFrom, LocalDate effectiveTo, BigDecimal monthlyAccrualDays,
             BigDecimal annualEntitlementDays, BigDecimal maxCarryForwardDays) {}
+
+    public record PolicyWorkspace(LocalDate businessDate, boolean annualLeaveActive, List<PolicyView> policies) {}
 
     public record Assign(@NotNull @Positive Long policyId, @Positive Long replacesAssignmentId,
             @NotNull LocalDate effectiveFrom, @NotBlank @Size(max=2000) String reason) implements Command {}

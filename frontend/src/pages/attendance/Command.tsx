@@ -10,6 +10,8 @@ export function Command({
   done,
   close,
   containerClassName,
+  submitLabel = "Xác nhận",
+  cancelLabel,
 }: {
   title: string;
   children: ReactNode;
@@ -17,6 +19,8 @@ export function Command({
   done: (notice: string) => void;
   close: () => void;
   containerClassName?: string;
+  submitLabel?: string;
+  cancelLabel?: string;
 }) {
   const [busy, set] = useState(false),
     [error, fail] = useState("");
@@ -64,12 +68,13 @@ export function Command({
             disabled={busy}
             type="button"
             className="button button-secondary"
+            data-cancel={cancelLabel ? true : undefined}
             onClick={close}
           >
-            Đóng
+            {cancelLabel ?? "Đóng"}
           </button>
           <button disabled={busy} className="button button-primary">
-            {busy ? "Đang xử lý…" : "Xác nhận"}
+            {busy ? "Đang xử lý…" : submitLabel}
           </button>
         </div>
       </form>

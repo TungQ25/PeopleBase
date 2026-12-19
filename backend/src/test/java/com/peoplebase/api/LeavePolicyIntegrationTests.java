@@ -98,6 +98,8 @@ class LeavePolicyIntegrationTests {
     @Test void apiAndDerivedTerms() throws Exception {
         mvc.perform(get("/api/leave/types")).andExpect(status().isUnauthorized());
         mvc.perform(get("/api/leave/types").with(user(OWNER))).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(3));
+        mvc.perform(get("/api/leave/policies/workspace")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/leave/policies/workspace").with(user(member()))).andExpect(status().isForbidden());
         String body = """
                 {"code":"HTTP","name":"Annual","effectiveFrom":"2030-01-02","monthlyAccrualDays":1.5,
                 "maxCarryForwardDays":2.5,"reason":"fixture"}
@@ -109,6 +111,10 @@ class LeavePolicyIntegrationTests {
                     .andExpect(status().isBadRequest());
         mvc.perform(post("/api/leave/policies").with(user(OWNER)).contentType("application/json").content(body))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.annualEntitlementDays").value(18));
+        mvc.perform(get("/api/leave/policies/workspace").with(user(OWNER)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.businessDate").value(TODAY.toString()))
+                .andExpect(jsonPath("$.annualLeaveActive").value(true))
+                .andExpect(jsonPath("$.policies[?(@.code == 'HTTP')].code").value(org.hamcrest.Matchers.contains("HTTP")));
         mvc.perform(post("/api/leave/policies").with(user(OWNER)).contentType("application/json").content(body))
                 .andExpect(status().isConflict());
     }
@@ -141,6 +147,7 @@ class LeavePolicyIntegrationTests {
         grant(actor, "SELF", "leave.manage_policy");
         grant(actor, "ORGANIZATION", "leave.manage_assignment");
         assertThatThrownBy(() -> policies.types(actor)).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> policies.workspace(actor)).isInstanceOf(AccessDeniedException.class);
         var request = new Assign(policy().id(), null, TODAY, "test");
         assertThatThrownBy(() -> assignments.assign(hrHead, request, actor)).isInstanceOf(AccessDeniedException.class);
         grant(actor, "ORGANIZATION", "leave.manage_assignment_protected");

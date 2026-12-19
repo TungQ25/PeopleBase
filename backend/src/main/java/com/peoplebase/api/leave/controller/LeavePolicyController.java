@@ -33,6 +33,11 @@ public class LeavePolicyController {
         return catalog.policies(actor.getName());
     }
 
+    @GetMapping("/policies/workspace")
+    public PolicyWorkspace workspace(Authentication actor) {
+        return catalog.workspace(actor.getName());
+    }
+
     @PostMapping("/policies")
     @ResponseStatus(HttpStatus.CREATED)
     public PolicyView create(@Valid @RequestBody PolicyCreate request, Authentication actor) {

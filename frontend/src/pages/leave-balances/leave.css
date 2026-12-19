@@ -64,6 +64,44 @@
   gap: 12px;
 }
 
+.leave-policy-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  color: var(--muted);
+  font-size: var(--font-small);
+}
+
+.leave-policies .leave-type-table .text-button {
+  padding: 4px 0;
+}
+
+.leave-policy-dialog .modal {
+  width: min(680px, 100%);
+}
+
+.leave-policy-dialog .am-detail {
+  gap: 12px;
+  padding: 16px 22px 22px;
+}
+
+.leave-policy-dialog label {
+  font-size: var(--font-small);
+  font-weight: 600;
+}
+
+.leave-policy-dialog input[readonly] {
+  background: var(--canvas);
+  color: var(--muted);
+}
+
+.leave-policy-dialog .ws-tools {
+  margin: 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
 .leave-type-editor .modal {
   width: min(680px, 100%);
 }
