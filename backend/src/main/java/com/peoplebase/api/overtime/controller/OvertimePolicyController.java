@@ -1,7 +1,9 @@
 package com.peoplebase.api.overtime.controller;
 
 import com.peoplebase.api.overtime.dto.OvertimePolicyDtos.*;
+import com.peoplebase.api.overtime.dto.OvertimeQueryDtos.ManagementLimitUsage;
 import com.peoplebase.api.overtime.service.OvertimePolicyService;
+import com.peoplebase.api.overtime.service.OvertimeQueryService;
 import jakarta.validation.Valid;
 import java.time.LocalDate;
 import java.util.List;
@@ -15,11 +17,23 @@ import org.springframework.web.bind.annotation.*;
 @RequiredArgsConstructor
 public class OvertimePolicyController {
     private final OvertimePolicyService service;
+    private final OvertimeQueryService queries;
 
     @GetMapping
     public List<Policy> list(@RequestParam(required=false) LocalDate effectiveOn,
                              @RequestParam(required=false) String code, Authentication actor) {
         return service.list(effectiveOn,code,actor.getName());
+    }
+
+    @GetMapping("/context")
+    public PolicyContext context(Authentication actor) {
+        return service.context(actor.getName());
+    }
+
+    @GetMapping("/limit-usage")
+    public ManagementLimitUsage usage(@RequestParam long employeeId, @RequestParam(required=false) LocalDate effectiveOn,
+                                      Authentication actor) {
+        return queries.managementLimitUsage(employeeId,effectiveOn,actor.getName());
     }
 
     @GetMapping("/{id}")

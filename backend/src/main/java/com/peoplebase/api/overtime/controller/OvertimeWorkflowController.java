@@ -5,6 +5,7 @@ import com.peoplebase.api.overtime.service.OvertimeWorkflowService;
 import com.peoplebase.api.overtime.service.OvertimeCalculationService;
 import com.peoplebase.api.overtime.dto.OvertimeConfirmationDtos;
 import com.peoplebase.api.overtime.service.OvertimeConfirmationService;
+import com.peoplebase.api.overtime.service.OvertimeActualQuery;
 import com.peoplebase.api.overtime.dto.OvertimeCompensationDtos;
 import com.peoplebase.api.overtime.service.OvertimeCompensationService;
 import jakarta.validation.Valid;
@@ -20,6 +21,13 @@ public class OvertimeWorkflowController {
     private final OvertimeCalculationService calculations;
     private final OvertimeConfirmationService confirmations;
     private final OvertimeCompensationService compensation;
+    private final OvertimeActualQuery actual;
+
+    @GetMapping("/details/{detailId}/actual")
+    public OvertimeConfirmationDtos.Actual actual(@PathVariable long employeeId,@PathVariable long id,
+            @PathVariable long detailId,Authentication actor) {
+        return actual.detail(employeeId,id,detailId,actor.getName());
+    }
 
     @GetMapping("/compensation")
     public OvertimeCompensationDtos.Result benefits(@PathVariable long employeeId, @PathVariable long id,

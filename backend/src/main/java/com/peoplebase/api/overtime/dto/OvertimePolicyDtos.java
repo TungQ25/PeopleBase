@@ -49,7 +49,19 @@ public final class OvertimePolicyDtos {
     public record Close(@NotNull UUID requestKey, @NotNull LocalDate effectiveTo,
                         @NotBlank @Size(max=2000) String reason) implements Input {}
 
-    public record WindowView(long id, Window window, Long compensatoryPolicyId, BigDecimal creditMinutesPerOtMinute) {}
+    public record WindowView(long id, Window window, Long compensatoryPolicyId, BigDecimal creditMinutesPerOtMinute,
+                             String paidMultiplierText, String conversionRateText) {
+        public WindowView {
+            paidMultiplierText = decimalText(window.paidMultiplier());
+            conversionRateText = decimalText(creditMinutesPerOtMinute);
+        }
+
+        private static String decimalText(BigDecimal value) {
+            return value==null ? null : value.stripTrailingZeros().toPlainString();
+        }
+    }
+    public record PolicySchedule(long id, String code, String name, int revision, LocalDate availableFrom) {}
+    public record PolicyContext(LocalDate businessDate, List<PolicySchedule> schedules) {}
     public record Policy(long id, String code, int revision, String name, LocalDate effectiveFrom, LocalDate effectiveTo,
                          int backdateDays, int confirmationDeadlineMinutes, int maxDetails, Integer minDetailMinutes,
                          Limits limits, List<WindowView> windows, Instant approvedAt) {}

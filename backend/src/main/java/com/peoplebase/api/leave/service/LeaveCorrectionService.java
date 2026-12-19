@@ -37,7 +37,7 @@ public class LeaveCorrectionService {
         return new Revision(r.getLong("revision"),r.getLong("before_shift_id"),r.getLong("after_shift_id"),
                 new Detail(r.getObject("old_date",LocalDate.class),Unit.valueOf(r.getString("old_unit"))),
                 new Detail(r.getObject("new_date",LocalDate.class),Unit.valueOf(r.getString("new_unit"))),
-                r.getTimestamp("recorded_at").toInstant());
+                r.getTimestamp("recorded_at").toInstant(),r.getString("reason"));
     }
 
     @Transactional

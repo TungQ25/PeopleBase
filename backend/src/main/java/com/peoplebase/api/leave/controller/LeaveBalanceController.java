@@ -21,6 +21,17 @@ public class LeaveBalanceController {
         return balances.balance(employeeId, yearStart, actor.getName());
     }
 
+    @GetMapping("/workspace")
+    public AnnualWorkspace workspace(@PathVariable Long employeeId, @PathVariable LocalDate yearStart, Authentication actor) {
+        return balances.workspace(employeeId, yearStart, actor.getName());
+    }
+
+    @PostMapping("/initialize")
+    public Decision initialize(@PathVariable Long employeeId, @PathVariable LocalDate yearStart,
+                               @Valid @RequestBody Open request, Authentication actor) {
+        return balances.initialize(employeeId, yearStart, request, actor.getName());
+    }
+
     @PostMapping("/open")
     public Decision open(@PathVariable Long employeeId, @PathVariable LocalDate yearStart,
                            @Valid @RequestBody Open request, Authentication actor) {

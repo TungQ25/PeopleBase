@@ -4,7 +4,9 @@ import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.peoplebase.api.leave.entity.LeaveType;
 import jakarta.validation.constraints.*;
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.time.LocalDate;
+import java.util.List;
 
 public final class LeavePolicyDtos {
     private LeavePolicyDtos() {}
@@ -30,6 +32,8 @@ public final class LeavePolicyDtos {
             LocalDate effectiveFrom, LocalDate effectiveTo, BigDecimal monthlyAccrualDays,
             BigDecimal annualEntitlementDays, BigDecimal maxCarryForwardDays) {}
 
+    public record PolicyWorkspace(LocalDate businessDate, boolean annualLeaveActive, List<PolicyView> policies) {}
+
     public record Assign(@NotNull @Positive Long policyId, @Positive Long replacesAssignmentId,
             @NotNull LocalDate effectiveFrom, @NotBlank @Size(max=2000) String reason) implements Command {}
 
@@ -37,4 +41,19 @@ public final class LeavePolicyDtos {
 
     public record AssignmentView(long id, long employeeId, long policyId, LocalDate effectiveFrom,
             LocalDate effectiveTo, String checkStatus, String blockingIssue) {}
+
+    public enum AssignmentStatus { EFFECTIVE, SCHEDULED, PENDING, BLOCKED, UNASSIGNED }
+
+    public record AssignmentEmployee(long id, String code, String name) {}
+    public record AssignmentPolicy(long id, String code, String name, int revisionNo, LocalDate effectiveFrom) {}
+    public record AssignmentRosterRow(AssignmentEmployee employee, AssignmentPolicy policy, LocalDate effectiveFrom,
+            AssignmentStatus status) {}
+    public record AssignmentRoster(List<AssignmentRosterRow> items, int total, int page, int size,
+            LocalDate businessDate, LocalDate effectiveOn) {}
+    public record AssignmentHistoryRow(AssignmentView assignment, AssignmentPolicy policy, Instant assignedAt, String reason) {}
+    public record AssignmentEvent(long assignmentId, String action, Long actorId, Instant occurredAt, String reason) {}
+    public record AssignmentWorkspace(AssignmentEmployee employee, LocalDate businessDate, boolean annualLeaveActive,
+            String eligibilityIssue, List<AssignmentPolicy> candidates, List<AssignmentHistoryRow> timeline,
+            List<AssignmentEvent> events) {}
+    public record AssignmentCloseReview(String blockingReason) {}
 }

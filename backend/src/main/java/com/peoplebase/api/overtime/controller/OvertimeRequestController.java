@@ -3,7 +3,10 @@ package com.peoplebase.api.overtime.controller;
 import com.peoplebase.api.overtime.dto.OvertimeRequestDtos.*;
 import com.peoplebase.api.overtime.service.OvertimeRequestService;
 import jakarta.validation.Valid;
+import java.time.LocalDate;
+import java.util.List;
 import lombok.RequiredArgsConstructor;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
@@ -13,6 +16,13 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/overtime/employees/{employeeId}/requests")
 public class OvertimeRequestController {
     private final OvertimeRequestService service;
+
+    @GetMapping("/editor-context")
+    public List<EditorDay> editorContext(@PathVariable long employeeId,
+                                         @RequestParam("date") @DateTimeFormat(iso=DateTimeFormat.ISO.DATE) List<LocalDate> dates,
+                                         Authentication actor) {
+        return service.delegatedEditorContext(employeeId,dates,actor.getName());
+    }
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)

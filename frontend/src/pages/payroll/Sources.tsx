@@ -9,6 +9,7 @@ import { Command } from "../attendance/Command";
 import { field } from "../attendance/field";
 import { timestamp } from "../../utils/localDateTime";
 import { money, type Context } from "./model";
+import { OvertimePayrollSource } from "./OvertimePayrollSource";
 type Block = { blockers: string[] };
 type Day = Block & {
   employeeId: number;
@@ -63,8 +64,9 @@ const reasons = (items: string[]) =>
   items.map((x) => codes[x] ?? x).join(" · ");
 const minutes = (v: number | null) =>
   v == null ? "Chưa xác định" : v + " phút";
-export function Sources({ ctx }: { ctx: Context }) {
-  const { data: r, state } = useData<Ready>(ctx.path + "/source-readiness");
+export function Sources({ ctx, overtime }: { ctx: Context; overtime?: { employee: number; detail: number } }) {
+  const [revision, refresh] = useState(0);
+  const { data: r, state } = useData<Ready>(ctx.path + "/source-readiness",revision);
   const [employee, choose] = useState("");
   const days =
     r?.days.filter((d) => !employee || String(d.employeeId) === employee) ?? [];
@@ -163,9 +165,10 @@ export function Sources({ ctx }: { ctx: Context }) {
         </>
       )}
       <h3>Kiểm tra nguồn theo nhân viên</h3>
-      <EmployeePicker>
+      {overtime ? <Individual id={overtime.employee} ctx={ctx} overtimeDetail={overtime.detail} revision={revision}
+        sourceChanged={() => refresh((value) => value+1)} /> : <EmployeePicker>
         {(id) => <Individual key={id} id={id} ctx={ctx} />}
-      </EmployeePicker>
+      </EmployeePicker>}
     </>
   );
 }
@@ -224,13 +227,15 @@ type Amounts = {
     previewVnd: number | null;
   })[];
 };
-function Individual({ ctx, id }: { ctx: Context; id: number }) {
+function Individual({ ctx, id, overtimeDetail, revision, sourceChanged }: {
+  ctx: Context; id: number; overtimeDetail?: number; revision?: number; sourceChanged?: () => void;
+}) {
   const { can, account } = useAuth();
-  const [tab, set] = useState("Công"),
+  const [tab, set] = useState(overtimeDetail == null ? "Công" : "OT"),
     [target, select] = useState<{ d: WorkDay; s: Shift }>();
   const url = ctx.path + "/employees/" + id + "/";
   const w = useData<Work>(tab === "Công" ? url + "work-credit" : null);
-  const ot = useData<OT>(tab === "OT" ? url + "overtime-sources" : null);
+  const ot = useData<OT>(tab === "OT" ? url + "overtime-sources" : null,revision);
   const basis = useData<Basis>(ot.data ? url + "overtime-sources/basis" : null);
   const kpi = useData<KPI>(tab === "KPI" ? url + "kpi-bonus-sources" : null);
   const amounts = useData<Amounts>(
@@ -251,6 +256,8 @@ function Individual({ ctx, id }: { ctx: Context; id: number }) {
           </button>
         ))}
       </div>
+      {tab === "OT" && overtimeDetail != null && <OvertimePayrollSource detail={overtimeDetail}
+        employee={id} period={ctx.period.id} changed={sourceChanged} />}
       {w.state}
       {w.data && (
         <>
@@ -378,7 +385,7 @@ function Individual({ ctx, id }: { ctx: Context; id: number }) {
         </p>
       ))}
       <SourceHistory
-        key={tab}
+        key={tab + ":" + (revision ?? 0)}
         path={
           url +
           {

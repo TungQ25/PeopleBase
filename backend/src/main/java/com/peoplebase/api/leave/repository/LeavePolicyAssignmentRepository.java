@@ -2,6 +2,7 @@ package com.peoplebase.api.leave.repository;
 
 import com.peoplebase.api.leave.entity.LeavePolicyAssignment;
 import java.time.LocalDate;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -27,4 +28,10 @@ public interface LeavePolicyAssignmentRepository extends JpaRepository<LeavePoli
                 AND a.leave_type_code='ANNUAL_LEAVE' AND a.effective_period @> CAST(:date AS date)
             """, nativeQuery = true)
     Optional<LeavePolicyAssignment> findEffectiveAt(@Param("employee") Long employeeId, @Param("date") LocalDate businessDate);
+
+    @Query("""
+            select a from LeavePolicyAssignment a where a.employeeId in :employees and a.leaveTypeCode = 'ANNUAL_LEAVE'
+            and a.effectiveFrom <= :day and (a.effectiveTo is null or a.effectiveTo > :day)
+            """)
+    List<LeavePolicyAssignment> findEffectiveForEmployees(Collection<Long> employees, LocalDate day);
 }
