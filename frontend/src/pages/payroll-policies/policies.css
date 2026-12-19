@@ -122,6 +122,10 @@
 .pp-preview-segments .pp-preview-facts { grid-template-columns: repeat(3,minmax(0,1fr)); }
 .pp-allowance-form { display: grid; gap: 12px; }
 .pp-policy-version { display: block; min-width: 0; padding: 14px; }
+.pp-policy-period { width: min(100%, 360px); }
+.pp-history-form { display: grid; gap: 12px; padding: 14px; }
+.pp-exception-table table { min-width: 0; table-layout: fixed; width: 100%; }
+.pp-exception-table th { width: 46%; overflow-wrap: anywhere; }
 .pp-policy-version select { max-width: min(100%, 540px); }
 .pp-policy-version > .pp-catalog-facts { padding: 12px 0 0; }
 .pp-ot-source-table { min-width: 520px; }
@@ -141,4 +145,5 @@
   .pp-catalog-filters { grid-template-columns: minmax(0,1fr); }
   .pp-allowance-form .pp-assignment-form-grid { grid-template-columns: minmax(0,1fr); }
   .pp-allowance-form .pp-preview-controls { grid-template-columns: minmax(0,1fr); }
+  .pp-history-form .pp-assignment-form-grid { grid-template-columns: minmax(0,1fr); }
 }

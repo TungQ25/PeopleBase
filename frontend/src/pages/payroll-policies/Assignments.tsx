@@ -20,7 +20,7 @@ type Target = { employee: number; id: number };
 const workspaceUrl = compensationUrl + "workspace";
 const allFilters = { search:"",componentCode:"",effectiveOn:"" };
 
-export function Assignments() {
+export function Assignments({ exceptions }: { exceptions?: () => void }) {
   const { can } = useAuth();
   const [filters, filter] = useState(allFilters);
   const [pages, turn] = useState<number[]>([]);
@@ -48,7 +48,9 @@ export function Assignments() {
       <dl className="pp-overview-cards pp-assignment-cards">
         <div className="panel"><dt>Phân bổ đang hiệu lực</dt><dd>{data?.active ?? "—"}</dd></div>
         <div className="panel"><dt>Thay đổi sắp hiệu lực</dt><dd>{data?.future ?? "—"}</dd></div>
-        <div className="panel"><dt>Khoảng trống / chồng lấn</dt><dd>—</dd><small>Đối chiếu theo kỳ lương</small></div>
+        <div className="panel"><dt>Khoảng trống / chồng lấn</dt><dd>—</dd>
+          <small>{exceptions ? <button type="button" className="text-button" onClick={exceptions}>Đối chiếu theo kỳ lương</button>
+            : "Đối chiếu theo kỳ lương"}</small></div>
       </dl>
       {data && <small>Số liệu theo phạm vi đang xem tại ngày {date(data.businessDate)}.</small>}
       <form className="panel pp-catalog-filters pp-assignment-filters" onSubmit={(event) => {
@@ -117,6 +119,8 @@ function AssignmentDetails({ target,revision,done,back,open }: {
       <h2>{employeeName(data.row.employee)}</h2>
       <AssignmentFacts row={data.row} />
       <Alert type="info">Hợp đồng phải bao phủ toàn bộ khoảng hiệu lực. Hệ thống kiểm lại tình trạng làm việc, quyết định lương và kỳ đã khóa khi ghi nhận.</Alert>
+      {data.lockedThrough && <Alert type="warning">Kỳ lương đã khóa hoặc có bản chụp đến {date(data.lockedThrough)}.
+        Chỉ thay đổi phần hiệu lực sau ngày này.</Alert>}
       <div className="ws-tools">
         {data.canChange && <>
           <button type="button" className="button button-primary" onClick={() => change("revise")}>Tạo mức kế tiếp</button>
@@ -131,7 +135,7 @@ function AssignmentDetails({ target,revision,done,back,open }: {
       </div>
       <AssignmentHistory detail={data} open={open} />
       {preview && <SalaryPreview employee={data.row.employee} close={() => showPreview(false)} />}
-      {operation && <AssignmentEditor operation={operation} current={data.row} close={() => change(undefined)}
+      {operation && <AssignmentEditor operation={operation} current={data.row} lockedThrough={data.lockedThrough} close={() => change(undefined)}
         done={(text,_,id) => { done(text); if (id) open(id); }} />}
     </>}
   </>;

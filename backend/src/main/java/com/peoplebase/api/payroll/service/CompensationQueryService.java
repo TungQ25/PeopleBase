@@ -6,6 +6,7 @@ import com.peoplebase.api.common.exception.BusinessRuleException;
 import com.peoplebase.api.common.exception.ResourceNotFoundException;
 import com.peoplebase.api.payroll.dto.CompensationDtos.*;
 import com.peoplebase.api.payroll.repository.CompensationQueryStore;
+import com.peoplebase.api.payroll.repository.CompensationStore;
 import com.peoplebase.api.payroll.service.CompensationFoundation.Target;
 import java.time.LocalDate;
 import java.text.Normalizer;
@@ -18,6 +19,7 @@ import org.springframework.transaction.annotation.*;
 @RequiredArgsConstructor
 @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
 public class CompensationQueryService {
+    private final CompensationStore changes;
     private final CompensationFoundation access;
     private final CompensationQueryStore store;
     private final AuthorizationService auth;
@@ -80,7 +82,8 @@ public class CompensationQueryService {
         }).toList();
         boolean canChange = item.effectiveTo()==null && actor.has(CompensationFoundation.MANAGE)
                 && access.canChangeScope(actor,target(item));
-        return new AssignmentDetail(row(item,label(actor,employee)),events,predecessor,canChange);
+        return new AssignmentDetail(row(item,label(actor,employee)),events,predecessor,canChange,
+                canChange ? changes.lockedThrough(item.effectiveFrom()) : null);
     }
 
     private List<Assignment> find(String username, long employee, Long id, String component, LocalDate on) {

@@ -17,7 +17,7 @@ type ChangeEvent = {
   effectiveTo: string | null; decisionAssetId: number | null; successorId: number | null;
 };
 export type AssignmentDetail = {
-  row: AssignmentRow; events: ChangeEvent[]; predecessorId: number | null; canChange: boolean;
+  row: AssignmentRow; events: ChangeEvent[]; predecessorId: number | null; canChange: boolean; lockedThrough: string | null;
 };
 
 export function employeeName(employee: EmployeeLabel) {

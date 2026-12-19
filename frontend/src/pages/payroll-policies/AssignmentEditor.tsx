@@ -11,8 +11,8 @@ import { names, rateCodes, unit, validatePeriod } from "./model";
 import { range, span } from "./period";
 import { Decision, Dates } from "./shared";
 
-export function AssignmentEditor({ operation = "new",current,close,done }: {
-  operation?: "new" | "revise" | "end"; current?: AssignmentRow;
+export function AssignmentEditor({ operation = "new",current,lockedThrough,close,done }: {
+  operation?: "new" | "revise" | "end"; current?: AssignmentRow; lockedThrough?: string | null;
   close: () => void; done: (notice: string,employee: number,id?: number) => void;
 }) {
   const [component, choose] = useState(current?.assignment.componentCode ?? "BASE_SALARY");
@@ -28,6 +28,9 @@ export function AssignmentEditor({ operation = "new",current,close,done }: {
       if (!Number.isSafeInteger(employeeId) || employeeId <= 0) throw Error("Nhập ID nhân viên hợp lệ.");
       const decisionAssetId = Number(field(form,"asset"));
       const path = old ? compensationUrl + "assignments/" + old.id : "";
+      const changeDate = field(form,operation === "end" ? "to" : "from");
+      if (lockedThrough && changeDate && changeDate <= lockedThrough)
+        throw Error("Chọn ngày sau " + date(lockedThrough) + " để giữ nguyên dữ liệu kỳ lương được bảo vệ.");
       if (operation === "end" && old) {
         const effectiveTo = field(form,"to");
         validatePeriod(old.effectiveFrom,effectiveTo);
@@ -48,6 +51,7 @@ export function AssignmentEditor({ operation = "new",current,close,done }: {
       return "Đã ghi " + names[component] + " #" + result.id + ". " + span(payload);
     }}>
     {current ? <p>{employeeName(current.employee)} · {names[component]} · Phân bổ #{old?.id}</p> : <AssignmentEmployee />}
+    {lockedThrough && <p className="pp-note">Ngày thay đổi phải sau {date(lockedThrough)} do khoảng cũ có kỳ đã khóa hoặc đã có bản chụp.</p>}
     {current && old && <dl className="pp-catalog-facts pp-assignment-compare">
       <div><dt>Mức hiện tại</dt><dd>{assignmentRate(current.rateText,component)}</dd></div>
       <div><dt>Hiệu lực hiện tại</dt><dd>{span(old)}</dd></div>

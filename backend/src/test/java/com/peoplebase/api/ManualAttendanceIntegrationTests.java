@@ -2324,14 +2324,24 @@ class ManualAttendanceIntegrationTests {
     }
 
     @Test
-    void compensationRevisionProtectsRemovedTailBeyondReplacement() {
+    void compensationRevisionProtectsRemovedTailBeyondReplacement() throws Exception {
         long period = openSalaryPeriod();
         long employee = joined(LocalDate.of(2020, 1, 1), departmentId, teamId);
         long contract = laborContract(employee, DAY, null);
         long asset = payrollDecision(ownerId);
         long id = compensationService.assignBaseSalary(new Assign(employee, contract, BigDecimal.ONE, DAY,
                 null, asset, "Salary"), OWNER).id();
+        String workspace = "/api/payroll/compensation/workspace/" + id + "?employeeId=" + employee;
+        mvc.perform(get(workspace).with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.canChange").value(true)).andExpect(jsonPath("$.lockedThrough").doesNotExist());
         prepareSalarySnapshot(period);
+        LocalDate locked = jdbc.queryForObject("select end_date from payroll_periods where id=?", LocalDate.class, period);
+        mvc.perform(get(workspace).with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.lockedThrough").value(locked.toString()));
+        String viewer = member();
+        grant(viewer, "ORGANIZATION", CompensationFoundation.VIEW);
+        mvc.perform(get(workspace).with(user(viewer))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.canChange").value(false)).andExpect(jsonPath("$.lockedThrough").doesNotExist());
         var next = new Assign(employee, contract, BigDecimal.TEN, DAY.plusDays(1), DAY.plusDays(3), asset, "Short");
         assertThatThrownBy(() -> compensationService.revise(id, new Revise(DAY, next), OWNER))
                 .isInstanceOf(ConflictException.class);
@@ -2339,6 +2349,10 @@ class ManualAttendanceIntegrationTests {
                 new End(employee, DAY, DAY.plusDays(1), asset, "Stop"), OWNER)).isInstanceOf(ConflictException.class);
         assertThat(count("select count(*) from compensation_assignments where id=? and effective_to is null", id)).isOne();
         assertThat(count("select count(*) from audit_logs where entity_type='CompensationAssignment'")).isOne();
+        compensationService.end(id, new End(employee, DAY, locked.plusDays(1), asset, "Adjacent to snapshot"), OWNER);
+        mvc.perform(get(workspace).with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.row.assignment.effectiveTo").value(locked.plusDays(1).toString()))
+                .andExpect(jsonPath("$.canChange").value(false));
     }
 
     @Test
@@ -4504,6 +4518,12 @@ class ManualAttendanceIntegrationTests {
 
     private void exerciseEmployeePayslip(long period,long employee,String ownAccount,String other) throws Exception {
         long slip=id("select id from payroll_payslips where employee_id=? and period_id=?",employee,period);
+        String history = publishedHistoryPath(period, employee);
+        mvc.perform(get(history).param("purpose", "Check unpublished")).andExpect(status().isUnauthorized());
+        mvc.perform(get(history).with(user(OWNER)).param("purpose", "Check unpublished")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items").isEmpty());
+        mvc.perform(get(history + "/1").with(user(OWNER)).param("purpose", "Check unpublished"))
+                .andExpect(status().isNotFound());
         mvc.perform(get("/api/me/payslips")).andExpect(status().isUnauthorized());
         mvc.perform(get("/api/me/payslips").with(user(ownAccount))).andExpect(status().isForbidden());
         jdbc.update("""
@@ -4511,9 +4531,30 @@ class ManualAttendanceIntegrationTests {
                 select 'EMPLOYEE',id,'SELF' from permissions where code='payslip.view_self'
                 """);
         mvc.perform(get("/api/me/payslips").with(user(ownAccount))).andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty());
+        mvc.perform(get(history).with(user(ownAccount)).param("purpose", "SELF cannot access staff history"))
+                .andExpect(status().isForbidden());
         mvc.perform(get("/api/me/payslips/"+slip).with(user(ownAccount))).andExpect(status().isNotFound());
         var published=payslipPublications.change(period,employee,1,new com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Publish(UUID.randomUUID(),0,
                 com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Operation.PUBLISH,"Employee publication"),OWNER);
+        grant(other, "ORGANIZATION", "payroll.view");
+        mvc.perform(get(history).with(user(other)).param("purpose", "Check staff grants"))
+                .andExpect(status().isForbidden());
+        grant(other, "SELF", "payroll.view_payslip");
+        mvc.perform(get(history + "/1").with(user(other)).param("purpose", "Check staff scope"))
+                .andExpect(status().isForbidden());
+        grant(other, "ORGANIZATION", "payroll.view_payslip");
+        mvc.perform(get(history).with(user(other)).param("purpose", "Historical publication review"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].payslipId").value(slip))
+                .andExpect(jsonPath("$.items[0].latestDocument.operation").value("PUBLISH"))
+                .andExpect(jsonPath("$.items[0].net").doesNotExist());
+        mvc.perform(get(history).with(user(other)).param("purpose", "Earlier history").param("beforeRunVersion", "1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty());
+        var historicalNet = jdbc.queryForObject("select net_amount from payroll_payslips where id=?", BigDecimal.class, slip);
+        mvc.perform(get(history + "/1").with(user(other)).param("purpose", "Historical snapshot review"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.version.snapshotVersion").value(1))
+                .andExpect(jsonPath("$.net").value(historicalNet.stripTrailingZeros().toPlainString()))
+                .andExpect(jsonPath("$.items[0].sourceReferenceId").isNumber())
+                .andExpect(jsonPath("$.settlement").doesNotExist());
         var response=mvc.perform(get("/api/me/payslips/"+slip).with(user(ownAccount))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.payslip.version.employeeId").value(employee)).andExpect(jsonPath("$.document.revision").value(1)).andReturn();
         assertThat(response.getResponse().getContentAsString()).doesNotContain("storageKey","actorId","reviewerComment","Statement","sha256");
@@ -4529,6 +4570,11 @@ class ManualAttendanceIntegrationTests {
                 .andExpect(status().isOk()).andExpect(content().string(org.hamcrest.Matchers.containsString("Bản hiển thị: 2")));
         payslipPublications.change(period,employee,1,new com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Publish(UUID.randomUUID(),2,
                 com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Operation.WITHDRAW,"Withdraw display"),OWNER);
+        mvc.perform(get(history + "/1").with(user(other)).param("purpose", "Historical withdrawal review")
+                        .param("beforeDocumentRevision", "3"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.version.latestDocument.operation").value("WITHDRAW"))
+                .andExpect(jsonPath("$.documents[0].revision").value(2))
+                .andExpect(jsonPath("$.net").value(historicalNet.stripTrailingZeros().toPlainString()));
         mvc.perform(get("/api/me/payslips/"+slip+"/document").with(user(ownAccount))).andExpect(status().isNotFound());
         assertThat(ownPayslips.history(null,20,ownAccount).items()).isEmpty();
         payslipPublications.change(period,employee,1,new com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Publish(UUID.randomUUID(),3,
@@ -4539,6 +4585,14 @@ class ManualAttendanceIntegrationTests {
         assertThat(payslipPublications.download(period,employee,1,4,"Authorized delivery preparation",OWNER)).isNotEmpty();
         assertThat(jdbc.queryForObject("select status from user_accounts where username=?",String.class,ownAccount)).isEqualTo("DISABLED");
         assertThat(count("select count(*) from audit_logs where action='PAYSLIP_SELF_DOWNLOAD'")).isEqualTo(2);
+        assertThat(count("""
+                select count(*) from audit_logs where action='PAYSLIP_VIEW'
+                    and after_data->'values'->>'publishedHistory'='true'
+                """)).isEqualTo(2);
+    }
+
+    private static String publishedHistoryPath(long period, long employee) {
+        return "/api/payroll/periods/" + period + "/employees/" + employee + "/payslips/published-history";
     }
 
     private static String overtimePayPreviewPath(long period, long employee) {
@@ -6522,6 +6576,10 @@ class ManualAttendanceIntegrationTests {
         String actor = member();
         grant(actor, "ORGANIZATION", WorkCreditFoundation.VIEW);
         grant(actor, "ORGANIZATION", WorkCreditFoundation.RESOLVE);
+        grant(actor, "ORGANIZATION", "payroll.view_payslip");
+        String history = publishedHistoryPath(period, employee);
+        mvc.perform(get(history).with(user(actor)).param("purpose", "Protected historical period"))
+                .andExpect(status().isForbidden());
         assertThatThrownBy(() -> tx().execute(s -> credits.view(actor, period, employee)))
                 .isInstanceOf(AccessDeniedException.class);
         assertThatThrownBy(() -> payrollReadiness.read(period, actor)).isInstanceOf(AccessDeniedException.class);
@@ -6534,6 +6592,8 @@ class ManualAttendanceIntegrationTests {
         mvc.perform(get(allowancePreviewPath(period, employee, AllowanceCode.PHONE_ALLOWANCE)).with(user(actor)))
                 .andExpect(status().isForbidden());
         grant(actor, "ORGANIZATION", CompensationFoundation.VIEW_PROTECTED);
+        mvc.perform(get(history).with(user(actor)).param("purpose", "Protected historical period"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty());
         mvc.perform(get(path).with(user(actor))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.days.length()").value(28));
         mvc.perform(get(salaryPreviewPath(period, employee)).with(user(actor))).andExpect(status().isOk())

@@ -14,7 +14,9 @@ const areas = [
   ["Tiền tệ và làm tròn","VND, làm tròn nửa lên đến đồng","Quy tắc chung"],
 ];
 
-export function PolicyOverview({ catalog, policy, compensation }: { catalog: boolean; policy: boolean; compensation: boolean }) {
+export function PolicyOverview({ catalog, policy, compensation, exceptions }: {
+  catalog: boolean; policy: boolean; compensation: boolean; exceptions?: () => void;
+}) {
   const components = useData<CatalogEntry[]>(catalog ? componentCatalog : null);
   const effective = useData<{ businessDate: string; count: number }>(policy ? root + "policies/effective-summary" : null);
   return <section className="pp-catalog" aria-label="Tổng quan chính sách lương">
@@ -23,7 +25,8 @@ export function PolicyOverview({ catalog, policy, compensation }: { catalog: boo
       <div className="panel"><dt>Phân bổ lương và phụ cấp</dt><dd>—</dd>{compensation && <small>Tra cứu theo nhân viên</small>}</div>
       <div className="panel"><dt>Chính sách lương có hiệu lực</dt><dd>{effective.data?.count ?? "—"}</dd>
         {effective.data && <small>{date(effective.data.businessDate)}</small>}</div>
-      <div className="panel"><dt>Vấn đề cấu hình</dt><dd>—</dd><small>Theo dữ liệu từng kỳ</small></div>
+      <div className="panel"><dt>Vấn đề cấu hình</dt><dd>—</dd><small>{exceptions
+        ? <button type="button" className="text-button" onClick={exceptions}>Xem ngoại lệ theo kỳ</button> : "Theo dữ liệu từng kỳ"}</small></div>
     </dl>
     {components.state}{effective.state}
     <div className="panel pp-catalog-table">

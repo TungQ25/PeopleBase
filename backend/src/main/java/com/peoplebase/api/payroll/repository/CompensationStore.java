@@ -29,6 +29,15 @@ public class CompensationStore {
                 """, Boolean.class, from, to));
     }
 
+    public LocalDate lockedThrough(LocalDate from) {
+        return jdbc.queryForObject("""
+                select max(p.end_date)
+                from payroll_periods p
+                where p.period_span && daterange(?,null,'[)')
+                    and (p.status<>'OPEN' or exists(select from payroll_source_snapshots s where s.period_id=p.id))
+                """, LocalDate.class, from);
+    }
+
     // V11 permits exactly one transition from open to bounded. Never rewrite the original decision.
     public Optional<String> endOpen(long id, long employee, LocalDate expectedFrom, LocalDate end) {
         return jdbc.queryForList("""

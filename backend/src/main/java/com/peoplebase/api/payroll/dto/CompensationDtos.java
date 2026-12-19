@@ -75,5 +75,6 @@ public final class CompensationDtos {
     public record EmployeeLabel(long id, String code, String name) {}
     public record WorkspaceRow(Assignment assignment, String rateText, EmployeeLabel employee) {}
     public record Workspace(LocalDate businessDate, long active, long future, List<WorkspaceRow> items, Long nextBeforeId) {}
-    public record AssignmentDetail(WorkspaceRow row, List<Event> events, Long predecessorId, boolean canChange) {}
+    public record AssignmentDetail(WorkspaceRow row, List<Event> events, Long predecessorId, boolean canChange,
+                                   LocalDate lockedThrough) {}
 }
