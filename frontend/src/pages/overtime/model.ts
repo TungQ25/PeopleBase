@@ -12,6 +12,7 @@ export const types: Record<string, string> = {
 };
 export type Row = {
   id: number;
+  requestCode: string;
   firstDate: string;
   lastDate: string;
   status: string;
@@ -19,11 +20,14 @@ export type Row = {
   details: number;
   overdue: number;
   confirmedSeconds: number;
+  requestedSeconds: number;
+  approvedSeconds: number | null;
 };
 export type Line = {
   id: number;
   workDate: string;
   timezone: string;
+  dayContext: string;
   requestedStart: string;
   requestedEnd: string;
   approvedStart: string | null;
@@ -33,15 +37,21 @@ export type Line = {
   confirmedSeconds: number | null;
   calculatedStart: string | null;
   calculatedEnd: string | null;
-  confirmationStatus: string;
+  confirmationStatus: string | null;
   deadline: string | null;
   lastVersion: number;
+  currentVersion: number | null;
   confirmationId: number | null;
   calculationId: number | null;
   calculationException: string | null;
   stale: boolean;
   resignationConflict: boolean;
   effectiveType: string | null;
+  requestedSeconds: number;
+  approvedSeconds: number | null;
+  calculatedSeconds: number | null;
+  evidenceMatched: boolean;
+  compensationState: string | null;
 };
 export type Order = {
   id: number;
@@ -53,6 +63,7 @@ export type Order = {
   version: number;
   originalType: string;
   decisionReason: string | null;
+  policyVersion: number;
   details: Line[];
   issues: {
     id: number;
@@ -71,6 +82,15 @@ export type Context = {
   done: (notice: string) => void;
   close: () => void;
 };
+
+export function overtimeDuration(seconds?: number | null) {
+  if (seconds == null) return "—";
+  const hours = Math.floor(seconds/3600);
+  const minutes = Math.floor(seconds%3600/60);
+  const rest = Number((seconds%60).toFixed(6));
+  return [hours ? `${hours} giờ` : "", minutes ? `${minutes} phút` : "",
+    rest ? `${rest.toLocaleString("vi-VN",{ maximumFractionDigits:6 })} giây` : ""].filter(Boolean).join(" ") || "0 phút";
+}
 export function checkLines(
   rows: { workDate: string; startTime: string; endTime: string }[],
 ) {

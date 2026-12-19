@@ -960,6 +960,7 @@ class OvertimePolicyIntegrationTests {
         var today = LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"));
         var date = today.minusDays(1);
         var t = historical(today);
+        grant(t.username(),"SELF","overtime.view");
         long salary = salaryPeriod(date);
         var past = submit(requests.save(t.id(),null,draft(hours(date,18,20)),OWNER));
         assertThat(payrollSources.resolve(OWNER,salary,t.id()).sources()).isEmpty();
@@ -994,6 +995,14 @@ class OvertimePolicyIntegrationTests {
         var zero = new OvertimeConfirmationDtos.Command(UUID.randomUUID(),CONFIRM_NO_OVERTIME,0,calc,null,null,null,"no work");
         var first = confirmations.act(t.id(),past.id(),detail,zero,actor);
         assertThat(first.status()).isEqualTo("CONFIRMED_NO_OVERTIME");
+        var month = java.time.YearMonth.from(date);
+        var zeroOverview = queries.personalOverview(month,t.username());
+        assertThat(zeroOverview.totals().approvedSeconds()).isEqualByComparingTo("7200");
+        assertThat(zeroOverview.totals().confirmedSeconds()).isZero();
+        assertThat(zeroOverview.totals().pendingConfirmation()).isZero();
+        var zeroDetail = queries.request(t.id(),past.id(),t.username()).details().getFirst();
+        assertThat(zeroDetail.confirmationStatus()).isEqualTo("CONFIRMED_NO_OVERTIME");
+        assertThat(zeroDetail.compensationState()).isEqualTo("NONE");
         var confirmed = payrollSources.resolve(OWNER,salary,t.id()).sources().getFirst();
         assertThat(confirmed.blockers()).isEmpty();
         assertThat(confirmed.detail().current().status()).isEqualTo("CONFIRMED_NO_OVERTIME");
@@ -1037,6 +1046,10 @@ class OvertimePolicyIntegrationTests {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.version").value(2))
                 .andExpect(jsonPath("$.limitIssueId").isNumber());
         assertThat(count("select confirmed_seconds from overtime_confirmation_versions where detail_id=? and version_no=2",detail)).isEqualTo(28801);
+        var correctedOverview = queries.personalOverview(month,t.username());
+        assertThat(correctedOverview.totals().approvedSeconds()).isEqualByComparingTo("7200");
+        assertThat(correctedOverview.totals().confirmedSeconds()).isEqualByComparingTo("28801");
+        assertThat(queries.request(t.id(),past.id(),t.username()).details().getFirst().confirmedSeconds()).isEqualByComparingTo("28801");
         var blocked = compensation.read(t.id(),past.id(),OWNER).benefits().getFirst();
         var updated = payrollSources.resolve(OWNER,salary,t.id()).sources();
         assertThat(updated).hasSize(1);
@@ -1417,6 +1430,36 @@ class OvertimePolicyIntegrationTests {
     }
 
     @Autowired com.peoplebase.api.overtime.service.OvertimeQueryService queries;
+
+    @Test void personalOverviewUsesWorkMonthAndSeparatesSelfFromManagement() throws Exception {
+        var today = LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"));
+        var t = target(true,today);
+        grant(t.username(),"SELF","overtime.view");
+        var month = java.time.YearMonth.from(today).plusMonths(1);
+        var following = month.plusMonths(1);
+        var split = requests.save(t.id(),null,draft(hours(month.atEndOfMonth(),18,19),hours(following.atDay(1),18,20)),OWNER);
+        var sent = submit(requests.save(t.id(),null,draft(hours(month.atDay(2),18,20)),OWNER));
+        workflow.act(t.id(),sent.id(),action(sent.version(),APPROVE),reviewer());
+        String personal = "/api/me/overtime";
+        mvc.perform(get(personal)).andExpect(status().isUnauthorized());
+        mvc.perform(get(personal).with(user(OWNER))).andExpect(status().isForbidden());
+        mvc.perform(get(personal).param("month",month.toString()).with(user(t.username())))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totals.requestedSeconds").value(10800))
+                .andExpect(jsonPath("$.totals.approvedSeconds").value(7200))
+                .andExpect(jsonPath("$.totals.pendingConfirmation").value(1))
+                .andExpect(jsonPath("$.currentMonth.committedSeconds").value(0))
+                .andExpect(jsonPath("$.policy.monthMinutes").value(2400));
+        mvc.perform(get(personal+"/requests").param("month",following.toString()).param("employeeId","-1").with(user(t.username())))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].id").value(split.id()))
+                .andExpect(jsonPath("$.items[0].requestedSeconds").value(10800));
+        mvc.perform(get(personal+"/requests").param("month",month.toString()).param("status","APPROVED").with(user(t.username())))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].id").value(sent.id()));
+        var noSchedule = member();
+        grant(noSchedule,"SELF","overtime.view");
+        mvc.perform(get(personal).with(user(noSchedule))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.policy").doesNotExist()).andExpect(jsonPath("$.totals.requestedSeconds").value(0));
+    }
 
     @Test void requestReaderPaginatesAndChecksScopeBeforeReturningSnapshots() throws Exception {
         var t = target(true);

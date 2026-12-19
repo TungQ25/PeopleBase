@@ -37,3 +37,169 @@
 .ot-fields input {
   max-width: 100%;
 }
+
+.personal-ot {
+  gap: 12px;
+}
+
+.personal-ot-metrics,
+.personal-ot-limit-grid,
+.personal-ot-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0,1fr));
+  gap: 12px;
+  margin: 0;
+}
+
+.personal-ot-metrics {
+  grid-template-columns: repeat(4, minmax(0,1fr));
+}
+
+.personal-ot-metrics .panel {
+  padding: 12px 14px;
+}
+
+.personal-ot-metrics dt,
+.personal-ot-metrics small,
+.personal-ot-list td small,
+.personal-ot-facts dt,
+.personal-ot-limit-grid dd,
+.personal-ot-limits p,
+.personal-ot-interval p {
+  color: var(--muted);
+  font-size: var(--font-small);
+}
+
+.personal-ot-metrics dd {
+  color: var(--navy);
+  font-size: 1.4rem;
+  font-weight: 600;
+  margin: 4px 0;
+}
+
+.personal-ot-limits,
+.personal-ot-list,
+.personal-ot-detail,
+.personal-ot-section {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.personal-ot-limits :is(h2,p),
+.personal-ot-filters h2,
+.personal-ot-detail :is(h3,h4,p),
+.personal-ot-facts,
+.personal-ot-facts dd,
+.personal-ot-limit-grid dd {
+  margin: 0;
+}
+
+.personal-ot-limit-grid dt {
+  font-weight: 600;
+}
+
+.personal-ot-limit-grid dd strong {
+  color: var(--text);
+}
+
+.personal-ot-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px 12px;
+}
+
+.personal-ot-filters h2 {
+  flex: 1 1 220px;
+  align-self: center;
+}
+
+.personal-ot-filter {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  width: min(100%,155px);
+}
+
+.personal-ot-list table { min-width: 720px; }
+.personal-ot-list td { white-space: normal; }
+.personal-ot-list td small { display: block; }
+.personal-ot-code { min-width: 135px; max-width: 170px; overflow-wrap: anywhere; }
+
+.personal-ot-status {
+  display: inline-block;
+  border-radius: 12px;
+  padding: 2px 8px;
+  background: var(--canvas);
+  font-size: var(--font-caption);
+  font-weight: 600;
+}
+
+.personal-ot-status:is([data-status="APPROVED"],[data-status="COMPLETED"],[data-status="CONFIRMED"],[data-status="CONFIRMED_NO_OVERTIME"]) {
+  color: var(--success);
+  background: #e8f7f1;
+}
+
+.personal-ot-status:is([data-status="PENDING_APPROVAL"],[data-status="PENDING_CONFIRMATION"],[data-status="OVERDUE_CONFIRMATION"],[data-status="CONFIRMATION_EXCEPTION"]) {
+  color: #845111;
+  background: #fff2df;
+}
+
+.personal-ot-status:is([data-status="REJECTED"],[data-status="CANCELLED"]) {
+  color: var(--danger);
+  background: #fcedef;
+}
+
+.personal-ot-dialog .modal { width: min(920px,100%); }
+
+.personal-ot-detail {
+  padding: 14px 18px 18px;
+  overflow-wrap: anywhere;
+}
+
+.personal-ot-interval {
+  display: grid;
+  gap: 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  min-width: 0;
+}
+
+.personal-ot-interval header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.personal-ot-facts > div {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) minmax(0,1.4fr);
+  gap: 8px;
+}
+
+.personal-ot-detail-grid { gap: 4px 12px; }
+
+.personal-ot-history {
+  display: grid;
+  gap: 5px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+  font-size: var(--font-small);
+}
+
+.personal-ot-history li { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.personal-ot-footer { justify-content: flex-end; }
+
+@media (max-width: 980px) {
+  .personal-ot-metrics { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+
+@media (max-width: 620px) {
+  .personal-ot-limit-grid, .personal-ot-detail-grid { grid-template-columns: minmax(0,1fr); }
+  .personal-ot-filters h2 { flex-basis: 100%; }
+}

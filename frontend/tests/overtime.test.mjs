@@ -1,11 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { checkLines, creditAction } from "../src/pages/overtime/model.ts";
+import { checkLines, creditAction, overtimeDuration } from "../src/pages/overtime/model.ts";
 import { postLoginPath } from "../src/routes/navigation.ts";
 const line = (startTime, endTime, workDate = "2026-12-21") => ({
   startTime,
   endTime,
   workDate,
+});
+test("OT display distinguishes absent and zero durations and preserves fractional seconds", () => {
+  assert.equal(overtimeDuration(null), "—");
+  assert.equal(overtimeDuration(0), "0 phút");
+  assert.equal(overtimeDuration(3600+45*60+0.000001), "1 giờ 45 phút 0,000001 giây");
 });
 test("OT rejects cross-midnight and overlap while allowing adjacent times", () => {
   assert.throws(() => checkLines([line("20:00", "06:00")]));

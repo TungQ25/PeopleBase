@@ -10,15 +10,25 @@ public final class OvertimeQueryDtos {
 
     public enum Status { DRAFT, PENDING_APPROVAL, APPROVED, REJECTED, CANCELLED, COMPLETED }
     public record Summary(long id, String requestCode, String status, long version, LocalDate firstDate,
-                          LocalDate lastDate, int details, int confirmed, int overdue, BigDecimal confirmedSeconds) {}
+                          LocalDate lastDate, int details, int confirmed, int overdue, BigDecimal confirmedSeconds,
+                          BigDecimal requestedSeconds, BigDecimal approvedSeconds) {}
     public record Page(List<Summary> items, Long nextBeforeId) {}
+    public record Totals(BigDecimal requestedSeconds, BigDecimal approvedSeconds, BigDecimal confirmedSeconds,
+                         int pendingConfirmation) {}
+    public record LimitPolicy(String code, int revision, int monthMinutes, int yearMinutes, int normalDayMinutes,
+                              int dayOffMinutes, int holidayMinutes, int weekMinutes, int cycleMinutes) {}
+    public record LimitUsage(BigDecimal confirmedSeconds, BigDecimal committedSeconds) {}
+    public record PersonalOverview(LocalDate businessDate, String timezone, YearMonth month, Totals totals,
+                                   LimitPolicy policy, LimitUsage currentMonth, LimitUsage currentYear) {}
     public record Detail(long id, int detailNo, LocalDate workDate, String timezone, long scheduleId,
                          String dayContext, long windowId, LocalTime windowStart, LocalTime windowEnd,
                          LocalTime requestedStart, LocalTime requestedEnd, LocalTime approvedStart, LocalTime approvedEnd,
                          String confirmationStatus, Instant deadline, int lastVersion, Integer currentVersion,
                          Long calculationId, Instant calculatedStart, Instant calculatedEnd, String calculationException,
                          boolean stale, boolean resignationConflict, Long confirmationId, Instant confirmedStart, Instant confirmedEnd,
-                         BigDecimal confirmedSeconds, String effectiveType, Long effectiveWindowId) {}
+                         BigDecimal confirmedSeconds, String effectiveType, Long effectiveWindowId,
+                         BigDecimal requestedSeconds, BigDecimal approvedSeconds, BigDecimal calculatedSeconds,
+                         boolean evidenceMatched, String compensationState) {}
     public record Issue(String source, long id, Long detailId, String code, boolean blocking, String reason,
                         Instant createdAt, Long resolvedBy, Instant resolvedAt, String resolutionReason) {}
     public record Request(long id, long employeeId, String requestCode, long requesterId, String reason,

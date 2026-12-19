@@ -16,6 +16,8 @@ import "../attendance/management.css";
 import "./ot.css";
 import { EmployeePicker } from "../schedules/EmployeePicker";
 import { nonSelfScopes } from "../../routes/permissions";
+import { PersonalOvertime } from "./PersonalOvertime";
+import { PersonalRequestContent } from "./PersonalRequestContent";
 export default function Overtime({
   management = false,
 }: {
@@ -37,21 +39,8 @@ export default function Overtime({
         </EmployeePicker>
       </div>
     );
-  return (
-    <div className="ot">
-      <PageHeader
-        title="Tăng ca của tôi"
-        description="Theo dõi đơn, giờ làm thêm và hình thức hưởng."
-      />
-      {account?.employeeId && (
-        <List
-          key={JSON.stringify(account.grants) + account.employeeId}
-          employee={account.employeeId}
-          management={false}
-        />
-      )}
-    </div>
-  );
+  return account?.employeeId ? <PersonalOvertime key={JSON.stringify([account.accountId,account.grants])}
+    employee={account.employeeId} renderDetail={(id,ctx,write) => <Detail id={id} ctx={ctx} write={write} />} /> : null;
 }
 function List({
   employee,
@@ -202,6 +191,24 @@ function Detail({
   const [mode, set] = useState("");
   if (r && mode === "edit") return <Editor ctx={ctx} order={r} />;
   if (r && mode === "send") return <Send ctx={ctx} order={r} />;
+  if (!ctx.management) return (
+    <Modal title="Chi tiết đơn tăng ca" containerClassName="personal-ot-dialog" onClose={ctx.close}>
+      <div className="personal-ot-detail">
+        {state}
+        {r && <>
+          <PersonalRequestContent order={r} url={ctx.url} employeeName={account?.fullName} />
+          <Actions ctx={ctx} r={r} />
+          <div className="ws-tools personal-ot-footer">
+            {write && r.status === "DRAFT" && <>
+              <button type="button" className="button button-secondary" onClick={() => set("edit")}>Sửa nháp</button>
+              <button type="button" className="button button-primary" onClick={() => set("send")}>Gửi duyệt</button>
+            </>}
+            <button type="button" className="button button-secondary" data-cancel onClick={ctx.close}>Quay lại</button>
+          </div>
+        </>}
+      </div>
+    </Modal>
+  );
   return (
     <Modal
       title={"Đơn tăng ca #" + id + " · Nhân viên #" + ctx.employee}

@@ -4,11 +4,13 @@ import com.peoplebase.api.auth.service.AuthorizationService;
 import com.peoplebase.api.auth.service.AuthorizationService.Access;
 import com.peoplebase.api.common.exception.BusinessRuleException;
 import com.peoplebase.api.common.exception.ResourceNotFoundException;
+import com.peoplebase.api.employee.service.EmployeeIdentityService;
 import com.peoplebase.api.overtime.dto.OvertimeQueryDtos.*;
 import com.peoplebase.api.overtime.dto.OvertimeRequestDtos.RequestView;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.*;
+import java.math.BigDecimal;
 import java.util.*;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -25,6 +27,8 @@ public class OvertimeQueryService {
     private final OvertimeApprovalAuthority authority;
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
+    private final EmployeeIdentityService calendar;
+    private final Clock clock;
 
     private static Instant instant(ResultSet r,String column) throws SQLException {
         var ts = r.getTimestamp(column);
@@ -43,10 +47,109 @@ public class OvertimeQueryService {
 
     private record Candidate(Summary summary,List<LocalDate> dates) {}
 
+    private Access selfViewer(String username) {
+        var actor = auth.access(username);
+        if (actor.employeeId()==null || !auth.canSelf(actor,"overtime.view",actor.employeeId()))
+            throw AuthorizationService.denied();
+        authority.view(actor,actor.employeeId(),List.of());
+        return actor;
+    }
+
+    private YearMonth period(YearMonth month, LocalDate today) {
+        if (month==null) return YearMonth.from(today);
+        if (month.getYear()<1 || month.getYear()>9999) throw new BusinessRuleException("Tháng tăng ca không hợp lệ.");
+        return month;
+    }
+
+    public Page personalList(YearMonth month, Status status, Long before, int limit, String username) {
+        var actor = selfViewer(username);
+        var selected = period(month,calendar.businessDateContext(clock).date());
+        return list(actor.employeeId(),selected.atDay(1),selected.atEndOfMonth(),status,before,limit,actor);
+    }
+
+    public PersonalOverview personalOverview(YearMonth month, String username) {
+        var actor = selfViewer(username);
+        var time = calendar.businessDateContext(clock);
+        var today = time.date();
+        var currentMonth = YearMonth.from(today);
+        var selected = period(month,today);
+        var yearStart = today.withDayOfYear(1);
+        var yearEnd = today.withDayOfYear(today.lengthOfYear());
+        var visible = new HashMap<List<LocalDate>,Boolean>();
+        var daily = jdbc.query("""
+                select d.request_id,d.work_date,
+                    sum(extract(epoch from upper(d.requested_span)-lower(d.requested_span))) requested,
+                    coalesce(sum(extract(epoch from upper(d.approved_span)-lower(d.approved_span)))
+                        filter(where w.status in ('APPROVED','COMPLETED')),0) approved,
+                    coalesce(sum(v.confirmed_seconds) filter(where w.status in ('APPROVED','COMPLETED')),0) confirmed,
+                    count(*) filter(where w.status='APPROVED' and d.approved_span is not null and v.id is null) waiting,
+                    coalesce(sum(extract(epoch from upper(d.active_window)-lower(d.active_window))) filter(where d.blocks_overlap),0) committed,
+                    array(select distinct item.work_date from overtime_request_details item where item.request_id=d.request_id
+                        order by item.work_date) dates
+                from overtime_request_details d join workflow_requests w on w.id=d.request_id
+                left join overtime_confirmation_versions v on v.detail_id=d.id and v.version_no=d.current_confirmation_no
+                where d.employee_id=? and (d.work_date between ? and ? or d.work_date between ? and ?)
+                group by d.request_id,d.work_date
+                """,(r,n) -> new Daily(r.getObject("work_date",LocalDate.class),r.getBigDecimal("requested"),r.getBigDecimal("approved"),
+                r.getBigDecimal("confirmed"),r.getInt("waiting"),r.getBigDecimal("committed"),dates(r,"dates")),
+                actor.employeeId(),yearStart,yearEnd,selected.atDay(1),selected.atEndOfMonth());
+        var totals = new Totals(BigDecimal.ZERO,BigDecimal.ZERO,BigDecimal.ZERO,0);
+        var monthUsage = new LimitUsage(BigDecimal.ZERO,BigDecimal.ZERO);
+        var yearUsage = new LimitUsage(BigDecimal.ZERO,BigDecimal.ZERO);
+        for (var row : daily) {
+            if (!visible.computeIfAbsent(row.dates(),days -> visible(actor,actor.employeeId(),days))) continue;
+            var rowMonth = YearMonth.from(row.date());
+            if (selected.equals(rowMonth)) totals = new Totals(totals.requestedSeconds().add(row.requested()),
+                    totals.approvedSeconds().add(row.approved()),totals.confirmedSeconds().add(row.confirmed()),
+                    totals.pendingConfirmation()+row.waiting());
+            if (currentMonth.equals(rowMonth)) monthUsage = plus(monthUsage,row);
+            if (today.getYear()==row.date().getYear()) yearUsage = plus(yearUsage,row);
+        }
+        // Read the effective policy for today's schedule and day context. Submit checks every candidate date again.
+        var policies = jdbc.query("""
+                select distinct p.code,p.revision_no,p.calendar_month_limit_minutes,p.year_limit_minutes,
+                    p.normal_day_limit_minutes,p.scheduled_day_off_limit_minutes,p.holiday_limit_minutes,
+                    p.week_limit_minutes,p.attendance_cycle_limit_minutes
+                from employee_schedule_assignments a join overtime_windows w on w.schedule_id=a.schedule_id
+                join overtime_policies p on p.id=w.policy_id
+                where a.employee_id=? and a.effective_period @> cast(? as date)
+                    and p.effective_period @> cast(? as date) and p.approved_at<=?
+                    and w.day_context=case when exists(select from work_calendar_days where calendar_date=?) then 'HOLIDAY'
+                        when exists(select from work_schedule_days s where s.schedule_id=a.schedule_id and s.weekday=?)
+                        then 'NORMAL_WORKING_DAY' else 'SCHEDULED_DAY_OFF' end
+                """,(r,n) -> new LimitPolicy(r.getString(1),r.getInt(2),r.getInt(3),r.getInt(4),r.getInt(5),r.getInt(6),
+                r.getInt(7),r.getInt(8),r.getInt(9)),actor.employeeId(),today,today,java.sql.Timestamp.from(time.checkedAt()),
+                today,today.getDayOfWeek().getValue());
+        return new PersonalOverview(today,time.timezone(),selected,totals,policies.size()==1 ? policies.getFirst() : null,monthUsage,yearUsage);
+    }
+
+    private record Daily(LocalDate date,BigDecimal requested,BigDecimal approved,BigDecimal confirmed,
+                         int waiting,BigDecimal committed,List<LocalDate> dates) {}
+
+    private LimitUsage plus(LimitUsage usage, Daily row) {
+        return new LimitUsage(usage.confirmedSeconds().add(row.confirmed()),usage.committedSeconds().add(row.committed()));
+    }
+
+    private List<LocalDate> dates(ResultSet row, String field) throws SQLException {
+        return Arrays.stream((java.sql.Date[])row.getArray(field).getArray()).map(java.sql.Date::toLocalDate).toList();
+    }
+
+    private boolean visible(Access actor,long employee,List<LocalDate> dates) {
+        try {
+            authority.view(actor,employee,dates);
+            return true;
+        } catch (AccessDeniedException denied) {
+            return false;
+        }
+    }
+
     public Page list(long employee,LocalDate from,LocalDate to,Status filter,Long before,int limit,String username) {
+        return list(employee,from,to,filter,before,limit,viewer(employee,username));
+    }
+
+    private Page list(long employee,LocalDate from,LocalDate to,Status filter,Long before,int limit,Access actor) {
         if (limit<1 || limit>100 || before!=null && before<=0 || from!=null && to!=null && from.isAfter(to))
             throw new BusinessRuleException("Khoảng ngày, mốc phân trang hoặc kích thước trang không hợp lệ.");
-        var actor = viewer(employee,username);
         String state = filter==null ? null : filter==Status.PENDING_APPROVAL ? "PENDING" : filter.name();
         var items = new ArrayList<Summary>();
         var visibility = new HashMap<List<LocalDate>,Boolean>();
@@ -55,7 +158,9 @@ public class OvertimeQueryService {
             var rows = jdbc.query("""
                     select w.id,w.request_code,w.status,w.version,min(d.work_date),max(d.work_date),count(*),
                         count(d.current_confirmation_no),count(*) filter(where t.effective_status='OVERDUE_CONFIRMATION'),
-                        coalesce(sum(v.confirmed_seconds),0),array_agg(distinct d.work_date order by d.work_date)
+                        coalesce(sum(v.confirmed_seconds),0),array_agg(distinct d.work_date order by d.work_date) dates,
+                        sum(extract(epoch from upper(d.requested_span)-lower(d.requested_span))),
+                        sum(extract(epoch from upper(d.approved_span)-lower(d.approved_span)))
                     from workflow_requests w join overtime_request_details d on d.request_id=w.id
                     left join overtime_confirmation_deadlines t on t.detail_id=d.id
                     left join overtime_confirmation_versions v on v.detail_id=d.id and v.version_no=d.current_confirmation_no
@@ -66,18 +171,11 @@ public class OvertimeQueryService {
                     order by w.id desc limit 100
                     """,(r,n) -> new Candidate(new Summary(r.getLong(1),r.getString(2),status(r.getString(3)),
                     r.getLong(4),r.getObject(5,LocalDate.class),r.getObject(6,LocalDate.class),r.getInt(7),
-                    r.getInt(8),r.getInt(9),r.getBigDecimal(10)),Arrays.stream((java.sql.Date[])r.getArray(11).getArray())
-                    .map(java.sql.Date::toLocalDate).toList()),employee,before,state,from,to);
+                    r.getInt(8),r.getInt(9),r.getBigDecimal(10),r.getBigDecimal(12),r.getBigDecimal(13)),
+                    dates(r,"dates")),employee,before,state,from,to);
             for (var row : rows) {
                 before = row.summary().id();
-                if (!visibility.computeIfAbsent(row.dates(),dates -> {
-                    try {
-                        authority.view(actor,employee,dates);
-                        return true;
-                    } catch (AccessDeniedException denied) {
-                        return false;
-                    }
-                })) continue;
+                if (!visibility.computeIfAbsent(row.dates(),dates -> visible(actor,employee,dates))) continue;
                 if (items.size()==limit) return new Page(items,items.getLast().id());
                 items.add(row.summary());
             }
@@ -98,15 +196,27 @@ public class OvertimeQueryService {
     public Request request(long employee,long id,String username) {
         check(employee,id,username);
         var details = jdbc.query("""
-                select d.*,t.deadline,t.effective_status,c.id as calculation_id,c.exception_code,
+                select d.*,t.deadline,coalesce(v.outcome_status,t.effective_status) as effective_status,c.id as calculation_id,c.exception_code,
                     lower(c.calculated_span) as calculated_start,upper(c.calculated_span) as calculated_end,
                     c.id is not null and not overtime_live_calculation(c.id) as stale,
                     exists(select from overtime_resignation_exceptions x where x.detail_id=d.id) as resignation_conflict,
                     v.id as confirmation_id,v.confirmed_start,v.confirmed_end,v.confirmed_seconds,
-                    v.compensation_outcome,v.window_id as effective_window
+                    v.compensation_outcome,v.window_id as effective_window,
+                    extract(epoch from upper(d.requested_span)-lower(d.requested_span)) requested_seconds,
+                    extract(epoch from upper(d.approved_span)-lower(d.approved_span)) approved_seconds,
+                    extract(epoch from upper(c.calculated_span)-lower(c.calculated_span)) calculated_seconds,
+                    c.in_match_id is not null and c.out_match_id is not null as evidence_matched,
+                    case when v.id is null then null when v.confirmed_seconds=0 then 'NONE'
+                        when b.blocked or not overtime_live_calculation(v.calculation_id) then 'REVIEW_REQUIRED'
+                        when v.compensation_outcome='PAID' and b.reversal_id is not null then 'PAYROLL_SOURCE_REVERSED'
+                        when v.compensation_outcome='PAID' and b.posting_id is not null then 'PAYROLL_SOURCE_RECORDED'
+                        when v.compensation_outcome='PAID' then 'PAYROLL_SOURCE_PENDING'
+                        when b.credit_seconds=overtime_credit_net(d.id) then 'COMPENSATORY_RECORDED'
+                        else 'COMPENSATORY_PENDING' end as compensation_state
                 from overtime_request_details d
                 left join overtime_confirmation_deadlines t on t.detail_id=d.id
                 left join overtime_confirmation_versions v on v.detail_id=d.id and v.version_no=d.current_confirmation_no
+                left join overtime_benefit_sources b on b.confirmation_id=v.id
                 left join lateral (
                     select a.* from overtime_calculations a where a.detail_id=d.id
                         and (v.id is null or a.id=v.calculation_id)
@@ -121,7 +231,9 @@ public class OvertimeQueryService {
                 r.getObject("current_confirmation_no",Integer.class),r.getObject("calculation_id",Long.class),
                 instant(r,"calculated_start"),instant(r,"calculated_end"),r.getString("exception_code"),r.getBoolean("stale"),
                 r.getBoolean("resignation_conflict"),r.getObject("confirmation_id",Long.class),instant(r,"confirmed_start"),instant(r,"confirmed_end"),
-                r.getBigDecimal("confirmed_seconds"),r.getString("compensation_outcome"),r.getObject("effective_window",Long.class)),id);
+                r.getBigDecimal("confirmed_seconds"),r.getString("compensation_outcome"),r.getObject("effective_window",Long.class),
+                r.getBigDecimal("requested_seconds"),r.getBigDecimal("approved_seconds"),r.getBigDecimal("calculated_seconds"),
+                r.getBoolean("evidence_matched"),r.getString("compensation_state")),id);
         var issues = issues(id);
         return jdbc.queryForObject("""
                 select w.request_code,w.requester_id,w.reason,w.status,w.version,w.submitted_at,
