@@ -14,6 +14,7 @@ import {
   type AssignmentDetail, type AssignmentRow, type AssignmentWorkspace,
 } from "./assignmentData";
 import { AssignmentEditor } from "./AssignmentEditor";
+import { SalaryPreview } from "./SalaryPreview";
 
 type Target = { employee: number; id: number };
 const workspaceUrl = compensationUrl + "workspace";
@@ -105,8 +106,10 @@ export function Assignments() {
 function AssignmentDetails({ target,revision,done,back,open }: {
   target: Target; revision: number; done: (notice: string) => void; back: () => void; open: (id: number) => void;
 }) {
+  const { can } = useAuth();
   const { data,state } = useData<AssignmentDetail>(workspaceUrl + "/" + target.id + "?employeeId=" + target.employee,revision);
   const [operation, change] = useState<"revise" | "end">();
+  const [preview, showPreview] = useState(false);
   return <>
     <div><button type="button" className="button button-secondary" onClick={back}>Về danh sách phân bổ</button></div>
     {state}
@@ -119,11 +122,15 @@ function AssignmentDetails({ target,revision,done,back,open }: {
           <button type="button" className="button button-primary" onClick={() => change("revise")}>Tạo mức kế tiếp</button>
           <button type="button" className="button button-secondary" onClick={() => change("end")}>Kết thúc hiệu lực</button>
         </>}
+        {can("payroll.view",nonSelfScopes) && <button type="button" className="button button-secondary" onClick={() => showPreview(true)}>
+          Xem thử lương theo giai đoạn
+        </button>}
         {data.predecessorId != null && <button type="button" className="text-button" onClick={() => open(data.predecessorId!)}>
           Xem mức trước #{data.predecessorId}
         </button>}
       </div>
       <AssignmentHistory detail={data} open={open} />
+      {preview && <SalaryPreview employee={data.row.employee} close={() => showPreview(false)} />}
       {operation && <AssignmentEditor operation={operation} current={data.row} close={() => change(undefined)}
         done={(text,_,id) => { done(text); if (id) open(id); }} />}
     </>}

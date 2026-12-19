@@ -4212,6 +4212,11 @@ class ManualAttendanceIntegrationTests {
         verifyWorkCreditCalculation(mode);
     }
 
+    @Test
+    void salarySegmentPreviewRoundsOnceAcrossEffectiveRatesAndSharesWholeMonthDenominator() throws Exception {
+        verifyWorkCreditCalculation("SEGMENT_ROUNDING");
+    }
+
     @ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings={"EXECUTE","RACE","ROLLBACK","NEGATIVE","ZERO","SOURCE"})
     void payrollRunExecutesM01AtomicallyAndRetriesByRequest(String mode) throws Exception {
@@ -4563,7 +4568,42 @@ class ManualAttendanceIntegrationTests {
         assertThat(count("select count(*) from audit_logs where action='PAYSLIP_SELF_DOWNLOAD'")).isEqualTo(2);
     }
 
+    private static String salaryPreviewPath(long period, long employee) {
+        return "/api/payroll/compensation/salary-preview?periodId=" + period + "&employeeId=" + employee;
+    }
+
+    private void verifySalarySegmentPreview(long period, long employee) throws Exception {
+        String path = salaryPreviewPath(period, employee);
+        long untouched = count("select count(*) from audit_logs");
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        String viewer = member();
+        grant(viewer, "ORGANIZATION", CompensationFoundation.VIEW);
+        mvc.perform(get(path).with(user(viewer))).andExpect(status().isForbidden());
+        grant(viewer, "SELF", WorkCreditFoundation.VIEW);
+        mvc.perform(get(path).with(user(viewer))).andExpect(status().isForbidden());
+        grant(viewer, "ORGANIZATION", WorkCreditFoundation.VIEW);
+        mvc.perform(get(path).with(user(viewer))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.standardMinutes").value(5760))
+                .andExpect(jsonPath("$.payableMinutes").value(479))
+                .andExpect(jsonPath("$.amount").value("719001"))
+                .andExpect(jsonPath("$.blockers").isEmpty())
+                .andExpect(jsonPath("$.segments.length()").value(2))
+                .andExpect(jsonPath("$.segments[0].effectiveFrom").value("2031-02-01"))
+                .andExpect(jsonPath("$.segments[0].effectiveTo").value("2031-02-02"))
+                .andExpect(jsonPath("$.segments[0].monthlyRate").value("5760012"))
+                .andExpect(jsonPath("$.segments[0].amount").value("239000"))
+                .andExpect(jsonPath("$.segments[0].payableMinutes").value(239))
+                .andExpect(jsonPath("$.segments[1].effectiveTo").value("2031-02-04"))
+                .andExpect(jsonPath("$.segments[1].monthlyRate").value("11520011"))
+                .andExpect(jsonPath("$.segments[1].amount").value("480001"))
+                .andExpect(jsonPath("$.segments[1].payableMinutes").value(240));
+        assertThat(count("select count(*) from payroll_work_credit_results")).isZero();
+        assertThat(count("select count(*) from payroll_runs")).isZero();
+        assertThat(count("select count(*) from audit_logs")).isEqualTo(untouched);
+    }
+
     private void verifyWorkCreditCalculation(String mode) throws Exception {
+        boolean rounding = "SEGMENT_ROUNDING".equals(mode);
         long salary = openSalaryPeriod();
         var start = LocalDate.of(2031, 2, 1);
         var last = start.plusDays(2);
@@ -4573,9 +4613,19 @@ class ManualAttendanceIntegrationTests {
         long employee = f.employee();
         assignInputPlan(employee);
         long contract = laborContract(employee, DAY, null);
-        compensationService.assignBaseSalary(new Assign(employee, contract, BigDecimal.valueOf(5760000),
-                DAY, start.plusDays(1), payrollDecision(ownerId), "First"), OWNER);
-        compensationService.assignBaseSalary(new Assign(employee, contract, BigDecimal.valueOf(11520000),
+        long firstDecision = payrollDecision(ownerId);
+        if (rounding) {
+            // Represent a legacy rate without an explicit contract. The daily source resolves the contract.
+            jdbc.update("""
+                    insert into compensation_assignments(employee_id,component_code,rate,effective_from,effective_to,
+                        decision_asset_id,decided_by_id,decided_at)
+                    select ?,'BASE_SALARY',5760012,?,?,id,?,uploaded_at from document_assets where id=?
+                    """, employee, DAY, start.plusDays(1), ownerId, firstDecision);
+        } else {
+            compensationService.assignBaseSalary(new Assign(employee, contract, BigDecimal.valueOf(5760000),
+                    DAY, start.plusDays(1), firstDecision, "First"), OWNER);
+        }
+        compensationService.assignBaseSalary(new Assign(employee, contract, BigDecimal.valueOf(rounding ? 11520011 : 11520000),
                 start.plusDays(1), null, payrollDecision(ownerId), "Next"), OWNER);
         String calculationActor="SECURITY".equals(mode) || mode.startsWith("M02_APPROVE") || mode.startsWith("M03_") ? calculationReviewer(salary) : null;
         generation.generate(employee, new GenerateRequest(start, last.plusDays(1), "February"), OWNER);
@@ -4591,7 +4641,17 @@ class ManualAttendanceIntegrationTests {
                 "Done", code(), null), OWNER);
         calculations.calculate(employee, new CalculateRequest(last, "Holiday"), OWNER);
         periodService.review(period, new StartReview(0L, "Review"), OWNER);
+        if ("PREVIEW".equals(mode)) {
+            mvc.perform(get(salaryPreviewPath(salary, employee)).with(user(OWNER))).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.segments").isEmpty())
+                    .andExpect(jsonPath("$.amount").doesNotExist())
+                    .andExpect(jsonPath("$.blockers").value(org.hamcrest.Matchers.hasItem("MISSING_FINALIZED_ATTENDANCE")));
+        }
         periodService.finalizePeriod(period, new FinalizeRequest(1L, "Close"), OWNER);
+        if (rounding) {
+            verifySalarySegmentPreview(salary, employee);
+            return;
+        }
         var preview = payableWork.preview(OWNER, salary, employee);
         assertThat(preview.blockers()).isEmpty();
         assertThat(preview.source().standardMinutes()).isEqualTo(24 * 240);
@@ -6367,9 +6427,15 @@ class ManualAttendanceIntegrationTests {
         String path = "/api/payroll/periods/" + period + "/employees/" + employee + "/work-credit";
         mvc.perform(get(path).with(user(actor))).andExpect(status().isForbidden());
         mvc.perform(get(path + "-decisions").with(user(actor))).andExpect(status().isForbidden());
+        mvc.perform(get(salaryPreviewPath(period, employee)).with(user(actor))).andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", CompensationFoundation.VIEW);
+        mvc.perform(get(salaryPreviewPath(period, employee)).with(user(actor))).andExpect(status().isForbidden());
         grant(actor, "ORGANIZATION", CompensationFoundation.VIEW_PROTECTED);
         mvc.perform(get(path).with(user(actor))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.days.length()").value(28));
+        mvc.perform(get(salaryPreviewPath(period, employee)).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.amount").doesNotExist())
+                .andExpect(jsonPath("$.segments").isEmpty());
         mvc.perform(get(path + "-decisions").with(user(actor))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.items").isEmpty());
         assertThat(payrollReadiness.read(period, actor).workCreditComplete()).isFalse();

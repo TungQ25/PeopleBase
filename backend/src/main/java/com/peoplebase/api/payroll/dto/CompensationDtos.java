@@ -9,6 +9,14 @@ import java.time.LocalDate;
 import java.util.List;
 
 public final class CompensationDtos {
+    public record SalarySegment(long assignmentId, LocalDate effectiveFrom, LocalDate effectiveTo,
+                                String monthlyRate, int payableMinutes, String amount) {}
+
+    public record SalarySegmentPreview(long employeeId, long periodId, LocalDate startDate, LocalDate endDate,
+                                       long workCreditPolicyId, int workCreditPolicyVersion, Integer standardMinutes,
+                                       Integer payableMinutes, String amount, List<SalarySegment> segments,
+                                       List<String> blockers) {}
+
     private CompensationDtos() {}
 
     public enum AllowanceCode {

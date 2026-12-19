@@ -3,6 +3,7 @@ package com.peoplebase.api.payroll.controller;
 import com.peoplebase.api.payroll.dto.CompensationDtos.*;
 import com.peoplebase.api.payroll.service.CompensationService;
 import com.peoplebase.api.payroll.service.CompensationQueryService;
+import com.peoplebase.api.payroll.service.SalarySegmentPreviewService;
 import jakarta.validation.Valid;
 import java.time.LocalDate;
 import java.util.List;
@@ -17,6 +18,13 @@ import org.springframework.web.bind.annotation.*;
 public class CompensationController {
     private final CompensationService compensation;
     private final CompensationQueryService queries;
+    private final SalarySegmentPreviewService salaryPreview;
+
+    @GetMapping("/salary-preview")
+    public SalarySegmentPreview salaryPreview(@RequestParam long employeeId, @RequestParam long periodId,
+                                              Authentication actor) {
+        return salaryPreview.preview(actor.getName(), periodId, employeeId);
+    }
 
     @GetMapping("/assignments")
     public List<Assignment> list(@RequestParam long employeeId, @RequestParam(required = false) String componentCode,

@@ -3,7 +3,7 @@ import { PayPolicies, BasisPolicies } from "./Versions";
 import { PageHeader } from "../../components/Common";
 import { useAuth } from "../../context/AuthContext";
 import { Plans } from "./Plans";
-import { Work } from "./Settings";
+import { WorkCreditPolicies } from "./WorkCreditPolicies";
 import { Assignments } from "./Assignments";
 import { nonSelfScopes, organizationScope } from "../../routes/permissions";
 import { Catalog } from "./Catalog";
@@ -65,7 +65,7 @@ function Workspace() {
         ))}
       </nav>
       {tab === "Tổng quan" && <PolicyOverview catalog={catalog} policy={policy} compensation={compensation} />}
-      {tab === "Quy đổi công" && <Work />}
+      {tab === "Quy đổi công" && <WorkCreditPolicies />}
       {tab === "Phân bổ" && <Plans />}
       {tab === "Mức hưởng" && <Assignments />}
       {tab === "Căn cứ OT" && <BasisPolicies />}

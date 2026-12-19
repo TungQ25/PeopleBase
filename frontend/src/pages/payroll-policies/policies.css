@@ -106,6 +106,27 @@
   border-top: 1px solid var(--border);
   background: var(--surface);
 }
+.pp-preview-controls {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) auto;
+  align-items: end;
+  gap: 12px;
+}
+.pp-preview-facts, .pp-preview-total { display: grid; gap: 12px; margin: 0; }
+.pp-preview-facts dt, .pp-preview-total dt { color: var(--muted); }
+.pp-preview-facts dd, .pp-preview-total dd { margin: 4px 0 0; overflow-wrap: anywhere; }
+.pp-preview-summary { grid-template-columns: repeat(2,minmax(0,1fr)); }
+.pp-preview-total dd { font-size: 22px; font-weight: 600; }
+.pp-preview-segments { margin: 0; padding: 0; list-style: none; }
+.pp-preview-segments li { padding: 10px 0; border-bottom: 1px solid var(--border); }
+.pp-preview-segments small { display: block; color: var(--muted); margin: 4px 0 10px; }
+.pp-preview-segments .pp-preview-facts { grid-template-columns: repeat(3,minmax(0,1fr)); }
+.pp-work-policy > form.ws-tools > label { flex: 0 1 240px; }
+.pp-work-rules { width: 100%; }
+.pp-work-rules th { text-align: left; }
+.pp-work-rules tbody th { font-weight: 550; }
+.pp-work-rules th, .pp-work-rules td { white-space: normal; padding: 8px 12px; }
+.pp-work-rules th:first-child { width: 32%; }
 @media (max-width: 760px) {
   .pp-overview-cards, .pp-catalog-facts { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .pp-assignment-filters { grid-template-columns: repeat(2,minmax(0,1fr)); }

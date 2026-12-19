@@ -35,10 +35,7 @@ public class PayrollCompensationCalculator {
                 var seconds = actualSeconds(allocations);
                 var seen = new HashSet<String>();
                 for (var rate : day.rates()) {
-                    if (!seen.add(rate.component()) || rate.amount() == null || rate.amount().signum() < 0
-                            || rate.amount().stripTrailingZeros().scale() > 0 || day.date().isBefore(rate.from())
-                            || rate.toExclusive() != null && !day.date().isBefore(rate.toExclusive())
-                            || rate.contractId() != null && rate.contractId() != day.contract().id())
+                    if (!seen.add(rate.component()) || !validRate(rate, day.date(), day.contract().id()))
                         throw invalid("INVALID_COMPENSATION_SOURCE");
                     int units = switch (rate.component()) {
                         case "BASE_SALARY", "POSITION_ALLOWANCE" -> payable;
@@ -66,7 +63,7 @@ public class PayrollCompensationCalculator {
                 var allocated = BigDecimal.ZERO;
                 for (var span : component.getValue()) {
                     numerator = numerator.add(span.rate().amount().multiply(BigDecimal.valueOf(span.units())));
-                    var cumulative = numerator.divide(BigDecimal.valueOf(divisor),0,RoundingMode.HALF_UP);
+                    var cumulative = roundCompensation(numerator, divisor);
                     var amount = cumulative.subtract(allocated);
                     allocated = cumulative;
                     results.add(new PayrollCalculationLine(employee,component.getKey(),"EARNING",amount,
@@ -79,6 +76,16 @@ public class PayrollCompensationCalculator {
         }
         if (!work.keySet().equals(population.keySet())) throw invalid("EMPLOYEE_COVERAGE_MISMATCH");
         return List.copyOf(results);
+    }
+
+    static BigDecimal roundCompensation(BigDecimal numerator, int divisor) {
+        return numerator.divide(BigDecimal.valueOf(divisor), 0, RoundingMode.HALF_UP);
+    }
+
+    static boolean validRate(Rate rate, LocalDate date, long contractId) {
+        return rate.amount() != null && rate.amount().signum() >= 0 && rate.amount().stripTrailingZeros().scale() <= 0
+                && !date.isBefore(rate.from()) && (rate.toExclusive() == null || date.isBefore(rate.toExclusive()))
+                && (rate.contractId() == null || rate.contractId() == contractId);
     }
 
     public static BigDecimal actualSeconds(List<PayrollOfficialWorkCreditService.Credit> credits) {
