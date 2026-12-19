@@ -7,7 +7,6 @@ import { post, useData } from "../my-attendance/data";
 import { date, time } from "../my-attendance/format";
 import { timestamp } from "../../utils/localDateTime";
 import { Actions } from "./Actions";
-import { Benefits } from "./Benefits";
 import { History } from "./History";
 import { Send } from "./Form";
 import { OvertimeRequestEditor } from "./OvertimeRequestEditor";
@@ -26,8 +25,9 @@ function evidence(line: Line) {
   return line.evidenceMatched ? "Có cặp chấm công" : line.calculationId ? "Chưa đủ cặp chấm công" : "—";
 }
 
-export function ManagementDetail({ id, ctx, employee, canEdit, review, actual }: {
+export function ManagementDetail({ id, ctx, employee, canEdit, review, actual, outcome }: {
   id: number; ctx: Context; employee: string; canEdit: boolean; review: () => void; actual: (detail: number) => void;
+  outcome: (detail: number) => void;
 }) {
   const { account } = useAuth();
   const { data: order, state } = useData<Order>(ctx.url + "/" + id);
@@ -82,8 +82,13 @@ export function ManagementDetail({ id, ctx, employee, canEdit, review, actual }:
             </table>
           </TableScroll>
         </section>
-        {order.details.some((line) => line.confirmationId) && <section className="panel ws-panel"><h2>Kết quả hưởng</h2>
-          <Benefits ctx={ctx} r={order} /></section>}
+        {order.details.some((line) => line.confirmationId) && <section className="panel ws-panel">
+          <h2>Kết quả hưởng</h2>
+          <div className="ws-tools">{order.details.map((line,index) => line.confirmationId &&
+            <button type="button" className="text-button" key={line.id} onClick={() => outcome(line.id)}>
+              Xem kết quả khoảng {index+1} · {date(line.workDate)}
+            </button>)}</div>
+        </section>}
         <section className="panel ws-panel">
           <h2>Lịch sử phê duyệt</h2>
           <dl className="personal-ot-facts management-ot-review">

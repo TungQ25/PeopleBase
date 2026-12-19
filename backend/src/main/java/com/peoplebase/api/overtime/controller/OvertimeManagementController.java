@@ -5,6 +5,8 @@ import com.peoplebase.api.overtime.dto.OvertimeConfirmationDtos.QueueFilter;
 import com.peoplebase.api.overtime.dto.OvertimeConfirmationDtos.QueuePage;
 import com.peoplebase.api.overtime.service.OvertimeActualQuery;
 import com.peoplebase.api.overtime.service.OvertimeIssueQuery;
+import com.peoplebase.api.overtime.dto.OvertimeOutcomeDtos;
+import com.peoplebase.api.overtime.service.OvertimeOutcomeQuery;
 import com.peoplebase.api.overtime.service.OvertimeManagementQuery;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Size;
@@ -20,6 +22,17 @@ public class OvertimeManagementController {
     private final OvertimeManagementQuery queries;
     private final OvertimeActualQuery actual;
     private final OvertimeIssueQuery issues;
+    private final OvertimeOutcomeQuery outcomes;
+
+    @GetMapping("/outcomes")
+    public OvertimeOutcomeDtos.Page outcomes(@Valid @ModelAttribute OvertimeOutcomeDtos.Filter filter, Authentication actor) {
+        return outcomes.list(filter,actor.getName());
+    }
+
+    @GetMapping("/outcomes/{detail}")
+    public OvertimeOutcomeDtos.Outcome outcome(@PathVariable long detail, Authentication actor) {
+        return outcomes.detail(detail,actor.getName());
+    }
 
     @GetMapping("/issues")
     public ManagementIssues issues(@Valid @ModelAttribute IssueFilter filter, Authentication actor) {

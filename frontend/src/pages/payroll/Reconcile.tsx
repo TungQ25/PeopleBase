@@ -44,12 +44,14 @@ const names = {
 export function Reconcile({
   ctx,
   history,
+  initialEmployee,
 }: {
   ctx: Context;
   history: History;
+  initialEmployee?: number;
 }) {
   const { can } = useAuth();
-  const [open, show] = useState(false),
+  const [open, show] = useState(initialEmployee != null),
     [op, set] = useState<keyof typeof names | null>(null),
     [result, save] = useState<Result | null>(null);
   const path = ctx.path + "/source-reconciliation",
@@ -78,7 +80,7 @@ export function Reconcile({
     );
   }
   return (
-    <details className="pr-box" onToggle={(e) => show(e.currentTarget.open)}>
+    <details className="pr-box" open={open} onToggle={(e) => show(e.currentTarget.open)}>
       <summary>Đối soát nguồn</summary>
       {state}
       {d && !valid && <p>Kỳ đã đổi. Tải lại trước khi đối soát.</p>}
@@ -164,7 +166,7 @@ export function Reconcile({
               }}
             >
               {op === "approved" ? (
-                <Rates />
+                <Rates employee={initialEmployee} />
               ) : (
                 <p>
                   {op === "openings"
@@ -201,7 +203,7 @@ export function Reconcile({
     </details>
   );
 }
-function Rates() {
+function Rates({ employee }: { employee?: number }) {
   const [n, set] = useState(0);
   return (
     <>
@@ -211,7 +213,7 @@ function Rates() {
       </p>
       <label>
         ID nhân viên
-        <input required type="number" name="employee" min="1" />
+        <input required type="number" name="employee" min="1" defaultValue={employee} />
       </label>
       <label>
         ID kỳ nhận

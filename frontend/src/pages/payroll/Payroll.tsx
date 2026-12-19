@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
 import { PageHeader, Alert } from "../../components/Common";
 import { Import } from "./Import";
@@ -12,6 +13,7 @@ import { useData } from "../my-attendance/data";
 import { date } from "../my-attendance/format";
 import { url, labels, type Period, type Context } from "./model";
 import { Create, Overview } from "./Periods";
+import { routeId } from "../overtime/outcomeData";
 import "../schedules/schedule.css";
 import "../attendance/management.css";
 import "./payroll.css";
@@ -29,7 +31,12 @@ export default function Payroll() {
 }
 function List() {
   const { can } = useAuth();
-  const [id, set] = useState(0),
+  const [params,setParams] = useSearchParams();
+  const opening = params.get("tab");
+  const linkedPeriod = opening === "ot" || opening === "ot-reconcile" ? routeId(params.get("periodId")) : undefined;
+  const linkedEmployee = routeId(params.get("otEmployeeId"));
+  const linkedDetail = routeId(params.get("otDetailId"));
+  const [id, set] = useState(linkedPeriod ?? 0),
     [status, filter] = useState(""),
     [search, find] = useState(""),
     [rev, refresh] = useState(0),
@@ -62,6 +69,7 @@ function List() {
             onClick={() => {
               set(0);
               show("");
+              if (linkedPeriod) setParams({}, { replace:true });
             }}
           >
             Danh sách kỳ
@@ -104,6 +112,7 @@ function List() {
       </div>
       {notice && <Alert type="success">{notice}</Alert>}
       {state}
+      {!!id && data && !period && <Alert type="warning">Không tìm thấy kỳ lương trong phạm vi được cấp.</Alert>}
       {!id && rows && (
         <section className="panel ws-panel">
           {!rows.length && <p>Chưa có kỳ phù hợp.</p>}
@@ -136,6 +145,8 @@ function List() {
         <Detail
           key={period.id}
           ctx={{ period, path: url + "/" + period.id, done }}
+          overtime={period.id === linkedPeriod && linkedEmployee && linkedDetail
+            ? { employee:linkedEmployee,detail:linkedDetail,reconcile:opening === "ot-reconcile" } : undefined}
         />
       )}
       {create && (
@@ -151,10 +162,10 @@ function List() {
     </div>
   );
 }
-function Detail({ ctx }: { ctx: Context }) {
+function Detail({ ctx, overtime }: { ctx: Context; overtime?: { employee: number; detail: number; reconcile: boolean } }) {
   const r = ctx.period;
   const { can } = useAuth();
-  const [tab, choose] = useState("Thông tin");
+  const [tab, choose] = useState(overtime ? (overtime.reconcile ? "Tính lương" : "Nguồn dữ liệu") : "Thông tin");
   const tabs = [
     "Thông tin",
     "Nguồn dữ liệu",
@@ -205,12 +216,12 @@ function Detail({ ctx }: { ctx: Context }) {
       </nav>
       {tab === "Thông tin" && <Overview ctx={ctx} />}
       {tab === "Nhập Excel" && <Import ctx={ctx} />}
-      {tab === "Nguồn dữ liệu" && <Sources ctx={ctx} />}
+      {tab === "Nguồn dữ liệu" && <Sources ctx={ctx} overtime={overtime} />}
       {tab === "Bản chụp" && <Snapshots ctx={ctx} />}
       {tab === "Phiếu lương" && can("payroll.view_payslip", nonSelfScopes) && (
         <Payslips ctx={ctx} />
       )}
-      {tab === "Tính lương" && <Runs ctx={ctx} />}
+      {tab === "Tính lương" && <Runs ctx={ctx} reconciliationEmployee={overtime?.reconcile ? overtime.employee : undefined} />}
       {tab === "Đầu vào" && <Inputs ctx={ctx} />}
     </section>
   );

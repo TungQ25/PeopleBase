@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { checkLines, creditAction, overtimeDuration } from "../src/pages/overtime/model.ts";
+import { checkLines, overtimeDuration } from "../src/pages/overtime/model.ts";
+import { exactDuration, routeId } from "../src/pages/overtime/outcomeData.ts";
 import { conversionContexts, decimal, policyStatus, validatePolicyWindow } from "../src/pages/overtime/policyModel.ts";
 import { postLoginPath } from "../src/routes/navigation.ts";
 import { businessClockInstant } from "../src/utils/localDateTime.ts";
@@ -59,16 +60,18 @@ test("OT policy preserves decimal precision and honors exclusive effective end d
   assert.equal(policyStatus(policy, "2027-01-01"), "Đang áp dụng");
   assert.equal(policyStatus(policy, "2027-02-01"), "Hết hiệu lực");
 });
-test("OT credit checks delta, blocks repeats and separates reductions", () => {
-  assert.equal(creditAction(3600, 0, false, true, false), "credits");
-  assert.equal(creditAction(60, 300, false, true, false), "reconciliations");
-  assert.equal(creditAction(0, 3600, false, true, true), null);
-  assert.equal(creditAction(3600, 0, true, true, true), null);
-  assert.equal(creditAction(-3600, 3600, false, true, false), null);
-  assert.equal(
-    creditAction(-3600, 3600, false, false, true),
-    "reconciliations",
-  );
+test("OT outcome shows signed ledger fractions exactly and distinguishes unavailable values", () => {
+  assert.equal(exactDuration("4768.5",true), "+79 phút 28,5 giây");
+  assert.equal(exactDuration("-0.000000000001",true), "−0,000000000001 giây");
+  assert.equal(exactDuration("3600"), "60 phút");
+  assert.equal(exactDuration("0",true), "0 phút");
+  assert.equal(exactDuration(null,true), "—");
+});
+test("OT owner links accept only positive, safely representable identifiers", () => {
+  assert.equal(routeId("23"),23);
+  for (const value of ["https://example.com","-1","0","1e3","9007199254740993",null]) {
+    assert.equal(routeId(value),undefined);
+  }
 });
 test("OT personal eligibility and management scope remain separate", () => {
   const self = [{ permission: "overtime.view", scope: "SELF" }];

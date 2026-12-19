@@ -10,6 +10,7 @@ import { navigationItems, navigationState } from "../../routes/navigation";
 import { LeaveTypes } from "./LeaveTypes";
 import { LeaveReconciliation } from "./LeaveReconciliation";
 import type { AnnualSelection } from "./annualData";
+import { routeId } from "../overtime/outcomeData";
 import "../schedules/schedule.css";
 import "../attendance/management.css";
 import "./leave.css";
@@ -99,7 +100,9 @@ export default function LeaveBalances() {
             approvals={canOpenApprovals ? approvals.to : undefined} />
         )}
         {active === "Quỹ nghỉ bù" && (
-          <Compensatory revision={revision} done={done} />
+          <Compensatory revision={revision} done={done}
+            initialEmployee={params.get("tab") === "compensatory" ? routeId(params.get("employeeId")) : undefined}
+            initialConfirmation={params.get("tab") === "compensatory" ? routeId(params.get("confirmationId")) : undefined} />
         )}
         {active === "Loại nghỉ" && <LeaveTypes revision={revision} done={done} />}
       </section>

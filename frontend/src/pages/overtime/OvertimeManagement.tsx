@@ -12,6 +12,7 @@ import { OvertimeRequestEditor } from "./OvertimeRequestEditor";
 import { ConfirmationDesk } from "./ConfirmationDesk";
 import { ExceptionDesk } from "./ExceptionDesk";
 import { PolicyDesk } from "./PolicyDesk";
+import { OutcomeDesk } from "./OutcomeDesk";
 import type { ActualTarget } from "./actualModel";
 
 type Department = { id: number; name: string };
@@ -55,7 +56,7 @@ type RequestTarget = { requestId: number; employee: Employee };
 
 function Workspace({ initial, managePolicy }: { initial: ManagementPage; managePolicy: boolean }) {
   const { can, account } = useAuth();
-  const [tab, switchTab] = useState<"requests" | "approval" | "confirmation" | "exceptions" | "policies">("requests");
+  const [tab, switchTab] = useState<"requests" | "approval" | "confirmation" | "exceptions" | "policies" | "outcomes">("requests");
   const queue = tab === "approval";
   const listing = tab === "requests" || queue;
   const [filters, change] = useState<Filters>({
@@ -68,6 +69,7 @@ function Workspace({ initial, managePolicy }: { initial: ManagementPage; manageP
   const [review, inspect] = useState<RequestTarget>();
   const [creating, create] = useState(false);
   const [actual, openActual] = useState<ActualTarget>();
+  const [outcome, openOutcome] = useState<number>();
   const params = new URLSearchParams({ limit:String(pageSize) });
   Object.entries(filters).forEach(([key,value]) => {
     if (value && !(queue && key === "status")) params.set(key,value);
@@ -88,6 +90,7 @@ function Workspace({ initial, managePolicy }: { initial: ManagementPage; manageP
     turn([]);
     view(undefined);
     openActual(undefined);
+    openOutcome(undefined);
   };
   const complete = (text: string,type: Notice["type"] = "success") => {
     view(undefined);
@@ -108,6 +111,7 @@ function Workspace({ initial, managePolicy }: { initial: ManagementPage; manageP
     confirmation:"Đối soát chấm công và xác nhận thực tế theo từng khoảng.",
     exceptions:"Kiểm tra nguồn và xử lý ngoại lệ trong phạm vi được cấp.",
     policies:"Quản lý phiên bản chính sách, khung giờ và hạn mức áp dụng.",
+    outcomes:"Theo dõi phiên hưởng, nguồn kỳ lương, sổ nghỉ bù và chênh lệch.",
   }[tab];
   return (
     <div className="page ot management-ot">
@@ -119,15 +123,19 @@ function Workspace({ initial, managePolicy }: { initial: ManagementPage; manageP
         <button type="button" aria-current={tab === "confirmation" && "page"} onClick={() => selectTab("confirmation")}>Hàng đợi xác nhận</button>
         <button type="button" aria-current={tab === "exceptions" && "page"} onClick={() => selectTab("exceptions")}>Ngoại lệ</button>
         {managePolicy && <button type="button" aria-current={tab === "policies" && "page"} onClick={() => selectTab("policies")}>Chính sách và khung giờ</button>}
+        <button type="button" aria-current={tab === "outcomes" && "page"} onClick={() => selectTab("outcomes")}>Kết quả hưởng</button>
       </nav>
       {notice && <Alert type={notice.type} onClose={() => show(undefined)}>{notice.text}</Alert>}
       {tab === "policies" && managePolicy ? <PolicyDesk /> :
+      tab === "outcomes" ? <OutcomeDesk month={filters.month} selected={outcome} select={openOutcome} revision={revision}
+        changed={() => refresh((value) => value+1)} /> :
       tab === "exceptions" && !detail ? <ExceptionDesk revision={revision}
         changed={(text) => complete(text)} openRequest={view} /> :
       tab === "confirmation" ? <ConfirmationDesk target={actual} select={openActual} revision={revision}
         changed={() => refresh((value) => value+1)} /> :
       detail ? <ManagementDetail id={detail.requestId} ctx={ctx(detail.employee)} employee={employeeLabel(detail.employee)}
         canEdit={can("overtime.create_for_others",nonSelfScopes) && account?.employeeId !== detail.employee.id}
+        outcome={(detailId) => { selectTab("outcomes"); openOutcome(detailId); }}
         review={() => inspect(detail)} actual={(detailId) => {
           selectTab("confirmation");
           openActual({ employeeId:detail.employee.id,requestId:detail.requestId,detailId });

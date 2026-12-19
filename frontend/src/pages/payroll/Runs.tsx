@@ -20,7 +20,7 @@ import {
   type Preview,
   type Receipt,
 } from "./runModel";
-export function Runs({ ctx }: { ctx: Context }) {
+export function Runs({ ctx, reconciliationEmployee }: { ctx: Context; reconciliationEmployee?: number }) {
   const [pages, page] = useState<number[]>([]);
   const { state, data } = useData<History>(
     ctx.path + "/runs" + (pages.length ? "?beforeVersion=" + pages.at(-1) : ""),
@@ -41,7 +41,7 @@ export function Runs({ ctx }: { ctx: Context }) {
         <p>Kiểm tra nguồn và khóa đầu vào trước khi tính lương.</p>
       )}
       {!!h.snapshotId && !pages.length && (
-        <Reconcile history={data} ctx={ctx} />
+        <Reconcile history={data} ctx={ctx} initialEmployee={reconciliationEmployee} />
       )}
       {h.selectedRunId && <Finance ctx={ctx} run={h.selectedRunId} />}
       <Issues ctx={ctx} run={h.currentRunId} />
