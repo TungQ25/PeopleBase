@@ -83,17 +83,37 @@ public class LeaveAssignmentService {
     public AssignmentView close(Long employee, Long id, @NotNull @Valid Close input, String username) {
         var end = input.effectiveTo();
         var cmd = guard.begin(username, ANNUAL, employee, end);
-        var row = assignments.findById(id).filter(a -> a.getEmployeeId().equals(employee))
-                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy lần gán."));
+        var row = assignment(employee, id);
         guard.target(cmd.actor(), employee, row.getEffectiveFrom());
-        if (row.getEffectiveTo() != null || !end.isAfter(row.getEffectiveFrom()))
-            throw new ConflictException("Khoảng hiệu lực không hợp lệ hoặc đã kết thúc.");
-        if (assignments.hasFutureRequests(id, end))
-            throw new ConflictException("Cần xử lý đơn nghỉ đang chờ duyệt hoặc đã duyệt trước khi ngừng gán.");
+        var blocker = closeBlocker(row, end);
+        if (blocker != null) throw new ConflictException(blocker);
         var before = snapshot(row);
         row.setEffectiveTo(end);
         guard.audit(cmd, "LEAVE_ASSIGNMENT_CLOSED", "LeavePolicyAssignment", id, input.reason(), before, snapshot(row));
         return view(row);
+    }
+
+    public AssignmentCloseReview reviewClose(Long employee, Long id, LocalDate end, String username) {
+        var actor = guard.access(username, ASSIGN);
+        guard.target(actor, employee, end);
+        if (end.isBefore(guard.businessDate()) || end.getYear() > 9999)
+            throw new BusinessRuleException("Ngày hiệu lực không hợp lệ hoặc đã qua.");
+        var row = assignment(employee, id);
+        guard.target(actor, employee, row.getEffectiveFrom());
+        return new AssignmentCloseReview(closeBlocker(row, end));
+    }
+
+    private LeavePolicyAssignment assignment(Long employee, Long id) {
+        return assignments.findById(id).filter(a -> a.getEmployeeId().equals(employee))
+                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy lần gán."));
+    }
+
+    private String closeBlocker(LeavePolicyAssignment row, LocalDate end) {
+        if (row.getEffectiveTo() != null || !end.isAfter(row.getEffectiveFrom()))
+            return "Khoảng hiệu lực không hợp lệ hoặc đã kết thúc.";
+        return assignments.hasFutureRequests(row.getId(), end)
+                ? "Cần xử lý đơn nghỉ đang chờ duyệt hoặc đã duyệt trước khi ngừng gán."
+                : null;
     }
 
     private void requireVerified(LeavePolicyAssignment a) {
@@ -107,7 +127,7 @@ public class LeaveAssignmentService {
                 "effectiveFrom", a.getEffectiveFrom().toString(), "effectiveTo", Objects.toString(a.getEffectiveTo(), "OPEN"));
     }
 
-    private AssignmentView view(LeavePolicyAssignment a) {
+    AssignmentView view(LeavePolicyAssignment a) {
         var check = checks.status(a.getId());
         return new AssignmentView(a.getId(), a.getEmployeeId(), a.getPolicyId(), a.getEffectiveFrom(),
                 a.getEffectiveTo(), check.status(), check.issue());

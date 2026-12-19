@@ -12,6 +12,8 @@ export function Command({
   containerClassName,
   submitLabel = "Xác nhận",
   cancelLabel,
+  submitDisabled = false,
+  afterReason,
 }: {
   title: string;
   children: ReactNode;
@@ -21,6 +23,8 @@ export function Command({
   containerClassName?: string;
   submitLabel?: string;
   cancelLabel?: string;
+  submitDisabled?: boolean;
+  afterReason?: ReactNode;
 }) {
   const [busy, set] = useState(false),
     [error, fail] = useState("");
@@ -37,7 +41,7 @@ export function Command({
         className="am-detail"
         onSubmit={async (e) => {
           e.preventDefault();
-          if (busy) return;
+          if (busy || submitDisabled) return;
           const f = new FormData(e.currentTarget),
             reason = field(f, "reason");
           if (!reason) return fail("Cần nhập lý do.");
@@ -62,6 +66,7 @@ export function Command({
           Lý do
           <textarea required name="reason" maxLength={2000} />
         </label>
+        {afterReason}
         {error && <Alert>{error}</Alert>}
         <div className="ws-tools">
           <button
@@ -73,7 +78,7 @@ export function Command({
           >
             {cancelLabel ?? "Đóng"}
           </button>
-          <button disabled={busy} className="button button-primary">
+          <button disabled={busy || submitDisabled} className="button button-primary">
             {busy ? "Đang xử lý…" : submitLabel}
           </button>
         </div>

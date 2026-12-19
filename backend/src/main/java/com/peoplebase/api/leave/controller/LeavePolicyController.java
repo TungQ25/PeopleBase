@@ -1,6 +1,7 @@
 package com.peoplebase.api.leave.controller;
 
 import com.peoplebase.api.leave.dto.LeavePolicyDtos.*;
+import com.peoplebase.api.leave.service.LeaveAssignmentQuery;
 import com.peoplebase.api.leave.service.LeaveAssignmentService;
 import com.peoplebase.api.leave.service.LeavePolicyService;
 import jakarta.validation.Valid;
@@ -17,6 +18,7 @@ import org.springframework.web.bind.annotation.*;
 public class LeavePolicyController {
     private final LeavePolicyService catalog;
     private final LeaveAssignmentService assignments;
+    private final LeaveAssignmentQuery assignmentQuery;
 
     @GetMapping("/types")
     public List<TypeView> types(Authentication actor) {
@@ -53,6 +55,26 @@ public class LeavePolicyController {
     public List<AssignmentView> list(@PathVariable Long employeeId, @RequestParam(required=false) LocalDate effectiveOn,
                                      Authentication actor) {
         return assignments.list(employeeId, effectiveOn, actor.getName());
+    }
+
+    @GetMapping("/policy-assignments")
+    public AssignmentRoster roster(@RequestParam(required=false) String search,
+                                   @RequestParam(required=false) LocalDate effectiveOn,
+                                   @RequestParam(required=false) AssignmentStatus status,
+                                   @RequestParam(defaultValue="0") int page, @RequestParam(defaultValue="10") int size,
+                                   Authentication actor) {
+        return assignmentQuery.roster(search, effectiveOn, status, page, size, actor.getName());
+    }
+
+    @GetMapping("/employees/{employeeId}/policy-assignments/workspace")
+    public AssignmentWorkspace assignmentWorkspace(@PathVariable Long employeeId, Authentication actor) {
+        return assignmentQuery.workspace(employeeId, actor.getName());
+    }
+
+    @GetMapping("/employees/{employeeId}/policy-assignments/{id}/deactivation-review")
+    public AssignmentCloseReview reviewClose(@PathVariable Long employeeId, @PathVariable Long id,
+                                             @RequestParam LocalDate effectiveTo, Authentication actor) {
+        return assignments.reviewClose(employeeId, id, effectiveTo, actor.getName());
     }
 
     @PostMapping("/employees/{employeeId}/policy-assignments")

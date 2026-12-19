@@ -102,6 +102,59 @@
   border-top: 1px solid var(--border);
 }
 
+.leave-assignment-filters {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.leave-assignment-filter-actions,
+.leave-assignment-toolbar {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.leave-assignment-filter-actions {
+  grid-column: 1 / -1;
+}
+
+.leave-assignment-toolbar > span {
+  align-self: center;
+  color: var(--muted);
+  font-size: var(--font-small);
+}
+
+.leave-assignment-history {
+  padding: 16px;
+}
+
+.leave-assignment-history h3,
+.leave-assignment-history p {
+  margin: 0;
+}
+
+.leave .leave-assignment-reason {
+  min-width: 150px;
+  max-width: 280px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.leave-assignment-events {
+  display: grid;
+  gap: 12px;
+  padding-inline-start: 20px;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 660px) {
+  .leave-assignment-filters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .leave-type-editor .modal {
   width: min(680px, 100%);
 }

@@ -65,6 +65,7 @@ class LeavePolicyIntegrationTests {
     @Autowired com.peoplebase.api.overtime.service.OvertimeConfirmationService otConfirmations;
     @Autowired com.peoplebase.api.overtime.repository.CompensatoryLeaveRepository compLedger;
     @Autowired LeaveAssignmentService assignments;
+    @Autowired LeaveAssignmentQuery assignmentQuery;
     @Autowired TestClock clock;
     @Autowired Flyway flyway;
     @Autowired MockMvc mvc;
@@ -142,17 +143,55 @@ class LeavePolicyIntegrationTests {
                 .isInstanceOf(BusinessRuleException.class);
     }
 
-    @Test void scopeAndProtectedTargets() {
+    @Test void scopeAndProtectedTargets() throws Exception {
         var actor = member();
         grant(actor, "SELF", "leave.manage_policy");
         grant(actor, "ORGANIZATION", "leave.manage_assignment");
         assertThatThrownBy(() -> policies.types(actor)).isInstanceOf(AccessDeniedException.class);
         assertThatThrownBy(() -> policies.workspace(actor)).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> assignmentQuery.roster(null, TODAY, null, 0, 10, actor))
+                .isInstanceOf(AccessDeniedException.class);
+        grant(actor, "ORGANIZATION", "employee.view");
+        grant(actor, "ORGANIZATION", "employee.view_protected");
+        var hrCode = jdbc.queryForObject("select employee_code from employees where id=?", String.class, hrHead);
+        assertThat(assignmentQuery.roster(hrCode, TODAY, null, 0, 10, actor).items()).isEmpty();
+        mvc.perform(get("/api/leave/employees/" + hrHead + "/policy-assignments/workspace").with(user(actor)))
+                .andExpect(status().isForbidden());
         var request = new Assign(policy().id(), null, TODAY, "test");
         assertThatThrownBy(() -> assignments.assign(hrHead, request, actor)).isInstanceOf(AccessDeniedException.class);
         grant(actor, "ORGANIZATION", "leave.manage_assignment_protected");
-        assertThat(assignments.assign(hrHead, request, actor).employeeId()).isEqualTo(hrHead);
+        var hrAssignment = assignments.assign(hrHead, request, actor);
+        assertThat(hrAssignment.employeeId()).isEqualTo(hrHead);
+        assertThat(assignmentQuery.roster(hrCode, TODAY, null, 0, 10, actor).items()).hasSize(1);
+        assertThat(assignmentQuery.workspace(hrHead, actor).events()).hasSize(1);
         assertThatThrownBy(() -> assignments.assign(ceo, request, OWNER)).isInstanceOf(ConflictException.class);
+    }
+
+    @Test void assignmentReviewKeepsFutureRequestSnapshot() throws Exception {
+        long employee = newFund();
+        var future = TODAY.plusDays(2);
+        shifts(employee, true, future);
+        var first = assignments.assign(employee, new Assign(policy().id(), null, TODAY, "initial"), OWNER);
+        recordBalance(employee, new Adjust(UUID.randomUUID(), TODAY, BigDecimal.TWO, evidence(), "fund"));
+        var request = requests.save(employee, null, draft(Type.ANNUAL_LEAVE, new Detail(future, Unit.DAY)), OWNER);
+        submit(request);
+
+        String url = "/api/leave/employees/" + employee + "/policy-assignments";
+        mvc.perform(get(url + "/" + first.id() + "/deactivation-review").with(user(OWNER)).param("effectiveTo", future.toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.blockingReason").isNotEmpty());
+        assertThatThrownBy(() -> assignments.close(employee, first.id(), new Close(future, "stop"), OWNER))
+                .isInstanceOf(ConflictException.class);
+
+        var next = assignments.assign(employee, new Assign(policy().id(), first.id(), future, "replace"), OWNER);
+        var roster = assignmentQuery.roster(null, future, AssignmentStatus.PENDING, 0, 100, OWNER);
+        assertThat(roster.items()).anyMatch(row -> row.employee().id() == employee && row.policy().id() == next.policyId());
+        var workspace = assignmentQuery.workspace(employee, OWNER);
+        assertThat(workspace.timeline()).hasSize(2);
+        assertThat(workspace.events()).extracting(AssignmentEvent::action)
+                .containsExactly("LEAVE_POLICY_REPLACED", "LEAVE_POLICY_ASSIGNED");
+        assertThat(workspace.events().getFirst().reason()).isEqualTo("replace");
+        assertThat(id("select policy_assignment_id from leave_requests where request_id=?", request.id())).isEqualTo(first.id());
+        assertThat(balances.balance(employee, YEAR, OWNER).pending()).isEqualByComparingTo("1");
     }
 
     @Test void closeHierarchyAndRevision() {
