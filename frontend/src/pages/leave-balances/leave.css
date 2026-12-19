@@ -206,6 +206,29 @@
   gap: 8px;
 }
 
+.leave-compensatory,
+.comp-audit {
+  display: grid;
+  gap: 16px;
+}
+
+.leave-compensatory {
+  min-width: 0;
+}
+
+.leave-compensatory .comp-filters {
+  align-items: end;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.comp-audit details {
+  overflow-wrap: anywhere;
+}
+
+.comp-audit details > p {
+  margin-block-start: 8px;
+}
+
 .leave-reconciliation .leave-assignment-filters {
   align-items: start;
 }
@@ -249,7 +272,8 @@
 }
 
 @media (max-width: 660px) {
-  .leave-assignment-filters {
+  .leave-assignment-filters,
+  .leave-compensatory .comp-filters {
     grid-template-columns: minmax(0, 1fr);
   }
 }

@@ -1,6 +1,5 @@
 import { Compensatory } from "./Compensatory";
 import { Annual } from "./Annual";
-import { EmployeePicker } from "../schedules/EmployeePicker";
 import { Assignments } from "./Assignments";
 import { Policies } from "./Policies";
 import { useState } from "react";
@@ -47,6 +46,7 @@ export default function LeaveBalances() {
           : active === "Phân công" ? "Phân công chính sách phép năm theo ngày hiệu lực và xem lịch sử."
             : active === "Quỹ phép năm" ? "Quỹ phép đã ghi nhận theo từng năm phép của nhân viên."
               : active === "Đối soát" ? "Đối soát tích lũy, chuyển năm và phần phép giữ chỗ."
+                : active === "Quỹ nghỉ bù" ? "Chính sách quy đổi, nguồn tăng ca và sổ nghỉ bù theo nhân viên."
                 : "Cấu hình loại nghỉ, chính sách và số dư phép của nhân viên."}
         action={canOpenApprovals && (
           <Link className="button button-secondary" to={approvals.to}>
@@ -97,9 +97,7 @@ export default function LeaveBalances() {
             approvals={canOpenApprovals ? approvals.to : undefined} />
         )}
         {active === "Quỹ nghỉ bù" && (
-          <EmployeePicker>
-            {(id) => <Compensatory id={id} revision={revision} done={done} />}
-          </EmployeePicker>
+          <Compensatory revision={revision} done={done} />
         )}
         {active === "Loại nghỉ" && <LeaveTypes revision={revision} done={done} />}
       </section>

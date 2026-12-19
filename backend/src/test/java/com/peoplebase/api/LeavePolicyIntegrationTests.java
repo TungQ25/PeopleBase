@@ -1162,6 +1162,45 @@ class LeavePolicyIntegrationTests {
         assertThat(id("select count(*) from overtime_postings where confirmation_id=?",input.confirmationId())).isOne();
     }
 
+    @Test void compWorkspaceShowsAuthorizedSourceAndCommittedMovement() throws Exception {
+        long employee = compEmployee();
+        var input = credit(employee,61,new BigDecimal("1.5"));
+        String path = "/api/leave/employees/"+employee+"/compensatory-balance";
+        String roster = "/api/leave/compensatory-balances";
+        String reader = authorized("leave.view_compensatory");
+        mvc.perform(get(roster).with(user(reader))).andExpect(status().isForbidden());
+        mvc.perform(get("/api/leave/compensatory-policies").with(user(reader))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[*].rate").isNotEmpty());
+        mvc.perform(get(path+"/workspace").with(user(reader))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.employee.name").doesNotExist()).andExpect(jsonPath("$.balance").doesNotExist());
+        mvc.perform(get(path+"/ot-sources").with(user(reader))).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].canCredit").value(false));
+        mvc.perform(get("/api/leave/employees/"+hrHead+"/compensatory-balance/workspace").with(user(reader)))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/api/leave/employees/"+hrHead+"/compensatory-balance/ot-sources").with(user(reader)))
+                .andExpect(status().isForbidden());
+        mvc.perform(get(path+"/ot-sources").with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].confirmationId").value(input.confirmationId()))
+                .andExpect(jsonPath("$[0].expectedSeconds").value("91.5"))
+                .andExpect(jsonPath("$[0].canCredit").value(true));
+        assertThat(id("select count(*) from compensatory_leave_accounts where employee_id=?",employee)).isZero();
+
+        comp.credit(employee,input,OWNER);
+        String code = jdbc.queryForObject("select employee_code from employees where id=?",String.class,employee);
+        mvc.perform(get(roster).with(user(OWNER)).param("search",code))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(1))
+                .andExpect(jsonPath("$.items[0].balance.availableSeconds").value(91.5));
+        mvc.perform(get(path+"/workspace").with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.history[0].availableBefore").value(0))
+                .andExpect(jsonPath("$.history[0].entry.availableAfter").value(91.5))
+                .andExpect(jsonPath("$.history[0].policy.revisionNo").value(1))
+                .andExpect(jsonPath("$.history[0].confirmationId").value(input.confirmationId()))
+                .andExpect(jsonPath("$.history[0].actorId").value(ownerId));
+        mvc.perform(get(path+"/ot-sources").with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].canCredit").value(false))
+                .andExpect(jsonPath("$[0].deltaSeconds").value("0"));
+    }
+
     @Test void compRejectReturnsBothShiftsWithoutAnnualFund() {
         long employee = compEmployee();
         comp.credit(employee,credit(employee,14400,BigDecimal.TWO),OWNER);
@@ -1175,7 +1214,7 @@ class LeavePolicyIntegrationTests {
         assertThat(id("select count(*) from leave_entitlements where employee_id=?",employee)).isZero();
     }
 
-    @Test void compUnavailableOrWrongEmployeeSourceNeverCreatesBalance() {
+    @Test void compUnavailableOrWrongEmployeeSourceNeverCreatesBalance() throws Exception {
         long employee = compEmployee();
         var input = credit(employee,3600,BigDecimal.ONE);
         long other = compEmployee();
@@ -1185,6 +1224,8 @@ class LeavePolicyIntegrationTests {
                 select detail_id,employee_id,'ELIGIBILITY',true,'reconcile source',? from overtime_confirmation_versions where id=?
                 """,ownerId,input.confirmationId());
         assertThatThrownBy(() -> comp.credit(employee,input,OWNER)).isInstanceOf(ConflictException.class);
+        mvc.perform(get("/api/leave/employees/"+employee+"/compensatory-balance/ot-sources").with(user(OWNER)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$").isEmpty());
         assertThat(id("select count(*) from compensatory_leave_accounts where employee_id in (?,?)",employee,other)).isZero();
     }
 

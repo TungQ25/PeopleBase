@@ -13,6 +13,7 @@ export function Command({
   submitLabel = "Xác nhận",
   cancelLabel,
   submitDisabled = false,
+  hideReason = false,
   afterReason,
 }: {
   title: string;
@@ -24,6 +25,7 @@ export function Command({
   submitLabel?: string;
   cancelLabel?: string;
   submitDisabled?: boolean;
+  hideReason?: boolean;
   afterReason?: ReactNode;
 }) {
   const [busy, set] = useState(false),
@@ -62,10 +64,10 @@ export function Command({
         }}
       >
         {children}
-        <label>
+        {!hideReason && <label>
           Lý do
           <textarea required name="reason" maxLength={2000} />
-        </label>
+        </label>}
         {afterReason}
         {error && <Alert>{error}</Alert>}
         <div className="ws-tools">
