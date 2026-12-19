@@ -7,6 +7,7 @@ import com.peoplebase.api.common.exception.ResourceNotFoundException;
 import com.peoplebase.api.leave.dto.LeaveQueryDtos.*;
 import com.peoplebase.api.leave.dto.LeaveRequestDtos.Type;
 import com.peoplebase.api.leave.dto.LeaveRequestDtos.Unit;
+import com.peoplebase.api.leave.repository.CompensatoryJournal;
 import java.math.BigDecimal;
 import java.text.Normalizer;
 import java.time.Instant;
@@ -26,6 +27,7 @@ public class LeaveQueryService {
     private final JdbcTemplate jdbc;
     private final AuthorizationService auth;
     private final LeavePolicyGuard guard;
+    private final CompensatoryJournal compensatory;
 
     private record Row(Summary summary, String reason, List<LocalDate> dates, Instant createdAt,
                        List<Unit> units, String personalStatus, String cancellationStatus) {}
@@ -178,12 +180,24 @@ public class LeaveQueryService {
         boolean mine = Boolean.TRUE.equals(jdbc.queryForObject(
                 "select requester_id=? from workflow_requests where id=?",Boolean.class,actor.accountId(),id));
         var decisions = jdbc.query("""
-                select request_id,decision,reason,decided_at from approval_decisions
-                where request_id=? or request_id in (select request_id from leave_cancellation_requests
-                    where original_leave_request_id=?) order by decided_at,id
-                """,(r,n)->new Decision(r.getLong(1),r.getString(2),r.getString(3),r.getTimestamp(4).toInstant()),id,id);
+                select d.request_id,d.decision,d.reason,d.decided_at,t.step_code from approval_decisions d
+                left join approval_tasks t on t.id=d.task_id
+                where d.request_id=? or d.request_id in (select request_id from leave_cancellation_requests
+                    where original_leave_request_id=?) order by d.decided_at,d.id
+                """,(r,n)->new Decision(r.getLong(1),r.getString(2),r.getString(3),r.getTimestamp(4).toInstant(),r.getString(5)),id,id);
+        BigDecimal pendingDays = null, pendingSeconds = null;
+        if (actor.employeeId() != null && actor.employeeId() == employee && row.personalStatus().startsWith("PENDING")) {
+            if (row.summary().leaveType() == Type.ANNUAL_LEAVE) {
+                pendingDays = jdbc.queryForObject("""
+                        select -sum(days) from leave_balance_transactions
+                        where employee_id=? and related_leave_request_id=? and transaction_kind='RESERVE'
+                        """,BigDecimal.class,employee,id);
+            } else if (row.summary().leaveType() == Type.COMPENSATORY_LEAVE) {
+                pendingSeconds = compensatory.reservation(employee,id).orElse(null);
+            }
+        }
         return new History(row.summary(),row.reason(),shifts,cancellations,events,corrections,effective,
-                mine,steps(actor,id),decisions);
+                mine,steps(actor,id),decisions,row.createdAt(),guard.businessTime().timezone(),pendingDays,pendingSeconds);
     }
 
     private List<Step> steps(Access actor,long original) {

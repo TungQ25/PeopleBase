@@ -103,6 +103,38 @@ class LeaveConsoleIntegrationTests {
         mvc.perform(get("/api/me/leave/policy").with(user("fe01owner"))).andExpect(status().isForbidden());
     }
 
+    @Test void draftContextReturnsOnlyOwnScheduledSlotsAndStoredFunding() throws Exception {
+        var own = jdbc.queryForObject("select employee_id from user_accounts where username='fe06qa'",Long.class);
+        String endpoint = "/api/me/leave/request-context";
+        String result = mvc.perform(get(endpoint).param("employeeId","12").with(user("fe06qa")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.types").isArray())
+                .andExpect(jsonPath("$.annual[0].available").isNumber())
+                .andExpect(jsonPath("$.compensatorySeconds").doesNotExist())
+                .andReturn().getResponse().getContentAsString();
+        var slots = new tools.jackson.databind.ObjectMapper().readTree(result).path("shifts");
+        for (var slot : slots) {
+            long person = jdbc.queryForObject("select employee_id from scheduled_shifts where id=?",Long.class,
+                    slot.path("scheduledShiftId").asLong());
+            org.assertj.core.api.Assertions.assertThat(person).isEqualTo(own);
+        }
+        mvc.perform(get(endpoint).with(user("fe01owner"))).andExpect(status().isForbidden());
+    }
+
+    @Test void requestDetailReturnsTraceableSelfFacts() throws Exception {
+        long employee = jdbc.queryForObject("select employee_id from user_accounts where username='fe06qa'",Long.class);
+        long id = jdbc.queryForObject("""
+                select w.id from workflow_requests w join leave_requests l on l.request_id=w.id
+                where l.employee_id=? and w.status='APPROVED' order by w.id desc limit 1
+                """,Long.class,employee);
+        String endpoint = "/api/leave/employees/"+employee+"/requests/"+id;
+        mvc.perform(get(endpoint).with(user("fe06qa"))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.createdAt").isNotEmpty()).andExpect(jsonPath("$.timezone").value("Asia/Ho_Chi_Minh"))
+                .andExpect(jsonPath("$.shifts[0].unit").isNotEmpty())
+                .andExpect(jsonPath("$.decisions[0].stepCode").isNotEmpty())
+                .andExpect(jsonPath("$.pendingDays").doesNotExist());
+        mvc.perform(get(endpoint).with(user("fe06demo"))).andExpect(status().isForbidden());
+    }
+
     @Test void queueRequiresReviewPermission() throws Exception {
         String path = "/api/leave/approval-queue";
         mvc.perform(get(path).with(user("fe06qa"))).andExpect(status().isForbidden());

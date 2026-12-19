@@ -60,14 +60,20 @@ export type Details = {
     decision: string;
     decidedAt: string;
     reason: string;
+    stepCode: string | null;
   }[];
   request: Summary;
   reason: string;
+  createdAt: string;
+  timezone: string;
+  pendingDays: number | null;
+  pendingSeconds: number | null;
   shifts: Shift[];
   effectiveShifts: Shift[];
   events: {
     operation: string;
     workflowId: number;
+    version: number;
     recordedAt: string;
     status: string;
   }[];

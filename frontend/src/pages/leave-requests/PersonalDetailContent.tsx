@@ -1,0 +1,90 @@
+import { Alert, TableScroll } from "../../components/Common";
+import { timestamp } from "../../utils/localDateTime";
+import { days } from "../leave-balances/annualData";
+import { compDuration } from "../leave-balances/compensatoryData";
+import { date } from "../my-attendance/format";
+import { operations, statuses, types, units, type Details, type Shift } from "./data";
+
+const stepLabels: Record<string,string> = {
+  MANAGER: "Quản lý",
+  HR: "Nhân sự",
+  CEO_MANAGER_HR: "Quản lý và nhân sự",
+};
+
+function ShiftTable({ title, shifts }: { title: string; shifts: Shift[] }) {
+  return (
+    <section className="personal-leave-detail-section" aria-label={title}>
+      <h3>{title}</h3>
+      <TableScroll label={title}>
+        <table className="personal-leave-detail-table">
+          <thead><tr><th scope="col">Ngày nghỉ</th><th scope="col">Ca nghỉ</th><th scope="col">Số ngày</th></tr></thead>
+          <tbody>{shifts.map((shift) => (
+            <tr key={shift.scheduledShiftId}>
+              <td>{date(shift.date)}</td><td>{units[shift.unit]}</td><td>{days(shift.unit === "DAY" ? 1 : .5)}</td>
+            </tr>
+          ))}</tbody>
+        </table>
+      </TableScroll>
+    </section>
+  );
+}
+
+export function PersonalDetailContent({ data, creator }: { data: Details; creator?: string | null }) {
+  const request = data.request;
+  const submitted = data.events.find((event) => event.workflowId === request.id && event.operation === "SUBMIT");
+  const decisions = data.decisions.filter((decision) => decision.workflowId === request.id);
+  const step = data.steps.find((item) => item.workflowId === request.id);
+  const reserved = data.pendingDays == null ? data.pendingSeconds == null ? null : compDuration(data.pendingSeconds) : days(data.pendingDays);
+  const originalDays = data.shifts.reduce((total,shift) => total + (shift.unit === "DAY" ? 1 : .5),0);
+  return (
+    <>
+      <dl className="personal-leave-facts">
+        <div><dt>Mã đơn</dt><dd>{request.requestCode}</dd></div>
+        <div><dt>Loại nghỉ</dt><dd>{types[request.leaveType]}</dd></div>
+        <div><dt>Trạng thái</dt><dd>{statuses[request.status]}</dd></div>
+        <div><dt>Người tạo / thời điểm</dt><dd>{data.createdByMe ? creator ?? "Bạn" : "Người tạo hộ"} · {timestamp(data.createdAt,data.timezone)}</dd></div>
+        <div><dt>Số ngày đề nghị</dt><dd>{days(originalDays)}</dd></div>
+        {reserved !== null && <div><dt>Đang giữ chỗ</dt><dd>{reserved}</dd></div>}
+        <div><dt>Lý do nghỉ</dt><dd>{data.reason}</dd></div>
+      </dl>
+      <ShiftTable title="Ca đăng ký" shifts={data.shifts} />
+      {data.corrections.length > 0 && data.effectiveShifts.length > 0 && (
+        <ShiftTable title="Ca có hiệu lực sau hiệu chỉnh" shifts={data.effectiveShifts} />
+      )}
+      <section className="personal-leave-detail-section" aria-label="Lịch sử phê duyệt">
+        <h3>Lịch sử phê duyệt</h3>
+        {!submitted && decisions.length === 0 && !step && <p>Chưa có lịch sử phê duyệt.</p>}
+        {submitted && <p>Đã gửi · {timestamp(submitted.recordedAt,data.timezone)}</p>}
+        {decisions.map((decision,index) => (
+          <p key={index}>{decision.stepCode && (stepLabels[decision.stepCode] ?? decision.stepCode) + " · "}
+            {operations[decision.decision] ?? decision.decision} · {timestamp(decision.decidedAt,data.timezone)}
+            {decision.reason && " · " + decision.reason}</p>
+        ))}
+        {step && <p>{stepLabels[step.code] ?? step.code} · {statuses[request.status]}
+          {step.assigned ? " · Đã phân công người duyệt" : " · Chưa phân công người duyệt"}</p>}
+        {step?.blocked && <Alert type="warning">Bước duyệt đang chờ xử lý điều kiện phân công.</Alert>}
+      </section>
+      <section className="personal-leave-detail-section" aria-label="Lịch sử hủy">
+        <h3>Lịch sử hủy</h3>
+        {data.cancellations.length === 0 && <p>Chưa có yêu cầu hủy.</p>}
+        {data.cancellations.map((cancellation) => (
+          <div key={cancellation.id}>
+            <p>Yêu cầu #{cancellation.id} · {statuses[cancellation.status] ?? cancellation.status}</p>
+            {data.decisions.filter((decision) => decision.workflowId === cancellation.id).map((decision,index) => (
+              <p key={index}>{operations[decision.decision] ?? decision.decision} · {timestamp(decision.decidedAt,data.timezone)}
+                {decision.reason && " · " + decision.reason}</p>
+            ))}
+          </div>
+        ))}
+      </section>
+      {data.events.some((event) => event.operation === "EDIT") && (
+        <section className="personal-leave-detail-section" aria-label="Lịch sử sửa nháp">
+          <h3>Lịch sử sửa nháp</h3>
+          {data.events.filter((event) => event.operation === "EDIT").map((event) => (
+            <p key={event.version}>Phiên bản {event.version} · {timestamp(event.recordedAt,data.timezone)}</p>
+          ))}
+        </section>
+      )}
+    </>
+  );
+}

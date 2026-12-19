@@ -3,6 +3,8 @@ import type { Shift } from "./data";
 import { nonSelfScopes } from "../../routes/permissions";
 import { Action, Buttons, type Choice } from "./Actions";
 import { Draft, Submit } from "./Draft";
+import { PersonalDraft } from "./PersonalDraft";
+import { PersonalDetailContent } from "./PersonalDetailContent";
 import { useAuth } from "../../context/AuthContext";
 import { useState } from "react";
 import { Alert, Modal, Pagination } from "../../components/Common";
@@ -178,6 +180,8 @@ export function Detail(ctx: Context & { id: number; close: () => void }) {
       />
     );
   if (data && editable && mode) {
+    if (!ctx.management && mode === "edit") return <PersonalDraft {...ctx} detail={data}
+      close={() => choose(undefined)} done={(text) => { ctx.close(); ctx.done(text); }} />;
     const Comp = mode === "edit" ? Draft : Submit;
     return (
       <Comp
@@ -191,6 +195,28 @@ export function Detail(ctx: Context & { id: number; close: () => void }) {
       />
     );
   }
+  if (!ctx.management) return (
+    <Modal title="Chi tiết đơn nghỉ" containerClassName="personal-leave-dialog" onClose={ctx.close}>
+      <div className="personal-leave-form">
+        {state}
+        {data && (
+          <>
+            <PersonalDetailContent data={data} creator={account?.fullName} />
+            <div className="ws-tools personal-leave-editor-actions">
+              <button type="button" className="button button-secondary" data-cancel onClick={ctx.close}>Quay lại</button>
+              {editable && (
+                <>
+                  <button type="button" className="button button-secondary" onClick={() => choose("edit")}>Sửa nháp</button>
+                  <button type="button" className="button button-primary" onClick={() => choose("submit")}>Gửi duyệt</button>
+                </>
+              )}
+            </div>
+            <Buttons ctx={ctx} data={data} pick={pick} />
+          </>
+        )}
+      </div>
+    </Modal>
+  );
   return (
     <Modal
       title={

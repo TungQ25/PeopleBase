@@ -30,9 +30,10 @@ public final class LeaveQueryDtos {
     public record History(Summary request, String reason, List<Shift> shifts,
                           List<Cancellation> cancellations, List<Event> events,
                           List<LeaveRequestDtos.Revision> corrections, List<Shift> effectiveShifts, boolean createdByMe,
-                          List<Step> steps, List<Decision> decisions) {}
+                          List<Step> steps, List<Decision> decisions, Instant createdAt, String timezone,
+                          BigDecimal pendingDays, BigDecimal pendingSeconds) {}
     public record Step(long workflowId, String code, Long assigned, boolean mine, boolean blocked, String reason) {}
-    public record Decision(long workflowId, String decision, String reason, Instant decidedAt) {}
+    public record Decision(long workflowId, String decision, String reason, Instant decidedAt, String stepCode) {}
     public record QueueRow(long employeeId, Summary request, Step step) {}
     public record QueuePage(List<QueueRow> items, Long nextBeforeId) {}
     public record Reconciliation(long requestId, String employeeStatus, LocalDate actualJoinDate,

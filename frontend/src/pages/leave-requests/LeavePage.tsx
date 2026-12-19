@@ -7,7 +7,7 @@ import { useData } from "../my-attendance/data";
 import { date } from "../my-attendance/format";
 import type { AnnualBalance } from "../leave-balances/annualData";
 import { leaveYearLabel, type CompensatoryBalance, type LeaveYear } from "./data";
-import { Draft } from "./Draft";
+import { PersonalDraft } from "./PersonalDraft";
 import { PersonalBalances } from "./PersonalBalances";
 import { PersonalRequests } from "./PersonalRequests";
 import "../schedules/schedule.css";
@@ -95,7 +95,7 @@ function Personal({ employee }: { employee: number }) {
       {state}
       {data && requests && <PersonalBalances annual={data.annual} compensatory={data.compensatory} />}
       {requests && <PersonalRequests {...ctx} />}
-      {data && requests && creating && <Draft {...ctx} available={data.types} close={() => open(false)} />}
+      {data && requests && creating && <PersonalDraft {...ctx} close={() => open(false)} />}
       {tab === "Lịch nghỉ" && <PersonalCalendar revision={revision} />}
       {tab === "Chính sách" && <PersonalPolicy revision={revision} />}
     </div>

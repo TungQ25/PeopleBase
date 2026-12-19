@@ -192,6 +192,7 @@ export function Draft({
 export function Submit({
   employee,
   detail,
+  management,
   close,
   done,
 }: Props & { detail: Details }) {
@@ -201,14 +202,15 @@ export function Submit({
   const r = detail.request;
   return (
     <Modal
-      title={"Gửi đơn #" + r.id}
+      title={management ? "Gửi đơn #" + r.id : "Gửi đơn nghỉ"}
+      containerClassName={management ? undefined : "personal-leave-dialog"}
       onClose={() => {
         if (!busy) close();
       }}
     >
       <div className="am-detail">
         <p>
-          {types[r.leaveType]} · {r.requestedDays} ngày · Nhân viên #{employee}
+          {management ? "Nhân viên #" + employee : r.requestCode} · {types[r.leaveType]} · {r.requestedDays} ngày
         </p>
         <p>
           Máy chủ kiểm tra lịch, giữ chỗ nếu dùng quỹ và chuyển đơn đến người

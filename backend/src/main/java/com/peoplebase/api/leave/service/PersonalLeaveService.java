@@ -50,6 +50,9 @@ public class PersonalLeaveService {
                                 String status, boolean cancellationPending) {}
     public record CalendarDay(LocalDate date, DayKind kind, List<CalendarShift> shifts, List<CalendarEvent> events) {}
     public record Calendar(LocalDate today, YearMonth month, List<CalendarDay> days) {}
+    public record DraftBalance(LocalDate yearStart, LocalDate nextYearStart, BigDecimal available, boolean closed) {}
+    public record DraftContext(LocalDate today, Window window, List<String> types, List<Shift> shifts,
+                               List<DraftBalance> annual, BigDecimal compensatorySeconds) {}
 
     @Transactional(readOnly=true, isolation=Isolation.REPEATABLE_READ)
     public Overview read(String username, YearMonth month, LocalDate yearStart) {
@@ -58,13 +61,7 @@ public class PersonalLeaveService {
         if (employee == null || !auth.canSelf(actor, "leave.view", employee)) throw AuthorizationService.denied();
         var today = actor.date();
         var first = (month == null ? YearMonth.from(today) : month).atDay(1);
-        var shifts = jdbc.query("""
-                select distinct on (s.work_date,s.slot) s.work_date,s.slot,s.id
-                from scheduled_shifts s where s.employee_id=? and s.work_date>=? and s.work_date<?
-                and not s.is_holiday and not exists(select from work_calendar_days c where c.calendar_date=s.work_date)
-                order by s.work_date,s.slot,s.revision_no desc
-                """,(r,n) -> new Shift(r.getObject(1,LocalDate.class),Unit.valueOf(r.getString(2)),r.getLong(3)),
-                employee,first,first.plusMonths(1));
+        var shifts = registeredShifts(employee,first,first.plusMonths(1));
         var years = jdbc.query("""
                 select year_start,next_year_start from leave_entitlements where employee_id=? order by year_start desc
                 """,(r,n) -> new Year(r.getObject(1,LocalDate.class),r.getObject(2,LocalDate.class)),employee).stream()
@@ -72,6 +69,38 @@ public class PersonalLeaveService {
         var comp = compensatory.hasAccount(employee) ? compensatory.balance(employee) : null;
         return new Overview(today,window(today),activeTypes(),shifts,policy(employee,today),balances.personal(actor,yearStart),
                 comp == null ? BigDecimal.ZERO : comp.availableSeconds(),years,comp);
+    }
+
+    @Transactional(readOnly=true, isolation=Isolation.REPEATABLE_READ)
+    public DraftContext draftContext(String username) {
+        var actor = personalViewer(username);
+        var employee = actor.employeeId();
+        if (!auth.canSelf(actor,"leave.create",employee)) throw AuthorizationService.denied();
+        var today = actor.date();
+        var window = window(today);
+        var shifts = registeredShifts(employee,today,window.last().plusDays(1)).stream()
+                .filter(shift -> auth.canEmployee(actor,"leave.create","leave.request_protected",employee,shift.date())).toList();
+        var years = jdbc.queryForList("""
+                select year_start from leave_entitlements where employee_id=?
+                    and year_start<=? and next_year_start>? order by year_start
+                """,LocalDate.class,employee,window.last(),today);
+        var annual = years.stream()
+                .filter(start -> auth.canEmployee(actor,"leave.view","leave.view_protected",employee,start))
+                .map(start -> balances.personal(actor,start))
+                .map(balance -> new DraftBalance(balance.yearStart(),balance.nextYearStart(),balance.available(),balance.closed()))
+                .toList();
+        var comp = compensatory.hasAccount(employee) ? compensatory.balance(employee).availableSeconds() : null;
+        return new DraftContext(today,window,activeTypes(),shifts,annual,comp);
+    }
+
+    private List<Shift> registeredShifts(long employee, LocalDate first, LocalDate to) {
+        return jdbc.query("""
+                select distinct on (s.work_date,s.slot) s.work_date,s.slot,s.id
+                from scheduled_shifts s where s.employee_id=? and s.work_date>=? and s.work_date<?
+                and not s.is_holiday and not exists(select from work_calendar_days c where c.calendar_date=s.work_date)
+                order by s.work_date,s.slot,s.revision_no desc
+                """,(r,n) -> new Shift(r.getObject(1,LocalDate.class),Unit.valueOf(r.getString(2)),r.getLong(3)),
+                employee,first,to);
     }
 
     @Transactional(readOnly=true, isolation=Isolation.REPEATABLE_READ)

@@ -37,4 +37,9 @@ public class PersonalLeaveController {
     public PersonalLeaveService.PolicyWorkspace policy(Authentication actor) {
         return service.policy(actor.getName());
     }
+
+    @GetMapping("/api/me/leave/request-context")
+    public PersonalLeaveService.DraftContext draftContext(Authentication actor) {
+        return service.draftContext(actor.getName());
+    }
 }

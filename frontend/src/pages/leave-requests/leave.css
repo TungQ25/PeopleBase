@@ -270,6 +270,124 @@
   padding-top: 12px;
 }
 
+.personal-leave-dialog .modal {
+  width: min(640px, 100%);
+}
+
+.personal-leave-form,
+.personal-leave-editor-fields,
+.personal-leave-editor-days,
+.personal-leave-detail-section {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.personal-leave-form {
+  padding: 16px 20px 20px;
+}
+
+.personal-leave-form p,
+.personal-leave-form h3,
+.personal-leave-facts,
+.personal-leave-editor-fields,
+.personal-leave-editor-row {
+  margin: 0;
+}
+
+.personal-leave-form p,
+.personal-leave-editor-amount span {
+  color: var(--muted);
+  font-size: var(--font-small);
+  overflow-wrap: anywhere;
+}
+
+.personal-leave-editor-fields,
+.personal-leave-editor-row {
+  border: 0;
+  padding: 0;
+}
+
+.personal-leave-editor-fields label,
+.personal-leave-editor-amount {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.personal-leave-editor-row {
+  display: grid;
+  grid-template-columns: minmax(132px, 1.25fr) minmax(120px, 1fr) minmax(66px, auto) auto;
+  align-items: end;
+  gap: 8px;
+}
+
+.personal-leave-editor-row > .text-button {
+  min-height: 42px;
+}
+
+.personal-leave-editor-row legend {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.personal-leave-editor-amount {
+  padding-bottom: 8px;
+}
+
+.personal-leave-row-note {
+  grid-column: 1 / -1;
+}
+
+.personal-leave-form .personal-leave-estimate {
+  padding: 8px 12px;
+  background: var(--canvas);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.personal-leave-facts > div {
+  display: grid;
+  grid-template-columns: minmax(125px, 1fr) minmax(0, 1.2fr);
+  gap: 8px;
+  padding: 3px 0;
+}
+
+.personal-leave-facts dt {
+  color: var(--muted);
+}
+
+.personal-leave-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.personal-leave-form .personal-leave-editor-actions {
+  margin: 0;
+  flex-wrap: wrap;
+}
+
+.personal-leave-detail-table {
+  min-width: 260px;
+}
+
+@media (max-width: 560px) {
+  .personal-leave-form {
+    padding-inline: 14px;
+  }
+
+  .personal-leave-editor-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 6px;
+  }
+}
+
 @media (max-width: 1220px) {
   .personal-leave-filters {
     grid-template-columns: repeat(2, minmax(0, 1fr));
