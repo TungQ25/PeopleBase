@@ -161,17 +161,27 @@ public class LeaveWorkflowService {
     }
 
     private void requireFuture(long original, BusinessDateContext now) {
+        var blocker = cancellationBlocker(original,now);
+        if (blocker!=null) throw new ConflictException(blocker);
+    }
+
+    String cancellationBlocker(long original, BusinessDateContext now) {
         var start = jdbc.queryForObject("""
                 select min((s.work_date+r.start_time) at time zone s.business_timezone)
                 from leave_request_days d join scheduled_shifts s on s.id=d.scheduled_shift_id
                 join shift_revisions r on r.id=s.shift_revision_id where d.request_id=?
                 """,Timestamp.class,original);
         if (start==null || !now.checkedAt().isBefore(start.toInstant()))
-            throw new ConflictException("Đơn đã bắt đầu. Cần thực hiện hiệu chỉnh có đối soát.");
-        requireUnconsumed(original);
+            return "Đơn đã bắt đầu. Cần thực hiện hiệu chỉnh có đối soát.";
+        return consumptionBlocker(original);
     }
 
     void requireUnconsumed(long original) {
+        var blocker = consumptionBlocker(original);
+        if (blocker!=null) throw new ConflictException(blocker);
+    }
+
+    private String consumptionBlocker(long original) {
         if (Boolean.TRUE.equals(jdbc.queryForObject("""
                 select exists(select from attendance_results where approved_leave_request_id=?)
                   or exists(select from payroll_source_references where leave_request_id=?)
@@ -183,11 +193,16 @@ public class LeaveWorkflowService {
                      join attendance_periods p on p.cycle_id=cs.cycle_id and p.period_span @> d.work_date
                      where d.request_id=? and p.state='FINALIZED')
                 """,Boolean.class,original,original,original,original,original,original)))
-            throw new ConflictException("Đơn có dữ liệu liên kết cần đối soát trước khi hủy.");
+            return "Đơn có dữ liệu liên kết cần đối soát trước khi hủy.";
+        return null;
     }
 
     private long requestCancellation(Action a) {
         if (!"APPROVED".equals(a.state().status())) throw new ConflictException("Chỉ đề nghị hủy đơn đã duyệt.");
+        if (Boolean.TRUE.equals(jdbc.queryForObject("""
+                select exists(select from leave_cancellation_requests where original_leave_request_id=? and blocks_cancellation)
+                """,Boolean.class,a.id())))
+            throw new ConflictException("Đơn đã có yêu cầu hủy đang chờ duyệt.");
         requireFuture(a.id(),a.time());
         long id = jdbc.queryForObject("""
                 insert into workflow_requests(request_code,request_type,requester_id,target_employee_id,reason,updated_by_id)

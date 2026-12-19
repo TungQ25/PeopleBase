@@ -1,7 +1,7 @@
 import { Check, Correction, History } from "./Reconciliation";
 import type { Shift } from "./data";
 import { nonSelfScopes } from "../../routes/permissions";
-import { Action, Buttons, type Choice } from "./Actions";
+import { Action, Buttons, PersonalAction, type Choice } from "./Actions";
 import { Draft, Submit } from "./Draft";
 import { PersonalDraft } from "./PersonalDraft";
 import { PersonalDetailContent } from "./PersonalDetailContent";
@@ -138,6 +138,7 @@ export function Detail(ctx: Context & { id: number; close: () => void }) {
     : can("leave.create", ["SELF"]);
   const [source, select] = useState<Shift>();
   const [choice, pick] = useState<Choice>();
+  const [personalAction, choosePersonalAction] = useState<"WITHDRAW" | "REQUEST_CANCEL">();
   const [mode, choose] = useState<"edit" | "submit">();
   const { data, state } = useData<Details>(
     path(ctx.employee) + "/" + ctx.id,
@@ -179,6 +180,9 @@ export function Detail(ctx: Context & { id: number; close: () => void }) {
         close={() => pick(undefined)}
       />
     );
+  if (data && !ctx.management && personalAction) return (
+    <PersonalAction ctx={ctx} data={data} operation={personalAction} close={() => choosePersonalAction(undefined)} />
+  );
   if (data && editable && mode) {
     if (!ctx.management && mode === "edit") return <PersonalDraft {...ctx} detail={data}
       close={() => choose(undefined)} done={(text) => { ctx.close(); ctx.done(text); }} />;
@@ -210,8 +214,13 @@ export function Detail(ctx: Context & { id: number; close: () => void }) {
                   <button type="button" className="button button-primary" onClick={() => choose("submit")}>Gửi duyệt</button>
                 </>
               )}
+              {data.personalActions?.canWithdraw && (
+                <button type="button" className="button button-secondary" onClick={() => choosePersonalAction("WITHDRAW")}>Rút đơn</button>
+              )}
+              {data.personalActions?.canRequestCancellation && (
+                <button type="button" className="button button-primary" onClick={() => choosePersonalAction("REQUEST_CANCEL")}>Yêu cầu hủy</button>
+              )}
             </div>
-            <Buttons ctx={ctx} data={data} pick={pick} />
           </>
         )}
       </div>

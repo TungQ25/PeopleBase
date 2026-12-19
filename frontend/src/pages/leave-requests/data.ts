@@ -68,6 +68,8 @@ export type Details = {
   timezone: string;
   pendingDays: number | null;
   pendingSeconds: number | null;
+  withdrawal: { reason: string; withdrawnAt: string } | null;
+  personalActions: { canWithdraw: boolean; canRequestCancellation: boolean; cancellationBlocked: string | null } | null;
   shifts: Shift[];
   effectiveShifts: Shift[];
   events: {
@@ -77,7 +79,7 @@ export type Details = {
     recordedAt: string;
     status: string;
   }[];
-  cancellations: { id: number; status: string; version: number }[];
+  cancellations: { id: number; status: string; version: number; requestCode: string; reason: string; submittedAt: string | null }[];
   corrections: {
     revision: number;
     before: Shift;

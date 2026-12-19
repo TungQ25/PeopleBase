@@ -61,6 +61,7 @@ class LeavePolicyIntegrationTests {
     @Autowired AnnualBalanceDirectory annualDirectory;
     @Autowired LeaveRequestService requests;
     @Autowired LeaveWorkflowService workflow;
+    @Autowired LeaveQueryService queries;
     @Autowired CompensatoryLeaveService comp;
     @Autowired CompensatoryReconciliationService compReconciliation;
     @Autowired com.peoplebase.api.overtime.service.OvertimeConfirmationService otConfirmations;
@@ -817,8 +818,12 @@ class LeavePolicyIntegrationTests {
         assertThat(balance.pending()).isZero();
         assertThatThrownBy(() -> workflow.act(employee,pending.id(),action(approved.version(),Operation.WITHDRAW),OWNER))
                 .isInstanceOf(ConflictException.class);
-        var cancel = workflow.act(employee,pending.id(),action(approved.version(),Operation.REQUEST_CANCEL),OWNER);
+        var cancelCommand = action(approved.version(),Operation.REQUEST_CANCEL);
+        var cancel = workflow.act(employee,pending.id(),cancelCommand,OWNER);
         assertThat(cancel.status()).isEqualTo("PENDING_CANCELLATION_APPROVAL");
+        assertThat(workflow.act(employee,pending.id(),cancelCommand,OWNER)).isEqualTo(cancel);
+        assertThatThrownBy(() -> workflow.act(employee,pending.id(),action(cancel.originalVersion(),Operation.REQUEST_CANCEL),OWNER))
+                .isInstanceOf(ConflictException.class).hasMessage("Đơn đã có yêu cầu hủy đang chờ duyệt.");
         var reviewer = authorized("leave.cancel_approve","leave.reject");
         var refused = workflow.act(employee,cancel.workflowId(),action(cancel.version(),Operation.REJECT),reviewer);
         assertThat(refused.originalStatus()).isEqualTo("APPROVED");
@@ -861,6 +866,7 @@ class LeavePolicyIntegrationTests {
         assertThatThrownBy(() -> workflow.act(employee,pending.id(),cancel,authorized("leave.create_for_others")))
                 .isInstanceOf(AccessDeniedException.class);
         assertThat(workflow.act(employee,pending.id(),cancel,OWNER).status()).isEqualTo("CANCELLED");
+        assertThat(queries.detail(employee,pending.id(),OWNER).withdrawal().reason()).isEqualTo(cancel.reason());
         assertThat(balances.balance(employee,YEAR,OWNER).priorYearPendingReserve()).isZero();
         assertThat(balances.balance(employee,next,OWNER).carryForward()).isEqualByComparingTo("1.5");
         assertThat(balances.balance(employee,next,OWNER).available()).isEqualByComparingTo("0.5");
@@ -1399,13 +1405,17 @@ class LeavePolicyIntegrationTests {
         var ready = route(pending,reviewer);
         long employee = pending.employeeId();
         var approved = workflow.act(employee,pending.id(),action(ready.version(),Operation.APPROVE),reviewer);
-        var cancel = workflow.act(employee,pending.id(),action(approved.version(),Operation.REQUEST_CANCEL),OWNER);
+        var cancelCommand = action(approved.version(),Operation.REQUEST_CANCEL);
+        var cancel = workflow.act(employee,pending.id(),cancelCommand,OWNER);
         workflow.act(employee,cancel.workflowId(),action(cancel.version(),Operation.APPROVE),authorized("leave.cancel_approve"));
         mvc.perform(get("/api/leave/employees/"+employee+"/requests/"+pending.id()).with(user(authorized("leave.view"))))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.request.status").value("CANCELLED"))
                 .andExpect(jsonPath("$.shifts[0].unit").value("MORNING_SHIFT"))
                 .andExpect(jsonPath("$.shifts[1].unit").value("AFTERNOON_SHIFT"))
                 .andExpect(jsonPath("$.cancellations[0].status").value("APPROVED"))
+                .andExpect(jsonPath("$.cancellations[0].requestCode").value("LC-"+cancelCommand.requestKey()))
+                .andExpect(jsonPath("$.cancellations[0].reason").value(cancelCommand.reason()))
+                .andExpect(jsonPath("$.cancellations[0].submittedAt").isNotEmpty())
                 .andExpect(jsonPath("$.events.length()").value(6))
                 .andExpect(jsonPath("$.events[4].operation").value("REQUEST_CANCEL"))
                 .andExpect(jsonPath("$.events[4].workflowId").value(cancel.workflowId()))

@@ -4,6 +4,7 @@ import com.peoplebase.api.auth.service.AuthorizationService;
 import com.peoplebase.api.auth.service.AuthorizationService.Access;
 import com.peoplebase.api.common.exception.BusinessRuleException;
 import com.peoplebase.api.common.exception.ResourceNotFoundException;
+import com.peoplebase.api.employee.service.EmployeeIdentityService.BusinessDateContext;
 import com.peoplebase.api.leave.dto.LeaveQueryDtos.*;
 import com.peoplebase.api.leave.dto.LeaveRequestDtos.Type;
 import com.peoplebase.api.leave.dto.LeaveRequestDtos.Unit;
@@ -28,6 +29,7 @@ public class LeaveQueryService {
     private final AuthorizationService auth;
     private final LeavePolicyGuard guard;
     private final CompensatoryJournal compensatory;
+    private final LeaveWorkflowService workflow;
 
     private record Row(Summary summary, String reason, List<LocalDate> dates, Instant createdAt,
                        List<Unit> units, String personalStatus, String cancellationStatus) {}
@@ -156,10 +158,15 @@ public class LeaveQueryService {
                 order by work_date,case slot when 'MORNING_SHIFT' then 1 else 2 end
                 """,(rs,n) -> new Shift(rs.getObject(1,LocalDate.class),Unit.valueOf(rs.getString(2)),rs.getLong(3)),id);
         var cancellations = jdbc.query("""
-                select w.id,case when w.status='PENDING' then 'PENDING_CANCELLATION_APPROVAL' else w.status end,w.version
+                select w.id,case when w.status='PENDING' then 'PENDING_CANCELLATION_APPROVAL' else w.status end,
+                    w.version,w.request_code,w.reason,w.submitted_at
                 from leave_cancellation_requests c join workflow_requests w on w.id=c.request_id
                 where c.original_leave_request_id=? order by w.id
-                """,(rs,n) -> new Cancellation(rs.getLong(1),rs.getString(2),rs.getLong(3)),id);
+                """,(rs,n) -> {
+            var submitted = rs.getTimestamp(6);
+            return new Cancellation(rs.getLong(1),rs.getString(2),rs.getLong(3),rs.getString(4),rs.getString(5),
+                    submitted == null ? null : submitted.toInstant());
+        },id);
         // REQUEST_CANCEL is recorded against the original but returns the new workflow ID.
         var events = jdbc.query("""
                 select workflow,operation,result->>'status',cast(result->>'version' as bigint),recorded_at from (
@@ -196,8 +203,26 @@ public class LeaveQueryService {
                 pendingSeconds = compensatory.reservation(employee,id).orElse(null);
             }
         }
+        var withdrawal = "CANCELLED".equals(row.personalStatus()) && events.stream().anyMatch(event -> "WITHDRAW".equals(event.operation()))
+                ? jdbc.queryForObject("select cancellation_reason,cancelled_at from workflow_requests where id=?",
+                    (rs,n) -> new Withdrawal(rs.getString(1),rs.getTimestamp(2).toInstant()),id) : null;
+        var time = guard.businessTime();
         return new History(row.summary(),row.reason(),shifts,cancellations,events,corrections,effective,
-                mine,steps(actor,id),decisions,row.createdAt(),guard.businessTime().timezone(),pendingDays,pendingSeconds);
+                mine,steps(actor,id),decisions,row.createdAt(),time.timezone(),pendingDays,pendingSeconds,withdrawal,
+                personalActions(actor,employee,row,cancellations,time));
+    }
+
+    private PersonalActions personalActions(Access actor,long employee,Row row,List<Cancellation> cancellations,BusinessDateContext time) {
+        if (!Objects.equals(actor.employeeId(),employee)) return null;
+        boolean canWithdraw = ("DRAFT".equals(row.personalStatus()) || row.personalStatus().startsWith("PENDING"))
+                && auth.canSelf(actor,"leave.create",employee);
+        if (!"APPROVED".equals(row.personalStatus())
+                || cancellations.stream().anyMatch(c -> "PENDING_CANCELLATION_APPROVAL".equals(c.status()))
+                || !auth.canEmployee(actor,"leave.cancel_request","leave.request_protected",employee,time.date())
+                || !row.dates().stream().allMatch(date -> auth.canEmployee(actor,"leave.cancel_request","leave.request_protected",employee,date)))
+            return new PersonalActions(canWithdraw,false,null);
+        var blocker = workflow.cancellationBlocker(row.summary().id(),time);
+        return new PersonalActions(false,blocker==null,blocker);
     }
 
     private List<Step> steps(Access actor,long original) {

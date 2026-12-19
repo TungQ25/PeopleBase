@@ -3,7 +3,9 @@ import { field } from "../attendance/field";
 import { post } from "../my-attendance/data";
 import { useAuth } from "../../context/AuthContext";
 import { nonSelfScopes } from "../../routes/permissions";
-import { path, types, statuses, type Details, type Context } from "./data";
+import { days } from "../leave-balances/annualData";
+import { date } from "../my-attendance/format";
+import { path, types, statuses, units, type Details, type Context } from "./data";
 
 export type Choice = {
   operation: string;
@@ -26,8 +28,7 @@ export function Buttons({
   const other = account?.employeeId !== ctx.employee;
   const grant = (name: string) => can("leave." + name, nonSelfScopes);
   const requester =
-    (!other && !ctx.management) ||
-    (other && data.createdByMe && grant("create_for_others"));
+    other && data.createdByMe && grant("create_for_others");
   if (requester && (r.status === "DRAFT" || r.status.startsWith("PENDING")))
     actions.push({
       operation: "WITHDRAW",
@@ -174,6 +175,49 @@ export function Action({
           </label>
         </>
       )}
+    </Command>
+  );
+}
+
+export function PersonalAction({ ctx, data, operation, close }: {
+  ctx: Context;
+  data: Details;
+  operation: "WITHDRAW" | "REQUEST_CANCEL";
+  close: () => void;
+}) {
+  const r = data.request;
+  const cancellation = operation === "REQUEST_CANCEL";
+  const title = cancellation ? "Yêu cầu hủy đơn nghỉ" : "Rút đơn nghỉ";
+  const dates = new Map<string,string[]>();
+  for (const shift of (cancellation && data.effectiveShifts.length ? data.effectiveShifts : data.shifts)) {
+    dates.set(shift.date,[...(dates.get(shift.date) ?? []),shift.unit]);
+  }
+
+  return (
+    <Command title={title} close={close} done={ctx.done} containerClassName="personal-leave-action"
+      cancelLabel="Quay lại" submitLabel={cancellation ? "Gửi yêu cầu hủy" : "Xác nhận rút đơn"}
+      submit={async (_form, requestKey, reason) => {
+        await post(path(ctx.employee) + "/" + r.id + "/actions",{
+          operation, expectedVersion: r.version, requestKey, reason,
+        });
+        return cancellation ? "Đã gửi yêu cầu hủy đơn " + r.requestCode + "." : "Đã rút đơn " + r.requestCode + ".";
+      }}
+      afterReason={cancellation ? <div className="personal-leave-action-note">
+        <p>Đơn gốc vẫn có hiệu lực trong khi chờ. Duyệt hủy sẽ hủy đơn gốc và hoàn quỹ đủ điều kiện. Từ chối hủy sẽ giữ nguyên đơn gốc.</p>
+        <p>Chỉ gửi trước khi bắt đầu ca nghỉ đầu tiên. Sau mốc này, đơn cần được hiệu chỉnh theo thẩm quyền.</p>
+      </div> : <p>{r.status === "DRAFT" ? "Đơn nháp sẽ chuyển sang Đã hủy." :
+        "Đơn sẽ chuyển sang Đã hủy. Phần quỹ đang giữ chỗ sẽ được giải phóng theo quy định."}</p>}
+    >
+      <dl className="personal-leave-facts">
+        <div><dt>{cancellation ? "Đơn gốc" : "Mã đơn"}</dt><dd>{r.requestCode}</dd></div>
+        <div><dt>Loại nghỉ</dt><dd>{types[r.leaveType] ?? r.leaveType}</dd></div>
+        <div><dt>{cancellation ? "Trạng thái đơn gốc" : "Trạng thái"}</dt><dd>{statuses[r.status] ?? r.status}</dd></div>
+        <div><dt>Ngày / ca nghỉ</dt><dd>{Array.from(dates,([day,slots]) => (
+          <div key={day}>{date(day)} · {slots.includes("MORNING_SHIFT") && slots.includes("AFTERNOON_SHIFT") ? units.DAY :
+            slots.map((slot) => units[slot] ?? slot).join(", ")}</div>
+        ))}</dd></div>
+        <div><dt>Số ngày đề nghị</dt><dd>{days(r.requestedDays)}</dd></div>
+      </dl>
     </Command>
   );
 }

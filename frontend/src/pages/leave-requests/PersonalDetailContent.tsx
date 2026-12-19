@@ -64,18 +64,28 @@ export function PersonalDetailContent({ data, creator }: { data: Details; creato
           {step.assigned ? " · Đã phân công người duyệt" : " · Chưa phân công người duyệt"}</p>}
         {step?.blocked && <Alert type="warning">Bước duyệt đang chờ xử lý điều kiện phân công.</Alert>}
       </section>
-      <section className="personal-leave-detail-section" aria-label="Lịch sử hủy">
-        <h3>Lịch sử hủy</h3>
-        {data.cancellations.length === 0 && <p>Chưa có yêu cầu hủy.</p>}
+      <section className="personal-leave-detail-section" aria-label="Lịch sử rút và hủy">
+        <h3>Lịch sử rút và hủy</h3>
+        {data.withdrawal && <div className="personal-leave-history-item">
+          <strong>Đã rút đơn</strong>
+          <p>{timestamp(data.withdrawal.withdrawnAt,data.timezone)} · {data.withdrawal.reason}</p>
+        </div>}
+        {!data.withdrawal && data.cancellations.length === 0 && <p>Chưa có yêu cầu hủy.</p>}
         {data.cancellations.map((cancellation) => (
-          <div key={cancellation.id}>
-            <p>Yêu cầu #{cancellation.id} · {statuses[cancellation.status] ?? cancellation.status}</p>
+          <div className="personal-leave-history-item" key={cancellation.id}>
+            <strong>{statuses[cancellation.status] ?? cancellation.status}</strong>
+            <p>{cancellation.requestCode}{cancellation.submittedAt && " · " + timestamp(cancellation.submittedAt,data.timezone)}</p>
+            <p>Lý do yêu cầu hủy · {cancellation.reason}</p>
+            {cancellation.status === "PENDING_CANCELLATION_APPROVAL" && <p>Đơn nghỉ gốc vẫn có hiệu lực trong khi chờ duyệt hủy.</p>}
+            {cancellation.status === "APPROVED" && <p>Đơn nghỉ gốc đã hủy. Quỹ được hoàn theo điều kiện của đơn gốc.</p>}
+            {cancellation.status === "REJECTED" && <p>Lần từ chối này giữ nguyên hiệu lực đơn nghỉ gốc.</p>}
             {data.decisions.filter((decision) => decision.workflowId === cancellation.id).map((decision,index) => (
-              <p key={index}>{operations[decision.decision] ?? decision.decision} · {timestamp(decision.decidedAt,data.timezone)}
+              <p key={index}>{operations[decision.decision] ?? decision.decision} hủy · {timestamp(decision.decidedAt,data.timezone)}
                 {decision.reason && " · " + decision.reason}</p>
             ))}
           </div>
         ))}
+        {data.personalActions?.cancellationBlocked && <Alert type="warning">{data.personalActions.cancellationBlocked}</Alert>}
       </section>
       {data.events.some((event) => event.operation === "EDIT") && (
         <section className="personal-leave-detail-section" aria-label="Lịch sử sửa nháp">

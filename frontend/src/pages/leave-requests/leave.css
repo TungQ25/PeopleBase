@@ -274,6 +274,30 @@
   width: min(640px, 100%);
 }
 
+.personal-leave-action .modal {
+  width: min(540px, 100%);
+}
+
+.personal-leave-action .am-detail {
+  padding: 16px 20px 20px;
+  overflow-wrap: anywhere;
+}
+
+.personal-leave-action-note,
+.personal-leave-history-item {
+  display: grid;
+  gap: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 12px;
+  background: var(--canvas);
+  overflow-wrap: anywhere;
+}
+
+.personal-leave-action-note p {
+  margin: 0;
+}
+
 .personal-leave-form,
 .personal-leave-editor-fields,
 .personal-leave-editor-days,
