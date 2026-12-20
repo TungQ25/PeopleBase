@@ -216,10 +216,9 @@ function Detail({ ctx, overtime }: { ctx: Context; overtime?: { employee: number
           </button>
         ))}
       </nav>
-      {tab === "Thông tin" && <Overview ctx={ctx} reviewInputs={() => choose(can("payroll.view_input", nonSelfScopes)
-        ? "Đầu vào" : "Nguồn dữ liệu")} />}
+      {tab === "Thông tin" && <Overview ctx={ctx} reviewInputs={() => choose("Nguồn dữ liệu")} />}
       {tab === "Nhập Excel" && <Import ctx={ctx} />}
-      {tab === "Nguồn dữ liệu" && <Sources ctx={ctx} overtime={overtime} />}
+      {tab === "Nguồn dữ liệu" && <Sources ctx={ctx} overtime={overtime} showSnapshots={() => choose("Bản chụp")} />}
       {tab === "Bản chụp" && <Snapshots ctx={ctx} />}
       {tab === "Phiếu lương" && can("payroll.view_payslip", nonSelfScopes) && (
         <Payslips ctx={ctx} />

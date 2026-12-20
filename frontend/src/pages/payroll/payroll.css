@@ -37,11 +37,14 @@
 }
 .pr-period-dialog input[readonly] { background: var(--surface-soft, #f5f7fc); }
 .pr-period-dialog .pr-note { margin: 0; color: var(--muted); }
+.pr .pr-source-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.pr-source-filter { max-width: 320px; }
+.pr-source-cards code { word-break: break-all; }
 @media (max-width: 780px) {
   .pr-period-cards, .pr-period-facts, .pr-period-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 420px) {
-  .pr-period-filters { grid-template-columns: minmax(0, 1fr); }
+  .pr-period-filters, .pr .pr-source-cards { grid-template-columns: minmax(0, 1fr); }
 }
 .pr .ws-panel {
   overflow-wrap: anywhere;

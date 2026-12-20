@@ -9,6 +9,7 @@ import {
   money,
 } from "../src/pages/payroll/model.ts";
 import { postLoginPath } from "../src/routes/navigation.ts";
+import { readinessChecklist } from "../src/pages/payroll/readiness.ts";
 
 test("period requires organization visibility", () => {
   for (const scope of ["TEAM", "SELF", "DEPARTMENT", "ORGANIZATION"]) {
@@ -52,6 +53,43 @@ test("creation only offers policies that cover the full selected calendar month"
 });
 test("missing amounts are not zero", () =>
   assert.notEqual(money(null), money(0)));
+
+const readiness = {
+  periodId: 3, scope: "ORGANIZATION", employeeCount: 1,
+  coveredDays: 31, requiredDays: 31, attendanceComplete: true,
+  compensationCoveredDays: 31, compensationComplete: true,
+  inputCoveredEmployees: 1, inputRequiredEmployees: 1, inputComplete: true,
+  workCreditComplete: true, overtimeComplete: true, kpiBonusComplete: true,
+  checkedSourcesReady: true, inputLockReady: true,
+  blockers: [], holds: ["WORK_CREDIT"], overtimeSummaries: [], kpiBonusSummaries: [],
+};
+test("readiness uses verified coverage and treats absent optional earnings as no source", () => {
+  assert.equal(readinessChecklist(2, readiness), null);
+  assert.equal(readinessChecklist(3, { ...readiness, scope: "DEPARTMENT" }), null);
+  const check = readinessChecklist(3, readiness);
+  assert.equal(check.readyToLock, true);
+  assert.equal(check.sources.length, 9);
+  assert.equal(check.readyCount, 6);
+  assert.equal(check.sources.find((source) => source.name === "Thưởng KPI").status, "none");
+  assert.equal(check.sources.find((source) => source.name === "Điều chỉnh").status, "unchecked");
+});
+test("readiness keeps specific blockers, unknown coverage and actual HOLD visible", () => {
+  const check = readinessChecklist(3, {
+    ...readiness, requiredDays: 0, coveredDays: 0, attendanceComplete: false,
+    compensationCoveredDays: 0, compensationComplete: false, workCreditComplete: false,
+    inputCoveredEmployees: 0, inputComplete: false,
+    blockers: ["MISSING_DEDUCTIONS"], holds: ["SOURCE_VERIFICATION"],
+    kpiBonusComplete: false,
+    kpiBonusSummaries: [{ employeeId: 1, blockers: ["LATE_BONUS", "LATE_BONUS"], ready: 0, blocked: 1 }],
+  });
+  assert.equal(check.readyToLock, false);
+  assert.deepEqual(check.blockers, ["MISSING_DEDUCTIONS", "LATE_BONUS"]);
+  assert.deepEqual(check.sources.find((source) => source.name === "Chấm công"), {
+    name: "Chấm công", check: "Kỳ công và phiên đã chốt theo từng ngày làm việc",
+    status: "blocked", detail: "Chưa có ngày cần đối soát",
+  });
+  assert.equal(check.sources.find((source) => source.name === "Thuế TNCN / BH người lao động").status, "blocked");
+});
 const first = {
   periodId: 1,
   status: "OPEN",
