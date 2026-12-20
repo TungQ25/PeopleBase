@@ -13,6 +13,7 @@ export function Command({
   submitLabel = "Xác nhận",
   cancelLabel,
   submitDisabled = false,
+  clearErrorOnEdit = false,
   hideReason = false,
   afterReason,
 }: {
@@ -25,6 +26,7 @@ export function Command({
   submitLabel?: string;
   cancelLabel?: string;
   submitDisabled?: boolean;
+  clearErrorOnEdit?: boolean;
   hideReason?: boolean;
   afterReason?: ReactNode;
 }) {
@@ -41,6 +43,7 @@ export function Command({
     >
       <form
         className="am-detail"
+        onChange={clearErrorOnEdit && error ? () => fail("") : undefined}
         onSubmit={async (e) => {
           e.preventDefault();
           if (busy || submitDisabled) return;

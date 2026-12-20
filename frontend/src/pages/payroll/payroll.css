@@ -7,6 +7,49 @@
 .pr .summary-grid > * > strong {
   font-size: 16px;
 }
+.pr-periods { display: grid; gap: 16px; min-width: 0; }
+.pr-period-cards, .pr-period-facts, .pr-period-filters, .pr-period-form-row {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.pr-period-cards > div, .pr-period-facts, .pr-period-filters { padding: 14px; }
+.pr-period-facts { border: 1px solid var(--border); border-radius: 12px; }
+.pr-period-cards dt, .pr-period-facts dt { color: var(--muted); }
+.pr-period-cards dd, .pr-period-facts dd { margin: 5px 0 0; overflow-wrap: anywhere; }
+.pr-period-cards dd { font-size: 22px; font-weight: 650; }
+.pr-period-filters { align-items: end; }
+.pr-period-filters label, .pr-period-table { min-width: 0; }
+.pr-period-table table { min-width: 650px; }
+.pr-period-table td, .pr-period-table th { white-space: normal; }
+.pr-transition-current td, .pr-transition-current th { background: var(--surface-soft, #f5f7fc); }
+.pr-period-form-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.pr-period-dialog .modal { width: min(680px, 100%); }
+.pr-period-dialog .am-detail { overflow: visible; }
+.pr-period-dialog .am-detail > .ws-tools {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  padding-block: 10px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+.pr-period-dialog input[readonly] { background: var(--surface-soft, #f5f7fc); }
+.pr-period-dialog .pr-note { margin: 0; color: var(--muted); }
+:is(.pr, .pr-period-dialog) .pr-source-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.pr-period-dialog .pr-source-cards small { display: block; color: var(--muted); margin-top: 4px; }
+.pr-lock-checks { margin: 0; padding-inline-start: 20px; display: grid; gap: 5px; }
+.pr-source-filter { max-width: 320px; }
+.pr-source-cards code { word-break: break-all; }
+.pr-deduction-columns { display: block; overflow-wrap: anywhere; }
+.pr-deduction-filters .ws-tools { margin: 0; }
+@media (max-width: 780px) {
+  .pr-period-cards, .pr-period-facts, .pr-period-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 420px) {
+  .pr-period-filters, :is(.pr, .pr-period-dialog) .pr-source-cards { grid-template-columns: minmax(0, 1fr); }
+}
 .pr .ws-panel {
   overflow-wrap: anywhere;
 }

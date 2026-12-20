@@ -16,7 +16,7 @@ public final class PayrollPeriodDtos {
 
     public record Detail(Summary period, Metadata metadata, PayrollPolicyDtos.Policy policy,
                          WorkCreditPolicyDtos.Policy workCreditPolicy,
-                         OvertimeBasisPolicyDtos.Policy overtimeBasisPolicy) {}
+                         OvertimeBasisPolicyDtos.Policy overtimeBasisPolicy, boolean metadataEditable) {}
 
     public record Event(String action, Long actorId, Instant occurredAt, String reason, Long revision) {}
 

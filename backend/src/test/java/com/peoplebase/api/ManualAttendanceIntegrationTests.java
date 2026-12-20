@@ -687,6 +687,12 @@ class ManualAttendanceIntegrationTests {
         String path = "/api/payroll/periods/" + salary;
         String lock = path + "/input-lock";
         String unlock = path + "/input-unlock";
+        String snapshots = path + "/snapshots";
+        mvc.perform(get(snapshots).with(user(maker))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.inputState.historyComplete").value(true))
+                .andExpect(jsonPath("$.inputState.reopened").value(false))
+                .andExpect(jsonPath("$.inputState.blockingRun").value(false))
+                .andExpect(jsonPath("$.inputState.currentSnapshotUsed").value(false));
         String initial = json.writeValueAsString(new PayrollInputLockDtos.Change(0, "Lock February"));
         String revision = json.writeValueAsString(new PayrollInputLockDtos.Change(1, "Correct February"));
         mvc.perform(post(lock).contentType("application/json").content(initial)).andExpect(status().isUnauthorized());
@@ -755,6 +761,9 @@ class ManualAttendanceIntegrationTests {
         assertThat(count("select count(*) from payroll_source_references")).isEqualTo(6);
         assertThat(count("select count(*) from payroll_source_references where bonus_proposal_id=?", proposal)).isOne();
         assertThat(count("select count(*) from payroll_source_references where deduction_version_no=2")).isOne();
+        mvc.perform(get(snapshots).with(user(maker))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.inputState.historyComplete").value(true))
+                .andExpect(jsonPath("$.inputState.currentSnapshotUsed").value(false));
         if(recordCalculation) {
             var serial=tx();
             serial.setIsolationLevel(TransactionTemplate.ISOLATION_SERIALIZABLE);
@@ -769,6 +778,12 @@ class ManualAttendanceIntegrationTests {
             assertThat(count("select amount from payroll_items where run_id=? and component_code='KPI_BONUS'",run)).isEqualTo(123457);
             assertThat(count("select count(*) from payroll_earning_claims")).isZero();
             assertThat(count("select count(*) from payroll_calculation_receipts")).isOne();
+            mvc.perform(get(snapshots).with(user(maker))).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.inputState.blockingRun").value(true))
+                    .andExpect(jsonPath("$.inputState.currentSnapshotUsed").value(true));
+            grant(maker, "ORGANIZATION", "payroll.unlock_input");
+            mvc.perform(post(unlock).with(user(maker)).contentType("application/json").content(revision))
+                    .andExpect(status().isConflict());
             return;
         }
         assertThatThrownBy(() -> jdbc.update("delete from payroll_snapshot_attendance_days where snapshot_id=?", first.snapshotId()))
@@ -780,10 +795,10 @@ class ManualAttendanceIntegrationTests {
         assertThatThrownBy(() -> consistent.execute(s -> calculationStore.load(salary, first.snapshotId())))
                 .isInstanceOf(ConflictException.class);
         assertThat(opened.firstLockedAt()).isEqualTo(first.firstLockedAt());
-        String snapshots = path + "/snapshots";
         mvc.perform(get(snapshots).with(user(maker))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.latestVersion").value(1))
                 .andExpect(jsonPath("$.currentSnapshotId").doesNotExist())
+                .andExpect(jsonPath("$.inputState.reopened").value(true))
                 .andExpect(jsonPath("$.items[0].current").value(false))
                 .andExpect(jsonPath("$.items[0].sealed").value(true));
         assertThat(payrollReadiness.read(salary, maker).inputLockReady()).isTrue();
@@ -1571,6 +1586,9 @@ class ManualAttendanceIntegrationTests {
         mvc.perform(get(path).with(user(actor))).andExpect(status().isForbidden());
         grant(actor, "ORGANIZATION", "payroll.view");
         mvc.perform(get(path).with(user(actor))).andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(0));
+        mvc.perform(get("/api/payroll/periods/" + period).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.period.status").value("OPEN"))
+                .andExpect(jsonPath("$.metadataEditable").value(true));
         for (var bad : List.of(body.replace("{", "{\"payoutTargetDate\":\"2031-04-01\","),
                 body.replace("{", "{\"status\":\"CLOSED\","), body.replace("February", " "), body.replace("Preparation", "")))
             mvc.perform(put(path).with(user(actor)).contentType("application/json").content(bad))
@@ -1602,6 +1620,9 @@ class ManualAttendanceIntegrationTests {
         lockPayroll();
         long period = id("select id from payroll_periods");
         var input = new UpdateMetadata(0L, "Locked", null, "Should fail");
+        mvc.perform(get("/api/payroll/periods/" + period).with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.period.status").value("INPUT_LOCKED"))
+                .andExpect(jsonPath("$.metadataEditable").value(false));
         mvc.perform(put("/api/payroll/periods/" + period + "/metadata").with(user(OWNER))
                 .contentType("application/json").content(json.writeValueAsString(input))).andExpect(status().isConflict());
         assertThatThrownBy(() -> salaryPeriods.updateMetadata(999999L, input, OWNER))
@@ -3657,6 +3678,15 @@ class ManualAttendanceIntegrationTests {
                 .andExpect(jsonPath("$.errors[2].code").value("DUPLICATE_EMPLOYEE"))
                 .andExpect(jsonPath("$.errors[3].code").value("INVALID_EMPLOYEE_CODE"))
                 .andExpect(jsonPath("$.errors[4].code").value("INELIGIBLE"));
+        String batches = "/api/payroll/periods/" + period + "/inputs/deductions/batches";
+        mvc.perform(get(batches).with(user(actor))).andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", PayrollInputFoundation.Action.VIEW.permission);
+        var listed = mvc.perform(get(batches).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].visibleRows").value(1))
+                .andExpect(jsonPath("$.items[0].importedById").value(account))
+                .andReturn().getResponse().getContentAsString();
+        assertThat(listed).doesNotContain("Batch statement", "fileAssetId", "storageKey", "sha256", "idempotencyKey");
         assertThat(count("""
                 select count(*) from payroll_deduction_inputs d join payroll_deduction_import_batches b
                     on d.import_batch_id=b.id where b.period_id=? and b.file_asset_id=? and b.imported_by_id=?
@@ -4088,6 +4118,16 @@ class ManualAttendanceIntegrationTests {
         payrollInputs.enterDeductions(period, new EnterDeductions(employee, 1, BigDecimal.ONE, BigDecimal.ONE,
                 BigDecimal.TEN, BigDecimal.TEN, "Corrected"), OWNER);
         payrollInputs.enterDeductions(period, deductionEntry(other, 0, "Other confidential note"), OWNER);
+        mvc.perform(get(path + "/deductions").param("limit", "1").with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.confirmed").value(0)).andExpect(jsonPath("$.pending").value(2))
+                .andExpect(jsonPath("$.items[0].employeeId").value(employee))
+                .andExpect(jsonPath("$.items[0].deduction.versionNo").value(2))
+                .andExpect(jsonPath("$.nextAfterEmployeeId").value(employee));
+        mvc.perform(get(path + "/deductions").param("confirmed", "true").with(user(actor)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(0));
+        mvc.perform(get(path + "/deductions").param("afterEmployeeId", emp).with(user(actor)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].employeeId").value(other))
+                .andExpect(jsonPath("$.nextAfterEmployeeId").doesNotExist());
         long manual = payrollInputs.enterManual(period, new EnterManual(employee, "PROJECT_BONUS", BigDecimal.TEN,
                 "Project", null, "private-source-key"), OWNER).id();
         inputConfirmations.manual(period, manual, confirm, OWNER);
@@ -4138,7 +4178,13 @@ class ManualAttendanceIntegrationTests {
         for (String url : List.of(path, path + "/history"))
             mvc.perform(get(url).param("employeeId", Long.toString(employee)).with(user(actor)))
                     .andExpect(status().isForbidden());
+        mvc.perform(get(path + "/deductions").with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.pending").value(0)).andExpect(jsonPath("$.items.length()").value(0));
+        mvc.perform(get(path + "/deductions/batches").param("employeeId", Long.toString(employee)).with(user(actor)))
+                .andExpect(status().isForbidden());
         grant(actor, "ORGANIZATION", CompensationFoundation.VIEW_PROTECTED);
+        mvc.perform(get(path + "/deductions").with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.pending").value(1)).andExpect(jsonPath("$.items[0].employeeId").value(employee));
         mvc.perform(get(path + "/history").param("employeeId", Long.toString(employee)).with(user(actor)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.deductions[0].pitAmount").value(4))
                 .andExpect(jsonPath("$.events.length()").value(0));
@@ -5081,6 +5127,9 @@ class ManualAttendanceIntegrationTests {
             assertThat(count("select count(*) from payroll_issues where code='CALCULATION_BLOCKED' and state='OPEN'")).isOne();
             inputLocks.change(period,com.peoplebase.api.payroll.service.PayrollInputLockFoundation.Action.UNLOCK,
                     new PayrollInputLockDtos.Change(1,"Correct missing source"),OWNER);
+            mvc.perform(get("/api/payroll/periods/" + period).with(user(OWNER))).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.period.status").value("OPEN"))
+                    .andExpect(jsonPath("$.metadataEditable").value(false));
             inputConfirmations.manual(period,manual,new ConfirmInput(employee,true,true),OWNER);
             var seal=inputLocks.change(period,com.peoplebase.api.payroll.service.PayrollInputLockFoundation.Action.LOCK,
                     new PayrollInputLockDtos.Change(1,"Relock corrected source"),OWNER);
