@@ -15,6 +15,10 @@ public class PayrollFinanceHandoverController {
     @PostMapping public Delivery prepare(@PathVariable long period,@Valid @RequestBody Handover input,Authentication actor) {
         return service.prepare(period,input,actor.getName());
     }
+    @GetMapping("/candidates/{reconciliation}")
+    public HandoverCandidate candidate(@PathVariable long period,@PathVariable long reconciliation,Authentication actor) {
+        return service.candidate(period,reconciliation,actor.getName());
+    }
     @GetMapping("/{id}") public Delivery read(@PathVariable long period,@PathVariable long id,Authentication actor) {
         return service.read(period,id,actor.getName());
     }

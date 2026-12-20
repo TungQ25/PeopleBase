@@ -5161,6 +5161,8 @@ class ManualAttendanceIntegrationTests {
         var detail=payrollRuns.detail(period,1,OWNER);
         assertThat(detail.period().currentRunId()).isEqualTo(result.runId());
         assertThat(detail.run().complete()).isTrue(); assertThat(detail.run().workflowVersion()).isEqualTo(1);
+        assertThat(detail.previousRun()).isNull();
+        assertThat(detail.blockingIssueCount()).isEqualTo(pit >= 719000 ? 1L : 0L);
         assertThat(detail.run().net()).isEqualByComparingTo(BigDecimal.valueOf(719000-pit));
         assertThat(count("select count(*) from payroll_run_commands")).isOne();
         assertThat(count("select count(*) from audit_logs where action='PAYROLL_RUN_EXECUTE'")).isOne();
@@ -5337,6 +5339,8 @@ class ManualAttendanceIntegrationTests {
                 if(!mode.endsWith("SOD")) grantPayrollApprover(approver);
             } else assertThat(review.blocker()).isNull();
             var own=new com.peoplebase.api.payroll.dto.PayrollRunDtos.Change(UUID.randomUUID(),2L,1,1,"Invalid same actor",payrollDecision(ownerId));
+            mvc.perform(get(path+"/1/decision-check?action=APPROVE").with(user(OWNER))).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.independent").value(false));
             assertThatThrownBy(()->runCommands.approve(period,own,OWNER)).isInstanceOf(BusinessRuleException.class);
             long approverId=id("select id from user_accounts where username=?",approver);
             var approval=new com.peoplebase.api.payroll.dto.PayrollRunDtos.Change(UUID.randomUUID(),2L,1,1,"Independent approval",payrollDecision(approverId));
@@ -5345,11 +5349,17 @@ class ManualAttendanceIntegrationTests {
                 assertThat(payrollRuns.detail(period,1,OWNER).run().status()).isEqualTo("IN_REVIEW");
                 return;
             }
+            mvc.perform(get(path+"/1/decision-check?action=APPROVE").with(user(approver))).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.independent").value(true))
+                    .andExpect(jsonPath("$.run.snapshotId").value(snapshot))
+                    .andExpect(jsonPath("$.fingerprint").value(fingerprint(snapshot)))
+                    .andExpect(jsonPath("$.blockingIssueCount").value(mode.endsWith("NEGATIVE") || mode.endsWith("ZERO") ? 1 : 0));
             if(mode.endsWith("SOURCE")) {
                 jdbc.update("""
                         insert into payroll_manual_inputs(period_id,employee_id,component_code,amount,source_note,entered_by_id,entered_at,idempotency_key)
                         values (?,?,'OTHER_DEDUCTIONS',1,'Stale after review',?,clock_timestamp(),?)
                         """,period,employee,ownerId,code());
+                mvc.perform(get(path+"/1/decision-check?action=APPROVE").with(user(approver))).andExpect(status().isConflict());
                 var blocked=runCommands.approve(period,approval,approver);
                 assertThat(blocked.accepted()).isFalse(); assertThat(blocked.blocker()).isEqualTo("SOURCE_STALE");
                 assertThat(runCommands.approve(period,approval,approver)).isEqualTo(blocked);
@@ -5424,6 +5434,12 @@ class ManualAttendanceIntegrationTests {
                 assertThat(count("select count(*) from payroll_payment_records")).isZero();
                 assertThat(count("select count(*) from payroll_source_reconciliations")).isOne();
                 var handover=new com.peoplebase.api.payroll.dto.PayrollCorrectionDtos.Handover(UUID.randomUUID(),candidate.id(),"Finance handover exact version");
+                String previewPath="/api/payroll/periods/"+period+"/finance-handover/candidates/"+candidate.id();
+                mvc.perform(get(previewPath).with(user(member()))).andExpect(status().isForbidden());
+                mvc.perform(get(previewPath).with(user(OWNER))).andExpect(status().isOk())
+                        .andExpect(jsonPath("$.originSnapshotId").value(snapshot))
+                        .andExpect(jsonPath("$.sourceFingerprint").value(candidate.sourceFingerprint()))
+                        .andExpect(jsonPath("$.existingPacketId").doesNotExist());
                 assertThatThrownBy(()->financeHandover.prepare(period,handover,member())).isInstanceOf(AccessDeniedException.class);
                 if(mode.endsWith("FAILURE")) {
                     jdbc.execute("create function fail_handover_commit() returns trigger language plpgsql as $$ begin if NEW.action='PAYROLL_FINANCE_HANDOVER_PREPARED' then raise exception 'M07_HANDOVER_ROLLBACK'; end if; return null; end $$");
@@ -5436,6 +5452,8 @@ class ManualAttendanceIntegrationTests {
                     }
                 }
                 var delivery=financeHandover.prepare(period,handover,OWNER);
+                mvc.perform(get(previewPath).with(user(OWNER))).andExpect(status().isOk())
+                        .andExpect(jsonPath("$.existingPacketId").value(delivery.packet().id()));
                 assertThat(financeHandover.prepare(period,handover,OWNER).packet()).isEqualTo(delivery.packet());
                 assertThat(delivery.packet().remainingNetDelta()).isEqualByComparingTo(candidate.signedNetDelta());
                 assertThat(delivery.packet().originRunId()).isEqualTo(result.runId());
@@ -5469,6 +5487,9 @@ class ManualAttendanceIntegrationTests {
         }
         if(Set.of("M02_REVIEW","M02_REJECT","M02_REVIEW_SOURCE").contains(mode)) {
             var review=new com.peoplebase.api.payroll.dto.PayrollRunDtos.Change(UUID.randomUUID(),1L,1,1,"Review exact complete Run",null);
+            mvc.perform(get(path+"/1/decision-check?action=REVIEW").with(user(OWNER))).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.period.revision").value(1))
+                    .andExpect(jsonPath("$.action").value("REVIEW"));
             if(mode.endsWith("REVIEW_SOURCE")) jdbc.update("""
                     insert into payroll_manual_inputs(period_id,employee_id,component_code,amount,source_note,entered_by_id,entered_at,idempotency_key)
                     values (?,?,'OTHER_DEDUCTIONS',1,'Changed after Run',?,clock_timestamp(),?)
@@ -5485,10 +5506,12 @@ class ManualAttendanceIntegrationTests {
             assertThat(reviewedDetail.run().reviewedById()).isEqualTo(ownerId);
             assertThat(reviewedDetail.items()).hasSize(4);
             if(mode.endsWith("REJECT")) {
+                mvc.perform(get(path+"/1/decision-check?action=REJECT").with(user(OWNER))).andExpect(status().isOk());
                 var rejected=runCommands.reject(period,new com.peoplebase.api.payroll.dto.PayrollRunDtos.Change(UUID.randomUUID(),2L,1,1,"Return for correction",null),OWNER);
                 assertThat(rejected.status()).isEqualTo("INPUT_LOCKED"); assertThat(rejected.revision()).isEqualTo(3);
                 assertThat(payrollRuns.detail(period,1,OWNER).run().status()).isEqualTo("SUPERSEDED");
                 assertThat(payrollRuns.history(period,null,20,OWNER).period().currentRunId()).isNull();
+                mvc.perform(get(path+"/1/decision-check?action=APPROVE").with(user(OWNER))).andExpect(status().isConflict());
                 assertThatThrownBy(()->runCommands.execute(period,new com.peoplebase.api.payroll.dto.PayrollRunDtos.Execute(UUID.randomUUID(),3L,1,"Cannot reuse snapshot"),OWNER))
                         .isInstanceOf(ConflictException.class);
             }
@@ -5511,6 +5534,31 @@ class ManualAttendanceIntegrationTests {
             assertThat(next.runVersion()).isEqualTo(2); assertThat(next.revision()).isEqualTo(3);
             var detail2=payrollRuns.detail(period,2,OWNER);
             assertThat(detail2.run().net()).isEqualByComparingTo("718990");
+            assertThat(detail2.previousRun().id()).isEqualTo(result.runId());
+            assertThat(detail2.previousRun().version()).isOne();
+            assertThat(detail2.previousRun().status()).isEqualTo("SUPERSEDED");
+            assertThat(detail2.previousRun().snapshotId()).isEqualTo(snapshot);
+            assertThat(detail2.previousRun().snapshotVersion()).isEqualTo(1);
+            assertThat(detail2.previousRun().complete()).isTrue();
+            assertThat(detail2.blockingIssueCount()).isZero();
+            assertThat(payrollRuns.detail(period,1,OWNER).blockingIssueCount()).isNull();
+            String employeePath = path + "/2/employees/" + employee;
+            mvc.perform(get(employeePath)).andExpect(status().isUnauthorized());
+            mvc.perform(get(employeePath).with(user(OWNER))).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.run.snapshotId").value(locked.snapshotId()))
+                    .andExpect(jsonPath("$.employee.net").value(718990))
+                    .andExpect(jsonPath("$.work.standardMinutes").isNumber())
+                    .andExpect(jsonPath("$.work.payableMinutes").isNumber())
+                    .andExpect(jsonPath("$.salarySegments[0].monthlySalary").isNumber())
+                    .andExpect(jsonPath("$.confirmedDeductions.bhxh").value(0))
+                    .andExpect(jsonPath("$.confirmedDeductions.pit").value(10))
+                    .andExpect(jsonPath("$.items[?(@.component=='PERSONAL_INCOME_TAX')].amount")
+                            .value(org.hamcrest.Matchers.contains(10)));
+            mvc.perform(get(path + "/1/employees/" + employee).with(user(OWNER))).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.run.snapshotId").value(snapshot))
+                    .andExpect(jsonPath("$.confirmedDeductions.pit").value(0))
+                    .andExpect(jsonPath("$.employee.net").value(719000));
+            mvc.perform(get(path + "/2/employees/999999").with(user(OWNER))).andExpect(status().isNotFound());
             assertThat(detail2.differences()).singleElement().satisfies(d->{
                 assertThat(d.netDelta()).isEqualByComparingTo("-10"); assertThat(d.deductionDelta()).isEqualByComparingTo("10");
             });
@@ -5589,23 +5637,34 @@ class ManualAttendanceIntegrationTests {
                 """,run,snapshot,employee,period);
         String path="/api/payroll/periods/"+period+"/runs";
         String actor=member();
+        String employeePath = path + "/1/employees/" + employee;
         mvc.perform(get(path)).andExpect(status().isUnauthorized());
         mvc.perform(get(path).with(user(actor))).andExpect(status().isForbidden());
         grant(actor,"ORGANIZATION","payroll.view");
         mvc.perform(get(path).with(user(actor))).andExpect(status().isForbidden());
+        mvc.perform(get(employeePath).with(user(actor))).andExpect(status().isForbidden());
         for(String permission:List.of("payroll.view_compensation","payroll.view_plan_assignment","payroll.view_input"))
             grant(actor,"ORGANIZATION",permission);
         mvc.perform(get(path).with(user(actor))).andExpect(status().isOk()).andExpect(jsonPath("$.items[0].workflowVersion").value(0))
                 .andExpect(jsonPath("$.items[0].complete").value(false)).andExpect(jsonPath("$.period.currentRunId").doesNotExist());
         mvc.perform(get(path+"/1").with(user(actor))).andExpect(status().isOk()).andExpect(jsonPath("$.employees[0].net").value(5));
+        mvc.perform(get(path+"/1").with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.blockingIssueCount").doesNotExist());
+        mvc.perform(get(employeePath).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.employee.net").value(5))
+                .andExpect(jsonPath("$.work").doesNotExist())
+                .andExpect(jsonPath("$.confirmedDeductions").doesNotExist())
+                .andExpect(jsonPath("$.salarySegments").isEmpty());
         mvc.perform(get(path+"?limit=101").with(user(actor))).andExpect(status().isBadRequest());
         mvc.perform(get(path+"/2").with(user(actor))).andExpect(status().isNotFound());
         assertThatThrownBy(()->jdbc.update("update payroll_runs set workflow_version=1 where id=?",run))
                 .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
         jdbc.update("update employee_assignments set management_level='CEO',department_id=null,team_id=null where employee_id=?",employee);
         mvc.perform(get(path+"?beforeVersion=1").with(user(actor))).andExpect(status().isForbidden());
+        mvc.perform(get(employeePath).with(user(actor))).andExpect(status().isForbidden());
         grant(actor,"ORGANIZATION","payroll.view_protected");
         mvc.perform(get(path+"/1").with(user(actor))).andExpect(status().isOk());
+        mvc.perform(get(employeePath).with(user(actor))).andExpect(status().isOk());
     }
 
     @Test
@@ -5630,6 +5689,22 @@ class ManualAttendanceIntegrationTests {
         assertThat(waived.state()).isEqualTo("WAIVED");
         assertThat(payrollIssues.resolve(period,note.id(),noPolicy,true,OWNER)).isEqualTo(waived);
         assertThat(count("select count(*) from payroll_issue_events where issue_id=?",note.id())).isEqualTo(2);
+        String issuesPath="/api/payroll/periods/"+period+"/issues";
+        mvc.perform(get(issuesPath+"?state=WAIVED&limit=1").with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.periodStatus").value("OPEN"))
+                .andExpect(jsonPath("$.items[0].id").value(note.id()))
+                .andExpect(jsonPath("$.nextBeforeId").doesNotExist());
+        mvc.perform(get(issuesPath+"?gate=PAYMENT&state=OPEN").with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].id").value(payment.id()));
+        mvc.perform(get(issuesPath+"?gate=APPROVAL").with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items").isEmpty());
+        mvc.perform(get(issuesPath+"/"+note.id()).with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.events[1].action").value("WAIVE"))
+                .andExpect(jsonPath("$.events[1].evidenceAssetId").value(noPolicy.evidenceAssetId()));
+        var unrelated=new com.peoplebase.api.payroll.dto.PayrollIssueDtos.Create(UUID.randomUUID(),null,null,
+                com.peoplebase.api.payroll.dto.PayrollIssueDtos.Code.REVIEW_NOTE,"Wrong source",99999999L,"Review note");
+        assertThatThrownBy(()->payrollIssues.create(period,unrelated,OWNER)).isInstanceOf(BusinessRuleException.class);
         assertThatThrownBy(()->jdbc.update("update payroll_issues set details='rewrite' where id=?",note.id()))
                 .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
         var forged=new com.peoplebase.api.payroll.dto.PayrollIssueDtos.Create(UUID.randomUUID(),null,null,

@@ -2,6 +2,9 @@ package com.peoplebase.api.payroll.repository;
 
 import com.peoplebase.api.common.exception.*;
 import com.peoplebase.api.payroll.dto.PayrollPayslipDtos.*;
+import com.peoplebase.api.payroll.dto.PayrollRunDtos.SalarySegment;
+import com.peoplebase.api.payroll.dto.PayrollRunDtos.WorkSummary;
+import java.time.LocalDate;
 import java.util.*;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -59,11 +62,8 @@ public class PayrollPayslipStore {
     }
     public Detail detail(Version v) {
         if(!v.complete()) throw new ConflictException("Phiếu lương cũ thiếu kết quả đầy đủ cần đối soát trước khi sử dụng.");
-        var segments=jdbc.query("""
-                select lower(segment_span),upper(segment_span),standard_period_minutes,payable_segment_minutes,amount
-                from payroll_salary_segments where run_id=? and employee_id=? order by lower(segment_span)
-                """,(rs,n)->new Segment(rs.getObject(1,java.time.LocalDate.class),rs.getObject(2,java.time.LocalDate.class),
-                    rs.getInt(3),rs.getInt(4),rs.getBigDecimal(5)),v.runId(),v.employeeId());
+        var segments = calculationSegments(v).stream().map(row -> new Segment(row.from(), row.toExclusive(),
+                row.standardMinutes(), row.payableMinutes(), row.amount())).toList();
         var credits=jdbc.query("""
                 select work_date,slot,standard_minutes,payable_normal_minutes,reason_code from payroll_run_work_credits
                 where run_id=? and employee_id=? order by work_date,slot
@@ -75,15 +75,40 @@ public class PayrollPayslipStore {
                     rs.getBigDecimal(7),rs.getBigDecimal(8),rs.getBigDecimal(9),rs.getString(10)),v.payslipId());
         var settlement=jdbc.query("select outstanding_amount,settlement_status from payroll_outstanding_salaries where payslip_id=?",
                 (rs,n)->new Settlement(rs.getBigDecimal(1),rs.getString(2)),v.payslipId()).stream().findFirst().orElse(null);
-        var deductions=jdbc.query("""
+        var deductions = confirmedDeductions(v);
+        if(deductions.size()!=1 || segments.isEmpty()) throw new ConflictException("Kết quả phiếu lương thiếu căn cứ đã xác nhận.");
+        return new Detail(v,"VND",segments.getFirst().standardMinutes(),
+                credits.stream().mapToInt(Credit::payableMinutes).sum(),segments,credits,lines,deductions.getFirst(),settlement);
+    }
+
+    public List<Deductions> confirmedDeductions(Version v) {
+        return jdbc.query("""
                 select d.bhxh_amount,d.bhyt_amount,d.bhtn_amount,d.pit_amount from payroll_source_references r
                 join payroll_deduction_inputs d on d.period_id=r.period_id and d.employee_id=r.employee_id
                     and d.version_no=r.deduction_version_no and d.confirmed
                 where r.snapshot_id=(select snapshot_id from payroll_payslips where id=?) and r.employee_id=? and r.source_kind='DEDUCTION'
                 """,(rs,n)->new Deductions(rs.getBigDecimal(1),rs.getBigDecimal(2),rs.getBigDecimal(3),rs.getBigDecimal(4)),v.payslipId(),v.employeeId());
-        if(deductions.size()!=1 || segments.isEmpty()) throw new ConflictException("Kết quả phiếu lương thiếu căn cứ đã xác nhận.");
-        return new Detail(v,"VND",segments.getFirst().standardMinutes(),
-                credits.stream().mapToInt(Credit::payableMinutes).sum(),segments,credits,lines,deductions.getFirst(),settlement);
+    }
+    public List<SalarySegment> calculationSegments(Version v) {
+        return jdbc.query("""
+                select lower(s.segment_span),upper(s.segment_span),s.standard_period_minutes,
+                    s.payable_segment_minutes,i.basis_rate,s.amount,s.source_reference_id
+                from payroll_salary_segments s join payroll_items i on i.id=s.item_id
+                where s.run_id=? and s.employee_id=? and i.payslip_id=?
+                order by lower(s.segment_span),s.id
+                """, (rs,n) -> new SalarySegment(rs.getObject(1, LocalDate.class), rs.getObject(2, LocalDate.class),
+                rs.getInt(3), rs.getInt(4), rs.getBigDecimal(5), rs.getBigDecimal(6), rs.getLong(7)),
+                v.runId(), v.employeeId(), v.payslipId());
+    }
+
+    public WorkSummary calculationWork(Version v, Integer standardMinutes) {
+        return jdbc.queryForObject("""
+                select sum(payable_normal_minutes),
+                    min(work_date) filter (where payable_normal_minutes>0),
+                    max(work_date) filter (where payable_normal_minutes>0)
+                from payroll_run_work_credits where run_id=? and employee_id=?
+                """, (rs,n) -> new WorkSummary(standardMinutes, rs.getObject(1, Long.class),
+                rs.getObject(2, LocalDate.class), rs.getObject(3, LocalDate.class)), v.runId(), v.employeeId());
     }
     public Source source(long payslip,long reference) {
         return jdbc.query("""

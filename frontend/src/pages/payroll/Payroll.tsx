@@ -8,6 +8,7 @@ import { Sources } from "./Sources";
 import { Payslips } from "./Payslips";
 import { Runs } from "./Runs";
 import { Inputs } from "./Inputs";
+import { Issues } from "./Issues";
 import { nonSelfScopes, organizationScope } from "../../routes/permissions";
 import { useData } from "../my-attendance/data";
 import { date } from "../my-attendance/format";
@@ -147,10 +148,11 @@ function List() {
           key={period.id}
           ctx={{ period, path: url + "/" + period.id, done }}
           inputsOpen={opening === "inputs"}
-          initialTab={opening === "sources" ? "Nguồn dữ liệu" : opening === "snapshots" ? "Bản chụp" : "Thông tin"}
+          initialTab={opening === "sources" ? "Nguồn dữ liệu" : opening === "snapshots" ? "Bản chụp"
+            : opening === "calculation" ? "Tính lương" : opening === "exceptions" ? "Ngoại lệ" : "Thông tin"}
           periods={data ?? []}
           selectInputPeriod={(periodId) => setParams({ periodId: String(periodId), tab: "inputs" })}
-          reloadInputs={(tab, message) => {
+          reloadTab={(tab, message) => {
             setParams({ periodId: String(period.id), tab }, { replace: true });
             done(message);
           }}
@@ -171,14 +173,14 @@ function List() {
     </div>
   );
 }
-function Detail({ ctx, inputsOpen, initialTab, periods, selectInputPeriod, overtime, reloadInputs }: {
+function Detail({ ctx, inputsOpen, initialTab, periods, selectInputPeriod, overtime, reloadTab }: {
   ctx: Context;
   inputsOpen: boolean;
   initialTab: string;
   periods: Period[];
   selectInputPeriod: (id: number) => void;
   overtime?: { employee: number; detail: number; reconcile: boolean };
-  reloadInputs: (tab: "sources" | "snapshots", notice: string) => void;
+  reloadTab: (tab: "sources" | "snapshots" | "calculation" | "exceptions", notice: string) => void;
 }) {
   const r = ctx.period;
   const { can } = useAuth();
@@ -193,6 +195,7 @@ function Detail({ ctx, inputsOpen, initialTab, periods, selectInputPeriod, overt
     "Tính lương",
     ...(can("payroll.view_payslip", nonSelfScopes) ? ["Phiếu lương"] : []),
     ...(canOpenInputs ? ["Đầu vào"] : []),
+    "Ngoại lệ",
   ];
   return (
     <section className="panel ws-panel">
@@ -233,16 +236,20 @@ function Detail({ ctx, inputsOpen, initialTab, periods, selectInputPeriod, overt
       </nav>
       {tab === "Thông tin" && <Overview ctx={ctx} reviewInputs={() => choose("Nguồn dữ liệu")} />}
       {tab === "Nguồn dữ liệu" && <Sources ctx={ctx} overtime={overtime} showSnapshots={() => choose("Bản chụp")}
-        openCalculation={() => choose("Tính lương")} reload={() => reloadInputs("sources", "")}
-        done={(notice) => reloadInputs("snapshots", notice)} />}
+        openCalculation={() => choose("Tính lương")} reload={() => reloadTab("sources", "")}
+        done={(notice) => reloadTab("snapshots", notice)} />}
       {tab === "Bản chụp" && <Snapshots ctx={ctx} openSources={() => choose("Nguồn dữ liệu")}
-        openCalculation={() => choose("Tính lương")} reload={() => reloadInputs("snapshots", "")}
-        done={(notice) => reloadInputs("snapshots", notice)} />}
+        openCalculation={() => choose("Tính lương")} reload={() => reloadTab("snapshots", "")}
+        done={(notice) => reloadTab("snapshots", notice)} />}
       {tab === "Phiếu lương" && can("payroll.view_payslip", nonSelfScopes) && (
         <Payslips ctx={ctx} />
       )}
-      {tab === "Tính lương" && <Runs ctx={ctx} reconciliationEmployee={overtime?.reconcile ? overtime.employee : undefined} />}
+      {tab === "Tính lương" && <Runs ctx={ctx} calculationDone={(notice) => reloadTab("calculation", notice)}
+        openIssues={() => choose("Ngoại lệ")}
+        reconciliationEmployee={overtime?.reconcile ? overtime.employee : undefined} />}
       {tab === "Đầu vào" && canOpenInputs && <Inputs ctx={ctx} periods={periods} selectPeriod={selectInputPeriod} />}
+      {tab === "Ngoại lệ" && <Issues ctx={{ ...ctx, done: (notice) => reloadTab("exceptions", notice) }}
+        openSources={() => choose("Nguồn dữ liệu")} />}
     </section>
   );
 }

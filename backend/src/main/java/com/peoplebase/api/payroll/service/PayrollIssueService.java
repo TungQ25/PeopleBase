@@ -29,17 +29,21 @@ public class PayrollIssueService {
     private final com.peoplebase.api.employee.service.EmployeeIdentityService calendar;
 
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
-    public History list(@Positive long period,Long before,int limit,String username) {
+    public History list(@Positive long period,Long before,int limit,State state,Gate gate,String username) {
         if(limit<1 || limit>100 || before!=null && before<1) throw new BusinessRuleException("Con trỏ hoặc giới hạn không hợp lệ.");
         authorize(period,username,Action.VIEW,false);
-        var rows=issues.list(period,null,before,limit+1);
+        var header=runs.period(period,false);
+        var rows=issues.list(period,null,before,limit+1,state,gate);
         var result=List.copyOf(rows.subList(0,Math.min(rows.size(),limit)));
-        return new History(period,result,rows.size()>limit ? result.getLast().id() : null);
+        return new History(period,result,rows.size()>limit ? result.getLast().id() : null,header.status(),header.currentRunId());
     }
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
     public Detail detail(@Positive long period,@Positive long id,String username) {
         authorize(period,username,Action.VIEW,false);
-        return new Detail(period,issues.issue(period,id,false),issues.events(id));
+        var issue=issues.issue(period,id,false);
+        var source=issue.sourceReferenceId()==null && issue.runId()==null ? null
+                : issues.source(period,issue.sourceReferenceId(),issue.runId());
+        return new Detail(period,issue,issues.events(id),source);
     }
     @Transactional(isolation=Isolation.READ_COMMITTED)
     public Issue create(@Positive long period,@NotNull @Valid Create input,String username) {
@@ -51,6 +55,8 @@ public class PayrollIssueService {
         if(input.employeeId()!=null) access.authorizeEmployee(username,period,input.employeeId(),Action.RESOLVE);
         if(input.runId()!=null && !Objects.equals(runs.period(period,false).currentRunId(),input.runId()))
             throw new ConflictException("Chỉ gắn vấn đề vào Run hiện hành.");
+        if(input.sourceReferenceId()!=null && !issues.matchesSource(period,input.sourceReferenceId(),input.employeeId(),input.runId()))
+            throw new BusinessRuleException("Tham chiếu nguồn không thuộc kỳ, nhân viên hoặc phiên tính đã chọn.");
         long id=issues.insert(period,input.runId(),input.employeeId(),input.code(),input.details().strip(),input.sourceReferenceId(),actor);
         issues.event(id,"OPEN",actor,input.reason().strip(),null);
         audit(actor,id,"OPEN",input.reason(),input.code().name());

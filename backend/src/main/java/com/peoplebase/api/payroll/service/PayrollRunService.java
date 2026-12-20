@@ -12,6 +12,8 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.dao.ConcurrencyFailureException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.*;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.validation.annotation.Validated;
 
@@ -34,6 +36,21 @@ public class PayrollRunService {
     private final PayrollPolicyDecision decisions;
     private final java.time.Clock clock;
 
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    public Decision decision(@Positive long period,@Positive int version,@NotNull DecisionAction action,String username) {
+        var permission=action==DecisionAction.APPROVE?Action.APPROVE:Action.REVIEW;
+        long actor=access.begin(username,permission,false);
+        var header=store.period(period,false);
+        access.authorize(username,header,permission);
+        var run=store.run(period,version);
+        PayrollRunLifecycle.require(PayrollRunLifecycle.Operation.valueOf(action.name()),header,run,
+                header.revision(),run.snapshotVersion(),version);
+        boolean independent=action!=DecisionAction.APPROVE || store.independent(run.id(),actor);
+        if(action!=DecisionAction.REJECT && independent) verifySources(header,run,false);
+        Long blockers=action==DecisionAction.APPROVE?issues.countApprovalBlockers(period,run.id(),independent):null;
+        return new Decision(header,run,action,store.snapshotFingerprint(run.snapshotId()),independent,blockers);
+    }
+
     public Receipt approve(@Positive long period,@NotNull @Valid Change input,String username) {
         try {
             try { return serial().execute(s->approveLocked(period,input,username)); }
@@ -50,7 +67,7 @@ public class PayrollRunService {
         if(!store.independent(run.id(),actor)) throw new BusinessRuleException("Người duyệt phải độc lập với người chuẩn bị input, chạy, review và không có phiếu của chính mình.");
         if(input.evidenceAssetId()==null || !decisions.lockDecision(input.evidenceAssetId(),actor,clock.instant()))
             throw new BusinessRuleException("Phê duyệt cần chứng từ quyết định lương hợp lệ thuộc người duyệt.");
-        try { verifySources(header,run); } catch(ConflictException ex) { throw new BlockedSource(ex.getMessage()); }
+        try { verifySources(header,run,true); } catch(ConflictException ex) { throw new BlockedSource(ex.getMessage()); }
         issues.eligibleApprover(period,run.id(),actor,"Independent approver revalidated with complete current authority");
         if(issues.blocks(period,run.id(),"APPROVAL")) {
             var blocked=receipt(header,run,false,"UNRESOLVED_ISSUES");
@@ -89,7 +106,7 @@ public class PayrollRunService {
         if(input.evidenceAssetId()!=null) throw new BusinessRuleException("Chứng từ duyệt chỉ dùng cho lệnh approval.");
         var run=store.run(period,input.expectedRunVersion());
         PayrollRunLifecycle.require(PayrollRunLifecycle.Operation.REVIEW,header,run,input.expectedRevision(),input.expectedSnapshotVersion(),input.expectedRunVersion());
-        try { verifySources(header,run); } catch(ConflictException ex) { throw new BlockedSource(ex.getMessage()); }
+        try { verifySources(header,run,true); } catch(ConflictException ex) { throw new BlockedSource(ex.getMessage()); }
         store.review(run,actor);
         var updated=store.transition(header,"IN_REVIEW",run.id(),null);
         boolean available=approvers.available(header,run,actor);
@@ -124,10 +141,10 @@ public class PayrollRunService {
             var result=receipt(updated,run,true,null); commands.record(input.requestKey(),period,actor,"REJECT",input,result); return result;
         }); } catch(ConcurrencyFailureException ex) { throw new ConflictException("Run hoặc nguồn đang thay đổi; kiểm tra lại phiên bản."); }
     }
-    private void verifySources(Period period,Run run) {
+    private void verifySources(Period period,Run run,boolean lock) {
         var captured=snapshots.loadCurrent(period.periodId(),run.snapshotId());
         sourceChecks.verifyEmployees(captured.source());
-        calculated.verifyFresh(run.snapshotId(),run.id(),true);
+        calculated.verifyFresh(run.snapshotId(),run.id(),lock);
     }
 
     public Receipt recalculate(@Positive long period,@NotNull @Valid Change input,String username) {

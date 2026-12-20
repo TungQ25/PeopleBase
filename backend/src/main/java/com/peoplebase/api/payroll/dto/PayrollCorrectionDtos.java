@@ -35,6 +35,9 @@ public final class PayrollCorrectionDtos {
                                  BigDecimal signedNetDelta,List<Delta> items,CorrectionBasis basis,List<String> blockers) {}
     public record Handover(@NotNull UUID requestKey,@Positive long reconciliationId,
                            @NotBlank @Size(max=2000) String reason) implements PayrollRunDtos.Input {}
+    public record HandoverCandidate(long reconciliationId,int revision,long originPeriodId,long originRunId,long originSnapshotId,
+                                    long employeeId,long targetPeriodId,String sourceFingerprint,BigDecimal signedNetDelta,
+                                    List<String> requiredReviews,Long existingPacketId) {}
     public record HandoverLine(int number,String component,String direction,List<Long> originalItemIds,
                                BigDecimal cumulativeDelta,BigDecimal recognizedDelta,BigDecimal remainingDelta) {}
     public record Packet(long id,long reconciliationId,int revision,long originPeriodId,long originRunId,long originSnapshotId,

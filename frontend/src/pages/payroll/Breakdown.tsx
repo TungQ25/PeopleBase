@@ -2,9 +2,8 @@ import { useState } from "react";
 import { Alert } from "../../components/Common";
 import { timestamp } from "../../utils/localDateTime";
 import { names } from "../payroll-policies/model";
-import { useData } from "../my-attendance/data";
-import { signed, money, type Context } from "./model";
-import type { Header, Run, Employee, Item } from "./runModel";
+import { money } from "./model";
+import type { Header, Run, RunReference, Employee, Item } from "./runModel";
 export type Detail = {
   period: Header;
   differences: {
@@ -17,6 +16,8 @@ export type Detail = {
     netDelta: number;
   }[];
   run: Run;
+  previousRun?: RunReference | null;
+  blockingIssueCount?: number | null;
   employees: Employee[];
   items: Item[];
   events: {
@@ -89,38 +90,15 @@ export function Breakdown({
     </>
   );
 }
-export function RunDetail({ ctx, row }: { ctx: Context; row: Run }) {
+export function RunDetail({ data }: { data: Detail }) {
   const [open, set] = useState(false);
-  const { data, state } = useData<Detail>(
-    open ? ctx.path + "/runs/" + row.version : null,
-  );
   return (
     <>
-      <button className="text-button" onClick={() => set(!open)}>
-        {open ? "Đóng chi tiết" : "Xem bảng lương"}
+      <button type="button" className="text-button" aria-expanded={open} onClick={() => set(!open)}>
+        {open ? "Ẩn lịch sử xử lý" : "Xem lịch sử xử lý"}
       </button>
-      {state}
-      {data &&
-        (data.period.periodId !== ctx.period.id ||
-        data.run.id !== row.id ||
-        data.run.snapshotId !== row.snapshotId ? (
-          <Alert>Phiên bản không khớp. Tải lại kỳ.</Alert>
-        ) : (
+      {open && (
           <>
-            {!!data.differences.length && (
-              <details>
-                <summary>So sánh với lần tính trước</summary>
-                {data.differences.map((d) => (
-                  <p key={d.employeeId}>
-                    NV #{d.employeeId} · Thực nhận từ lần #{d.previousRunId}{" "}
-                    {money(d.previousNet)} → {money(d.currentNet)} · Thu nhập{" "}
-                    {signed(d.grossDelta)} · Khấu trừ {signed(d.deductionDelta)}{" "}
-                    · Thực nhận {signed(d.netDelta)}
-                  </p>
-                ))}
-              </details>
-            )}
-            <Breakdown employees={data.employees} items={data.items} />
             <details>
               <summary>Lịch sử xử lý</summary>
               {data.events.map((e) => (
@@ -131,7 +109,7 @@ export function RunDetail({ ctx, row }: { ctx: Context; row: Run }) {
               ))}
             </details>
           </>
-        ))}
+      )}
     </>
   );
 }

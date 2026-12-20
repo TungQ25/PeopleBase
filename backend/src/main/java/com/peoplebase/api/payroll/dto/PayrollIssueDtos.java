@@ -13,6 +13,8 @@ public final class PayrollIssueDtos {
         public final String stage; public final boolean blocking; public final boolean system;
         Code(String stage,boolean blocking,boolean system) { this.stage=stage; this.blocking=blocking; this.system=system; }
     }
+    public enum State { OPEN, RESOLVED, WAIVED }
+    public enum Gate { CALCULATION, APPROVAL, PAYMENT }
     public record Create(@NotNull UUID requestKey,@Positive Long runId,@Positive Long employeeId,
                          @NotNull Code code,@NotBlank @Size(max=2000) String details,@Positive Long sourceReferenceId,
                          @NotBlank @Size(max=2000) String reason) implements PayrollRunDtos.Input {}
@@ -21,9 +23,10 @@ public final class PayrollIssueDtos {
     public record Issue(long id,Long runId,Long employeeId,String code,String stage,String origin,String state,boolean active,
                         boolean calculationBlocking,boolean approvalBlocking,boolean paymentBlocking,
                         String details,Long sourceReferenceId,Instant recordedAt,Long resolvedById,Instant resolvedAt) {}
-    public record History(long periodId,List<Issue> items,Long nextBeforeId) {}
+    public record History(long periodId,List<Issue> items,Long nextBeforeId,String periodStatus,Long currentRunId) {}
     public record Event(long id,String action,long actorId,Instant occurredAt,String reason,Long evidenceAssetId) {}
-    public record Detail(long periodId,Issue issue,List<Event> events) {}
+    public record Source(long snapshotId,int snapshotVersion,String kind) {}
+    public record Detail(long periodId,Issue issue,List<Event> events,Source source) {}
     public record PolicyRegister(@NotNull @PositiveOrZero Integer expectedLastVersion,@NotNull LocalDate effectiveFrom,
                                  LocalDate effectiveTo,@NotNull @Positive Long decisionAssetId,
                                  @NotBlank @Size(max=2000) String reason) implements PayrollRunDtos.Input {}

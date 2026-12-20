@@ -14,8 +14,9 @@ import org.springframework.web.bind.annotation.*;
 public class PayrollIssueController {
     private final PayrollIssueService service;
     @GetMapping("/api/payroll/periods/{period}/issues")
-    public History list(@PathVariable long period,@RequestParam(required=false) Long beforeId,@RequestParam(defaultValue="20") int limit,Authentication actor) {
-        return service.list(period,beforeId,limit,actor.getName());
+    public History list(@PathVariable long period,@RequestParam(required=false) Long beforeId,@RequestParam(defaultValue="20") int limit,
+                        @RequestParam(required=false) State state,@RequestParam(required=false) Gate gate,Authentication actor) {
+        return service.list(period,beforeId,limit,state,gate,actor.getName());
     }
     @GetMapping("/api/payroll/periods/{period}/issues/{issue}")
     public Detail detail(@PathVariable long period,@PathVariable long issue,Authentication actor) { return service.detail(period,issue,actor.getName()); }

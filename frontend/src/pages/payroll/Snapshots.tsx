@@ -4,7 +4,7 @@ import { date } from "../my-attendance/format";
 import { timestamp } from "../../utils/localDateTime";
 import { useData } from "../my-attendance/data";
 import type { Context } from "./model";
-import type { SnapshotHistory, SnapshotVersion } from "./inputTransitionModel";
+import { snapshotSourceLabel, type SnapshotHistory, type SnapshotVersion } from "./inputTransitionModel";
 import { InputTransition } from "./InputTransition";
 type Detail = {
   periodId: number;
@@ -41,7 +41,7 @@ export function Snapshots({ ctx, openSources, openCalculation, reload, done }: {
   }, [selected]);
   if (h && h.periodId !== ctx.period.id) return <Alert>Kỳ của lịch sử bản chụp không khớp. Hãy tải lại kỳ.</Alert>;
   if (selected) {
-    return <Snapshot path={path} ctx={ctx} row={selected} close={() => {
+    return <SnapshotDetail path={path} ctx={ctx} row={selected} close={() => {
       returning.current = true;
       set(undefined);
     }} />;
@@ -100,32 +100,24 @@ export function Snapshots({ ctx, openSources, openCalculation, reload, done }: {
   );
 }
 
-const sourceLabels: Record<string, string> = {
-  EMPLOYMENT: "Phân công nhân sự",
-  CONTRACT: "Hợp đồng",
-  COMPENSATION: "Lương và phụ cấp",
-  LEAVE: "Nghỉ phép",
-  PAID_OT: "Tăng ca trả lương",
-  DEDUCTION: "Thuế TNCN / BH người lao động",
-  KPI_BONUS: "Thưởng KPI",
-  MANUAL: "Khoản nhập theo nguồn duyệt",
-};
 const eventLabels: Record<string, string> = {
   PAYROLL_SNAPSHOT_SEAL: "Niêm phong bản chụp",
   PAYROLL_LOCK_INPUT: "Khóa đầu vào",
   PAYROLL_RELOCK_INPUT: "Khóa lại đầu vào",
   PAYROLL_UNLOCK_INPUT: "Mở khóa đầu vào",
 };
-function Snapshot({
+export function SnapshotDetail({
   path,
   ctx,
   row,
   close,
+  backLabel = "Về lịch sử bản chụp",
 }: {
   path: string;
   ctx: Context;
-  row: SnapshotVersion;
+  row: Pick<SnapshotVersion, "snapshotId" | "version">;
   close: () => void;
+  backLabel?: string;
 }) {
   const { state, data } = useData<Detail>(path + "/" + row.version);
   const s = data?.snapshot;
@@ -135,7 +127,7 @@ function Snapshot({
   return (
     <section className="pr-periods" aria-label="Chi tiết phiên bản chụp">
       <div className="ws-tools">
-        <button type="button" className="text-button" onClick={close}>Về lịch sử bản chụp</button>
+        <button type="button" className="text-button" onClick={close}>{backLabel}</button>
         <h3 tabIndex={-1} ref={heading}>Bản chụp #{row.snapshotId} · Phiên {row.version}</h3>
       </div>
       {state}
@@ -160,7 +152,7 @@ function Snapshot({
                     <tr><th scope="row">Chính sách</th><td>Lương #{s.policyId} · Công #{s.workCreditPolicyId} · Căn cứ OT #{s.overtimeBasisPolicyId}</td>
                       <td>Định dạng bản chụp {s.formatVersion ?? "—"}</td></tr>
                     {data.sources.map((source) => <tr key={source.kind}>
-                      <th scope="row">{sourceLabels[source.kind] ?? source.kind}</th>
+                      <th scope="row">{snapshotSourceLabel(source.kind)}</th>
                       <td>Theo bản chụp #{s.snapshotId}, phiên {s.version}</td><td>{source.count} tham chiếu</td>
                     </tr>)}
                     {data.attendance.map((source) => <tr key={source.finalizedVersionId}>
