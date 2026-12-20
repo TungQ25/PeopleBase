@@ -687,6 +687,12 @@ class ManualAttendanceIntegrationTests {
         String path = "/api/payroll/periods/" + salary;
         String lock = path + "/input-lock";
         String unlock = path + "/input-unlock";
+        String snapshots = path + "/snapshots";
+        mvc.perform(get(snapshots).with(user(maker))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.inputState.historyComplete").value(true))
+                .andExpect(jsonPath("$.inputState.reopened").value(false))
+                .andExpect(jsonPath("$.inputState.blockingRun").value(false))
+                .andExpect(jsonPath("$.inputState.currentSnapshotUsed").value(false));
         String initial = json.writeValueAsString(new PayrollInputLockDtos.Change(0, "Lock February"));
         String revision = json.writeValueAsString(new PayrollInputLockDtos.Change(1, "Correct February"));
         mvc.perform(post(lock).contentType("application/json").content(initial)).andExpect(status().isUnauthorized());
@@ -755,6 +761,9 @@ class ManualAttendanceIntegrationTests {
         assertThat(count("select count(*) from payroll_source_references")).isEqualTo(6);
         assertThat(count("select count(*) from payroll_source_references where bonus_proposal_id=?", proposal)).isOne();
         assertThat(count("select count(*) from payroll_source_references where deduction_version_no=2")).isOne();
+        mvc.perform(get(snapshots).with(user(maker))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.inputState.historyComplete").value(true))
+                .andExpect(jsonPath("$.inputState.currentSnapshotUsed").value(false));
         if(recordCalculation) {
             var serial=tx();
             serial.setIsolationLevel(TransactionTemplate.ISOLATION_SERIALIZABLE);
@@ -769,6 +778,12 @@ class ManualAttendanceIntegrationTests {
             assertThat(count("select amount from payroll_items where run_id=? and component_code='KPI_BONUS'",run)).isEqualTo(123457);
             assertThat(count("select count(*) from payroll_earning_claims")).isZero();
             assertThat(count("select count(*) from payroll_calculation_receipts")).isOne();
+            mvc.perform(get(snapshots).with(user(maker))).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.inputState.blockingRun").value(true))
+                    .andExpect(jsonPath("$.inputState.currentSnapshotUsed").value(true));
+            grant(maker, "ORGANIZATION", "payroll.unlock_input");
+            mvc.perform(post(unlock).with(user(maker)).contentType("application/json").content(revision))
+                    .andExpect(status().isConflict());
             return;
         }
         assertThatThrownBy(() -> jdbc.update("delete from payroll_snapshot_attendance_days where snapshot_id=?", first.snapshotId()))
@@ -780,10 +795,10 @@ class ManualAttendanceIntegrationTests {
         assertThatThrownBy(() -> consistent.execute(s -> calculationStore.load(salary, first.snapshotId())))
                 .isInstanceOf(ConflictException.class);
         assertThat(opened.firstLockedAt()).isEqualTo(first.firstLockedAt());
-        String snapshots = path + "/snapshots";
         mvc.perform(get(snapshots).with(user(maker))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.latestVersion").value(1))
                 .andExpect(jsonPath("$.currentSnapshotId").doesNotExist())
+                .andExpect(jsonPath("$.inputState.reopened").value(true))
                 .andExpect(jsonPath("$.items[0].current").value(false))
                 .andExpect(jsonPath("$.items[0].sealed").value(true));
         assertThat(payrollReadiness.read(salary, maker).inputLockReady()).isTrue();

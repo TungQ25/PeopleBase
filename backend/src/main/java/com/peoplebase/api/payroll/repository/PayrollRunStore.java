@@ -67,7 +67,7 @@ public class PayrollRunStore {
     }
     public Run create(Period period,long actor) {
         if(period.latestRunVersion()!=null && period.latestRunVersion()==Integer.MAX_VALUE) throw new ConflictException("Không thể tăng phiên bản Run.");
-        if(Boolean.TRUE.equals(jdbc.queryForObject("select exists(select from payroll_runs where period_id=? and snapshot_id=?)",Boolean.class,period.periodId(),period.snapshotId())))
+        if (hasRunForSnapshot(period.periodId(), period.snapshotId()))
             throw new ConflictException("Snapshot đã có Run; cần mở lại và tạo snapshot thay thế.");
         int version=period.latestRunVersion()==null ? 1 : period.latestRunVersion()+1;
         jdbc.update("""
@@ -76,6 +76,12 @@ public class PayrollRunStore {
                 values (?,?,?,?,clock_timestamp(),'M01/1',0,0,0,1)
                 """,period.periodId(),period.snapshotId(),version,actor);
         return run(period.periodId(),version);
+    }
+
+    public boolean hasRunForSnapshot(long periodId, Long snapshotId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+                "select exists(select from payroll_runs where period_id=? and snapshot_id=?)",
+                Boolean.class, periodId, snapshotId));
     }
     public Period transition(Period previous,String status,Long current,Long selected) {
         if(jdbc.update("""

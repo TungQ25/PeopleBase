@@ -10,6 +10,7 @@ import {
 } from "../src/pages/payroll/model.ts";
 import { postLoginPath } from "../src/routes/navigation.ts";
 import { readinessChecklist } from "../src/pages/payroll/readiness.ts";
+import { inspectInputTransition, matchesInputReceipt } from "../src/pages/payroll/inputTransitionModel.ts";
 import { canReviewWorkDecision, decisionNumber, exactOvertimeSource, sourceMoney } from "../src/pages/payroll/sourceReviewModel.ts";
 
 test("work credit only offers an action on the exact accepted incomplete source", () => {
@@ -136,6 +137,51 @@ const locked = {
   currentSnapshotId: 17,
   items: [item],
 };
+const inputPeriod = { id: 1, status: "OPEN", startDate: "2026-12-01", endDate: "2026-12-31" };
+const inputState = { historyComplete: true, reopened: false, blockingRun: false, currentSnapshotUsed: false };
+const sealedHistory = {
+  ...locked, inputState,
+  items: [{ ...item, formatVersion: 2, sealedAt: locked.firstLockedAt, fingerprint: "verified" }],
+};
+
+test("lock review distinguishes a first lock, an explicitly reopened period and an unverifiable history", () => {
+  const initial = { ...first, inputState };
+  assert.equal(inspectInputTransition(inputPeriod, initial).version, 0);
+  assert.equal(inspectInputTransition({ ...inputPeriod, endDate: "2026-12-28" }, initial).issue, "INVALID_MONTH");
+  assert.equal(inspectInputTransition(inputPeriod, first).issue, "HISTORY_UNKNOWN");
+  const openAgain = {
+    ...sealedHistory, status: "OPEN", currentSnapshotId: null,
+    items: sealedHistory.items.map((row) => ({ ...row, current: false })),
+  };
+  assert.equal(inspectInputTransition(inputPeriod, openAgain).issue, "HISTORY_UNKNOWN");
+  assert.equal(inspectInputTransition(inputPeriod, {
+    ...openAgain, inputState: { ...inputState, reopened: true },
+  }).version, 3);
+});
+test("unlock and the calculation handoff require a sealed manifest, and a used snapshot cannot be reused", () => {
+  const period = { ...inputPeriod, status: "INPUT_LOCKED" };
+  const fresh = inspectInputTransition(period, sealedHistory);
+  assert.equal(fresh.version, 3);
+  assert.equal(fresh.canReviewCalculation, true);
+  const used = { ...sealedHistory, inputState: { ...inputState, currentSnapshotUsed: true } };
+  assert.equal(inspectInputTransition(period, used).version, 3);
+  assert.equal(inspectInputTransition(period, used).canReviewCalculation, false);
+  const run = { ...used, inputState: { ...used.inputState, blockingRun: true } };
+  assert.equal(inspectInputTransition(period, run).issue, "RUN_EXISTS");
+  assert.equal(inspectInputTransition(period, run).version, null);
+  assert.equal(inspectInputTransition(period, { ...sealedHistory, items: [item] }).version, null);
+  assert.equal(inspectInputTransition({ ...period, status: "CALCULATED" }, sealedHistory).canReviewCalculation, false);
+});
+test("lock and unlock receipts must match the reviewed period, exact version and first cutoff", () => {
+  const unlock = { periodId: 1, snapshotId: 17, version: 3, status: "OPEN", firstLockedAt: locked.firstLockedAt };
+  assert.equal(matchesInputReceipt(sealedHistory, "unlock", 3, unlock), true);
+  assert.equal(matchesInputReceipt(sealedHistory, "unlock", 3, { ...unlock, version: 4 }), false);
+  assert.equal(matchesInputReceipt(sealedHistory, "unlock", 3, { ...unlock, snapshotId: 18 }), false);
+  const lock = { ...unlock, status: "INPUT_LOCKED", version: 4, snapshotId: 18 };
+  assert.equal(matchesInputReceipt(sealedHistory, "lock", 3, lock), true);
+  assert.equal(matchesInputReceipt(sealedHistory, "lock", 3, { ...lock, firstLockedAt: "2026-12-19T00:00Z" }), false);
+  assert.equal(matchesInputReceipt(sealedHistory, "lock", 3, { ...lock, periodId: 2 }), false);
+});
 test("initial lock, unlock and relock preserve version", () => {
   assert.equal(expectedVersion(1, "OPEN", first), 0);
   assert.equal(expectedVersion(1, "INPUT_LOCKED", locked), 3);

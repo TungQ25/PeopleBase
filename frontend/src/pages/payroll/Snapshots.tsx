@@ -1,43 +1,14 @@
-import { Command } from "../attendance/Command";
-import { useAuth } from "../../context/AuthContext";
-import { organizationScope } from "../../routes/permissions";
-import { post } from "../my-attendance/data";
-import { expectedVersion, lockReady } from "./model";
-import type { Ready } from "./readiness";
 import { useEffect, useRef, useState } from "react";
 import { Alert, EmptyState, TableScroll } from "../../components/Common";
 import { date } from "../my-attendance/format";
 import { timestamp } from "../../utils/localDateTime";
 import { useData } from "../my-attendance/data";
 import type { Context } from "./model";
-type Version = {
-  snapshotId: number;
-  version: number;
-  current: boolean;
-  sealed: boolean;
-  preparedAt: string;
-  sealedAt: string | null;
-  policyId: number;
-  workCreditPolicyId: number;
-  overtimeBasisPolicyId: number;
-  formatVersion: number | null;
-  fingerprint: string | null;
-  referenceCount: number | null;
-  dayCount: number | null;
-};
-type History = {
-  periodId: number;
-  status: string;
-  historyUnknown: boolean;
-  latestVersion: number | null;
-  currentSnapshotId: number | null;
-  firstLockedAt: string | null;
-  items: Version[];
-  nextBeforeVersion: number | null;
-};
+import type { SnapshotHistory, SnapshotVersion } from "./inputTransitionModel";
+import { InputTransition } from "./InputTransition";
 type Detail = {
   periodId: number;
-  snapshot: Version;
+  snapshot: SnapshotVersion;
   sources: { kind: string; count: number }[];
   attendance: {
     attendancePeriodId: number;
@@ -47,11 +18,17 @@ type Detail = {
   }[];
   events: { action: string; actorId: number; occurredAt: string }[];
 };
-export function Snapshots({ ctx }: { ctx: Context }) {
+export function Snapshots({ ctx, openSources, openCalculation, reload, done }: {
+  ctx: Context;
+  openSources: () => void;
+  openCalculation: () => void;
+  reload: () => void;
+  done: (notice: string) => void;
+}) {
   const [pages, page] = useState<number[]>([]),
-    [selected, set] = useState<Version>();
+    [selected, set] = useState<SnapshotVersion>();
   const path = ctx.path + "/snapshots";
-  const { state, data: h } = useData<History>(
+  const { state, data: h } = useData<SnapshotHistory>(
     path + (pages.length ? "?beforeVersion=" + pages.at(-1) : ""),
   );
   const historyHeading = useRef<HTMLHeadingElement>(null);
@@ -80,10 +57,8 @@ export function Snapshots({ ctx }: { ctx: Context }) {
             <div><dt>Phiên mới nhất</dt><dd>{h.latestVersion ?? "—"}</dd></div>
             <div><dt>Khóa đầu vào lần đầu</dt><dd>{h.firstLockedAt ? timestamp(h.firstLockedAt) : "—"}</dd></div>
           </dl>
-          {!pages.length && <Lock ctx={ctx} h={h} />}
-          {h.historyUnknown && (
-            <Alert>Cần đối soát lịch sử khóa trước khi tiếp tục.</Alert>
-          )}
+          {!pages.length && <InputTransition ctx={ctx} history={h} openSources={openSources}
+            openCalculation={openCalculation} reload={reload} done={done} />}
           {h.items.length > 0 ? <div className="pr-period-table">
             <TableScroll label="Lịch sử phiên bản chụp">
               <table>
@@ -149,7 +124,7 @@ function Snapshot({
 }: {
   path: string;
   ctx: Context;
-  row: Version;
+  row: SnapshotVersion;
   close: () => void;
 }) {
   const { state, data } = useData<Detail>(path + "/" + row.version);
@@ -210,79 +185,5 @@ function Snapshot({
           </>
         ))}
     </section>
-  );
-}
-function Lock({ ctx, h }: { ctx: Context; h: History }) {
-  const { can } = useAuth();
-  const [open, set] = useState(false);
-  const lock = ctx.period.status === "OPEN";
-  const allowed =
-    (lock || ctx.period.status === "INPUT_LOCKED") &&
-    can(
-      lock ? "payroll.lock_input" : "payroll.unlock_input",
-      organizationScope,
-    );
-  const version = expectedVersion(ctx.period.id, ctx.period.status, h);
-  const { state, data } = useData<Ready>(
-    allowed && version !== null && lock ? ctx.path + "/source-readiness" : null,
-  );
-  if (!allowed) return null;
-  if (version === null)
-    return (
-      <Alert>
-        Trạng thái hoặc phiên bản chưa khớp. Tải lại kỳ để đối soát.
-      </Alert>
-    );
-  const title = lock ? "Khóa đầu vào" : "Mở khóa đầu vào";
-  const disabled = lock && (!data || data.periodId !== ctx.period.id || data.scope !== "ORGANIZATION" || !lockReady(data));
-  return (
-    <div className="pr-box">
-      {state}
-      {disabled && data && (
-        <p>Chưa đủ điều kiện khóa. Mở Nguồn dữ liệu để xem lý do.</p>
-      )}
-      <div>
-        <button
-          className="button button-primary"
-          disabled={disabled}
-          onClick={() => set(true)}
-        >
-          {title}
-        </button>
-      </div>
-      {open && !disabled && (
-        <Command
-          title={title + " · " + ctx.period.code}
-          close={() => set(false)}
-          done={ctx.done}
-          submit={async (_, __, reason) => {
-            const result = await post<{
-              version: number;
-              snapshotId: number;
-              status: string;
-            }>(ctx.path + (lock ? "/input-lock" : "/input-unlock"), {
-              expectedVersion: version,
-              reason,
-            });
-            return (
-              (lock ? "Đã khóa" : "Đã mở khóa") +
-              " · Bản chụp #" +
-              result.snapshotId +
-              " · Phiên " +
-              result.version
-            );
-          }}
-        >
-          <p>
-            {lock
-              ? "Ghi và niêm phong bản chụp nguồn mới cho toàn kỳ. Đầu vào sẽ ngừng nhận chỉnh sửa."
-              : "Mở lại để chỉnh đầu vào. Bản chụp cũ được giữ trong lịch sử. Máy chủ kiểm tra kỳ chưa có lần tính lương."}
-          </p>
-          <p>
-            Phiên đối chiếu {version} · {ctx.period.planCode}
-          </p>
-        </Command>
-      )}
-    </div>
   );
 }

@@ -1,5 +1,34 @@
 import { lockReady } from "./model.ts";
 
+const readinessCodes: Record<string, string> = {
+  MISSING_FINALIZED_ATTENDANCE: "Thiếu công đã chốt",
+  DUPLICATE_FINALIZED_ATTENDANCE: "Trùng nguồn công đã chốt",
+  MISSING_PLAN_ASSIGNMENT: "Thiếu phân bổ kế hoạch",
+  MISSING_EMPLOYMENT_CONTEXT: "Thiếu thông tin hiệu lực làm việc",
+  MISSING_PRIMARY_CONTRACT: "Thiếu hợp đồng chính",
+  NO_CONFIRMED_EMPLOYEE_DAYS: "Chưa có ngày nhân viên được xác nhận cho kỳ",
+  PERIOD_NOT_OPEN: "Kỳ lương chưa ở trạng thái Đang mở",
+  SEALED_SNAPSHOT: "Kỳ đang giữ bản chụp đã niêm phong",
+  UNVERIFIED_SNAPSHOT_HISTORY: "Lịch sử bản chụp chưa xác minh",
+  PAYROLL_RUN_EXISTS: "Kỳ đã có lần tính lương",
+  UNVERIFIED_ADJUSTMENT: "Chưa xác minh được nguồn điều chỉnh",
+  BLOCKING_PAYROLL_ISSUE: "Có vấn đề lương đang chặn kỳ",
+  PAYROLL_CALCULATION_BLOCKING: "Có vấn đề chặn tính lương",
+  ASSIGNMENT_MISSING: "Thiếu lịch",
+  MISSING_OR_OVERLAP_SALARY: "Thiếu hoặc trùng mức lương",
+  INVALID_ALLOWANCE_SOURCE: "Nguồn phụ cấp không hợp lệ",
+  MISSING_DEDUCTIONS: "Thiếu bảo hiểm và thuế",
+  UNCONFIRMED_DEDUCTIONS: "Khấu trừ chưa xác nhận",
+  INVALID_DEDUCTION_SOURCE: "Nguồn khấu trừ không hợp lệ",
+  INVALID_WORK_CREDIT_POLICY: "Chưa xác minh được chính sách quy đổi công",
+  INVALID_OT_BASIS_POLICY: "Chưa xác minh được căn cứ tăng ca",
+  LEAVE_CONFLICT_OR_HISTORY: "Lịch sử nghỉ phép thiếu hoặc có xung đột",
+  WORK_CREDIT: "Quy đổi công",
+  WORK_CREDIT_DECISION_REQUIRED: "Cần quyết định số phút hưởng lương",
+};
+export const readinessReasons = (items: string[]) =>
+  items.map((x) => readinessCodes[x] ?? x).join(" · ");
+
 type Block = { blockers: string[] };
 type Summary = Block & { employeeId: number; ready: number; blocked: number; excluded?: number };
 

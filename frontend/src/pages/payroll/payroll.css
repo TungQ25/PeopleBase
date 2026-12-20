@@ -39,6 +39,7 @@
 .pr-period-dialog .pr-note { margin: 0; color: var(--muted); }
 :is(.pr, .pr-period-dialog) .pr-source-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .pr-period-dialog .pr-source-cards small { display: block; color: var(--muted); margin-top: 4px; }
+.pr-lock-checks { margin: 0; padding-inline-start: 20px; display: grid; gap: 5px; }
 .pr-source-filter { max-width: 320px; }
 .pr-source-cards code { word-break: break-all; }
 .pr-deduction-columns { display: block; overflow-wrap: anywhere; }

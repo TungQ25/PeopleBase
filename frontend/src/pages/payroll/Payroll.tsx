@@ -147,8 +147,13 @@ function List() {
           key={period.id}
           ctx={{ period, path: url + "/" + period.id, done }}
           inputsOpen={opening === "inputs"}
+          initialTab={opening === "sources" ? "Nguồn dữ liệu" : opening === "snapshots" ? "Bản chụp" : "Thông tin"}
           periods={data ?? []}
           selectInputPeriod={(periodId) => setParams({ periodId: String(periodId), tab: "inputs" })}
+          reloadInputs={(tab, message) => {
+            setParams({ periodId: String(period.id), tab }, { replace: true });
+            done(message);
+          }}
           overtime={period.id === linkedPeriod && linkedEmployee && linkedDetail
             ? { employee:linkedEmployee,detail:linkedDetail,reconcile:opening === "ot-reconcile" } : undefined}
         />
@@ -166,19 +171,21 @@ function List() {
     </div>
   );
 }
-function Detail({ ctx, inputsOpen, periods, selectInputPeriod, overtime }: {
+function Detail({ ctx, inputsOpen, initialTab, periods, selectInputPeriod, overtime, reloadInputs }: {
   ctx: Context;
   inputsOpen: boolean;
+  initialTab: string;
   periods: Period[];
   selectInputPeriod: (id: number) => void;
   overtime?: { employee: number; detail: number; reconcile: boolean };
+  reloadInputs: (tab: "sources" | "snapshots", notice: string) => void;
 }) {
   const r = ctx.period;
   const { can } = useAuth();
   const canOpenInputs = can("payroll.view_input", nonSelfScopes)
     || (r.status === "OPEN" && can("payroll.import_input", nonSelfScopes));
   const [tab, choose] = useState(overtime ? (overtime.reconcile ? "Tính lương" : "Nguồn dữ liệu")
-    : inputsOpen && canOpenInputs ? "Đầu vào" : "Thông tin");
+    : inputsOpen && canOpenInputs ? "Đầu vào" : initialTab);
   const tabs = [
     "Thông tin",
     "Nguồn dữ liệu",
@@ -225,8 +232,12 @@ function Detail({ ctx, inputsOpen, periods, selectInputPeriod, overtime }: {
         ))}
       </nav>
       {tab === "Thông tin" && <Overview ctx={ctx} reviewInputs={() => choose("Nguồn dữ liệu")} />}
-      {tab === "Nguồn dữ liệu" && <Sources ctx={ctx} overtime={overtime} showSnapshots={() => choose("Bản chụp")} />}
-      {tab === "Bản chụp" && <Snapshots ctx={ctx} />}
+      {tab === "Nguồn dữ liệu" && <Sources ctx={ctx} overtime={overtime} showSnapshots={() => choose("Bản chụp")}
+        openCalculation={() => choose("Tính lương")} reload={() => reloadInputs("sources", "")}
+        done={(notice) => reloadInputs("snapshots", notice)} />}
+      {tab === "Bản chụp" && <Snapshots ctx={ctx} openSources={() => choose("Nguồn dữ liệu")}
+        openCalculation={() => choose("Tính lương")} reload={() => reloadInputs("snapshots", "")}
+        done={(notice) => reloadInputs("snapshots", notice)} />}
       {tab === "Phiếu lương" && can("payroll.view_payslip", nonSelfScopes) && (
         <Payslips ctx={ctx} />
       )}

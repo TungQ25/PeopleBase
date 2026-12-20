@@ -3,42 +3,16 @@ import { useData } from "../my-attendance/data";
 import type { Context } from "./model";
 import { WorkCredit } from "./WorkCredit";
 import { BonusSources, ManualEarnings, OvertimeSources } from "./EarningSources";
+import { InputTransition } from "./InputTransition";
+import type { SnapshotHistory } from "./inputTransitionModel";
 import { useAuth } from "../../context/AuthContext";
 import { nonSelfScopes } from "../../routes/permissions";
 import { EmployeePicker } from "../schedules/EmployeePicker";
 import { date } from "../my-attendance/format";
 import { OvertimePayrollSource } from "./OvertimePayrollSource";
 import { Alert, EmptyState, TableScroll } from "../../components/Common";
-import { readinessChecklist, type Ready } from "./readiness";
+import { readinessChecklist, readinessReasons as reasons, type Ready } from "./readiness";
 
-const codes: Record<string, string> = {
-  MISSING_FINALIZED_ATTENDANCE: "Thiếu công đã chốt",
-  DUPLICATE_FINALIZED_ATTENDANCE: "Trùng nguồn công đã chốt",
-  MISSING_PLAN_ASSIGNMENT: "Thiếu phân bổ kế hoạch",
-  MISSING_EMPLOYMENT_CONTEXT: "Thiếu thông tin hiệu lực làm việc",
-  MISSING_PRIMARY_CONTRACT: "Thiếu hợp đồng chính",
-  NO_CONFIRMED_EMPLOYEE_DAYS: "Chưa có ngày nhân viên được xác nhận cho kỳ",
-  PERIOD_NOT_OPEN: "Kỳ lương chưa ở trạng thái Đang mở",
-  SEALED_SNAPSHOT: "Kỳ đang giữ bản chụp đã niêm phong",
-  UNVERIFIED_SNAPSHOT_HISTORY: "Lịch sử bản chụp chưa xác minh",
-  PAYROLL_RUN_EXISTS: "Kỳ đã có lần tính lương",
-  UNVERIFIED_ADJUSTMENT: "Chưa xác minh được nguồn điều chỉnh",
-  BLOCKING_PAYROLL_ISSUE: "Có vấn đề lương đang chặn kỳ",
-  PAYROLL_CALCULATION_BLOCKING: "Có vấn đề chặn tính lương",
-  ASSIGNMENT_MISSING: "Thiếu lịch",
-  MISSING_OR_OVERLAP_SALARY: "Thiếu hoặc trùng mức lương",
-  INVALID_ALLOWANCE_SOURCE: "Nguồn phụ cấp không hợp lệ",
-  MISSING_DEDUCTIONS: "Thiếu bảo hiểm và thuế",
-  UNCONFIRMED_DEDUCTIONS: "Khấu trừ chưa xác nhận",
-  INVALID_DEDUCTION_SOURCE: "Nguồn khấu trừ không hợp lệ",
-  INVALID_WORK_CREDIT_POLICY: "Chưa xác minh được chính sách quy đổi công",
-  INVALID_OT_BASIS_POLICY: "Chưa xác minh được căn cứ tăng ca",
-  LEAVE_CONFLICT_OR_HISTORY: "Lịch sử nghỉ phép thiếu hoặc có xung đột",
-  WORK_CREDIT: "Quy đổi công",
-  WORK_CREDIT_DECISION_REQUIRED: "Cần quyết định số phút hưởng lương",
-};
-const reasons = (items: string[]) =>
-  items.map((x) => codes[x] ?? x).join(" · ");
 const minutes = (v: number | null) =>
   v == null ? "Chưa xác định" : v + " phút";
 const sourceStatus = {
@@ -48,13 +22,17 @@ const sourceStatus = {
   none: "Không phát sinh nguồn lương",
 };
 
-export function Sources({ ctx, overtime, showSnapshots }: {
+export function Sources({ ctx, overtime, showSnapshots, openCalculation, reload, done }: {
   ctx: Context;
   overtime?: { employee: number; detail: number };
   showSnapshots: () => void;
+  openCalculation: () => void;
+  reload: () => void;
+  done: (notice: string) => void;
 }) {
   const [revision, refresh] = useState(0);
   const { data: r, state } = useData<Ready>(ctx.path + "/source-readiness", revision);
+  const snapshots = useData<SnapshotHistory>(ctx.path + "/snapshots?limit=1", revision);
   const checklist = r && readinessChecklist(ctx.period.id, r);
   return (
     <>
@@ -87,18 +65,20 @@ export function Sources({ ctx, overtime, showSnapshots }: {
           <Alert type="info">Báo cáo kiểm tra nguồn hiện hành cho toàn kỳ ({r.employeeCount} nhân viên).
             Thiếu thông tin ngân hàng hoặc giao dịch thất bại thuộc bước chi trả.</Alert>
           {ctx.period.status === "OPEN" && (checklist.readyToLock
-            ? <Alert type="success">Nguồn hiện hành đủ điều kiện để chuyển sang bước khóa đầu vào.</Alert>
+            ? <Alert type="success">Báo cáo nguồn đã đạt kiểm tra. Rà soát phiên và quyền trước khi khóa đầu vào.</Alert>
             : <Alert type="warning">Chưa đủ điều kiện khóa đầu vào. Kiểm tra nguồn, quyết định công và đầu vào đã xác nhận.</Alert>)}
           {ctx.period.status !== "OPEN" && <Alert type="info">Đối chiếu nguồn đã khóa tại Bản chụp. Báo cáo hiện hành có thể thay đổi.</Alert>}
           {checklist.blockers.length > 0 && <details>
             <summary>Lý do đầu vào bị chặn</summary>
-            <ul>{checklist.blockers.map((code) => <li key={code}>{codes[code] ?? code}</li>)}</ul>
+            <ul>{checklist.blockers.map((code) => <li key={code}>{reasons([code])}</li>)}</ul>
           </details>}
           {r.holds.some((code) => code !== "WORK_CREDIT" || !r.workCreditComplete) && <Alert type="warning">
             Tạm giữ: {reasons(r.holds.filter((code) => code !== "WORK_CREDIT" || !r.workCreditComplete))}
           </Alert>}
-          <Coverage key={revision} report={r} />
         </>}
+        <InputTransition ctx={ctx} history={snapshots.data} historyState={snapshots.state} report={r}
+          reload={reload} done={done} openCalculation={openCalculation} />
+        {r && checklist && <Coverage key={revision} report={r} />}
       </section>
       <h3 id="payroll-employee-sources">Kiểm tra nguồn theo nhân viên</h3>
       {overtime ? <Individual id={overtime.employee} ctx={ctx} overtimeDetail={overtime.detail} revision={revision}
