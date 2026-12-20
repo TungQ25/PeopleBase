@@ -19,6 +19,7 @@ import static com.peoplebase.api.employee.service.PersonnelChangeAccess.*;
 @Component
 @RequiredArgsConstructor
 class TemporaryInactiveRouting {
+    static final String RES_MANAGER="RES_MANAGER", RES_HR="RES_HR";
     static final String PREFIX="temporary_inactive.";
     static final String MANAGER="TI_MANAGER", HR="TI_HR";
     static final String APPLY="lifecycle.apply", RETURN=PREFIX+"return", CANCEL_TI=PREFIX+"cancel";
@@ -73,6 +74,8 @@ class TemporaryInactiveRouting {
 
     static String permission(String code) {
         return switch(code) {
+            case RES_MANAGER -> "resignation.decide_manager";
+            case RES_HR -> "resignation.decide_hr";
             case MANAGER -> PREFIX+"decide_manager";
             case HR -> PREFIX+"decide_hr";
             default -> throw AuthorizationService.denied();
@@ -86,7 +89,7 @@ class TemporaryInactiveRouting {
     private record Candidate(long account,long employee,String username,boolean active) {}
 
     Route route(Target t,String step,long author,Long prior,LocalDate date) {
-        boolean manager=MANAGER.equals(step);
+        boolean manager=MANAGER.equals(step) || RES_MANAGER.equals(step);
         var candidates=sql.query("""
                 select u.id,u.employee_id,u.username,u.status='ACTIVE' and e.status='ACTIVE' and e.actual_join_date<=?
                   from user_accounts u join employees e on e.id=u.employee_id
@@ -105,6 +108,7 @@ class TemporaryInactiveRouting {
             try {
                 var a=auth.access(c.username());
                 if (!date.equals(a.date()) || a.level()==null || !managed(a,t,permission(step))) continue;
+                if (RES_HR.equals(step) && !a.hasOrganization(permission(step))) continue;
                 if (manager ? t.manager(a.employeeId()) : hr(a)) eligible.add(c.account());
                 if (manager && !eligible.isEmpty()) break;
             } catch (AccessDeniedException ignored) {
@@ -121,6 +125,7 @@ class TemporaryInactiveRouting {
         for (Grant g:a.grants()) {
             if (!g.permission().equals(permission) || !coversTarget(a,t,g.scope())) continue;
             String scope=g.scope().name();
+            if (permission(RES_HR).equals(permission) && !"ORGANIZATION".equals(scope)) continue;
             if (a.level()!=null && g.source().equals(a.level().name())) {
                 var proof=sql.query("""
                         select x.id from employee_assignments x join management_level_permissions m

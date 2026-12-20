@@ -2,6 +2,7 @@ import { useAuth } from "../context/AuthContext";
 import { hasGrant, nonSelfScopes } from "../routes/permissions";
 import { useCallback, useEffect, useState } from "react";
 import { ChangeWorkflow } from "../components/ChangeWorkflow";
+import { ResignationTasks } from "./ResignationPage";
 import { InactiveTasks } from "./TemporaryInactivePage";
 import type { ApplicationStatus, InboxItem } from "../api/personnelChanges";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -276,6 +277,7 @@ export function MyTasksPage() {
   const { account } = useAuth();
   const grant = (code:string) => hasGrant(account?.grants,code,nonSelfScopes);
   const personnel = ["decide_minor","decide_major_hr","decide_major_ceo"].some(p => grant("personnel_change."+p));
+  const resignation = grant("resignation.decide_manager") || grant("resignation.decide_hr");
   const temporary = grant("temporary_inactive.decide_manager") || grant("temporary_inactive.decide_hr");
   const {data,state,retry,attempt} = useResource(personnelApi.inbox,params.toString(),personnel);
   useEffect(() => {
@@ -300,6 +302,7 @@ export function MyTasksPage() {
   return <div className="page personnel-changes">
     <PageHeader title="Công việc của tôi" description="Đề xuất nhân sự đang chờ bạn quyết định."
       action={<button className="button button-secondary" onClick={retry}>Làm mới</button>} />
+    {resignation && <ResignationTasks key={"res-"+params.toString()} search={params.get("search") ?? ""} refresh={attempt} />}
     {temporary && <InactiveTasks key={params.toString()} search={params.get("search") ?? ""} refresh={attempt} standalone={!personnel} />}
     <div className="pc-inbox">
       <section className="panel">

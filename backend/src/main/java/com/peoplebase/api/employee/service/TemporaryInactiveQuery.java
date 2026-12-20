@@ -37,12 +37,18 @@ public class TemporaryInactiveQuery {
     private static final String REQUESTS = """
             select w.id,w.request_code,w.status,w.version,w.requester_id,w.created_at,w.submitted_at,
                    w.cancelled_at,w.cancellation_reason,w.reason,t.step_code,
-                   p.start_date,p.end_date,p.actual_end_date,p.return_date,p.ended_at,p.ended_by_id,p.end_reason,
+                   p.start_date,p.end_date,p.actual_end_date,case when exists(select from employee_status_periods a
+                     where a.return_source_id=w.id) then p.return_date end return_date,p.ended_at,p.ended_by_id,p.end_reason,
                    x.applied_at,x.actor_id applied_by,u.employee_id,u.employee_code,u.full_name,u.employee_status,
                    d.name department,g.name team,
                    exists(select from workflow_issues i where i.request_id=w.id and i.state='OPEN' and i.blocking) blocked,
                    case when w.status='COMPLETED' and p.return_date is not null and x.request_id is not null
-                             and s.effective_to=p.return_date then 'RETURNED'
+                             and s.effective_to=p.return_date and exists(select from employee_status_periods a
+                                where a.return_source_id=w.id and a.effective_from=p.return_date) then 'RETURNED'
+                        when w.status='COMPLETED' and s.effective_to=p.return_date and x.request_id is not null
+                             and exists(select from employee_status_periods r join workflow_applications v
+                                on v.request_id=r.resignation_source_id where r.employee_id=u.employee_id
+                                and r.effective_from=p.return_date) then 'ENDED_BY_RESIGNATION'
                         when w.status='APPROVED' and x.request_id is not null and s.id is not null
                              and s.effective_from<=:today and u.employee_status='TEMPORARILY_INACTIVE'
                              then case when :today>p.end_date+1 then 'RETURN_OVERDUE'
@@ -61,7 +67,7 @@ public class TemporaryInactiveQuery {
             """;
 
     static final Set<String> PHASES = Set.of("NONE","UPCOMING","DUE","EXPIRED","ACTIVE",
-            "RETURN_DUE","RETURN_OVERDUE","RETURNED","INCONSISTENT","BLOCKED");
+            "RETURN_DUE","RETURN_OVERDUE","RETURNED","ENDED_BY_RESIGNATION","INCONSISTENT","BLOCKED");
 
     private static MapSqlParameterSource params(Access a) {
         return parameters(a).addValue("me",a.employeeId(),java.sql.Types.BIGINT);

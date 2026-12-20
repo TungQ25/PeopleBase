@@ -155,6 +155,10 @@ async function restricted(n,id){
   assert.equal((await request(u,base+'/'+id)).history.routing.length,0);
   for(const path of ['/employees','/personnel-changes',base+'/my-tasks','/attendance','/leave-requests','/overtime-requests','/accounts'])
     assert.equal(await request(u,path,null),403);
+  assert.equal(await request(u,'/resignation-requests/me',null),200);
+  for(const path of ['/resignation-requests','/resignation-requests/my-tasks','/resignation-requests/candidates'])
+    assert.equal(await request(u,path,null),403);
+  await request(u,'/resignation-requests',403,{employeeId:9000+n,proposedLwd:sql('select current_date'),reason:'Synthetic'});
   await request(u,base,403,draft(9000+n));
   await request(u,'/employees/me',403,{},'PATCH');
   assert.equal(await request(u,base+'/9999999',null),404);
@@ -185,7 +189,8 @@ async function offices(){
 async function main(){
   assert.equal(sql("select count(*) from flyway_schema_history where version='58' and success and checksum=1461480022"),'1');
   assert.equal(sql("select count(*) from roles where code like 'LAB_TI_%'"),'6');
-  assert.equal(sql('select count(*) from permissions where active'),'205');
+  const v59=sql("select count(*) from flyway_schema_history where version='59' and success and checksum=555826389")==='1';
+  assert.equal(sql('select count(*) from permissions where active'),v59?'214':'205');
   assert.equal(sql("select count(*) from role_permissions p join roles r on r.id=p.role_id where r.code not like 'LAB_%'"),'29');
   assert.equal(sql("select count(*) from management_level_permissions"),'12');
   for (const n of [0,1,2,4,5,7,12])token.set(n,await login(n));
