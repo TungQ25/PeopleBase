@@ -19,3 +19,15 @@ export type Deduction = InputRecord & Record<keyof typeof deductionFields, numbe
   versionNo: number;
   importBatchId: number | null;
 };
+export type ManualInput = InputRecord & {
+  componentCode: string;
+  id: number;
+  amount: number;
+  evidenceAssetId: number | null;
+};
+export type EmployeeInputs = {
+  periodId: number;
+  employeeId: number;
+  manual: ManualInput[];
+  deduction: Deduction | null;
+};

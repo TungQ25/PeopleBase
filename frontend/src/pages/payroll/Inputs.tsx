@@ -10,16 +10,11 @@ import { timestamp } from "../../utils/localDateTime";
 import { Entry } from "./Entry";
 import { Import, ImportReceipt, type ImportResult } from "./Import";
 import { DeductionRegister } from "./DeductionRegister";
-import { deductionFields as fields, deductionKeys as keys, type Deduction, type InputRecord } from "./deductionModel";
+import {
+  deductionFields as fields, deductionKeys as keys, type Deduction, type EmployeeInputs, type ManualInput,
+} from "./deductionModel";
 import { money, type Context, type Period } from "./model";
 
-type Manual = InputRecord & {
-  componentCode: string;
-  id: number;
-  amount: number;
-  evidenceAssetId: number | null;
-};
-type Current = { manual: Manual[]; deduction: Deduction | null };
 export function Inputs({ ctx, periods, selectPeriod }: {
   ctx: Context; periods: Period[]; selectPeriod: (id: number) => void;
 }) {
@@ -70,10 +65,10 @@ function Employee({ ctx, id, revision, changed, openHistory = false }: {
   const confirm = editable && can("payroll.confirm_input", nonSelfScopes);
   const [notice, show] = useState(""),
     [mode, set] = useState(""),
-    [target, select] = useState<Manual | Deduction>(),
+    [target, select] = useState<ManualInput | Deduction>(),
     [component, change] = useState("PROJECT_BONUS");
   const path = ctx.path + "/inputs";
-  const { data, state } = useData<Current>(path + "?employeeId=" + id, revision);
+  const { data, state } = useData<EmployeeInputs>(path + "?employeeId=" + id, revision);
   const done = (s: string) => {
     show(s);
     changed();
@@ -262,9 +257,9 @@ function RecordView({
   confirm,
   select,
 }: {
-  item: Manual | Deduction;
+  item: ManualInput | Deduction;
   confirm?: boolean;
-  select?: (x: Manual | Deduction) => void;
+  select?: (x: ManualInput | Deduction) => void;
 }) {
   const d = x.decision;
   return (
@@ -310,7 +305,7 @@ function RecordView({
 }
 type HistoryData = {
   deductions: Deduction[];
-  manual: Manual[];
+  manual: ManualInput[];
   events: {
     action: string;
     actorId: number;

@@ -10,6 +10,34 @@ import {
 } from "../src/pages/payroll/model.ts";
 import { postLoginPath } from "../src/routes/navigation.ts";
 import { readinessChecklist } from "../src/pages/payroll/readiness.ts";
+import { canReviewWorkDecision, decisionNumber, exactOvertimeSource, sourceMoney } from "../src/pages/payroll/sourceReviewModel.ts";
+
+test("work credit only offers an action on the exact accepted incomplete source", () => {
+  const day = { sourceType: "CORRECTED", attendanceVersionId: 8, blockers: ["WORK_CREDIT_DECISION_REQUIRED"] };
+  const shift = { presence: "INCOMPLETE", attendanceResultId: 9, acceptedIssueId: 10, lastRevision: 0 };
+  assert.equal(canReviewWorkDecision(day, shift), true);
+  assert.equal(canReviewWorkDecision({ ...day, blockers: [] }, { ...shift, lastRevision: 2 }), true);
+  assert.equal(canReviewWorkDecision({ ...day, sourceType: null }, shift), false);
+  assert.equal(canReviewWorkDecision({ ...day, blockers: ["ATTENDANCE_SCHEDULE_MISMATCH"] }, shift), false);
+  assert.equal(canReviewWorkDecision(day, { ...shift, acceptedIssueId: null }), false);
+  assert.equal(canReviewWorkDecision(day, { ...shift, presence: "ATTENDED" }), false);
+  assert.equal(decisionNumber("0", 0, 240), 0);
+  for (const value of ["", "-1", "241", "0.5", "1e2"]) {
+    assert.throws(() => decisionNumber(value, 0, 240));
+  }
+});
+
+test("earning review pairs only the exact OT confirmation and preserves missing, zero and approved decimals", () => {
+  const source = { detailId: 1, requestId: 3, version: 2 };
+  const preview = { detailId: 1, requestId: 3, confirmationVersion: 2 };
+  assert.equal(exactOvertimeSource(source, preview), true);
+  assert.equal(exactOvertimeSource(source, { ...preview, confirmationVersion: 1 }), false);
+  assert.equal(exactOvertimeSource(source, { ...preview, requestId: 4 }), false);
+  assert.equal(exactOvertimeSource({ ...source, version: null }, { ...preview, confirmationVersion: null }), false);
+  assert.notEqual(sourceMoney(null), sourceMoney(0));
+  assert.equal(sourceMoney(123456.5), "123.456,5 ₫");
+  assert.equal(sourceMoney("123456789012345678"), "123.456.789.012.345.678 ₫");
+});
 
 test("period requires organization visibility", () => {
   for (const scope of ["TEAM", "SELF", "DEPARTMENT", "ORGANIZATION"]) {
