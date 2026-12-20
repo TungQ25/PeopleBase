@@ -1,5 +1,8 @@
+import { useAuth } from "../context/AuthContext";
+import { hasGrant, nonSelfScopes } from "../routes/permissions";
 import { useCallback, useEffect, useState } from "react";
 import { ChangeWorkflow } from "../components/ChangeWorkflow";
+import { InactiveTasks } from "./TemporaryInactivePage";
 import type { ApplicationStatus, InboxItem } from "../api/personnelChanges";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ApiRequestError, errorMessage } from "../api/client";
@@ -37,15 +40,16 @@ const issues: Record<string,string> = {
 const label = vi.navigation.personnelChanges;
 const back = <Link className="text-button" to={base}>← Danh sách đề xuất</Link>;
 
-function useResource<T>(load: (key: string) => Promise<T>, key: string) {
+function useResource<T>(load: (key: string) => Promise<T>, key: string, enabled = true) {
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{ key: string; attempt: number; data?: T; error?: unknown }>();
   useEffect(() => {
     let active = true;
+    if (!enabled) return;
     load(key).then(data => { if (active) setResult({key, attempt, data}); },
       error => { if (active) setResult({key, attempt, error}); });
     return () => { active = false; };
-  }, [attempt, key, load]);
+  }, [attempt, key, load, enabled]);
   const current = result?.key === key && result.attempt === attempt ? result : undefined;
   const retry = useCallback(() => setAttempt(value => value + 1), []);
   const error = current?.error;
@@ -53,7 +57,7 @@ function useResource<T>(load: (key: string) => Promise<T>, key: string) {
     {error instanceof ApiRequestError && error.status === 403 ? "Bạn không có quyền xem dữ liệu này." : errorMessage(error)}
     {" "}<button type="button" className="text-button" onClick={retry}>Thử lại</button>
   </Alert> : null;
-  return {data: current?.data, state, retry};
+  return {data: enabled ? current?.data : undefined, state: enabled ? state : null, retry, attempt};
 }
 
 function Overview() {
@@ -269,7 +273,11 @@ function AssignmentHistory({employeeId}: {employeeId:string}) {
 export function MyTasksPage() {
   const [params,setParams] = useSearchParams();
   const [selected,setSelected] = useState<string>();
-  const {data,state,retry} = useResource(personnelApi.inbox,params.toString());
+  const { account } = useAuth();
+  const grant = (code:string) => hasGrant(account?.grants,code,nonSelfScopes);
+  const personnel = ["decide_minor","decide_major_hr","decide_major_ceo"].some(p => grant("personnel_change."+p));
+  const temporary = grant("temporary_inactive.decide_manager") || grant("temporary_inactive.decide_hr");
+  const {data,state,retry,attempt} = useResource(personnelApi.inbox,params.toString(),personnel);
   useEffect(() => {
     // Discard the previous projection when returning to the tab or after a capability change.
     const refresh = () => { if (!document.hidden) retry(); };
@@ -290,11 +298,12 @@ export function MyTasksPage() {
     setParams(next);
   }
   return <div className="page personnel-changes">
-    <PageHeader title="Công việc của tôi" description="Đề xuất biến động nhân sự đang chờ bạn quyết định."
+    <PageHeader title="Công việc của tôi" description="Đề xuất nhân sự đang chờ bạn quyết định."
       action={<button className="button button-secondary" onClick={retry}>Làm mới</button>} />
+    {temporary && <InactiveTasks key={params.toString()} search={params.get("search") ?? ""} refresh={attempt} standalone={!personnel} />}
     <div className="pc-inbox">
       <section className="panel">
-        <h2>Chờ tôi duyệt{data && " · "+formatNumber(data.total)}</h2>
+        <h2>{personnel ? "Chờ tôi duyệt" : "Tìm công việc"}{data && " · "+formatNumber(data.total)}</h2>
         <form className="pc-task-search" key={params.toString()} onSubmit={e => {
           e.preventDefault();
           const search = String(new FormData(e.currentTarget).get("search")).trim();

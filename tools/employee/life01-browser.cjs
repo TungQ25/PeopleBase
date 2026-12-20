@@ -114,7 +114,10 @@ async function browserTests(workflow, applicationPaths=new Set()) {
           /^\/api\/personnel-changes\/\d+\/(submit|approve|reject|cancel)$/.test(u.pathname);
         const application = workflow && u.origin===api && r.method==='POST' &&
           /^\/api\/personnel-changes\/\d+\/(apply|recover)$/.test(u.pathname) && applicationPaths.has(u.pathname);
-        const allowed = application || decision || draft || ([api,ui].includes(u.origin) && (['OPTIONS','GET','HEAD'].includes(r.method)
+        const inactive = workflow && u.origin===api && r.method==='POST' &&
+          /^\/api\/temporary-inactive-requests(?:\/\d+\/(?:submit|approve|apply|return|early-return|recover))?$/.test(u.pathname)
+          && applicationPaths.has(u.pathname);
+        const allowed = inactive || application || decision || draft || ([api,ui].includes(u.origin) && (['OPTIONS','GET','HEAD'].includes(r.method)
           || (u.origin===api && r.method==='POST' && u.pathname==='/api/auth/login')));
         if (!allowed) errors++;
         void (allowed ? call('Fetch.continueRequest',{requestId}) : call('Fetch.failRequest',{requestId,errorReason:'BlockedByClient'}))

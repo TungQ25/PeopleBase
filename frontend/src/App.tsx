@@ -24,6 +24,7 @@ import { ManagementLevelsPage } from "./pages/ManagementLevelsPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
 
 const MyTasksPage = lazy(() => import("./pages/PersonnelChangesPage").then(m => ({ default: m.MyTasksPage })));
+const TemporaryInactivePage = lazy(() => import("./pages/TemporaryInactivePage"));
 const PersonnelChangesPage = lazy(() => import("./pages/PersonnelChangesPage").then(m => ({ default: m.PersonnelChangesPage })));
 const Approvals = lazy(() => import("./pages/leave-requests/Approvals"));
 const MyPayslips = lazy(() => import("./pages/payroll/MyPayslips"));
@@ -130,6 +131,10 @@ function App() {
             <Route path="my-tasks" element={<NavigationRoute id="my-tasks">
               <Suspense fallback={<LoadingState />}><MyTasksPage /></Suspense>
             </NavigationRoute>} />
+            {["temporary-inactive", "temporary-inactive/:id"].map(path =>
+              <Route key={path} path={path} element={<NavigationRoute id="temporary-inactive">
+                <Suspense fallback={<LoadingState />}><TemporaryInactivePage /></Suspense>
+              </NavigationRoute>} />)}
             {["personnel-changes", "personnel-changes/:id", "personnel-changes/history/:employeeId"].map(path =>
               <Route key={path} path={path} element={<NavigationRoute id="personnel-changes">
                 <Suspense fallback={<LoadingState />}><PersonnelChangesPage /></Suspense>

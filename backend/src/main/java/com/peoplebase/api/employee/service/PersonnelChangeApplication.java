@@ -152,6 +152,7 @@ public class PersonnelChangeApplication {
                 d.proposed().teamId(),d.proposed().departmentId())) return DESTINATION_INACTIVE;
         if (p.problem()!=null) return INVALID_PLAN;
         if (reserved(sql,p.target(),id)) return RESERVED;
+        if (TemporaryInactiveChecks.reserved(sql,p.target(),p.day())) return INVALID_PLAN;
         if (exists("select from employee_assignments where employee_id=? and effective_from>?",p.target(),p.day()))
             return FUTURE_ASSIGNMENT;
         for (var term:terms) {

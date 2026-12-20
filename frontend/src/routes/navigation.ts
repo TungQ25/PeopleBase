@@ -68,7 +68,7 @@ export const navigationCatalog: readonly NavigationSection[] = [
     ready("overtime-management", "UI-24", vi.navigation.overtimeManagement, "/overtime", "clock", "overtime"),
     { id: "personnel", label: "Đề nghị nhân sự", icon: "employees", children: [
       ready("personnel-changes", "UI-25", vi.navigation.personnelChanges, "/personnel-changes", "transfer", "personnelChanges"),
-      pending("temporary-inactive", "UI-26", "Tạm ngừng làm việc", "/temporary-inactive", "user", "personnel"),
+      ready("temporary-inactive", "UI-26", "Tạm ngừng làm việc", "/temporary-inactive", "user", "temporaryInactive"),
       pending("resignations", "UI-27", "Quản lý nghỉ việc", "/resignations", "logout", "personnel"),
     ] },
   ] },
@@ -160,6 +160,9 @@ export function postLoginPath(from: unknown, grants: readonly EffectiveGrant[] |
       (!path.endsWith("/edit") || canOpenRoute(grants, "editEmployee"))) return from;
   const accounts = navigationItems.find(entry => entry.id === "accounts")!;
   const personnel = navigationItems.find(entry => entry.id === "personnel-changes")!;
+  const inactive = navigationItems.find(entry => entry.id === "temporary-inactive")!;
+  if (/^\/temporary-inactive\/[1-9]\d*$/.test(path) &&
+      navigationState(grants, inactive, undefined, context, preview) === "enabled") return from;
   if (/^\/personnel-changes\/(?:history\/)?[1-9]\d*$/.test(path) &&
       navigationState(grants, personnel, undefined, context, preview) === "enabled") return from;
   if (/^\/accounts\/[1-9]\d*$/.test(path) && navigationState(grants, accounts, undefined, context, preview) === "enabled") return from;

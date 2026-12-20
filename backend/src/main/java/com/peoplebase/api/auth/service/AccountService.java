@@ -211,10 +211,14 @@ public class AccountService implements EmployeeAccountProvisioning {
     }
 
     @Transactional(readOnly = true)
-    public String usernameForToken(TokenIdentity token) {
+    public SessionIdentity sessionForToken(TokenIdentity token) {
         return accounts.findById(token.accountId()).filter(account -> validSession(account, token))
-                .map(UserAccount::getUsername).orElseThrow(() -> new UsernameNotFoundException("Session unavailable"));
+                .map(account -> new SessionIdentity(account.getUsername(), account.getEmployee()!=null &&
+                        account.getEmployee().getStatus()==EmployeeStatus.TEMPORARILY_INACTIVE))
+                .orElseThrow(() -> new UsernameNotFoundException("Session unavailable"));
     }
+
+    public record SessionIdentity(String username,boolean inactive) {}
 
     public void logout(TokenIdentity token) {
         UserAccount account = lockSession(token);

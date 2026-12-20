@@ -27,6 +27,8 @@ const routePermissions = {
   editEmployee: [{ permission: "employee.update" }],
   accounts: [{ permission: "account.view" }],
   tasks: [
+    { permission: "temporary_inactive.decide_manager", scopes: nonSelfScopes },
+    { permission: "temporary_inactive.decide_hr", scopes: nonSelfScopes },
     { permission: "personnel_change.decide_minor", scopes: nonSelfScopes },
     { permission: "personnel_change.decide_major_hr", scopes: nonSelfScopes },
     { permission: "personnel_change.decide_major_ceo", scopes: nonSelfScopes },
@@ -52,6 +54,7 @@ const routePermissions = {
   leaveBalances: [{ permission: "leave.view_compensatory", scopes: organizationScope }, { permission: "leave.administer_balance", scopes: organizationScope }, { permission: "leave.manage_assignment", scopes: organizationScope }, { permission: "leave.manage_policy", scopes: organizationScope }],
   overtime: [{ permission: "overtime.view", scopes: nonSelfScopes }],
   personnel: [{ permission: "lifecycle.view", scopes: nonSelfScopes }],
+  temporaryInactive: [{ permission: "employee.view_self", scopes: ["SELF"] }],
   personnelChanges: [
     { permission: "lifecycle.view", scopes: nonSelfScopes },
     { permission: "employee.view", scopes: nonSelfScopes },
@@ -84,6 +87,7 @@ export function canOpenRoute(grants: readonly EffectiveGrant[] | undefined, rout
   if (route === "reports" && canReadPayrollReport(grants)) return true;
   if (route === "overview") return true;
   const requirements: readonly RequiredGrant[] = routePermissions[route];
+  if (route === "temporaryInactive" && canOpenRoute(grants,"personnelChanges")) return true;
   if (route === "tasks" && !canOpenRoute(grants, "personnelChanges")) return false;
   if (route === "personnelChanges") return requirements.every(({permission, scopes}) => hasGrant(grants, permission, scopes));
   return requirements?.some(({ permission, scopes }) => hasGrant(grants, permission, scopes)) ?? false;
