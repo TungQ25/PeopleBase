@@ -7,7 +7,9 @@ BEGIN
     IF current_database()<>'life01' OR current_user<>'lifelab' OR inet_server_port() IS DISTINCT FROM 55451
        OR inet_server_addr() IS DISTINCT FROM inet '127.0.0.1'
        OR NOT EXISTS (SELECT FROM flyway_schema_history WHERE version='58' AND success)
-       OR (SELECT count(*) FROM permissions WHERE active)<>205
+       OR (SELECT count(*) FROM permissions WHERE active)<>(CASE
+         WHEN EXISTS(SELECT FROM flyway_schema_history WHERE version='59' AND success AND checksum=555826389)
+         THEN 214 ELSE 205 END)
        OR (SELECT count(*) FROM permissions WHERE code LIKE 'temporary_inactive.%' AND active)<>9
        OR NOT EXISTS (SELECT FROM user_accounts WHERE username='lifefixture' AND account_type='SYSTEM_OWNER')
        OR NOT EXISTS (SELECT FROM roles WHERE code='LAB_WF_HEAD')

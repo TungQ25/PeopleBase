@@ -42,6 +42,31 @@ test("organization and access parent sections disappear when they have no author
   assert(!visibleNavigation(scoped).some(s => s.id === "system"));
 });
 
+test("resignation history needs a linked eligible employee or both scoped management grants", () => {
+  const eligible = { linkedEmployee: true, personalWorkflowsSupported: true };
+  const view = grant("lifecycle.view", "ORGANIZATION");
+  const profile = grant("employee.view", "TEAM");
+  assert.equal(postLoginPath("/my-resignation/5", self, eligible, false), "/my-resignation/5");
+  assert.equal(postLoginPath("/my-resignation", [view], eligible, true), "/dashboard");
+  assert.equal(postLoginPath("/my-resignation/5", self), "/dashboard");
+  assert.equal(postLoginPath("/resignations/5", self, eligible), "/dashboard");
+  assert.equal(postLoginPath("/resignations", [view]), "/dashboard");
+  assert.equal(postLoginPath("/resignations", [profile, grant("lifecycle.view", "SELF")]), "/dashboard");
+  assert.equal(postLoginPath("/resignations/5", [profile, view]), "/resignations/5");
+  assert.equal(postLoginPath("/resignations/0", [profile, view]), "/dashboard");
+});
+
+test("resignation tasks require both read grants and the scope of the decision permission", () => {
+  const team = [grant("lifecycle.view", "TEAM"), grant("employee.view", "TEAM")];
+  const hr = grant("resignation.decide_hr");
+  assert(!canOpenRoute([team[0], hr], "tasks"));
+  assert(!canOpenRoute([team[1], hr], "tasks"));
+  assert(!canOpenRoute([...team, grant("resignation.decide_manager", "SELF")], "tasks"));
+  assert(!canOpenRoute([...team, grant("resignation.decide_hr", "TEAM"), grant("employee.view")], "tasks"));
+  assert(canOpenRoute([...team, grant("resignation.decide_manager", "TEAM")], "tasks"));
+  assert(canOpenRoute([...team, hr], "tasks"));
+});
+
 test("temporary inactivity separates personal history, scoped management and decision tasks", () => {
   const team = [grant("lifecycle.view", "TEAM"), grant("employee.view", "TEAM")];
   assert(canOpenRoute(self, "temporaryInactive"));
@@ -121,7 +146,7 @@ test("Backend eligibility is required for verified and preview personal workflow
   assert.equal(leave.bindingStatus, "VERIFIED");
   assert.equal(postLoginPath("/my-leave", [grant("leave.create", "SELF")], eligible, true), "/dashboard");
   assert.equal(postLoginPath("/my-leave", [grant("leave.view", "SELF")], eligible, false), "/my-leave");
-  const actor = [grant("leave.view", "SELF"), grant("payslip.view_self", "SELF"), grant("kpi.view", "ORGANIZATION"), grant("lifecycle.view", "ORGANIZATION")];
+  const actor = [grant("leave.view", "SELF"), grant("payslip.view_self", "SELF"), grant("kpi.view", "ORGANIZATION"), grant("lifecycle.view", "ORGANIZATION"), grant("employee.view_self", "SELF")];
   for (const id of ["my-leave", "my-payslips", "my-performance", "my-resignation"]) {
     const item = navigationItems.find(i => i.id === id);
     assert.equal(navigationState(actor, item, undefined, undefined, true), "hidden");

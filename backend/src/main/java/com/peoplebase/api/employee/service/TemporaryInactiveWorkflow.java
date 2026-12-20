@@ -21,7 +21,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.time.LocalDate;
-import java.time.OffsetDateTime;
+import com.peoplebase.api.employee.service.LifecycleApprovals.Task;
 import java.util.*;
 
 import static com.peoplebase.api.employee.service.TemporaryInactiveRouting.*;
@@ -42,12 +42,11 @@ public class TemporaryInactiveWorkflow {
     private final ObjectMapper json;
     private final Clock clock;
 
-    record Task(long id,int step,long version,String code,long permission,Route selection,Long prior) {}
-    record Context(Access actor,Target target,Detail detail,long author,Task task) {
+    private final LifecycleApprovals approvals;
+    record Context(Access actor,Target target,Detail detail,long author,Task task) implements LifecycleApprovals.Request {
         Entry entry() { return detail.entry(); }
-        long id() { return entry().id(); }
-        long version() { return entry().version(); }
-        LocalDate day() { return actor.date(); }
+        public long id() { return entry().id(); }
+        public long version() { return entry().version(); }
     }
 
     static ConflictException stale() {
@@ -69,9 +68,12 @@ public class TemporaryInactiveWorkflow {
 
     private Context locked(String username,long id,long version) {
         long employee=sql.query("""
-                select target_employee_id from workflow_requests where id=? and request_type='TEMPORARY_INACTIVE' for update
+                select target_employee_id from workflow_requests where id=? and request_type='TEMPORARY_INACTIVE'
                 """,(r,n)->r.getLong(1),id).stream().findFirst().orElseThrow(TemporaryInactiveQuery::missing);
         var a=lock(username,employee);
+        // A resignation can close this period. Lock the shared plan before either workflow row.
+        if (sql.queryForList("select id from workflow_requests where id=? and target_employee_id=? for update",
+                id,employee).isEmpty()) throw stale();
         sql.queryForList("select id from approval_tasks where request_id=? for update",id);
         sql.queryForList("select id from workflow_issues where request_id=? for update",id);
         return context(a,id,version);
@@ -273,34 +275,9 @@ public class TemporaryInactiveWorkflow {
                   routing_snapshot=?::jsonb,updated_by_id=?,updated_at=clock_timestamp(),version=version+1
                 where id=? and version=? and status='DRAFT' and evidence_asset_id is null
                 """,snapshot,c.actor().accountId(),c.id(),c.version())!=1) throw stale();
-        long task=open(c,1,route,reason);
+        long task=approvals.open(c,1,route,reason);
         var result=finish(c.actor(),c.id(),"SUBMITTED",reason,task,null);
         return route.candidates().isEmpty()?block(c,"NO_APPROVER"):result;
-    }
-
-    private long permissionId(String code) {
-        return sql.query("select id from permissions where code=? and active",(r,n)->r.getLong(1),code)
-                .stream().findFirst().orElseThrow(AuthorizationService::denied);
-    }
-
-    private long open(Context c,int number,Route route,String reason) {
-        Long account=route.assigned();
-        long task=sql.queryForObject("""
-                insert into approval_tasks(request_id,step_no,step_code,required_permission_id,original_approver_id,
-                  assigned_to_id,routing_business_date,assigned_at,status,updated_by_id)
-                values(?,?,?,?,?,?,?,case when ?::bigint is null then null else clock_timestamp() end,'PENDING',?)
-                returning id
-                """,Long.class,c.id(),number,route.code(),permissionId(permission(route.code())),route.original(),
-                account,c.day(),account,c.actor().accountId());
-        event(c,task,route.original(),route,reason);
-        return task;
-    }
-
-    private void event(Context c,long task,Long from,Route route,String reason) {
-        sql.update("""
-                insert into approval_routing_events(request_id,task_id,from_account_id,to_account_id,actor_id,
-                  business_date,reason,authorization_snapshot) values(?,?,?,?,?,?,?,?::jsonb)
-                """,c.id(),task,from,route.assigned(),c.actor().accountId(),c.day(),reason,json.writeValueAsString(route));
     }
 
     private Outcome reroute(Context c,String reason) {
@@ -308,12 +285,7 @@ public class TemporaryInactiveWorkflow {
         var route=routing.route(c.target(),task.code(),c.author(),task.prior(),c.day());
         if (route.candidates().isEmpty()) return block(c,"NO_APPROVER");
         if (task.selection()==null || route.equals(task.selection()) && !c.entry().blocked()) throw stale();
-        if (sql.update("""
-                update approval_tasks set assigned_to_id=?,assigned_at=case when ?::bigint is null then null else clock_timestamp() end,
-                  routing_business_date=?,updated_by_id=?,updated_at=clock_timestamp(),version=version+1
-                where id=? and status='PENDING' and version=?
-                """,route.assigned(),route.assigned(),c.day(),c.actor().accountId(),task.id(),task.version())!=1) throw stale();
-        event(c,task.id(),task.selection().assigned(),route,reason);
+        approvals.reassign(c,route,reason);
         sql.update("""
                 update workflow_issues i set state='RESOLVED',resolved_by_id=?,resolved_at=clock_timestamp(),
                     resolution_reason=?,version=version+1 where request_id=? and blocking and state='OPEN'
@@ -343,31 +315,11 @@ public class TemporaryInactiveWorkflow {
     private Outcome decision(Context c,boolean approve,String reason) {
         var a=c.actor();
         var task=c.task();
-        String permission=permission(task.code());
-        var proof=routing.proof(a,c.target(),permission);
-        var route=sql.queryForObject("select routing_snapshot::text from workflow_requests where id=?",String.class,c.id());
-        String snapshot=json.writeValueAsString(Map.of("route",json.readTree(route),"selection",task.selection(),
-                "version",c.version(),"taskVersion",task.version(),"step",task.code(),"actor",a.accountId(),
-                "day",c.day(),"proof",proof,"permission",permission,"protected",c.target().guarded()));
-        var at=sql.queryForObject("select clock_timestamp()",OffsetDateTime.class);
+        var at=approvals.recordDecision(c,approve,reason);
         String status=approve?"APPROVED":"REJECTED";
-        if (sql.update("""
-                update approval_tasks set assigned_to_id=?,assigned_at=coalesce(assigned_at,?),completed_at=?,status=?,
-                    updated_at=?,updated_by_id=?,version=version+1 where id=? and request_id=? and status='PENDING'
-                    and version=? and (assigned_to_id is null or assigned_to_id=?)
-                """,a.accountId(),at,at,status,at,a.accountId(),task.id(),c.id(),task.version(),a.accountId())!=1) throw stale();
-        sql.update("""
-                insert into approval_decisions(task_id,request_id,requester_id,request_type,target_employee_id,actor_id,
-                    decision,decided_at,business_date,reason,idempotency_key,permission_id,protected_permission_id,
-                    authority_source,authority_scope,role_grant_id,role_id,level_assignment_id,management_level,authorization_snapshot)
-                values(?,?,?,'TEMPORARY_INACTIVE',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?::jsonb)
-                """,task.id(),c.id(),c.author(),c.target().employee(),a.accountId(),approve?"APPROVE":"REJECT",
-                at,c.day(),reason,"TI:"+c.id()+":"+task.id()+":"+c.version(),task.permission(),
-                c.target().guarded()?permissionId(PersonnelChangeAccess.WRITE_PROTECTED):null,proof.source(),
-                proof.scope(),proof.grantId(),proof.roleId(),proof.assignmentId(),proof.level(),snapshot);
         boolean advance=approve && MANAGER.equals(task.code());
         Route next=advance?routing.route(c.target(),HR,c.author(),a.accountId(),c.day()):null;
-        if (advance) open(c,2,next,reason);
+        if (advance) approvals.open(c,2,next,reason);
         if (sql.update("""
                 update workflow_requests set status=?,current_step_no=?,decided_at=?,effective_date=?,updated_at=?,
                     updated_by_id=?,version=version+1 where id=? and version=? and status='PENDING' and current_step_no=?

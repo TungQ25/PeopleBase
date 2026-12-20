@@ -27,6 +27,8 @@ const routePermissions = {
   editEmployee: [{ permission: "employee.update" }],
   accounts: [{ permission: "account.view" }],
   tasks: [
+    { permission: "resignation.decide_manager", scopes: nonSelfScopes },
+    { permission: "resignation.decide_hr", scopes: organizationScope },
     { permission: "temporary_inactive.decide_manager", scopes: nonSelfScopes },
     { permission: "temporary_inactive.decide_hr", scopes: nonSelfScopes },
     { permission: "personnel_change.decide_minor", scopes: nonSelfScopes },
@@ -39,7 +41,7 @@ const routePermissions = {
   myContracts: [{ permission: "contract.view" }],
   myPayslips: [{ permission: "payslip.view_self", scopes: ["SELF"] }],
   myPerformance: [{ permission: "kpi.view" }],
-  myResignation: [{ permission: "lifecycle.view" }],
+  myResignation: [{ permission: "employee.view_self", scopes: ["SELF"] }],
   contracts: [{ permission: "contract.view", scopes: nonSelfScopes }],
   attendance: [{ permission: "attendance.view", scopes: nonSelfScopes }],
   schedules: [

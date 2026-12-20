@@ -50,6 +50,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         String path=request.getServletPath();
         if ("POST".equals(request.getMethod())) return path.equals("/api/auth/logout");
         return "GET".equals(request.getMethod()) && (path.equals("/api/auth/me") || path.equals("/api/employees/me")
+                || path.matches("/api/resignation-requests/(?:me(?:/[1-9][0-9]*)?|[1-9][0-9]*(?:/history|/completion-status|/actions)?)")
                 || path.matches("/api/temporary-inactive-requests(?:/me|/[1-9][0-9]*(?:/history|/actions)?)?")
                 || path.matches("/api/employees/[1-9][0-9]*/temporary-inactive-periods"));
     }

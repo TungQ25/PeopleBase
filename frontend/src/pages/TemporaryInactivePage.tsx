@@ -16,7 +16,7 @@ const states:Record<State,string>={
 const phases:Record<Phase,string>={
   NONE:"Chưa áp dụng",UPCOMING:"Sắp bắt đầu",DUE:"Đến ngày áp dụng",EXPIRED:"Quá ngày bắt đầu",
   ACTIVE:"Đang tạm ngừng",RETURN_DUE:"Đến ngày quay lại",RETURN_OVERDUE:"Quá ngày quay lại",
-  RETURNED:"Đã quay lại",INCONSISTENT:"Cần đối soát",
+  RETURNED:"Đã quay lại",ENDED_BY_RESIGNATION:"Kết thúc do nghỉ việc",INCONSISTENT:"Cần đối soát",
 };
 const labels:Record<Action,string>={
   edit:"Sửa bản nháp",submit:"Gửi duyệt",cancel:"Hủy đề xuất",approve:"Phê duyệt",reject:"Từ chối",
@@ -230,7 +230,7 @@ function RequestDetail({id}:{id:string}) {
       <p>Thời gian dự kiến <strong>{range(e)}</strong></p>
       {data.reason&&<p>Lý do · {data.reason}</p>}
       {data.lastWorkingDate&&<p>Ngày làm việc cuối cùng · {date(data.lastWorkingDate)}</p>}
-      {e.actualEndDate&&<p>Kết thúc thực tế {date(e.actualEndDate)} · Quay lại {date(e.returnDate)}</p>}
+      {e.actualEndDate&&<p>Kết thúc thực tế {date(e.actualEndDate)}{e.returnDate?" · Quay lại "+date(e.returnDate):""}</p>}
       <Controls detail={data} reload={reload}/>
     </section>
     {h.issues.length>0&&<section className="panel"><h2>Vấn đề cần xử lý</h2>
@@ -245,7 +245,7 @@ function RequestDetail({id}:{id:string}) {
           {actor(s.actorId)} {s.decidedAt&&time(s.decidedAt)}{s.reason&&<small>{s.reason}</small>}</p>)}
         {h.cancelledAt&&<p>Đã hủy · {time(h.cancelledAt)} {h.cancellationReason}</p>}
         {h.appliedAt&&<p>Bắt đầu tạm ngừng{actor(h.appliedBy)} · {time(h.appliedAt)}</p>}
-        {h.endedAt&&<p>Ghi nhận quay lại{actor(h.endedBy)} · {time(h.endedAt)}<small>{h.endReason}</small></p>}
+        {h.endedAt&&<p>{e.phase==="ENDED_BY_RESIGNATION"?"Kết thúc do nghỉ việc":"Ghi nhận quay lại"}{actor(h.endedBy)} · {time(h.endedAt)}<small>{h.endReason}</small></p>}
         {h.routing.length>0&&<><h3>Tuyến duyệt</h3>{h.routing.map((r,i)=>
           <p key={i}>Bước {r.step} · {r.originalActor?"#"+r.originalActor+" → ":""}{r.assignedActor?"#"+r.assignedActor:"Chưa chỉ định"}
             <small>{r.reason}{actor(r.routedBy)} · {time(r.at)}</small></p>)}</>}

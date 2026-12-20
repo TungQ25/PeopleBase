@@ -2,7 +2,7 @@ import type { EmployeeStatus } from "../types";
 import { request } from "./client";
 
 export type State = "DRAFT" | "PENDING" | "APPROVED" | "COMPLETED" | "CANCELLED" | "REJECTED";
-export type Phase = "NONE" | "UPCOMING" | "DUE" | "EXPIRED" | "ACTIVE" | "RETURN_DUE" | "RETURN_OVERDUE" | "RETURNED" | "INCONSISTENT";
+export type Phase = "NONE" | "UPCOMING" | "DUE" | "EXPIRED" | "ACTIVE" | "RETURN_DUE" | "RETURN_OVERDUE" | "RETURNED" | "ENDED_BY_RESIGNATION" | "INCONSISTENT";
 export type Action = "edit" | "submit" | "cancel" | "approve" | "reject" | "reroute" | "apply" | "return" | "early-return" | "recover" | "record-issue";
 interface Person { employeeId:number; employeeCode:string; fullName:string; employeeStatus:EmployeeStatus; department:string|null; team:string|null }
 interface Range { startDate:string; endDate:string; actualEndDate:string|null; returnDate:string|null; phase:Phase }

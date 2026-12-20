@@ -270,7 +270,7 @@ function policy() {
   const defaults=sql("select code,active,default_scope from roles where code<>'LAB_READ'").split('\n');
   check(init.roles.map(r=>[r.code,r.active?'t':'f',r.scope].join('|')).sort().join()===defaults.sort().join(),'four roles');
   const migration=sql('select version from flyway_schema_history where success order by installed_rank desc limit 1');
-  const expectedSize={'37.1':'140','37.2':'142','37.3':'147','57':'196','58':'205'}[migration];
+  const expectedSize={'37.1':'140','37.2':'142','37.3':'147','57':'196','58':'205','59':'214'}[migration];
   check(expectedSize && sql("select count(*) from permissions where active")===expectedSize,'leadership catalog');
 }
 async function commands(owner) {
