@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { active, approvedSelection, canCompareRuns, canExecute, canSubmitDecision, matches, matchesDecisionReceipt } from "../src/pages/payroll/runModel.ts";
 import { signed } from "../src/pages/payroll/model.ts";
 import { gatesForIssue, issueActions, issueQuery } from "../src/pages/payroll/issueModel.ts";
+import { publicationLabel, samePayslip } from "../src/pages/payroll/payslipManagement.ts";
 const h = {
   periodId: 1,
   status: "INPUT_LOCKED",
@@ -108,4 +109,17 @@ test("handover belongs to the selected approved version and its sealed snapshot"
   assert.equal(approvedSelection(header, { ...selected, snapshotId: 8 }), false);
   assert.equal(approvedSelection(header, { ...selected, selected: false }), false);
   assert.equal(approvedSelection(header, { ...selected, status: "SUPERSEDED" }), false);
+});
+
+test("managed detail stays bound to the selected payslip, employee and snapshot version", () => {
+  const row = { payslipId: 1, employeeId: 2, periodId: 3, runId: 4, runVersion: 5, snapshotVersion: 6,
+    runStatus: "APPROVED", selected: true, complete: true };
+  assert.ok(samePayslip(row, { ...row }));
+  for (const change of [{ employeeId: 1 }, { periodId: 2 }, { runId: 3 }, { runVersion: 4 },
+    { snapshotVersion: 5 }, { runStatus: "SUPERSEDED" }, { selected: false }, { complete: false }]) {
+    assert.equal(samePayslip(row, { ...row, ...change }), false);
+  }
+  assert.equal(publicationLabel({ version: row, latestDocument: null }), "Chưa phát hành");
+  assert.equal(publicationLabel({ version: row, latestDocument: { operation: "WITHDRAW" } }), "Đã thu hồi");
+  assert.equal(publicationLabel({ version: { ...row, runStatus: "CALCULATED" }, latestDocument: null }), "Phiếu nội bộ");
 });

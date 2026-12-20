@@ -4,6 +4,8 @@ import com.peoplebase.api.common.exception.*;
 import com.peoplebase.api.payroll.dto.PayrollPayslipDtos.*;
 import com.peoplebase.api.payroll.dto.PayrollRunDtos.SalarySegment;
 import com.peoplebase.api.payroll.dto.PayrollRunDtos.WorkSummary;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.LocalDate;
 import java.util.*;
 import lombok.RequiredArgsConstructor;
@@ -34,10 +36,44 @@ public class PayrollPayslipStore {
                         and exists(select from payroll_payslip_document_events e
                                    where e.payslip_id=s.id and e.operation='PUBLISH')))
                 order by r.version_no desc limit ?
-                """,(rs,n)->new Version(rs.getLong(1),rs.getLong(2),rs.getString(3),rs.getLong(4),rs.getLong(5),rs.getInt(6),rs.getInt(7),
-                    rs.getString(8),rs.getBoolean(9),rs.getBoolean(10),rs.getObject(11,java.time.LocalDate.class),
-                    rs.getObject(12,java.time.LocalDate.class),rs.getObject(13,java.time.LocalDate.class),rs.getBigDecimal(14),
-                    rs.getBigDecimal(15),rs.getBigDecimal(16)),period,employee,version,version,before,before,publishedOnly,limit);
+                """,(rs,n)->version(rs),period,employee,version,version,before,before,publishedOnly,limit);
+    }
+    private Version version(ResultSet rs) throws SQLException {
+        return new Version(rs.getLong(1),rs.getLong(2),rs.getString(3),rs.getLong(4),rs.getLong(5),rs.getInt(6),rs.getInt(7),
+                rs.getString(8),rs.getBoolean(9),rs.getBoolean(10),rs.getObject(11,LocalDate.class),rs.getObject(12,LocalDate.class),
+                rs.getObject(13,LocalDate.class),rs.getBigDecimal(14),rs.getBigDecimal(15),rs.getBigDecimal(16));
+    }
+    public List<Long> employees(long period) {
+        return jdbc.queryForList("select distinct employee_id from payroll_payslips where period_id=? order by employee_id",Long.class,period);
+    }
+
+    public List<ManagedVersion> management(long period,Collection<Long> employees,Long before,int limit) {
+        if (employees.isEmpty()) return List.of();
+        return jdbc.query("""
+                select s.id,p.id,p.code,s.employee_id,r.id,r.version_no,x.version_no,r.status,p.selected_run_id=r.id,
+                    (r.workflow_version=1 and c.run_id is not null),p.start_date,p.end_date,s.original_due_date,
+                    s.gross_amount,s.deduction_amount,s.net_amount,e.revision_no,e.operation,e.template_version,e.recorded_at,e.actor_id,
+                    o.outstanding_amount,o.settlement_status
+                from payroll_payslips s join payroll_runs r on r.id=s.run_id join payroll_periods p on p.id=s.period_id
+                join payroll_source_snapshots x on x.id=s.snapshot_id left join payroll_calculation_receipts c on c.run_id=r.id
+                left join lateral (select revision_no,operation,template_version,recorded_at,actor_id
+                    from payroll_payslip_document_events where payslip_id=s.id order by revision_no desc limit 1) e on true
+                left join payroll_outstanding_salaries o on o.payslip_id=s.id and r.status='APPROVED'
+                where p.id=? and s.employee_id=any(?) and (?::bigint is null or s.id<?)
+                order by s.id desc limit ?
+                """, ps -> {
+            ps.setLong(1,period);
+            ps.setArray(2,ps.getConnection().createArrayOf("bigint",employees.toArray(Long[]::new)));
+            ps.setObject(3,before);
+            ps.setObject(4,before);
+            ps.setInt(5,limit);
+        }, (rs,n) -> {
+            var v=version(rs);
+            var doc=rs.getObject(17,Integer.class)==null?null:new Document(v.payslipId(),rs.getInt(17),
+                    rs.getString(18),rs.getString(19),rs.getTimestamp(20).toInstant(),rs.getLong(21));
+            var settlement=rs.getString(23)==null?null:new Settlement(rs.getBigDecimal(22),rs.getString(23));
+            return new ManagedVersion(v,doc,settlement);
+        });
     }
     public Version version(long period,long employee,int version) {
         return versions(period,employee,version,null,1).stream().findFirst()
@@ -62,7 +98,12 @@ public class PayrollPayslipStore {
     }
     public Detail detail(Version v) {
         if(!v.complete()) throw new ConflictException("Phiếu lương cũ thiếu kết quả đầy đủ cần đối soát trước khi sử dụng.");
-        var segments = calculationSegments(v).stream().map(row -> new Segment(row.from(), row.toExclusive(),
+        return detail(v,calculationSegments(v));
+    }
+
+    public Detail detail(Version v,List<SalarySegment> salarySegments) {
+        if(!v.complete()) throw new ConflictException("Phiếu lương cũ thiếu kết quả đầy đủ cần đối soát trước khi sử dụng.");
+        var segments = salarySegments.stream().map(row -> new Segment(row.from(), row.toExclusive(),
                 row.standardMinutes(), row.payableMinutes(), row.amount())).toList();
         var credits=jdbc.query("""
                 select work_date,slot,standard_minutes,payable_normal_minutes,reason_code from payroll_run_work_credits

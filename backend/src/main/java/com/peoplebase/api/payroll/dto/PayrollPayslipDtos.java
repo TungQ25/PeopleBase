@@ -12,6 +12,11 @@ public final class PayrollPayslipDtos {
                           LocalDate periodStart,LocalDate periodEnd,LocalDate originalDueDate,
                           BigDecimal gross,BigDecimal deductions,BigDecimal net) {}
     public record History(List<Version> items,Integer nextBeforeRunVersion) {}
+    public record ManagedVersion(Version version,Document latestDocument,Settlement settlement) {}
+    public record ManagementPage(long periodId,List<ManagedVersion> items,Long nextBeforeId) {}
+    public enum PublicationReadiness { UNAPPROVED, NOT_SELECTED, MISSING_PERMISSION, ALREADY_PUBLISHED, READY }
+    public record ManagementDetail(Detail payslip,List<PayrollRunDtos.SalarySegment> salarySegments,
+                                   Document latestDocument,PublicationReadiness publicationReadiness) {}
     public record Line(long id,String component,String direction,BigDecimal amount,long sourceReferenceId,
                        String sourceKind,BigDecimal quantity,BigDecimal rate,BigDecimal multiplier,String formula) {}
     public record Segment(LocalDate from,LocalDate toExclusive,int standardMinutes,int payableMinutes,BigDecimal amount) {}

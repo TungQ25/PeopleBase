@@ -4553,6 +4553,12 @@ class ManualAttendanceIntegrationTests {
         long secondSlip=id("select id from payroll_payslips where employee_id=? and period_id=?",second,period);
         mvc.perform(get("/api/me/payslips/"+secondSlip).with(user(firstAccount))).andExpect(status().isNotFound());
         jdbc.update("update employee_assignments set management_level='CEO',department_id=null,team_id=null where employee_id=?",first);
+        String management="/api/payroll/periods/"+period+"/payslips";
+        mvc.perform(get(management).with(user(reporter)).param("purpose","Review scoped list").param("limit","1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].version.employeeId").value(second))
+                .andExpect(jsonPath("$.nextBeforeId").doesNotExist());
+        mvc.perform(get(management).with(user(reporter)).param("purpose","Review protected target").param("employeeId",Long.toString(first)))
+                .andExpect(status().isForbidden());
         grant(reporter,"ORGANIZATION","payroll.view_protected"); grant(reporter,"ORGANIZATION","overtime.view");
         long reference=id("select source_reference_id from payroll_items where employee_id=? and component_code='OVERTIME_PAY'",first);
         String source="/api/payroll/periods/"+period+"/employees/"+first+"/payslips/1/sources/"+reference;
@@ -4565,6 +4571,10 @@ class ManualAttendanceIntegrationTests {
     private void exerciseEmployeePayslip(long period,long employee,String ownAccount,String other) throws Exception {
         long slip=id("select id from payroll_payslips where employee_id=? and period_id=?",employee,period);
         String history = publishedHistoryPath(period, employee);
+        String managed="/api/payroll/periods/"+period+"/payslips/"+employee+"/versions/1";
+        mvc.perform(get(managed).with(user(OWNER)).param("purpose","Verify approved selection"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.publicationReadiness").value("READY"))
+                .andExpect(jsonPath("$.payslip.version.payslipId").value(slip));
         mvc.perform(get(history).param("purpose", "Check unpublished")).andExpect(status().isUnauthorized());
         mvc.perform(get(history).with(user(OWNER)).param("purpose", "Check unpublished")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.items").isEmpty());
@@ -4589,6 +4599,9 @@ class ManualAttendanceIntegrationTests {
         mvc.perform(get(history + "/1").with(user(other)).param("purpose", "Check staff scope"))
                 .andExpect(status().isForbidden());
         grant(other, "ORGANIZATION", "payroll.view_payslip");
+        mvc.perform(get(managed).with(user(other)).param("purpose","Inspect with view grant"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.publicationReadiness").value("MISSING_PERMISSION"))
+                .andExpect(jsonPath("$.latestDocument.operation").value("PUBLISH"));
         mvc.perform(get(history).with(user(other)).param("purpose", "Historical publication review"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].payslipId").value(slip))
                 .andExpect(jsonPath("$.items[0].latestDocument.operation").value("PUBLISH"))
@@ -4616,6 +4629,9 @@ class ManualAttendanceIntegrationTests {
                 .andExpect(status().isOk()).andExpect(content().string(org.hamcrest.Matchers.containsString("Bản hiển thị: 2")));
         payslipPublications.change(period,employee,1,new com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Publish(UUID.randomUUID(),2,
                 com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Operation.WITHDRAW,"Withdraw display"),OWNER);
+        mvc.perform(get(managed).with(user(OWNER)).param("purpose","Verify recorded withdrawal"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.latestDocument.operation").value("WITHDRAW"))
+                .andExpect(jsonPath("$.publicationReadiness").value("READY"));
         mvc.perform(get(history + "/1").with(user(other)).param("purpose", "Historical withdrawal review")
                         .param("beforeDocumentRevision", "3"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.version.latestDocument.operation").value("WITHDRAW"))
@@ -5282,12 +5298,17 @@ class ManualAttendanceIntegrationTests {
         }
         if(mode.equals("M03_DETAIL") || mode.equals("M03_REPORT")) {
             String detailPath="/api/payroll/periods/"+period+"/employees/"+employee+"/payslips/1";
+            String management="/api/payroll/periods/"+period+"/payslips";
             mvc.perform(get(detailPath).param("purpose","Review")).andExpect(status().isUnauthorized());
             grant(approver,"ORGANIZATION","payroll.view");
             mvc.perform(get(detailPath).param("purpose","Review").with(user(approver))).andExpect(status().isForbidden());
             grant(approver,"SELF","payroll.view_payslip");
             mvc.perform(get(detailPath).param("purpose","Review").with(user(approver))).andExpect(status().isForbidden());
+            mvc.perform(get(management).param("purpose","Review").with(user(approver))).andExpect(status().isForbidden());
             grant(approver,"ORGANIZATION","payroll.view_payslip");
+            mvc.perform(get(management+"/"+employee+"/versions/1").param("purpose","Review draft").with(user(approver)))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.publicationReadiness").value("UNAPPROVED"))
+                    .andExpect(jsonPath("$.salarySegments[0].monthlySalary").value(5760000));
             var slip=payslipQueries.detail(period,employee,1,"Inspect computed version",approver);
             assertThat(slip.version().selected()).isFalse(); assertThat(slip.settlement()).isNull();
             assertThat(slip.standardMinutes()).isEqualTo(5760); assertThat(slip.payableMinutes()).isEqualTo(479);
@@ -5304,6 +5325,12 @@ class ManualAttendanceIntegrationTests {
             var history=payslipQueries.history(period,employee,null,1,"Review history",approver);
             assertThat(history.items()).singleElement().satisfies(v->assertThat(v.runVersion()).isEqualTo(2));
             assertThat(history.nextBeforeRunVersion()).isEqualTo(2);
+            long cursor=history.items().getFirst().payslipId();
+            mvc.perform(get(management).with(user(approver)).param("purpose","Review roster").param("limit","1"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].version.runVersion").value(2))
+                    .andExpect(jsonPath("$.nextBeforeId").value(cursor));
+            mvc.perform(get(management).with(user(approver)).param("purpose","Review older results").param("beforeId",Long.toString(cursor)))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].version.runStatus").value("SUPERSEDED"));
             assertThat(payslipQueries.history(period,employee,2,1,"Previous",approver).items()).singleElement()
                     .satisfies(v->assertThat(v.runStatus()).isEqualTo("SUPERSEDED"));
             assertThat(payslipQueries.detail(period,employee,1,"Retained",approver).items()).isEqualTo(slip.items());
@@ -5313,7 +5340,8 @@ class ManualAttendanceIntegrationTests {
                     payrollDecision(id("select id from user_accounts where username=?",approver))),approver);
             var approved=payslipQueries.detail(period,employee,2,"Official",approver);
             assertThat(approved.version().selected()).isTrue(); assertThat(approved.settlement().outstanding()).isEqualByComparingTo("719000");
-            assertThat(count("select count(*) from audit_logs where action='PAYSLIP_VIEW'")).isEqualTo(3);
+            assertThat(count("select count(*) from audit_logs where action='PAYSLIP_VIEW'")).isEqualTo(4);
+            assertThat(count("select count(*) from audit_logs where action='PAYSLIP_VIEW' and after_data->'values'->>'view'='management'")).isOne();
             mvc.perform(get(detailPath).with(user(approver))).andExpect(status().isBadRequest());
             if(mode.equals("M03_REPORT")) exercisePayrollReport(period,employee,approver);
             return;
