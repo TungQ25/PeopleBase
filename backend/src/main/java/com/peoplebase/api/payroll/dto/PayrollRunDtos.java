@@ -31,7 +31,9 @@ public final class PayrollRunDtos {
                              BigDecimal grossDelta,BigDecimal deductionDelta,BigDecimal netDelta) {}
     public record Item(long employeeId,String component,String direction,BigDecimal amount,long sourceReferenceId,String sourceKind,
                        BigDecimal quantity,BigDecimal rate,BigDecimal multiplier,String formula) {}
-    public record Detail(Period period,Run run,List<Employee> employees,List<Event> events,List<Difference> differences,List<Item> items) {}
+    public record RunReference(long id, int version, String status) {}
+    public record Detail(Period period,Run run,List<Employee> employees,List<Event> events,List<Difference> differences,
+                         List<Item> items, RunReference previousRun, Long blockingIssueCount) {}
     public record Receipt(long periodId,String status,long revision,Long runId,Integer runVersion,
                           Long snapshotId,Integer snapshotVersion,boolean accepted,String blocker) {}
 }

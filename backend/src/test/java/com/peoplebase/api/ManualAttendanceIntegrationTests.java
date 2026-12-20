@@ -5161,6 +5161,8 @@ class ManualAttendanceIntegrationTests {
         var detail=payrollRuns.detail(period,1,OWNER);
         assertThat(detail.period().currentRunId()).isEqualTo(result.runId());
         assertThat(detail.run().complete()).isTrue(); assertThat(detail.run().workflowVersion()).isEqualTo(1);
+        assertThat(detail.previousRun()).isNull();
+        assertThat(detail.blockingIssueCount()).isEqualTo(pit >= 719000 ? 1L : 0L);
         assertThat(detail.run().net()).isEqualByComparingTo(BigDecimal.valueOf(719000-pit));
         assertThat(count("select count(*) from payroll_run_commands")).isOne();
         assertThat(count("select count(*) from audit_logs where action='PAYROLL_RUN_EXECUTE'")).isOne();
@@ -5511,6 +5513,11 @@ class ManualAttendanceIntegrationTests {
             assertThat(next.runVersion()).isEqualTo(2); assertThat(next.revision()).isEqualTo(3);
             var detail2=payrollRuns.detail(period,2,OWNER);
             assertThat(detail2.run().net()).isEqualByComparingTo("718990");
+            assertThat(detail2.previousRun().id()).isEqualTo(result.runId());
+            assertThat(detail2.previousRun().version()).isOne();
+            assertThat(detail2.previousRun().status()).isEqualTo("SUPERSEDED");
+            assertThat(detail2.blockingIssueCount()).isZero();
+            assertThat(payrollRuns.detail(period,1,OWNER).blockingIssueCount()).isNull();
             assertThat(detail2.differences()).singleElement().satisfies(d->{
                 assertThat(d.netDelta()).isEqualByComparingTo("-10"); assertThat(d.deductionDelta()).isEqualByComparingTo("10");
             });
@@ -5598,6 +5605,8 @@ class ManualAttendanceIntegrationTests {
         mvc.perform(get(path).with(user(actor))).andExpect(status().isOk()).andExpect(jsonPath("$.items[0].workflowVersion").value(0))
                 .andExpect(jsonPath("$.items[0].complete").value(false)).andExpect(jsonPath("$.period.currentRunId").doesNotExist());
         mvc.perform(get(path+"/1").with(user(actor))).andExpect(status().isOk()).andExpect(jsonPath("$.employees[0].net").value(5));
+        mvc.perform(get(path+"/1").with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.blockingIssueCount").doesNotExist());
         mvc.perform(get(path+"?limit=101").with(user(actor))).andExpect(status().isBadRequest());
         mvc.perform(get(path+"/2").with(user(actor))).andExpect(status().isNotFound());
         assertThatThrownBy(()->jdbc.update("update payroll_runs set workflow_version=1 where id=?",run))

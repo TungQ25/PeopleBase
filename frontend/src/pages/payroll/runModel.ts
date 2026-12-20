@@ -8,7 +8,7 @@ export type Header = {
   snapshotVersion: number | null;
   latestRunVersion: number | null;
 };
-export type Totals = { gross: number; deductions: number; net: number };
+export type Totals = { gross: number | null; deductions: number | null; net: number | null };
 export type Run = Totals & {
   id: number;
   version: number;
@@ -30,6 +30,27 @@ export type History = {
   items: Run[];
   nextBeforeVersion: number | null;
 };
+export type RunReference = Pick<Run, "id" | "version" | "status">;
+
+export function defaultRun(history: History) {
+  const { selectedRunId, currentRunId } = history.period;
+  return history.items.find((run) => run.id === selectedRunId)
+    ?? history.items.find((run) => run.id === currentRunId)
+    ?? history.items[0];
+}
+
+export function sameRunReview(header: Header, row: Run, detail: { period: Header; run: Run }) {
+  return detail.period.periodId === header.periodId
+    && detail.period.status === header.status
+    && detail.period.revision === header.revision
+    && detail.period.currentRunId === header.currentRunId
+    && detail.period.selectedRunId === header.selectedRunId
+    && detail.run.id === row.id
+    && detail.run.version === row.version
+    && detail.run.snapshotId === row.snapshotId
+    && detail.run.snapshotVersion === row.snapshotVersion
+    && detail.run.status === row.status;
+}
 export type Item = {
   employeeId: number;
   component: string;

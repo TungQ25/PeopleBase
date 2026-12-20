@@ -10,6 +10,29 @@ import {
 } from "../src/pages/payroll/model.ts";
 import { postLoginPath } from "../src/routes/navigation.ts";
 import { readinessChecklist } from "../src/pages/payroll/readiness.ts";
+import { defaultRun, sameRunReview } from "../src/pages/payroll/runModel.ts";
+
+test("run overview prioritizes the payroll selection and falls back on a page of history", () => {
+  const current = { id: 9, version: 3 };
+  const selected = { id: 8, version: 2 };
+  const older = { id: 7, version: 1 };
+  const period = { selectedRunId: 8, currentRunId: 9 };
+  assert.equal(defaultRun({ period, items: [current, selected] }), selected);
+  assert.equal(defaultRun({ period, items: [current] }), current);
+  assert.equal(defaultRun({ period, items: [older] }), older);
+  assert.equal(defaultRun({ period, items: [] }), undefined);
+});
+test("run review rejects mismatched period, revision, run and pinned source", () => {
+  const period = { periodId: 3, status: "CALCULATED", revision: 3, currentRunId: 9, selectedRunId: null };
+  const run = { id: 8, version: 2, snapshotId: 4, snapshotVersion: 2, status: "SUPERSEDED" };
+  assert.equal(sameRunReview(period, run, { period, run }), true);
+  for (const patch of [{ periodId: 2 }, { revision: 4 }, { selectedRunId: 9 }, { status: "IN_REVIEW" }]) {
+    assert.equal(sameRunReview(period, run, { period: { ...period, ...patch }, run }), false);
+  }
+  for (const patch of [{ id: 9 }, { version: 3 }, { snapshotId: 5 }, { snapshotVersion: 1 }]) {
+    assert.equal(sameRunReview(period, run, { period, run: { ...run, ...patch } }), false);
+  }
+});
 import { inspectInputTransition, matchesInputReceipt } from "../src/pages/payroll/inputTransitionModel.ts";
 import { canReviewWorkDecision, decisionNumber, exactOvertimeSource, sourceMoney } from "../src/pages/payroll/sourceReviewModel.ts";
 
