@@ -8,6 +8,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.support.SqlArrayValue;
 import org.springframework.stereotype.Repository;
 
 @Repository
@@ -29,10 +30,44 @@ public class PayrollInputQueryStore {
                        entered_by_id,entered_at,confirmed,confirmed_by_id,confirmed_at
                 from payroll_deduction_inputs where period_id=? and employee_id=?
                 order by version_no desc
-                """ + (latestOnly ? " limit 1" : ""), (rs, n) -> new Deduction(rs.getInt("version_no"),
-                rs.getObject("import_batch_id", Long.class), rs.getBigDecimal("bhxh_amount"),
-                rs.getBigDecimal("bhyt_amount"), rs.getBigDecimal("bhtn_amount"), rs.getBigDecimal("pit_amount"),
-                rs.getString("source_note"), decision(rs)), period, employee);
+                """ + (latestOnly ? " limit 1" : ""), (rs, n) -> deduction(rs), period, employee);
+    }
+
+    private static Deduction deduction(ResultSet rs) throws SQLException {
+        return new Deduction(rs.getInt("version_no"), rs.getObject("import_batch_id", Long.class),
+                rs.getBigDecimal("bhxh_amount"), rs.getBigDecimal("bhyt_amount"),
+                rs.getBigDecimal("bhtn_amount"), rs.getBigDecimal("pit_amount"), rs.getString("source_note"),
+                decision(rs));
+    }
+
+    public List<Long> deductionEmployees(long period) {
+        return jdbc.queryForList("""
+                select distinct employee_id from payroll_deduction_inputs where period_id=?
+                """, Long.class, period);
+    }
+
+    public List<DeductionRow> latest(long period, List<Long> visible) {
+        if (visible.isEmpty()) return List.of();
+        return jdbc.query("""
+                select distinct on (employee_id) employee_id,version_no,import_batch_id,
+                       bhxh_amount,bhyt_amount,bhtn_amount,pit_amount,source_note,
+                       entered_by_id,entered_at,confirmed,confirmed_by_id,confirmed_at
+                from payroll_deduction_inputs where period_id=? and employee_id=any(?)
+                order by employee_id,version_no desc
+                """, (rs, n) -> new DeductionRow(rs.getLong("employee_id"), deduction(rs)),
+                period, new SqlArrayValue("int8", visible.toArray()));
+    }
+
+    // No file metadata or batch note here. Their scope can extend beyond the accepted rows.
+    public List<Batch> batches(long period, List<Long> visible, Long before, int limit) {
+        if (visible.isEmpty()) return List.of();
+        return jdbc.query("""
+                select b.id,b.imported_by_id,b.imported_at,count(*) from payroll_deduction_import_batches b
+                join payroll_deduction_inputs d on d.import_batch_id=b.id and d.period_id=b.period_id
+                where b.period_id=? and d.employee_id=any(?) and (?::bigint is null or b.id<?)
+                group by b.id order by b.id desc limit ?
+                """, (rs, n) -> new Batch(rs.getLong(1), rs.getLong(2), rs.getTimestamp(3).toInstant(),
+                rs.getLong(4)), period, new SqlArrayValue("int8", visible.toArray()), before, before, limit);
     }
 
     public List<ManualItem> manual(long period, long employee) {

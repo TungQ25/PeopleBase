@@ -3,7 +3,6 @@ import { useSearchParams } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
 import { PageHeader, Alert, EmptyState, TableScroll } from "../../components/Common";
 import { DateTimeField } from "../../components/DateTimeField";
-import { Import } from "./Import";
 import { Snapshots } from "./Snapshots";
 import { Sources } from "./Sources";
 import { Payslips } from "./Payslips";
@@ -147,6 +146,9 @@ function List() {
         <Detail
           key={period.id}
           ctx={{ period, path: url + "/" + period.id, done }}
+          inputsOpen={opening === "inputs"}
+          periods={data ?? []}
+          selectInputPeriod={(periodId) => setParams({ periodId: String(periodId), tab: "inputs" })}
           overtime={period.id === linkedPeriod && linkedEmployee && linkedDetail
             ? { employee:linkedEmployee,detail:linkedDetail,reconcile:opening === "ot-reconcile" } : undefined}
         />
@@ -164,20 +166,26 @@ function List() {
     </div>
   );
 }
-function Detail({ ctx, overtime }: { ctx: Context; overtime?: { employee: number; detail: number; reconcile: boolean } }) {
+function Detail({ ctx, inputsOpen, periods, selectInputPeriod, overtime }: {
+  ctx: Context;
+  inputsOpen: boolean;
+  periods: Period[];
+  selectInputPeriod: (id: number) => void;
+  overtime?: { employee: number; detail: number; reconcile: boolean };
+}) {
   const r = ctx.period;
   const { can } = useAuth();
-  const [tab, choose] = useState(overtime ? (overtime.reconcile ? "Tính lương" : "Nguồn dữ liệu") : "Thông tin");
+  const canOpenInputs = can("payroll.view_input", nonSelfScopes)
+    || (r.status === "OPEN" && can("payroll.import_input", nonSelfScopes));
+  const [tab, choose] = useState(overtime ? (overtime.reconcile ? "Tính lương" : "Nguồn dữ liệu")
+    : inputsOpen && canOpenInputs ? "Đầu vào" : "Thông tin");
   const tabs = [
     "Thông tin",
     "Nguồn dữ liệu",
     "Bản chụp",
     "Tính lương",
     ...(can("payroll.view_payslip", nonSelfScopes) ? ["Phiếu lương"] : []),
-    ...(r.status === "OPEN" && can("payroll.import_input", nonSelfScopes)
-      ? ["Nhập Excel"]
-      : []),
-    ...(can("payroll.view_input", nonSelfScopes) ? ["Đầu vào"] : []),
+    ...(canOpenInputs ? ["Đầu vào"] : []),
   ];
   return (
     <section className="panel ws-panel">
@@ -217,14 +225,13 @@ function Detail({ ctx, overtime }: { ctx: Context; overtime?: { employee: number
         ))}
       </nav>
       {tab === "Thông tin" && <Overview ctx={ctx} reviewInputs={() => choose("Nguồn dữ liệu")} />}
-      {tab === "Nhập Excel" && <Import ctx={ctx} />}
       {tab === "Nguồn dữ liệu" && <Sources ctx={ctx} overtime={overtime} showSnapshots={() => choose("Bản chụp")} />}
       {tab === "Bản chụp" && <Snapshots ctx={ctx} />}
       {tab === "Phiếu lương" && can("payroll.view_payslip", nonSelfScopes) && (
         <Payslips ctx={ctx} />
       )}
       {tab === "Tính lương" && <Runs ctx={ctx} reconciliationEmployee={overtime?.reconcile ? overtime.employee : undefined} />}
-      {tab === "Đầu vào" && <Inputs ctx={ctx} />}
+      {tab === "Đầu vào" && canOpenInputs && <Inputs ctx={ctx} periods={periods} selectPeriod={selectInputPeriod} />}
     </section>
   );
 }

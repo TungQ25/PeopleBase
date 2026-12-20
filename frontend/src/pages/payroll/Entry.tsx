@@ -6,11 +6,15 @@ export function Entry({
   children,
   submit,
   close,
+  submitLabel = "Xác nhận",
+  containerClassName,
 }: {
   title: string;
   children: ReactNode;
   submit: (f: FormData) => Promise<void>;
   close: () => void;
+  submitLabel?: string;
+  containerClassName?: string;
 }) {
   const [busy, set] = useState(false),
     [error, fail] = useState(""),
@@ -19,7 +23,7 @@ export function Entry({
     if (!pending.current) close();
   };
   return (
-    <Modal title={title} onClose={cancel}>
+    <Modal title={title} onClose={cancel} containerClassName={containerClassName}>
       <form
         className="am-detail"
         onSubmit={async (e) => {
@@ -54,7 +58,7 @@ export function Entry({
             Đóng
           </button>
           <button className="button button-primary" disabled={busy}>
-            {busy ? "Đang xử lý…" : "Xác nhận"}
+            {busy ? "Đang xử lý…" : submitLabel}
           </button>
         </div>
       </form>

@@ -26,6 +26,12 @@ public final class PayrollInputDtos {
     public record History(long periodId, long employeeId, List<Deduction> deductions, List<ManualItem> manual,
                           List<InputEvent> events) {}
 
+    public record DeductionRow(long employeeId, Deduction deduction) {}
+    public record DeductionRegister(long confirmed, long pending, List<DeductionRow> items,
+                                    Long nextAfterEmployeeId) {}
+    public record Batch(long id, long importedById, Instant importedAt, long visibleRows) {}
+    public record BatchHistory(List<Batch> items, Long nextBeforeBatchId) {}
+
     public record ConfirmInput(@NotNull @Positive Long employeeId,
                                @NotNull @AssertTrue Boolean sourceVerified,
                                @NotNull Boolean acknowledgeZero) {

@@ -1,6 +1,7 @@
 package com.peoplebase.api.payroll.service;
 
 import com.peoplebase.api.auth.service.AuthorizationService;
+import com.peoplebase.api.auth.service.AuthorizationService.Access;
 import com.peoplebase.api.auth.service.WorkflowGrantResolver;
 import com.peoplebase.api.auth.service.WorkflowGrantResolver.Proof;
 import com.peoplebase.api.common.exception.BusinessRuleException;
@@ -11,6 +12,7 @@ import com.peoplebase.api.payroll.repository.PayrollInputStore.Period;
 import com.peoplebase.api.payroll.repository.PayrollPeriodMetadataStore;
 import java.util.*;
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -42,6 +44,22 @@ public class PayrollInputFoundation {
         return resolve(username, Action.VIEW, period, targets);
     }
 
+    List<Long> visibleEmployees(String username, long periodId, Collection<Long> candidates) {
+        var actor = auth.access(username);
+        if (!actor.has(Action.VIEW.permission)) throw AuthorizationService.denied();
+        var period = inputs.period(periodId);
+        var visible = new ArrayList<Long>();
+        for (long employee : candidates) {
+            try {
+                authorize(actor, Action.VIEW, period, List.of(employee));
+                visible.add(employee);
+            } catch (AccessDeniedException denied) {
+                // An organization-wide list contains only individually authorized targets.
+            }
+        }
+        return visible;
+    }
+
     public Authority lock(String username, Action action, long period, Collection<Long> targets) {
         if (action == null || action == Action.VIEW) throw AuthorizationService.denied();
         return resolve(username, action, period, targets);
@@ -65,6 +83,10 @@ public class PayrollInputFoundation {
         var period = inputs.period(periodId);
         var current = write ? auth.access(username) : actor;
         if (!actor.accountId().equals(current.accountId())) throw AuthorizationService.denied();
+        return authorize(current, action, period, ids);
+    }
+
+    private Authority authorize(Access current, Action action, Period period, List<Long> ids) {
         var checks = new ArrayList<AuthorizationService.EmployeeAccess>();
         for (long id : ids) {
             var dates = new TreeSet<>(scope.boundaries(id, period.start(), period.end().plusDays(1)));
@@ -75,7 +97,8 @@ public class PayrollInputFoundation {
         var grant = grants.scopedRole(current, action.permission, checks);
         var sensitive = checks.stream().filter(AuthorizationService.EmployeeAccess::protectedTarget).toList();
         var extra = sensitive.isEmpty() ? null : grants.scopedRole(current,
-                write ? CompensationFoundation.UPDATE_PROTECTED : CompensationFoundation.VIEW_PROTECTED, sensitive);
+                action == Action.VIEW ? CompensationFoundation.VIEW_PROTECTED : CompensationFoundation.UPDATE_PROTECTED,
+                sensitive);
         return new Authority(current.accountId(), action, period, ids, grant, extra);
     }
 

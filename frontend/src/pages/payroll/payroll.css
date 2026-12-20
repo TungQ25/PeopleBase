@@ -40,6 +40,8 @@
 .pr .pr-source-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .pr-source-filter { max-width: 320px; }
 .pr-source-cards code { word-break: break-all; }
+.pr-deduction-columns { display: block; overflow-wrap: anywhere; }
+.pr-deduction-filters .ws-tools { margin: 0; }
 @media (max-width: 780px) {
   .pr-period-cards, .pr-period-facts, .pr-period-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

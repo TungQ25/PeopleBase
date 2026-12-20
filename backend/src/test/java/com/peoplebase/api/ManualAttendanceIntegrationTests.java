@@ -3663,6 +3663,15 @@ class ManualAttendanceIntegrationTests {
                 .andExpect(jsonPath("$.errors[2].code").value("DUPLICATE_EMPLOYEE"))
                 .andExpect(jsonPath("$.errors[3].code").value("INVALID_EMPLOYEE_CODE"))
                 .andExpect(jsonPath("$.errors[4].code").value("INELIGIBLE"));
+        String batches = "/api/payroll/periods/" + period + "/inputs/deductions/batches";
+        mvc.perform(get(batches).with(user(actor))).andExpect(status().isForbidden());
+        grant(actor, "ORGANIZATION", PayrollInputFoundation.Action.VIEW.permission);
+        var listed = mvc.perform(get(batches).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].visibleRows").value(1))
+                .andExpect(jsonPath("$.items[0].importedById").value(account))
+                .andReturn().getResponse().getContentAsString();
+        assertThat(listed).doesNotContain("Batch statement", "fileAssetId", "storageKey", "sha256", "idempotencyKey");
         assertThat(count("""
                 select count(*) from payroll_deduction_inputs d join payroll_deduction_import_batches b
                     on d.import_batch_id=b.id where b.period_id=? and b.file_asset_id=? and b.imported_by_id=?
@@ -4094,6 +4103,16 @@ class ManualAttendanceIntegrationTests {
         payrollInputs.enterDeductions(period, new EnterDeductions(employee, 1, BigDecimal.ONE, BigDecimal.ONE,
                 BigDecimal.TEN, BigDecimal.TEN, "Corrected"), OWNER);
         payrollInputs.enterDeductions(period, deductionEntry(other, 0, "Other confidential note"), OWNER);
+        mvc.perform(get(path + "/deductions").param("limit", "1").with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.confirmed").value(0)).andExpect(jsonPath("$.pending").value(2))
+                .andExpect(jsonPath("$.items[0].employeeId").value(employee))
+                .andExpect(jsonPath("$.items[0].deduction.versionNo").value(2))
+                .andExpect(jsonPath("$.nextAfterEmployeeId").value(employee));
+        mvc.perform(get(path + "/deductions").param("confirmed", "true").with(user(actor)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(0));
+        mvc.perform(get(path + "/deductions").param("afterEmployeeId", emp).with(user(actor)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].employeeId").value(other))
+                .andExpect(jsonPath("$.nextAfterEmployeeId").doesNotExist());
         long manual = payrollInputs.enterManual(period, new EnterManual(employee, "PROJECT_BONUS", BigDecimal.TEN,
                 "Project", null, "private-source-key"), OWNER).id();
         inputConfirmations.manual(period, manual, confirm, OWNER);
@@ -4144,7 +4163,13 @@ class ManualAttendanceIntegrationTests {
         for (String url : List.of(path, path + "/history"))
             mvc.perform(get(url).param("employeeId", Long.toString(employee)).with(user(actor)))
                     .andExpect(status().isForbidden());
+        mvc.perform(get(path + "/deductions").with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.pending").value(0)).andExpect(jsonPath("$.items.length()").value(0));
+        mvc.perform(get(path + "/deductions/batches").param("employeeId", Long.toString(employee)).with(user(actor)))
+                .andExpect(status().isForbidden());
         grant(actor, "ORGANIZATION", CompensationFoundation.VIEW_PROTECTED);
+        mvc.perform(get(path + "/deductions").with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.pending").value(1)).andExpect(jsonPath("$.items[0].employeeId").value(employee));
         mvc.perform(get(path + "/history").param("employeeId", Long.toString(employee)).with(user(actor)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.deductions[0].pitAmount").value(4))
                 .andExpect(jsonPath("$.events.length()").value(0));

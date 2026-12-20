@@ -30,6 +30,20 @@ public class PayrollInputController {
         return queries.history(periodId, employeeId, actor.getName());
     }
 
+    @GetMapping("/deductions")
+    public DeductionRegister deductions(@PathVariable long periodId, @RequestParam(required = false) Long employeeId,
+            @RequestParam(required = false) Boolean confirmed, @RequestParam(required = false) Long afterEmployeeId,
+            @RequestParam(defaultValue = "25") int limit, Authentication actor) {
+        return queries.deductions(periodId, employeeId, confirmed, afterEmployeeId, limit, actor.getName());
+    }
+
+    @GetMapping("/deductions/batches")
+    public BatchHistory batches(@PathVariable long periodId, @RequestParam(required = false) Long employeeId,
+            @RequestParam(required = false) Long beforeBatchId,
+            @RequestParam(defaultValue = "25") int limit, Authentication actor) {
+        return queries.batches(periodId, employeeId, beforeBatchId, limit, actor.getName());
+    }
+
     @PostMapping("/manual/{id}/confirm")
     public ManualReceipt confirmManual(@PathVariable long periodId, @PathVariable long id,
                                        @Valid @RequestBody ConfirmInput input, Authentication actor) {

@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useAuth } from "../../context/AuthContext";
-import { Alert } from "../../components/Common";
+import { Alert, TableScroll } from "../../components/Common";
 import { nonSelfScopes } from "../../routes/permissions";
 import { field } from "../attendance/field";
 import { EmployeePicker } from "../schedules/EmployeePicker";
@@ -8,58 +8,75 @@ import { readRate, names } from "../payroll-policies/model";
 import { post, useData } from "../my-attendance/data";
 import { timestamp } from "../../utils/localDateTime";
 import { Entry } from "./Entry";
-import { money, type Context } from "./model";
-const fields = {
-  bhxhAmount: "BHXH",
-  bhytAmount: "BHYT",
-  bhtnAmount: "BHTN",
-  pitAmount: "Thuế TNCN",
-};
-const keys = Object.keys(fields) as (keyof typeof fields)[];
-type Item = {
-  sourceNote: string;
-  decision: {
-    enteredById: number;
-    enteredAt: string;
-    confirmed: boolean;
-    confirmedById: number | null;
-    confirmedAt: string | null;
-  };
-};
-type Manual = Item & {
+import { Import, ImportReceipt, type ImportResult } from "./Import";
+import { DeductionRegister } from "./DeductionRegister";
+import { deductionFields as fields, deductionKeys as keys, type Deduction, type InputRecord } from "./deductionModel";
+import { money, type Context, type Period } from "./model";
+
+type Manual = InputRecord & {
   componentCode: string;
   id: number;
   amount: number;
   evidenceAssetId: number | null;
 };
-type Deduction = Item &
-  Record<keyof typeof fields, number> & {
-    versionNo: number;
-    importBatchId: number | null;
-  };
 type Current = { manual: Manual[]; deduction: Deduction | null };
-export function Inputs({ ctx }: { ctx: Context }) {
+export function Inputs({ ctx, periods, selectPeriod }: {
+  ctx: Context; periods: Period[]; selectPeriod: (id: number) => void;
+}) {
+  const { can } = useAuth();
+  const view = can("payroll.view_input", nonSelfScopes);
+  const importAllowed = ctx.period.status === "OPEN" && can("payroll.import_input", nonSelfScopes);
+  const [revision, refresh] = useState(0);
+  const [importing, setImporting] = useState(false);
+  const [receipt, setReceipt] = useState<ImportResult>();
+  const [selection, select] = useState<{ id: number; history: boolean }>();
+  const employeeHeading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => { if (selection) employeeHeading.current?.focus(); }, [selection]);
   return (
-    <EmployeePicker>
-      {(id) => <Employee key={id} id={id} ctx={ctx} />}
-    </EmployeePicker>
+    <>
+      <div className="ws-tools">
+        <h3>Bảo hiểm và thuế</h3>
+        {importAllowed && <button type="button" className="button button-primary"
+          onClick={() => setImporting(true)}>Nhập Excel</button>}
+      </div>
+      <Alert type="info">Dòng hợp lệ được ghi chờ xác nhận, kể cả khi tệp có dòng lỗi. Số 0 phải được xác nhận rõ. Dùng số liệu thuế của đúng kỳ đang chọn.</Alert>
+      {ctx.period.status !== "OPEN" && <Alert type="info">Kỳ này chỉ cho tra cứu đầu vào và lịch sử.</Alert>}
+      {view && <DeductionRegister ctx={ctx} periods={periods} selectPeriod={selectPeriod}
+        revision={revision} receipt={receipt} review={(id, history = false) => select({ id, history })} />}
+      {!view && receipt && <ImportReceipt key={revision} result={receipt} onlyErrors={false} />}
+      {importing && importAllowed && <Import ctx={ctx} close={() => setImporting(false)} done={(result) => {
+        setReceipt(result);
+        refresh((value) => value + 1);
+      }} />}
+      {view && <section className="pr-periods" aria-label="Đầu vào theo nhân viên">
+        <h3 tabIndex={-1} ref={employeeHeading}>Đầu vào theo nhân viên{selection ? " #" + selection.id : ""}</h3>
+        {selection ? <>
+          <div><button type="button" className="text-button" onClick={() => select(undefined)}>Chọn nhân viên khác</button></div>
+          <Employee key={selection.id + ":" + selection.history} id={selection.id} ctx={ctx}
+            revision={revision} changed={() => refresh((value) => value + 1)} openHistory={selection.history} />
+        </> : <EmployeePicker>
+          {(id) => <Employee key={id} id={id} ctx={ctx} revision={revision} changed={() => refresh((value) => value + 1)} />}
+        </EmployeePicker>}
+      </section>}
+    </>
   );
 }
-function Employee({ ctx, id }: { ctx: Context; id: number }) {
+function Employee({ ctx, id, revision, changed, openHistory = false }: {
+  ctx: Context; id: number; revision: number; changed: () => void; openHistory?: boolean;
+}) {
   const { can, account } = useAuth();
   const editable = ctx.period.status === "OPEN" && account?.employeeId !== id;
   const write = editable && can("payroll.manage_input", nonSelfScopes);
   const confirm = editable && can("payroll.confirm_input", nonSelfScopes);
-  const [rev, reload] = useState(0),
-    [notice, show] = useState(""),
+  const [notice, show] = useState(""),
     [mode, set] = useState(""),
     [target, select] = useState<Manual | Deduction>(),
     [component, change] = useState("PROJECT_BONUS");
   const path = ctx.path + "/inputs";
-  const { data, state } = useData<Current>(path + "?employeeId=" + id, rev);
+  const { data, state } = useData<Current>(path + "?employeeId=" + id, revision);
   const done = (s: string) => {
     show(s);
-    reload((x) => x + 1);
+    changed();
   };
   const d = data?.deduction;
   const needs = ["ADVANCE_RECOVERY", "OTHER_EARNINGS"].includes(component);
@@ -86,11 +103,11 @@ function Employee({ ctx, id }: { ctx: Context; id: number }) {
                 className="button button-secondary"
                 onClick={() => set("deductions")}
               >
-                Nhập bảo hiểm và thuế
+                {d ? "Sửa bảo hiểm và thuế" : "Nhập bảo hiểm và thuế"}
               </button>
             </div>
           )}
-          <History id={id} path={path} rev={rev} />
+          <History id={id} path={path} rev={revision} initiallyOpen={openHistory} />
           <h3>Bảo hiểm và thuế</h3>
           {!d ? (
             <p>Chưa nhập khấu trừ.</p>
@@ -110,6 +127,8 @@ function Employee({ ctx, id }: { ctx: Context; id: number }) {
                 id
               }
               close={() => set("")}
+              containerClassName={mode === "deductions" ? "pr-period-dialog" : undefined}
+              submitLabel={mode === "deductions" ? "Lưu phiên chờ xác nhận" : undefined}
               submit={async (f) => {
                 const sourceNote = field(f, "note");
                 if (!sourceNote) throw Error("Nhập nguồn số liệu.");
@@ -184,15 +203,20 @@ function Employee({ ctx, id }: { ctx: Context; id: number }) {
                   </label>
                 </>
               ) : (
-                keys.map((k) => (
-                  <label key={k}>
-                    {fields[k]} (VND)
-                    <input name={k} required inputMode="numeric" />
-                  </label>
-                ))
+                <>
+                  <span>Kỳ {ctx.period.code}{d ? " · Sửa từ phiên " + d.versionNo : ""}</span>
+                  <div className="pr-period-form-row">
+                    {keys.map((k) => <label key={k}>
+                      {fields[k]} (VND)
+                      <input name={k} required inputMode="numeric"
+                        defaultValue={d && Number.isSafeInteger(d[k]) ? String(d[k]) : ""} />
+                    </label>)}
+                  </div>
+                  {d && <small>Phiên mới cần xác nhận lại. Phiên cũ được giữ trong lịch sử.</small>}
+                </>
               )}
               <label>
-                Nguồn số liệu
+                {mode === "deductions" && d ? "Lý do sửa và nguồn số liệu" : "Nguồn số liệu"}
                 <textarea name="note" required maxLength={2000} />
               </label>
             </Entry>
@@ -200,6 +224,7 @@ function Employee({ ctx, id }: { ctx: Context; id: number }) {
           {target && (
             <Entry
               title={"Xác nhận · Nhân viên #" + id}
+              containerClassName={"amount" in target ? undefined : "pr-period-dialog"}
               close={() => select(undefined)}
               submit={async (f) => {
                 const endpoint =
@@ -222,7 +247,7 @@ function Employee({ ctx, id }: { ctx: Context; id: number }) {
               {zero && (
                 <label className="pr-check">
                   <input type="checkbox" name="zero" required />
-                  Xác nhận khoản bằng 0
+                  Xác nhận các khoản bằng 0
                 </label>
               )}
             </Entry>
@@ -261,7 +286,7 @@ function RecordView({
           ))}
         </>
       )}
-      <p>{x.sourceNote}</p>
+      {x.sourceNote && <p>{x.sourceNote}</p>}
       <small>
         Nhập bởi #{d.enteredById} · {timestamp(d.enteredAt)}
       </small>
@@ -297,8 +322,10 @@ type HistoryData = {
     importBatchId: number | null;
   }[];
 };
-function History({ path, id, rev }: { path: string; id: number; rev: number }) {
-  const [open, set] = useState(false);
+function History({ path, id, rev, initiallyOpen }: {
+  path: string; id: number; rev: number; initiallyOpen: boolean;
+}) {
+  const [open, set] = useState(initiallyOpen);
   const { data, state } = useData<HistoryData>(
     open ? path + "/history?employeeId=" + id : null,
     rev,
@@ -312,9 +339,22 @@ function History({ path, id, rev }: { path: string; id: number; rev: number }) {
       {data && (
         <details open>
           <summary>Phiên bản và sự kiện</summary>
-          {data.deductions.map((d) => (
-            <RecordView key={d.versionNo} item={d} />
-          ))}
+          {data.deductions.length > 0 && <div className="pr-period-table">
+            <TableScroll label="Lịch sử phiên khấu trừ của nhân viên"><table>
+              <thead><tr><th scope="col">Phiên / Nguồn</th>
+                {keys.map((k) => <th scope="col" key={k}>{fields[k]}</th>)}
+                <th scope="col">Người nhập</th><th scope="col">Xác nhận</th></tr></thead>
+              <tbody>{data.deductions.map((d, index) => <tr key={d.versionNo}>
+                <th scope="row">Phiên {d.versionNo}<small>{index === 0 ? "Hiện hành" : "Lịch sử"} · {d.importBatchId ? "Lô #" + d.importBatchId : "Nhập tay"}</small>
+                  {d.sourceNote && <small>{d.sourceNote}</small>}
+                </th>
+                {keys.map((k) => <td key={k}>{money(d[k])}</td>)}
+                <td>#{d.decision.enteredById}<small>{timestamp(d.decision.enteredAt)}</small></td>
+                <td>{d.decision.confirmed ? "Đã xác nhận #" + d.decision.confirmedById : "Chờ xác nhận"}
+                  {d.decision.confirmedAt && <small>{timestamp(d.decision.confirmedAt)}</small>}</td>
+              </tr>)}</tbody>
+            </table></TableScroll>
+          </div>}
           {data.manual.map((m) => (
             <RecordView key={m.id} item={m} />
           ))}
