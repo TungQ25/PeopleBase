@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { active, canExecute, matches } from "../src/pages/payroll/runModel.ts";
+import { active, canCompareRuns, canExecute, matches } from "../src/pages/payroll/runModel.ts";
 import { signed } from "../src/pages/payroll/model.ts";
 const h = {
   periodId: 1,
@@ -49,4 +49,13 @@ test("signed changes distinguish increase, decrease and no change", () => {
   assert.match(signed(239000), /^\+239\.000/);
   assert.match(signed(-239000), /^-239\.000/);
   assert.match(signed(0), /^0/);
+});
+test("version comparison requires two distinct auditable runs in version order", () => {
+  const previous = { id: 3, version: 1, complete: true };
+  const current = { id: 4, version: 2, complete: true };
+  assert.ok(canCompareRuns(current, previous));
+  assert.equal(canCompareRuns(previous, current), false);
+  assert.equal(canCompareRuns(current, { ...previous, id: 4 }), false);
+  assert.equal(canCompareRuns(current, { ...previous, complete: false }), false);
+  assert.equal(canCompareRuns({ ...current, complete: false }, previous), false);
 });

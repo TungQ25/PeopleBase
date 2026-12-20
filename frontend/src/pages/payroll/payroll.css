@@ -84,6 +84,10 @@
 .pr details p {
   margin: 10px 0;
 }
+.pr-run-comparison > .pr-periods {
+  grid-template-columns: minmax(0, 1fr);
+  margin-top: 12px;
+}
 @media (max-width: 780px) {
   .pr-row {
     grid-template-columns: 1fr 1fr;

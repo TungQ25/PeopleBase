@@ -3,7 +3,7 @@ import { useAuth } from "../../context/AuthContext";
 import { nonSelfScopes, organizationScope } from "../../routes/permissions";
 import { Command } from "../attendance/Command";
 import { post } from "../my-attendance/data";
-import type { Context } from "./model";
+import { labels, type Context } from "./model";
 import { active, type Header, type Run, type Receipt } from "./runModel";
 const actions = {
   reject: [
@@ -20,10 +20,10 @@ const actions = {
   ],
   recalculation: [
     "Tính lại",
-    "Giữ lịch sử và mở khóa đầu vào. Kiểm tra nguồn, khóa lại rồi tính chính thức để tạo phiên mới.",
+    "Phiên đang dùng sẽ chuyển sang Đã thay thế. Kỳ trở về Đang mở để kiểm tra và khóa lại đầu vào. Sau khi có bản chụp mới, tính thử rồi ghi phiên mới.",
   ],
 };
-export function Workflow({ ctx, h, r }: { ctx: Context; h: Header; r: Run }) {
+export function Workflow({ ctx, h, r, recalculated }: { ctx: Context; h: Header; r: Run; recalculated: Context["done"] }) {
   const { can, account } = useAuth();
   const [op, set] = useState<keyof typeof actions | null>(null);
   if (!active(h, r)) return null;
@@ -58,8 +58,10 @@ export function Workflow({ ctx, h, r }: { ctx: Context; h: Header; r: Run }) {
       {op && (
         <Command
           title={actions[op][0] + " · #" + r.id}
+          containerClassName={op === "recalculation" ? "pr-period-dialog" : undefined}
+          submitLabel={op === "recalculation" ? "Mở lại đầu vào để tính lại" : undefined}
           close={() => set(null)}
-          done={ctx.done}
+          done={op === "recalculation" ? recalculated : ctx.done}
           submit={async (form, requestKey, reason) => {
             const result = await post<Receipt>(ctx.path + "/runs/" + op, {
               requestKey,
@@ -76,9 +78,16 @@ export function Workflow({ ctx, h, r }: { ctx: Context; h: Header; r: Run }) {
                   result.blocker +
                   ". Tải lại kỳ để kiểm tra vấn đề.",
               );
-            return "Đã xử lý #" + r.id + " · " + result.status;
+            return op === "recalculation"
+              ? `Đã mở lại kỳ. Phiên ${r.version} vẫn xem được trong lịch sử.`
+              : "Đã xử lý #" + r.id + " · " + result.status;
           }}
         >
+          {op === "recalculation" && <dl className="pr-period-facts pr-source-cards">
+            <div><dt>Trạng thái kỳ</dt><dd>{labels[h.status] ?? h.status}</dd></div>
+            <div><dt>Phiên đang dùng</dt><dd>Phiên {r.version} · #{r.id}</dd></div>
+            <div><dt>Bản chụp của phiên</dt><dd>#{r.snapshotId} · Phiên {r.snapshotVersion}</dd></div>
+          </dl>}
           <p>{actions[op][1]}</p>
           {op === "approve" && (
             <label>

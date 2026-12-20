@@ -35,7 +35,8 @@ public class PayrollRunQueryService {
         access.authorize(username,context,PayrollRunFoundation.Action.VIEW);
         var run=store.run(period,version);
         var previous = store.runs(period, null, version, 1).stream().findFirst()
-                .map(row -> new RunReference(row.id(), row.version(), row.status())).orElse(null);
+                .map(row -> new RunReference(row.id(), row.version(), row.status(), row.snapshotId(),
+                        row.snapshotVersion(), row.complete())).orElse(null);
         Long blocking = run.complete() && (run.current() || run.selected())
                 ? issues.countApprovalBlockers(period, run.id()) : null;
         return new Detail(context,run,store.employees(run.id()),store.events(run.id()),store.differences(period,run),

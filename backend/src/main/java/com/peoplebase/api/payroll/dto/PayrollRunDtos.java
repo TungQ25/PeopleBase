@@ -32,7 +32,8 @@ public final class PayrollRunDtos {
                              BigDecimal grossDelta,BigDecimal deductionDelta,BigDecimal netDelta) {}
     public record Item(long employeeId,String component,String direction,BigDecimal amount,long sourceReferenceId,String sourceKind,
                        BigDecimal quantity,BigDecimal rate,BigDecimal multiplier,String formula) {}
-    public record RunReference(long id, int version, String status) {}
+    public record RunReference(long id, int version, String status, long snapshotId, int snapshotVersion,
+                               boolean complete) {}
     public record SalarySegment(LocalDate from, LocalDate toExclusive, int standardMinutes, int payableMinutes,
                                 BigDecimal monthlySalary, BigDecimal amount, long sourceReferenceId) {}
     public record WorkSummary(Integer standardMinutes, Long payableMinutes, LocalDate firstPayableDate,

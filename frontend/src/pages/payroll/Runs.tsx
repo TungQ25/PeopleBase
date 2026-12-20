@@ -2,33 +2,29 @@ import { Finance } from "./Finance";
 import { Reconcile } from "./Reconcile";
 import { Issues } from "./Issues";
 import { Workflow } from "./Workflow";
-import { Breakdown, RunDetail, type Detail } from "./Breakdown";
+import { RunDetail, type Detail } from "./Breakdown";
+import { RunCalculation, RunComparison } from "./RunCalculation";
 import { EmployeeResultDetail } from "./EmployeeResultDetail";
 import { useEffect, useRef, useState } from "react";
-import { useAuth } from "../../context/AuthContext";
 import { Alert, EmptyState, TableScroll } from "../../components/Common";
-import { organizationScope } from "../../routes/permissions";
-import { Command } from "../attendance/Command";
-import { post, useData } from "../my-attendance/data";
+import { useData } from "../my-attendance/data";
 import { timestamp } from "../../utils/localDateTime";
 import { labels, money, type Context } from "./model";
 import {
   canExecute,
   defaultRun,
   sameRunReview,
-  matches,
   type History,
   type Employee,
   type Run,
   type Header,
-  type Totals,
-  type Preview,
-  type Receipt,
 } from "./runModel";
 const runLabel = (status: string) => status === "SUPERSEDED" ? "Đã thay thế" : labels[status] ?? status;
 const total = (value: number | null | undefined) => value == null ? "—" : money(value);
 
-export function Runs({ ctx, reconciliationEmployee }: { ctx: Context; reconciliationEmployee?: number }) {
+export function Runs({ ctx, calculationDone, reconciliationEmployee }: {
+  ctx: Context; calculationDone: Context["done"]; reconciliationEmployee?: number;
+}) {
   const [pages, page] = useState<number[]>([]);
   const [selected, select] = useState<number>();
   const [revision, reload] = useState(0);
@@ -40,7 +36,8 @@ export function Runs({ ctx, reconciliationEmployee }: { ctx: Context; reconcilia
   const h = data?.period;
   if (!h || !data) return state;
   if (h.periodId !== ctx.period.id || h.status !== ctx.period.status)
-    return <Alert>Kỳ đã thay đổi. Tải lại kỳ để xem phiên bản mới.</Alert>;
+    return <Alert>Kỳ đã thay đổi. <button type="button" className="text-button"
+      onClick={() => calculationDone("")}>Tải lại kỳ</button></Alert>;
   const row = data.items.find((run) => run.id === selected) ?? defaultRun(data);
   const next = data.nextBeforeVersion;
   return (
@@ -56,6 +53,9 @@ export function Runs({ ctx, reconciliationEmployee }: { ctx: Context; reconcilia
       </dl>}
       {!row && <EmptyState title="Chưa có lần tính chính thức."
         description={h.status === "OPEN" ? "Kiểm tra nguồn và khóa đầu vào trước khi tính lương." : "Kết quả sẽ xuất hiện sau lần tính chính thức."} />}
+      {canExecute(h) && !pages.length && (data.items.some((run) => run.snapshotId === h.snapshotId) ? (
+        <Alert>Bản chụp đã được dùng. Vào Bản chụp, mở khóa rồi khóa lại trước khi tính phiên mới.</Alert>
+      ) : <RunCalculation key={h.revision + ":" + h.snapshotId} ctx={{ ...ctx, done: calculationDone }} header={h} />)}
       {row && <section className="pr-periods" aria-label="Phiên kết quả đang xem">
         <div className="ws-tools">
           <h4 tabIndex={-1} ref={reviewHeading}>Phiên kết quả đang xem</h4>
@@ -68,7 +68,7 @@ export function Runs({ ctx, reconciliationEmployee }: { ctx: Context; reconcilia
           </label>
         </div>
         <RunReview key={"review:" + row.id} ctx={ctx} header={h} row={row} revision={revision} />
-        <Workflow key={"workflow:" + row.id} ctx={ctx} h={h} r={row} />
+        <Workflow key={"workflow:" + row.id} ctx={ctx} h={h} r={row} recalculated={calculationDone} />
       </section>}
       {data.items.length > 0 && <section className="pr-periods" aria-label="Lịch sử tính chính thức">
         <h3>Lịch sử tính chính thức</h3>
@@ -100,9 +100,6 @@ export function Runs({ ctx, reconciliationEmployee }: { ctx: Context; reconcilia
       )}
       {h.selectedRunId && <Finance ctx={ctx} run={h.selectedRunId} />}
       <Issues ctx={ctx} run={h.currentRunId} />
-      {canExecute(h) && !pages.length && (data.items.some((run) => run.snapshotId === h.snapshotId) ? (
-        <Alert>Bản chụp đã được dùng. Vào Bản chụp, mở khóa rồi khóa lại trước khi tính phiên mới.</Alert>
-      ) : <Calculation ctx={ctx} h={h} />)}
     </section>
   );
 }
@@ -156,6 +153,7 @@ function RunReview({ ctx, header, row, revision }: { ctx: Context; header: Heade
             </tbody>
           </table></TableScroll>
         </div>
+        <RunComparison data={detail} />
         <RunDetail data={detail} />
       </>}
     </div>
@@ -197,94 +195,5 @@ function EmployeeResults({ employees, inspect }: {
           onClick={() => go(page + 1)}>Trang nhân viên sau</button>
       </div>}
     </section>
-  );
-}
-
-function Amounts({ data }: { data: Totals }) {
-  return (
-    <div className="summary-grid">
-      <div>
-        Thu nhập<strong>{money(data.gross)}</strong>
-      </div>
-      <div>
-        Khấu trừ<strong>{money(data.deductions)}</strong>
-      </div>
-      <div>
-        Thực nhận<strong>{money(data.net)}</strong>
-      </div>
-    </div>
-  );
-}
-function Calculation({ ctx, h }: { ctx: Context; h: Header }) {
-  const { can } = useAuth();
-  const [preview, set] = useState(0),
-    [open, show] = useState(false);
-  const allowed = can("payroll.run", organizationScope);
-  const { state, data } = useData<Preview>(
-    allowed && preview
-      ? ctx.path +
-          "/calculation-preview?expectedSnapshotVersion=" +
-          h.snapshotVersion
-      : null,
-    preview,
-  );
-  if (!allowed) return null;
-  return (
-    <>
-      <div>
-        <button
-          className="button button-secondary"
-          onClick={() => set((x) => x + 1)}
-        >
-          Tính thử
-        </button>
-      </div>
-      {state}
-      {data &&
-        (matches(h, data) ? (
-          <div className="pr-box">
-            <strong>Tính thử · Chưa ghi bảng lương</strong>
-            <p>
-              {data.result.employees.length} nhân viên · Bản chụp #
-              {data.snapshotId} · {data.engineVersion}
-            </p>
-            <Amounts data={data.result} />
-            <Breakdown employees={data.result.employees} />
-            <div>
-              <button
-                className="button button-primary"
-                onClick={() => show(true)}
-              >
-                Tính chính thức
-              </button>
-            </div>
-          </div>
-        ) : (
-          <Alert>Bản chụp không khớp. Hãy tải lại kỳ.</Alert>
-        ))}
-      {open && data && matches(h, data) && (
-        <Command
-          title={"Tính chính thức · " + ctx.period.code}
-          close={() => show(false)}
-          done={ctx.done}
-          submit={async (_, requestKey, reason) => {
-            const r = await post<Receipt>(ctx.path + "/runs", {
-              requestKey,
-              reason,
-              expectedRevision: h.revision,
-              expectedSnapshotVersion: h.snapshotVersion,
-            });
-            if (!r.accepted) throw Error("Chưa ghi bảng lương · " + r.blocker);
-            return "Đã ghi lần tính #" + r.runId + " · Phiên " + r.runVersion;
-          }}
-        >
-          <p>
-            Ghi kết quả cho toàn kỳ theo bản chụp v{h.snapshotVersion}. Chưa
-            duyệt hoặc chi trả.
-          </p>
-          <Amounts data={data.result} />
-        </Command>
-      )}
-    </>
   );
 }

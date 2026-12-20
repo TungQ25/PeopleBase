@@ -5516,6 +5516,9 @@ class ManualAttendanceIntegrationTests {
             assertThat(detail2.previousRun().id()).isEqualTo(result.runId());
             assertThat(detail2.previousRun().version()).isOne();
             assertThat(detail2.previousRun().status()).isEqualTo("SUPERSEDED");
+            assertThat(detail2.previousRun().snapshotId()).isEqualTo(snapshot);
+            assertThat(detail2.previousRun().snapshotVersion()).isEqualTo(1);
+            assertThat(detail2.previousRun().complete()).isTrue();
             assertThat(detail2.blockingIssueCount()).isZero();
             assertThat(payrollRuns.detail(period,1,OWNER).blockingIssueCount()).isNull();
             String employeePath = path + "/2/employees/" + employee;

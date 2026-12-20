@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Alert } from "../../components/Common";
 import { timestamp } from "../../utils/localDateTime";
 import { names } from "../payroll-policies/model";
-import { signed, money } from "./model";
+import { money } from "./model";
 import type { Header, Run, RunReference, Employee, Item } from "./runModel";
 export type Detail = {
   period: Header;
@@ -95,23 +95,10 @@ export function RunDetail({ data }: { data: Detail }) {
   return (
     <>
       <button type="button" className="text-button" aria-expanded={open} onClick={() => set(!open)}>
-        {open ? "Ẩn so sánh và lịch sử xử lý" : "Xem so sánh và lịch sử xử lý"}
+        {open ? "Ẩn lịch sử xử lý" : "Xem lịch sử xử lý"}
       </button>
       {open && (
           <>
-            {!!data.differences.length && (
-              <details>
-                <summary>So sánh với lần tính trước</summary>
-                {data.differences.map((d) => (
-                  <p key={d.employeeId}>
-                    NV #{d.employeeId} · Thực nhận từ lần #{d.previousRunId}{" "}
-                    {money(d.previousNet)} → {money(d.currentNet)} · Thu nhập{" "}
-                    {signed(d.grossDelta)} · Khấu trừ {signed(d.deductionDelta)}{" "}
-                    · Thực nhận {signed(d.netDelta)}
-                  </p>
-                ))}
-              </details>
-            )}
             <details>
               <summary>Lịch sử xử lý</summary>
               {data.events.map((e) => (

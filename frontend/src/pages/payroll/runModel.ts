@@ -30,7 +30,11 @@ export type History = {
   items: Run[];
   nextBeforeVersion: number | null;
 };
-export type RunReference = Pick<Run, "id" | "version" | "status">;
+export type RunReference = Pick<Run, "id" | "version" | "status" | "snapshotId" | "snapshotVersion" | "complete">;
+
+export function canCompareRuns(run: RunReference, previous: RunReference) {
+  return run.complete && previous.complete && run.id !== previous.id && previous.version < run.version;
+}
 
 export function defaultRun(history: History) {
   const { selectedRunId, currentRunId } = history.period;
@@ -80,6 +84,7 @@ export type Preview = {
   snapshotVersion: number;
   engineVersion: string;
   currency: string;
+  fingerprint: string;
   result: Totals & { employees: Employee[] };
 };
 export type Receipt = {
