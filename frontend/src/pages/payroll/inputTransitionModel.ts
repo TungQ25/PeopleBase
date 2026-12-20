@@ -1,5 +1,18 @@
 import { calendarMonth, expectedVersion, type Period } from "./model.ts";
 
+const sourceLabels: Record<string, string> = {
+  EMPLOYMENT: "Phân công nhân sự",
+  CONTRACT: "Hợp đồng",
+  COMPENSATION: "Lương và phụ cấp",
+  LEAVE: "Nghỉ phép",
+  PAID_OT: "Tăng ca trả lương",
+  DEDUCTION: "Thuế TNCN / BH người lao động",
+  KPI_BONUS: "Thưởng KPI",
+  MANUAL: "Khoản nhập theo nguồn duyệt",
+};
+
+export const snapshotSourceLabel = (kind: string) => sourceLabels[kind] ?? kind;
+
 export type SnapshotVersion = {
   snapshotId: number;
   version: number;

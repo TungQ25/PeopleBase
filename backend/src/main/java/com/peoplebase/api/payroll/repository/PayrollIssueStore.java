@@ -13,22 +13,51 @@ import org.springframework.transaction.annotation.*;
 @Transactional(propagation=Propagation.MANDATORY)
 public class PayrollIssueStore {
     private final JdbcTemplate jdbc;
-    public List<Issue> list(long period,Long id,Long before,int limit) {
+    public List<Issue> list(long period,Long id,Long before,int limit,State state,Gate gate) {
         return jdbc.query("""
-                select id,run_id,employee_id,code,stage,origin,state,blocking,details,source_reference_id,recorded_at,resolved_by_id,resolved_at,
-                    (run_id is null or exists(select from payroll_runs r where r.id=payroll_issues.run_id and r.status<>'SUPERSEDED')) active
-                from payroll_issues where period_id=? and (?::bigint is null or id=?) and (?::bigint is null or id<?) order by id desc limit ?
-                """,(rs,n)->{
-            var stage=rs.getString(5); boolean active=rs.getBoolean(14); boolean open=active && "OPEN".equals(rs.getString(7)); boolean blocking=rs.getBoolean(8);
-            return new Issue(rs.getLong(1),rs.getObject(2,Long.class),rs.getObject(3,Long.class),rs.getString(4),stage,rs.getString(6),
-                    rs.getString(7),active,open && blocking && "CALCULATION".equals(stage),open && blocking && Set.of("CALCULATION","APPROVAL").contains(stage),
-                    open && "PAYMENT".equals(stage),rs.getString(9),rs.getObject(10,Long.class),rs.getTimestamp(11).toInstant(),
-                    rs.getObject(12,Long.class),rs.getTimestamp(13)==null?null:rs.getTimestamp(13).toInstant());
-        },period,id,id,before,before,limit);
+                with candidates as (
+                    select i.*, (i.run_id is null or r.status<>'SUPERSEDED') as active
+                    from payroll_issues i left join payroll_runs r on r.id=i.run_id
+                    where i.period_id=? and (?::bigint is null or i.id=?) and (?::bigint is null or i.id<?)
+                        and (?::text is null or i.state=?)
+                ), flags as (
+                    select candidates.*,
+                        active and state='OPEN' and blocking and stage='CALCULATION' as calculation_blocking,
+                        active and state='OPEN' and blocking and stage in ('CALCULATION','APPROVAL') as approval_blocking,
+                        active and state='OPEN' and stage='PAYMENT' as payment_blocking
+                    from candidates
+                )
+                select id,run_id,employee_id,code,stage,origin,state,active,calculation_blocking,approval_blocking,
+                    payment_blocking,details,source_reference_id,recorded_at,resolved_by_id,resolved_at
+                from flags where case ?::text when 'CALCULATION' then calculation_blocking
+                    when 'APPROVAL' then approval_blocking when 'PAYMENT' then payment_blocking else true end
+                order by id desc limit ?
+                """,(rs,n)->new Issue(rs.getLong(1),rs.getObject(2,Long.class),rs.getObject(3,Long.class),rs.getString(4),
+                    rs.getString(5),rs.getString(6),rs.getString(7),rs.getBoolean(8),rs.getBoolean(9),rs.getBoolean(10),
+                    rs.getBoolean(11),rs.getString(12),rs.getObject(13,Long.class),rs.getTimestamp(14).toInstant(),
+                    rs.getObject(15,Long.class),rs.getTimestamp(16)==null?null:rs.getTimestamp(16).toInstant()),
+                period,id,id,before,before,state==null?null:state.name(),state==null?null:state.name(),gate==null?null:gate.name(),limit);
     }
     public Issue issue(long period,long id,boolean lock) {
         if(lock && jdbc.queryForList("select id from payroll_issues where period_id=? and id=? for update",Long.class,period,id).isEmpty()) throw missing();
-        return list(period,id,null,1).stream().findFirst().orElseThrow(PayrollIssueStore::missing);
+        return list(period,id,null,1,null,null).stream().findFirst().orElseThrow(PayrollIssueStore::missing);
+    }
+    public Source source(long period,Long reference,Long run) {
+        return jdbc.query("""
+                select s.id,s.version_no,r.source_kind from payroll_source_snapshots s
+                left join payroll_source_references r on r.snapshot_id=s.id and r.period_id=s.period_id and r.id=?
+                where s.period_id=? and case when ?::bigint is not null then r.id is not null
+                    else exists(select from payroll_runs x where x.id=? and x.snapshot_id=s.id) end
+                """,(rs,n)->new Source(rs.getLong(1),rs.getInt(2),rs.getString(3)),reference,period,reference,run)
+                .stream().findFirst().orElse(null);
+    }
+
+    public boolean matchesSource(long period,long reference,Long employee,Long run) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                select exists(select from payroll_source_references r where r.id=? and r.period_id=?
+                    and (?::bigint is null or r.employee_id=?)
+                    and (?::bigint is null or exists(select from payroll_runs x where x.id=? and x.snapshot_id=r.snapshot_id)))
+                """,Boolean.class,reference,period,employee,employee,run,run));
     }
     public List<Event> events(long issue) {
         return jdbc.query("select id,action,actor_id,occurred_at,reason,evidence_asset_id from payroll_issue_events where issue_id=? order by id",

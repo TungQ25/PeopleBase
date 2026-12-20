@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { active, canCompareRuns, canExecute, matches } from "../src/pages/payroll/runModel.ts";
 import { signed } from "../src/pages/payroll/model.ts";
+import { gatesForIssue, issueActions, issueQuery } from "../src/pages/payroll/issueModel.ts";
 const h = {
   periodId: 1,
   status: "INPUT_LOCKED",
@@ -58,4 +59,27 @@ test("version comparison requires two distinct auditable runs in version order",
   assert.equal(canCompareRuns(current, { ...previous, id: 4 }), false);
   assert.equal(canCompareRuns(current, { ...previous, complete: false }), false);
   assert.equal(canCompareRuns({ ...current, complete: false }, previous), false);
+});
+
+test("payroll issue actions respect activity, decisions and period lifecycle", () => {
+  const open = { active: true, state: "OPEN", origin: "SYSTEM", stage: "APPROVAL" };
+  const permissions = { resolve: true, review: true, waive: true };
+  const warning = { ...open, code: "REVIEW_NOTE", origin: "MANUAL", stage: "WARNING" };
+  assert.deepEqual(issueActions(warning, "IN_REVIEW", permissions), { resolve: true, waive: true });
+  for (const issue of [
+    { ...warning, active: false }, { ...warning, state: "WAIVED" }, { ...warning, origin: "LEGACY" },
+    { ...open, code: "NEGATIVE_NET" }, { ...open, code: "SOURCE_STALE" },
+  ]) assert.deepEqual(issueActions(issue, "CALCULATED", permissions), { resolve: false, waive: false });
+  assert.deepEqual(issueActions(warning, "APPROVED", permissions), { resolve: false, waive: false });
+  assert.deepEqual(issueActions({ ...open, code: "ZERO_NET_REVIEW_REQUIRED" }, "IN_REVIEW", { ...permissions, review: false }),
+    { resolve: false, waive: false });
+  assert.deepEqual(issueActions({ ...open, code: "PAYMENT_REVIEW_REQUIRED" }, "OPEN", permissions),
+    { resolve: true, waive: false });
+});
+
+test("issue filters pass current gate and cursor to the API", () => {
+  assert.equal(issueQuery("", ""), "");
+  assert.equal(issueQuery("OPEN", "PAYMENT", 31), "?state=OPEN&gate=PAYMENT&beforeId=31");
+  assert.deepEqual(gatesForIssue({ paymentBlocking: true }), ["Chặn chi trả"]);
+  assert.deepEqual(gatesForIssue({ approvalBlocking: true, calculationBlocking: true }), ["Chặn tính", "Chặn duyệt"]);
 });

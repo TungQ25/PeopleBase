@@ -88,6 +88,10 @@
   grid-template-columns: minmax(0, 1fr);
   margin-top: 12px;
 }
+.pr-issue-gates {
+  margin: 0;
+  padding-inline-start: 18px;
+}
 @media (max-width: 780px) {
   .pr-row {
     grid-template-columns: 1fr 1fr;

@@ -1,6 +1,5 @@
 import { Finance } from "./Finance";
 import { Reconcile } from "./Reconcile";
-import { Issues } from "./Issues";
 import { Workflow } from "./Workflow";
 import { RunDetail, type Detail } from "./Breakdown";
 import { RunCalculation, RunComparison } from "./RunCalculation";
@@ -22,8 +21,8 @@ import {
 const runLabel = (status: string) => status === "SUPERSEDED" ? "Đã thay thế" : labels[status] ?? status;
 const total = (value: number | null | undefined) => value == null ? "—" : money(value);
 
-export function Runs({ ctx, calculationDone, reconciliationEmployee }: {
-  ctx: Context; calculationDone: Context["done"]; reconciliationEmployee?: number;
+export function Runs({ ctx, calculationDone, openIssues, reconciliationEmployee }: {
+  ctx: Context; calculationDone: Context["done"]; openIssues: () => void; reconciliationEmployee?: number;
 }) {
   const [pages, page] = useState<number[]>([]);
   const [selected, select] = useState<number>();
@@ -45,6 +44,7 @@ export function Runs({ ctx, calculationDone, reconciliationEmployee }: {
       <div className="ws-tools">
         <h3>Kết quả tính lương</h3>
         <button type="button" className="text-button" onClick={() => reload((n) => n + 1)}>Tải lại kết quả</button>
+        <button type="button" className="text-button" onClick={openIssues}>Xem ngoại lệ của kỳ</button>
       </div>
       {!row && <dl className="pr-period-facts pr-source-cards">
         <div><dt>Lần tính hiện hành</dt><dd>{h.currentRunId == null ? "—" : "#" + h.currentRunId}</dd></div>
@@ -99,7 +99,6 @@ export function Runs({ ctx, calculationDone, reconciliationEmployee }: {
         <Reconcile history={data} ctx={ctx} initialEmployee={reconciliationEmployee} />
       )}
       {h.selectedRunId && <Finance ctx={ctx} run={h.selectedRunId} />}
-      <Issues ctx={ctx} run={h.currentRunId} />
     </section>
   );
 }

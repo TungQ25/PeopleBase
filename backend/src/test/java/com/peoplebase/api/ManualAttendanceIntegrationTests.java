@@ -5668,6 +5668,22 @@ class ManualAttendanceIntegrationTests {
         assertThat(waived.state()).isEqualTo("WAIVED");
         assertThat(payrollIssues.resolve(period,note.id(),noPolicy,true,OWNER)).isEqualTo(waived);
         assertThat(count("select count(*) from payroll_issue_events where issue_id=?",note.id())).isEqualTo(2);
+        String issuesPath="/api/payroll/periods/"+period+"/issues";
+        mvc.perform(get(issuesPath+"?state=WAIVED&limit=1").with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.periodStatus").value("OPEN"))
+                .andExpect(jsonPath("$.items[0].id").value(note.id()))
+                .andExpect(jsonPath("$.nextBeforeId").doesNotExist());
+        mvc.perform(get(issuesPath+"?gate=PAYMENT&state=OPEN").with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].id").value(payment.id()));
+        mvc.perform(get(issuesPath+"?gate=APPROVAL").with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items").isEmpty());
+        mvc.perform(get(issuesPath+"/"+note.id()).with(user(OWNER))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.events[1].action").value("WAIVE"))
+                .andExpect(jsonPath("$.events[1].evidenceAssetId").value(noPolicy.evidenceAssetId()));
+        var unrelated=new com.peoplebase.api.payroll.dto.PayrollIssueDtos.Create(UUID.randomUUID(),null,null,
+                com.peoplebase.api.payroll.dto.PayrollIssueDtos.Code.REVIEW_NOTE,"Wrong source",99999999L,"Review note");
+        assertThatThrownBy(()->payrollIssues.create(period,unrelated,OWNER)).isInstanceOf(BusinessRuleException.class);
         assertThatThrownBy(()->jdbc.update("update payroll_issues set details='rewrite' where id=?",note.id()))
                 .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
         var forged=new com.peoplebase.api.payroll.dto.PayrollIssueDtos.Create(UUID.randomUUID(),null,null,

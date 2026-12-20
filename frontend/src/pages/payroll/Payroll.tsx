@@ -8,6 +8,7 @@ import { Sources } from "./Sources";
 import { Payslips } from "./Payslips";
 import { Runs } from "./Runs";
 import { Inputs } from "./Inputs";
+import { Issues } from "./Issues";
 import { nonSelfScopes, organizationScope } from "../../routes/permissions";
 import { useData } from "../my-attendance/data";
 import { date } from "../my-attendance/format";
@@ -148,7 +149,7 @@ function List() {
           ctx={{ period, path: url + "/" + period.id, done }}
           inputsOpen={opening === "inputs"}
           initialTab={opening === "sources" ? "Nguồn dữ liệu" : opening === "snapshots" ? "Bản chụp"
-            : opening === "calculation" ? "Tính lương" : "Thông tin"}
+            : opening === "calculation" ? "Tính lương" : opening === "exceptions" ? "Ngoại lệ" : "Thông tin"}
           periods={data ?? []}
           selectInputPeriod={(periodId) => setParams({ periodId: String(periodId), tab: "inputs" })}
           reloadTab={(tab, message) => {
@@ -179,7 +180,7 @@ function Detail({ ctx, inputsOpen, initialTab, periods, selectInputPeriod, overt
   periods: Period[];
   selectInputPeriod: (id: number) => void;
   overtime?: { employee: number; detail: number; reconcile: boolean };
-  reloadTab: (tab: "sources" | "snapshots" | "calculation", notice: string) => void;
+  reloadTab: (tab: "sources" | "snapshots" | "calculation" | "exceptions", notice: string) => void;
 }) {
   const r = ctx.period;
   const { can } = useAuth();
@@ -194,6 +195,7 @@ function Detail({ ctx, inputsOpen, initialTab, periods, selectInputPeriod, overt
     "Tính lương",
     ...(can("payroll.view_payslip", nonSelfScopes) ? ["Phiếu lương"] : []),
     ...(canOpenInputs ? ["Đầu vào"] : []),
+    "Ngoại lệ",
   ];
   return (
     <section className="panel ws-panel">
@@ -243,8 +245,11 @@ function Detail({ ctx, inputsOpen, initialTab, periods, selectInputPeriod, overt
         <Payslips ctx={ctx} />
       )}
       {tab === "Tính lương" && <Runs ctx={ctx} calculationDone={(notice) => reloadTab("calculation", notice)}
+        openIssues={() => choose("Ngoại lệ")}
         reconciliationEmployee={overtime?.reconcile ? overtime.employee : undefined} />}
       {tab === "Đầu vào" && canOpenInputs && <Inputs ctx={ctx} periods={periods} selectPeriod={selectInputPeriod} />}
+      {tab === "Ngoại lệ" && <Issues ctx={{ ...ctx, done: (notice) => reloadTab("exceptions", notice) }}
+        openSources={() => choose("Nguồn dữ liệu")} />}
     </section>
   );
 }
