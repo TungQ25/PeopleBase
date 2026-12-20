@@ -28,6 +28,9 @@ public final class PayrollRunDtos {
     public record Event(long id,String action,long actorId,Instant occurredAt,String reason) {}
     public record Employee(long employeeId,BigDecimal gross,BigDecimal deductions,BigDecimal net) {}
     public record History(Period period,List<Run> items,Integer nextBeforeVersion) {}
+    public enum DecisionAction { REVIEW, REJECT, APPROVE }
+    public record Decision(Period period,Run run,DecisionAction action,String fingerprint,boolean independent,
+                           Long blockingIssueCount) {}
     public record Difference(long previousRunId,long employeeId,BigDecimal previousNet,BigDecimal currentNet,
                              BigDecimal grossDelta,BigDecimal deductionDelta,BigDecimal netDelta) {}
     public record Item(long employeeId,String component,String direction,BigDecimal amount,long sourceReferenceId,String sourceKind,

@@ -96,11 +96,15 @@ public class PayrollIssueStore {
                 """,Boolean.class,period,run,stage));
     }
     public long countApprovalBlockers(long period, long run) {
+        return countApprovalBlockers(period,run,false);
+    }
+    public long countApprovalBlockers(long period,long run,boolean independentApprover) {
         return jdbc.queryForObject("""
                 select count(*) from payroll_issues
                 where period_id=? and (run_id is null or run_id=?) and resolved_at is null
                     and blocking and stage in ('CALCULATION','APPROVAL')
-                """, Long.class, period, run);
+                    and (not ? or run_id is distinct from ?::bigint or origin<>'SYSTEM' or code<>'NO_ELIGIBLE_APPROVER')
+                """, Long.class,period,run,independentApprover,run);
     }
     public void retryCalculation(long period,long actor,String reason) {
         for(long id:jdbc.queryForList("select id from payroll_issues where period_id=? and run_id is null and origin='SYSTEM' and code='CALCULATION_BLOCKED' and resolved_at is null for update",

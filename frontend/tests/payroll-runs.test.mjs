@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { active, canCompareRuns, canExecute, matches } from "../src/pages/payroll/runModel.ts";
+import { active, approvedSelection, canCompareRuns, canExecute, canSubmitDecision, matches, matchesDecisionReceipt } from "../src/pages/payroll/runModel.ts";
 import { signed } from "../src/pages/payroll/model.ts";
 import { gatesForIssue, issueActions, issueQuery } from "../src/pages/payroll/issueModel.ts";
 const h = {
@@ -82,4 +82,30 @@ test("issue filters pass current gate and cursor to the API", () => {
   assert.equal(issueQuery("OPEN", "PAYMENT", 31), "?state=OPEN&gate=PAYMENT&beforeId=31");
   assert.deepEqual(gatesForIssue({ paymentBlocking: true }), ["Chặn chi trả"]);
   assert.deepEqual(gatesForIssue({ approvalBlocking: true, calculationBlocking: true }), ["Chặn tính", "Chặn duyệt"]);
+});
+
+test("approval requires the checked run, effectual authority and cleared blockers", () => {
+  const header = { ...h, status: "IN_REVIEW", currentRunId: 3, revision: 7 };
+  const run = { ...header, id: 3, version: 2, workflowVersion: 1, complete: true };
+  const check = { period: header, run, action: "APPROVE", fingerprint: "a".repeat(64), independent: true, blockingIssueCount: 0 };
+  assert.equal(canSubmitDecision(header, run, "approve", check), true);
+  for (const change of [
+    { independent: false }, { blockingIssueCount: 1 }, { blockingIssueCount: null },
+    { action: "REJECT" }, { fingerprint: "" }, { period: { ...header, revision: 8 } },
+    { run: { ...run, snapshotId: 9 } },
+  ]) assert.equal(canSubmitDecision(header, run, "approve", { ...check, ...change }), false);
+  const receipt = { ...header, accepted: true, status: "APPROVED", revision: 8, runId: 3, runVersion: 2 };
+  assert.equal(matchesDecisionReceipt(header, run, "approve", receipt), true);
+  assert.equal(matchesDecisionReceipt(header, run, "approve", { ...receipt, snapshotVersion: 3 }), false);
+  assert.equal(matchesDecisionReceipt(header, run, "reject", receipt), false);
+});
+
+test("handover belongs to the selected approved version and its sealed snapshot", () => {
+  const header = { ...h, status: "APPROVED", selectedRunId: 3 };
+  const selected = { ...header, id: 3, selected: true, complete: true, workflowVersion: 1 };
+  assert.equal(approvedSelection(header, selected), true);
+  assert.equal(approvedSelection({ ...header, status: "CLOSED" }, selected), true);
+  assert.equal(approvedSelection(header, { ...selected, snapshotId: 8 }), false);
+  assert.equal(approvedSelection(header, { ...selected, selected: false }), false);
+  assert.equal(approvedSelection(header, { ...selected, status: "SUPERSEDED" }), false);
 });

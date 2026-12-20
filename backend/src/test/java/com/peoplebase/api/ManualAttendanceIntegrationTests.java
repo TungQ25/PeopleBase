@@ -5339,6 +5339,8 @@ class ManualAttendanceIntegrationTests {
                 if(!mode.endsWith("SOD")) grantPayrollApprover(approver);
             } else assertThat(review.blocker()).isNull();
             var own=new com.peoplebase.api.payroll.dto.PayrollRunDtos.Change(UUID.randomUUID(),2L,1,1,"Invalid same actor",payrollDecision(ownerId));
+            mvc.perform(get(path+"/1/decision-check?action=APPROVE").with(user(OWNER))).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.independent").value(false));
             assertThatThrownBy(()->runCommands.approve(period,own,OWNER)).isInstanceOf(BusinessRuleException.class);
             long approverId=id("select id from user_accounts where username=?",approver);
             var approval=new com.peoplebase.api.payroll.dto.PayrollRunDtos.Change(UUID.randomUUID(),2L,1,1,"Independent approval",payrollDecision(approverId));
@@ -5347,11 +5349,17 @@ class ManualAttendanceIntegrationTests {
                 assertThat(payrollRuns.detail(period,1,OWNER).run().status()).isEqualTo("IN_REVIEW");
                 return;
             }
+            mvc.perform(get(path+"/1/decision-check?action=APPROVE").with(user(approver))).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.independent").value(true))
+                    .andExpect(jsonPath("$.run.snapshotId").value(snapshot))
+                    .andExpect(jsonPath("$.fingerprint").value(fingerprint(snapshot)))
+                    .andExpect(jsonPath("$.blockingIssueCount").value(mode.endsWith("NEGATIVE") || mode.endsWith("ZERO") ? 1 : 0));
             if(mode.endsWith("SOURCE")) {
                 jdbc.update("""
                         insert into payroll_manual_inputs(period_id,employee_id,component_code,amount,source_note,entered_by_id,entered_at,idempotency_key)
                         values (?,?,'OTHER_DEDUCTIONS',1,'Stale after review',?,clock_timestamp(),?)
                         """,period,employee,ownerId,code());
+                mvc.perform(get(path+"/1/decision-check?action=APPROVE").with(user(approver))).andExpect(status().isConflict());
                 var blocked=runCommands.approve(period,approval,approver);
                 assertThat(blocked.accepted()).isFalse(); assertThat(blocked.blocker()).isEqualTo("SOURCE_STALE");
                 assertThat(runCommands.approve(period,approval,approver)).isEqualTo(blocked);
@@ -5426,6 +5434,12 @@ class ManualAttendanceIntegrationTests {
                 assertThat(count("select count(*) from payroll_payment_records")).isZero();
                 assertThat(count("select count(*) from payroll_source_reconciliations")).isOne();
                 var handover=new com.peoplebase.api.payroll.dto.PayrollCorrectionDtos.Handover(UUID.randomUUID(),candidate.id(),"Finance handover exact version");
+                String previewPath="/api/payroll/periods/"+period+"/finance-handover/candidates/"+candidate.id();
+                mvc.perform(get(previewPath).with(user(member()))).andExpect(status().isForbidden());
+                mvc.perform(get(previewPath).with(user(OWNER))).andExpect(status().isOk())
+                        .andExpect(jsonPath("$.originSnapshotId").value(snapshot))
+                        .andExpect(jsonPath("$.sourceFingerprint").value(candidate.sourceFingerprint()))
+                        .andExpect(jsonPath("$.existingPacketId").doesNotExist());
                 assertThatThrownBy(()->financeHandover.prepare(period,handover,member())).isInstanceOf(AccessDeniedException.class);
                 if(mode.endsWith("FAILURE")) {
                     jdbc.execute("create function fail_handover_commit() returns trigger language plpgsql as $$ begin if NEW.action='PAYROLL_FINANCE_HANDOVER_PREPARED' then raise exception 'M07_HANDOVER_ROLLBACK'; end if; return null; end $$");
@@ -5438,6 +5452,8 @@ class ManualAttendanceIntegrationTests {
                     }
                 }
                 var delivery=financeHandover.prepare(period,handover,OWNER);
+                mvc.perform(get(previewPath).with(user(OWNER))).andExpect(status().isOk())
+                        .andExpect(jsonPath("$.existingPacketId").value(delivery.packet().id()));
                 assertThat(financeHandover.prepare(period,handover,OWNER).packet()).isEqualTo(delivery.packet());
                 assertThat(delivery.packet().remainingNetDelta()).isEqualByComparingTo(candidate.signedNetDelta());
                 assertThat(delivery.packet().originRunId()).isEqualTo(result.runId());
@@ -5471,6 +5487,9 @@ class ManualAttendanceIntegrationTests {
         }
         if(Set.of("M02_REVIEW","M02_REJECT","M02_REVIEW_SOURCE").contains(mode)) {
             var review=new com.peoplebase.api.payroll.dto.PayrollRunDtos.Change(UUID.randomUUID(),1L,1,1,"Review exact complete Run",null);
+            mvc.perform(get(path+"/1/decision-check?action=REVIEW").with(user(OWNER))).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.period.revision").value(1))
+                    .andExpect(jsonPath("$.action").value("REVIEW"));
             if(mode.endsWith("REVIEW_SOURCE")) jdbc.update("""
                     insert into payroll_manual_inputs(period_id,employee_id,component_code,amount,source_note,entered_by_id,entered_at,idempotency_key)
                     values (?,?,'OTHER_DEDUCTIONS',1,'Changed after Run',?,clock_timestamp(),?)
@@ -5487,10 +5506,12 @@ class ManualAttendanceIntegrationTests {
             assertThat(reviewedDetail.run().reviewedById()).isEqualTo(ownerId);
             assertThat(reviewedDetail.items()).hasSize(4);
             if(mode.endsWith("REJECT")) {
+                mvc.perform(get(path+"/1/decision-check?action=REJECT").with(user(OWNER))).andExpect(status().isOk());
                 var rejected=runCommands.reject(period,new com.peoplebase.api.payroll.dto.PayrollRunDtos.Change(UUID.randomUUID(),2L,1,1,"Return for correction",null),OWNER);
                 assertThat(rejected.status()).isEqualTo("INPUT_LOCKED"); assertThat(rejected.revision()).isEqualTo(3);
                 assertThat(payrollRuns.detail(period,1,OWNER).run().status()).isEqualTo("SUPERSEDED");
                 assertThat(payrollRuns.history(period,null,20,OWNER).period().currentRunId()).isNull();
+                mvc.perform(get(path+"/1/decision-check?action=APPROVE").with(user(OWNER))).andExpect(status().isConflict());
                 assertThatThrownBy(()->runCommands.execute(period,new com.peoplebase.api.payroll.dto.PayrollRunDtos.Execute(UUID.randomUUID(),3L,1,"Cannot reuse snapshot"),OWNER))
                         .isInstanceOf(ConflictException.class);
             }

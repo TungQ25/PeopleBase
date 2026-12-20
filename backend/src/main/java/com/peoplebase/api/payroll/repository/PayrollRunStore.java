@@ -105,6 +105,10 @@ public class PayrollRunStore {
     public boolean independent(long run,long actor) {
         return Boolean.TRUE.equals(jdbc.queryForObject("select payroll_approver_independent(?,?)",Boolean.class,run,actor));
     }
+    public String snapshotFingerprint(long snapshot) {
+        return jdbc.queryForObject("select encode(fingerprint,'hex') from payroll_snapshot_manifests where snapshot_id=?",
+                String.class,snapshot);
+    }
     public record Candidate(long id,String username) {}
     public List<Candidate> approvers() {
         return jdbc.query("""

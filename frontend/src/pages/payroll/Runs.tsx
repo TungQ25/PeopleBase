@@ -11,6 +11,7 @@ import { timestamp } from "../../utils/localDateTime";
 import { labels, money, type Context } from "./model";
 import {
   canExecute,
+  approvedSelection,
   defaultRun,
   sameRunReview,
   type History,
@@ -68,7 +69,7 @@ export function Runs({ ctx, calculationDone, openIssues, reconciliationEmployee 
           </label>
         </div>
         <RunReview key={"review:" + row.id} ctx={ctx} header={h} row={row} revision={revision} />
-        <Workflow key={"workflow:" + row.id} ctx={ctx} h={h} r={row} recalculated={calculationDone} />
+        <Workflow key={"workflow:" + row.id} ctx={ctx} h={h} r={row} done={calculationDone} openIssues={openIssues} />
       </section>}
       {data.items.length > 0 && <section className="pr-periods" aria-label="Lịch sử tính chính thức">
         <h3>Lịch sử tính chính thức</h3>
@@ -98,7 +99,7 @@ export function Runs({ ctx, calculationDone, openIssues, reconciliationEmployee 
       {!!h.snapshotId && !pages.length && (
         <Reconcile history={data} ctx={ctx} initialEmployee={reconciliationEmployee} />
       )}
-      {h.selectedRunId && <Finance ctx={ctx} run={h.selectedRunId} />}
+      {row && approvedSelection(h, row) && <Finance key={row.id} ctx={ctx} run={row} />}
     </section>
   );
 }
@@ -132,6 +133,10 @@ function RunReview({ ctx, header, row, revision }: { ctx: Context; header: Heade
             ? `Phiên ${detail.previousRun.version} · ${runLabel(detail.previousRun.status)}`
             : detail && row.version === 1 ? "Chưa có" : "—"}</dd></div>
           <div><dt>Bản chụp của phiên</dt><dd>#{row.snapshotId} · Phiên {row.snapshotVersion}</dd></div>
+          {row.reviewedById != null && <div><dt>Rà soát phiên</dt><dd>Tài khoản #{row.reviewedById}
+            {row.reviewedAt && <small>{timestamp(row.reviewedAt)}</small>}</dd></div>}
+          {row.approvedById != null && <div><dt>Phê duyệt phiên</dt><dd>Tài khoản #{row.approvedById}
+            {row.approvedAt && <small>{timestamp(row.approvedAt)}</small>}</dd></div>}
         </dl>
       </>}
       {detail && <>
