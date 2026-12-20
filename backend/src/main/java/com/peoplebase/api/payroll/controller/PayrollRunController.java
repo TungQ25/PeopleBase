@@ -49,4 +49,9 @@ public class PayrollRunController {
     public Detail detail(@PathVariable long period,@PathVariable int version,Authentication actor) {
         return queries.detail(period,version,actor.getName());
     }
+    @GetMapping("/{version}/employees/{employee}")
+    public EmployeeDetail employee(@PathVariable long period, @PathVariable int version,
+                                   @PathVariable long employee, Authentication actor) {
+        return queries.employee(period, version, employee, actor.getName());
+    }
 }

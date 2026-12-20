@@ -5518,6 +5518,23 @@ class ManualAttendanceIntegrationTests {
             assertThat(detail2.previousRun().status()).isEqualTo("SUPERSEDED");
             assertThat(detail2.blockingIssueCount()).isZero();
             assertThat(payrollRuns.detail(period,1,OWNER).blockingIssueCount()).isNull();
+            String employeePath = path + "/2/employees/" + employee;
+            mvc.perform(get(employeePath)).andExpect(status().isUnauthorized());
+            mvc.perform(get(employeePath).with(user(OWNER))).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.run.snapshotId").value(locked.snapshotId()))
+                    .andExpect(jsonPath("$.employee.net").value(718990))
+                    .andExpect(jsonPath("$.work.standardMinutes").isNumber())
+                    .andExpect(jsonPath("$.work.payableMinutes").isNumber())
+                    .andExpect(jsonPath("$.salarySegments[0].monthlySalary").isNumber())
+                    .andExpect(jsonPath("$.confirmedDeductions.bhxh").value(0))
+                    .andExpect(jsonPath("$.confirmedDeductions.pit").value(10))
+                    .andExpect(jsonPath("$.items[?(@.component=='PERSONAL_INCOME_TAX')].amount")
+                            .value(org.hamcrest.Matchers.contains(10)));
+            mvc.perform(get(path + "/1/employees/" + employee).with(user(OWNER))).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.run.snapshotId").value(snapshot))
+                    .andExpect(jsonPath("$.confirmedDeductions.pit").value(0))
+                    .andExpect(jsonPath("$.employee.net").value(719000));
+            mvc.perform(get(path + "/2/employees/999999").with(user(OWNER))).andExpect(status().isNotFound());
             assertThat(detail2.differences()).singleElement().satisfies(d->{
                 assertThat(d.netDelta()).isEqualByComparingTo("-10"); assertThat(d.deductionDelta()).isEqualByComparingTo("10");
             });
@@ -5596,10 +5613,12 @@ class ManualAttendanceIntegrationTests {
                 """,run,snapshot,employee,period);
         String path="/api/payroll/periods/"+period+"/runs";
         String actor=member();
+        String employeePath = path + "/1/employees/" + employee;
         mvc.perform(get(path)).andExpect(status().isUnauthorized());
         mvc.perform(get(path).with(user(actor))).andExpect(status().isForbidden());
         grant(actor,"ORGANIZATION","payroll.view");
         mvc.perform(get(path).with(user(actor))).andExpect(status().isForbidden());
+        mvc.perform(get(employeePath).with(user(actor))).andExpect(status().isForbidden());
         for(String permission:List.of("payroll.view_compensation","payroll.view_plan_assignment","payroll.view_input"))
             grant(actor,"ORGANIZATION",permission);
         mvc.perform(get(path).with(user(actor))).andExpect(status().isOk()).andExpect(jsonPath("$.items[0].workflowVersion").value(0))
@@ -5607,14 +5626,21 @@ class ManualAttendanceIntegrationTests {
         mvc.perform(get(path+"/1").with(user(actor))).andExpect(status().isOk()).andExpect(jsonPath("$.employees[0].net").value(5));
         mvc.perform(get(path+"/1").with(user(actor))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.blockingIssueCount").doesNotExist());
+        mvc.perform(get(employeePath).with(user(actor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.employee.net").value(5))
+                .andExpect(jsonPath("$.work").doesNotExist())
+                .andExpect(jsonPath("$.confirmedDeductions").doesNotExist())
+                .andExpect(jsonPath("$.salarySegments").isEmpty());
         mvc.perform(get(path+"?limit=101").with(user(actor))).andExpect(status().isBadRequest());
         mvc.perform(get(path+"/2").with(user(actor))).andExpect(status().isNotFound());
         assertThatThrownBy(()->jdbc.update("update payroll_runs set workflow_version=1 where id=?",run))
                 .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
         jdbc.update("update employee_assignments set management_level='CEO',department_id=null,team_id=null where employee_id=?",employee);
         mvc.perform(get(path+"?beforeVersion=1").with(user(actor))).andExpect(status().isForbidden());
+        mvc.perform(get(employeePath).with(user(actor))).andExpect(status().isForbidden());
         grant(actor,"ORGANIZATION","payroll.view_protected");
         mvc.perform(get(path+"/1").with(user(actor))).andExpect(status().isOk());
+        mvc.perform(get(employeePath).with(user(actor))).andExpect(status().isOk());
     }
 
     @Test

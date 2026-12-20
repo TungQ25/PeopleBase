@@ -3,7 +3,8 @@ import { Reconcile } from "./Reconcile";
 import { Issues } from "./Issues";
 import { Workflow } from "./Workflow";
 import { Breakdown, RunDetail, type Detail } from "./Breakdown";
-import { useRef, useState } from "react";
+import { EmployeeResultDetail } from "./EmployeeResultDetail";
+import { useEffect, useRef, useState } from "react";
 import { useAuth } from "../../context/AuthContext";
 import { Alert, EmptyState, TableScroll } from "../../components/Common";
 import { organizationScope } from "../../routes/permissions";
@@ -107,52 +108,65 @@ export function Runs({ ctx, reconciliationEmployee }: { ctx: Context; reconcilia
 }
 
 function RunReview({ ctx, header, row, revision }: { ctx: Context; header: Header; row: Run; revision: number }) {
+  const [employee, inspect] = useState<number>();
+  const detailButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => { if (employee === undefined) detailButton.current?.focus(); }, [employee]);
   const { data, state } = useData<Detail>(ctx.path + "/runs/" + row.version, revision);
   const detail = data && sameRunReview(header, row, data) ? data : undefined;
   return <>
-    {state}
-    {data && !detail && <Alert>Kỳ hoặc phiên tính đã thay đổi. Tải lại kết quả để đối chiếu.</Alert>}
-    {(!data || detail) && <>
-      <dl className="pr-period-cards">
-        <div className="panel"><dt>Tổng thu nhập</dt><dd>{total(row.gross)}</dd></div>
-        <div className="panel"><dt>Tổng khấu trừ</dt><dd>{total(row.deductions)}</dd></div>
-        <div className="panel"><dt>Tổng thực nhận</dt><dd>{total(row.net)}</dd></div>
-        <div className="panel"><dt>Vấn đề đang chặn duyệt</dt><dd>{detail?.blockingIssueCount ?? "—"}</dd></div>
-      </dl>
-      <dl className="pr-period-facts pr-source-cards">
-        <div><dt>Phiên đang xem</dt><dd>#{row.id} · Phiên {row.version} · {runLabel(row.status)}
-          <small>Lần tính hiện hành {header.currentRunId == null ? "—" : "#" + header.currentRunId}</small>
-          <small>Lần tính được chọn của kỳ {header.selectedRunId == null ? "—" : "#" + header.selectedRunId}</small>
-        </dd></div>
-        <div><dt>Phiên liền trước</dt><dd>{detail?.previousRun
-          ? `Phiên ${detail.previousRun.version} · ${runLabel(detail.previousRun.status)}`
-          : detail && row.version === 1 ? "Chưa có" : "—"}</dd></div>
-        <div><dt>Bản chụp của phiên</dt><dd>#{row.snapshotId} · Phiên {row.snapshotVersion}</dd></div>
-      </dl>
-    </>}
-    {detail && <>
-      <EmployeeResults employees={detail.employees} />
-      <div className="pr-period-table">
-        <TableScroll label="Căn cứ tính theo khoản"><table>
-          <thead><tr><th scope="col">Khoản</th><th scope="col">Nguồn tính</th></tr></thead>
-          <tbody>
-            <tr><th scope="row">Lương cơ bản</th><td>Giai đoạn lương có hiệu lực và phút công chuẩn toàn kỳ</td></tr>
-            <tr><th scope="row">Phụ cấp</th><td>Ngày công đã chốt, ngày lịch hoặc phân bổ có hiệu lực theo từng loại</td></tr>
-            <tr><th scope="row">Tiền tăng ca</th><td>Tăng ca trả tiền đã xác nhận, giờ làm việc thường thực tế và hệ số</td></tr>
-            <tr><th scope="row">Thưởng KPI</th><td>Giá trị thưởng đã duyệt, theo phiên nguồn</td></tr>
-            <tr><th scope="row">Thuế và bảo hiểm</th><td>Khoản người lao động đã được xác nhận</td></tr>
-            <tr><th scope="row">Điều chỉnh</th><td>Chênh lệch theo nguồn đã duyệt khi áp dụng</td></tr>
-          </tbody>
-        </table></TableScroll>
-      </div>
-      <RunDetail data={detail} />
-    </>}
+    {detail && employee !== undefined && <EmployeeResultDetail path={ctx.path} header={header}
+      run={row} employee={employee} revision={revision} back={() => inspect(undefined)} />}
+    <div className={employee !== undefined && detail ? undefined : "pr-periods"}
+      hidden={employee !== undefined && !!detail}>
+      {state}
+      {data && !detail && <Alert>Kỳ hoặc phiên tính đã thay đổi. Tải lại kết quả để đối chiếu.</Alert>}
+      {(!data || detail) && <>
+        <dl className="pr-period-cards">
+          <div className="panel"><dt>Tổng thu nhập</dt><dd>{total(row.gross)}</dd></div>
+          <div className="panel"><dt>Tổng khấu trừ</dt><dd>{total(row.deductions)}</dd></div>
+          <div className="panel"><dt>Tổng thực nhận</dt><dd>{total(row.net)}</dd></div>
+          <div className="panel"><dt>Vấn đề đang chặn duyệt</dt><dd>{detail?.blockingIssueCount ?? "—"}</dd></div>
+        </dl>
+        <dl className="pr-period-facts pr-source-cards">
+          <div><dt>Phiên đang xem</dt><dd>#{row.id} · Phiên {row.version} · {runLabel(row.status)}
+            <small>Lần tính hiện hành {header.currentRunId == null ? "—" : "#" + header.currentRunId}</small>
+            <small>Lần tính được chọn của kỳ {header.selectedRunId == null ? "—" : "#" + header.selectedRunId}</small>
+          </dd></div>
+          <div><dt>Phiên liền trước</dt><dd>{detail?.previousRun
+            ? `Phiên ${detail.previousRun.version} · ${runLabel(detail.previousRun.status)}`
+            : detail && row.version === 1 ? "Chưa có" : "—"}</dd></div>
+          <div><dt>Bản chụp của phiên</dt><dd>#{row.snapshotId} · Phiên {row.snapshotVersion}</dd></div>
+        </dl>
+      </>}
+      {detail && <>
+        <EmployeeResults employees={detail.employees} inspect={(id, button) => {
+          detailButton.current = button;
+          inspect(id);
+        }} />
+        <div className="pr-period-table">
+          <TableScroll label="Căn cứ tính theo khoản"><table>
+            <thead><tr><th scope="col">Khoản</th><th scope="col">Nguồn tính</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Lương cơ bản</th><td>Giai đoạn lương có hiệu lực và phút công chuẩn toàn kỳ</td></tr>
+              <tr><th scope="row">Phụ cấp</th><td>Ngày công đã chốt, ngày lịch hoặc phân bổ có hiệu lực theo từng loại</td></tr>
+              <tr><th scope="row">Tiền tăng ca</th><td>Tăng ca trả tiền đã xác nhận, giờ làm việc thường thực tế và hệ số</td></tr>
+              <tr><th scope="row">Thưởng KPI</th><td>Giá trị thưởng đã duyệt, theo phiên nguồn</td></tr>
+              <tr><th scope="row">Thuế và bảo hiểm</th><td>Khoản người lao động đã được xác nhận</td></tr>
+              <tr><th scope="row">Điều chỉnh</th><td>Chênh lệch theo nguồn đã duyệt khi áp dụng</td></tr>
+            </tbody>
+          </table></TableScroll>
+        </div>
+        <RunDetail data={detail} />
+      </>}
+    </div>
   </>;
 }
 
 const employeePageSize = 20;
 
-function EmployeeResults({ employees }: { employees: Employee[] }) {
+function EmployeeResults({ employees, inspect }: {
+  employees: Employee[]; inspect: (id: number, button: HTMLButtonElement) => void;
+}) {
   const [search, find] = useState("");
   const [page, go] = useState(0);
   const rows = employees.filter((employee) => String(employee.employeeId).includes(search.trim().replace(/^#/, "")));
@@ -166,10 +180,13 @@ function EmployeeResults({ employees }: { employees: Employee[] }) {
         </label>}
       </div>
       {rows.length ? <div className="pr-period-table"><TableScroll label="Kết quả lương theo nhân viên"><table>
-        <thead><tr><th scope="col">Nhân viên</th><th scope="col">Thu nhập</th><th scope="col">Khấu trừ</th><th scope="col">Thực nhận</th></tr></thead>
+        <thead><tr><th scope="col">Nhân viên</th><th scope="col">Thu nhập</th><th scope="col">Khấu trừ</th>
+          <th scope="col">Thực nhận</th><th scope="col">Thao tác</th></tr></thead>
         <tbody>{rows.slice(page * employeePageSize, (page + 1) * employeePageSize).map((employee) => (
           <tr key={employee.employeeId}><th scope="row">#{employee.employeeId}</th>
-            <td>{total(employee.gross)}</td><td>{total(employee.deductions)}</td><td>{total(employee.net)}</td></tr>
+            <td>{total(employee.gross)}</td><td>{total(employee.deductions)}</td><td>{total(employee.net)}</td>
+            <td><button type="button" className="text-button" aria-label={`Xem chi tiết nhân viên #${employee.employeeId}`}
+              onClick={(event) => inspect(employee.employeeId, event.currentTarget)}>Xem chi tiết</button></td></tr>
         ))}</tbody>
       </table></TableScroll></div> : <EmptyState title="Chưa có nhân viên phù hợp"
         description={employees.length ? "Đổi ID để tìm trong phiên đang xem." : "Phiên này chưa có kết quả theo nhân viên."} />}

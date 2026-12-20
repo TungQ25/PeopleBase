@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonAnySetter;
 import jakarta.validation.constraints.*;
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.*;
 
 public final class PayrollRunDtos {
@@ -32,6 +33,14 @@ public final class PayrollRunDtos {
     public record Item(long employeeId,String component,String direction,BigDecimal amount,long sourceReferenceId,String sourceKind,
                        BigDecimal quantity,BigDecimal rate,BigDecimal multiplier,String formula) {}
     public record RunReference(long id, int version, String status) {}
+    public record SalarySegment(LocalDate from, LocalDate toExclusive, int standardMinutes, int payableMinutes,
+                                BigDecimal monthlySalary, BigDecimal amount, long sourceReferenceId) {}
+    public record WorkSummary(Integer standardMinutes, Long payableMinutes, LocalDate firstPayableDate,
+                              LocalDate lastPayableDate) {}
+    public record EmployeeDetail(Period period, Run run, Employee employee, long resultId,
+                                 LocalDate periodStart, LocalDate periodEnd, LocalDate originalDueDate,
+                                 WorkSummary work, List<SalarySegment> salarySegments,
+                                 PayrollPayslipDtos.Deductions confirmedDeductions, List<Item> items) {}
     public record Detail(Period period,Run run,List<Employee> employees,List<Event> events,List<Difference> differences,
                          List<Item> items, RunReference previousRun, Long blockingIssueCount) {}
     public record Receipt(long periodId,String status,long revision,Long runId,Integer runVersion,

@@ -95,7 +95,7 @@ export function RunDetail({ data }: { data: Detail }) {
   return (
     <>
       <button type="button" className="text-button" aria-expanded={open} onClick={() => set(!open)}>
-        {open ? "Ẩn chi tiết và lịch sử xử lý" : "Xem chi tiết và lịch sử xử lý"}
+        {open ? "Ẩn so sánh và lịch sử xử lý" : "Xem so sánh và lịch sử xử lý"}
       </button>
       {open && (
           <>
@@ -112,7 +112,6 @@ export function RunDetail({ data }: { data: Detail }) {
                 ))}
               </details>
             )}
-            <Breakdown employees={data.employees} items={data.items} />
             <details>
               <summary>Lịch sử xử lý</summary>
               {data.events.map((e) => (
