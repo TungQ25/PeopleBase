@@ -314,6 +314,10 @@ public class PersonnelChangeWorkflow {
             return block(c,"AUTHORITY_CHANGED");
         }
         boolean advance=approve && p.twoSteps() && t.step()==1;
+        if (approve && !advance && ResignationChecks.conflict(sql,p.target(),d.entry().proposedEffectiveDate()))
+            throw new ConflictException("Ngày áp dụng sau ngày làm việc cuối cùng đã duyệt.");
+        if (approve && !advance && TemporaryInactiveChecks.reserved(sql,p.target(),d.entry().proposedEffectiveDate()))
+            throw new ConflictException("Ngày áp dụng trùng kế hoạch tạm ngừng đã duyệt.");
         // The source and destination locks also exclude deactivation until this decision commits.
         if (approve && !advance && PersonnelChangeApplication.reserved(sql,p.target(),id))
             throw new ConflictException("Nhân viên còn đề xuất đã duyệt chưa áp dụng. Đề xuất này vẫn chờ duyệt.");

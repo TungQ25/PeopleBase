@@ -1,0 +1,12 @@
+.ti-page .ti-tabs { display:flex; flex-wrap:wrap; gap:8px; margin-block:16px; }
+.ti-page .ti-tabs:empty { display:none; }
+.ti-page .ti-tabs [aria-pressed=true] { color:var(--blue-dark); background:var(--blue-soft); border-color:currentColor; }
+.ti-grid, .ti-columns { display:grid; gap:16px; grid-template-columns:repeat(2,minmax(0,1fr)); }
+.ti-grid { grid-template-columns:repeat(auto-fit,minmax(min(100%,175px),1fr)); margin-block:20px; font-weight:600; }
+.ti-page .employee-table small { overflow-wrap:anywhere; white-space:normal; max-width:22ch; }
+.ti-page .row-actions { display:flex; flex-wrap:wrap; gap:8px; }
+@media(max-width:760px) {
+  .ti-columns { grid-template-columns:minmax(0,1fr); }
+  .ti-page .pc-pagination { flex-wrap:wrap; gap:10px; }
+  .ti-page .employee-table small { max-width:none; }
+}
