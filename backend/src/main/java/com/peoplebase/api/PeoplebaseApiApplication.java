@@ -17,7 +17,7 @@ import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 // The runtime registers the modules whose migrations are in the active Flyway baseline.
 @SpringBootApplication(exclude = UserDetailsServiceAutoConfiguration.class, scanBasePackages = {
         "com.peoplebase.api.auth", "com.peoplebase.api.audit", "com.peoplebase.api.common", "com.peoplebase.api.config",
-        "com.peoplebase.api.employee", "com.peoplebase.api.organization",
+        "com.peoplebase.api.employee", "com.peoplebase.api.organization", "com.peoplebase.api.contract",
         "com.peoplebase.api.attendance", "com.peoplebase.api.leave", "com.peoplebase.api.overtime",
         "com.peoplebase.api.payroll", "com.peoplebase.api.reports", "com.peoplebase.api.worktasks"
 })

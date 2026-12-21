@@ -1,0 +1,22 @@
+package com.peoplebase.api.contract.dto;
+
+import com.peoplebase.api.contract.enums.ContractStatus;
+import com.peoplebase.api.contract.enums.ContractType;
+import jakarta.validation.constraints.*;
+
+import java.time.LocalDate;
+import java.util.List;
+
+public record ContractPage(List<Item> items, long total, int page, int size, LocalDate today,
+                           Summary summary, List<Department> departments) {
+    public record Filters(@Size(max = 120) String search, ContractStatus status, ContractType type,
+                          @Positive Long departmentId, @Min(1) @Max(9999) Integer startYear,
+                          Boolean expiringSoon, @Positive Long employeeId,
+                          @Min(0) Integer page, @Min(1) @Max(100) Integer size) {}
+
+    public record Summary(long total, long active, long pending, long expiringSoon, long drafts) {}
+    public record Department(Long id, String name) {}
+    public record Item(long id, String code, ContractType type, ContractStatus status,
+                       LocalDate signedDate, LocalDate startDate, LocalDate endDate, LocalDate terminationDate,
+                       boolean expiringSoon, Long employeeId, String employeeCode, String employeeName, String department) {}
+}

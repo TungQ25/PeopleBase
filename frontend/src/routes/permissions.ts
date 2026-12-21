@@ -42,7 +42,7 @@ const routePermissions = {
   myPayslips: [{ permission: "payslip.view_self", scopes: ["SELF"] }],
   myPerformance: [{ permission: "kpi.view" }],
   myResignation: [{ permission: "employee.view_self", scopes: ["SELF"] }],
-  contracts: [{ permission: "contract.view", scopes: nonSelfScopes }],
+  contracts: [{ permission: "contract.view", scopes: organizationScope }],
   attendance: [{ permission: "attendance.view", scopes: nonSelfScopes }],
   schedules: [
     { permission: "attendance.manage_cycle", scopes: organizationScope },

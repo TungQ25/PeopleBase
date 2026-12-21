@@ -120,12 +120,46 @@ test("full navigation catalog keeps genuinely unmapped bindings and HOLD closed"
 });
 
 test("verified read navigation stays available while its business module is unfinished", () => {
+  const personal = navigationItems.find(i => i.id === "my-contracts");
+  const actor = [grant("contract.view", "SELF")];
+  const context = { linkedEmployee: true };
+  assert.equal(personal.availability, "unimplemented");
+  assert.equal(navigationState(actor, personal, undefined, context), "enabled");
+  assert.equal(postLoginPath("/my-contracts", actor, context), "/my-contracts");
+  assert.equal(navigationState([], personal, undefined, context), "hidden");
+  assert.equal(postLoginPath("/my-contracts", actor), "/dashboard");
+});
+
+test("contract directory and direct detail require a scoped management read grant", () => {
   const contracts = navigationItems.find(i => i.id === "contracts");
   const actor = [grant("contract.view", "ORGANIZATION")];
-  assert.equal(contracts.availability, "unimplemented");
+  assert.equal(contracts.availability, "implemented");
   assert.equal(navigationState(actor, contracts), "enabled");
   assert.equal(postLoginPath("/contracts", actor), "/contracts");
   assert.equal(navigationState([], contracts), "hidden");
+  assert.equal(postLoginPath("/contracts/5", actor), "/contracts/5");
+  assert.equal(postLoginPath("/contracts/0", actor), "/dashboard");
+  assert.equal(postLoginPath("/contracts/5", [grant("employee.view"), grant("contract.view", "SELF")]), "/dashboard");
+  assert.equal(postLoginPath("/contracts/5", []), "/dashboard");
+});
+
+test("H03 requires contract.view ORGANIZATION on the same grant after every session change", () => {
+  const item = navigationItems.find(i => i.id === "contracts");
+  const scoped = ["SELF", "TEAM", "DEPARTMENT"].map(scope => grant("contract.view", scope, scope));
+  const other = grant("employee.view", "ORGANIZATION", "PROFILE");
+  const manager = grant("contract.view", "ORGANIZATION", "HR");
+  const check = (grants, allowed) => {
+    assert.equal(ids(grants).includes("contracts"), allowed);
+    assert.equal(navigationState(grants, item), allowed ? "enabled" : "hidden");
+    assert.equal(canOpenRoute(grants, "contracts"), allowed);
+    for (const path of ["/contracts", "/contracts/42?tab=summary"]) {
+      assert.equal(postLoginPath(path, grants), allowed ? path : "/dashboard");
+    }
+  };
+  for (const grant of scoped) check([grant, other], false);
+  check([...scoped, other, manager], true);
+  check([...scoped, other], false);
+  check(undefined, false);
 });
 
 test("preview aliases require explicit development preview and never make HOLD accessible", () => {

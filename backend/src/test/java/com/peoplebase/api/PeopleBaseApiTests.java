@@ -13,6 +13,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.webmvc.test.autoconfigure.MockMvcPrint;
 import org.springframework.test.context.jdbc.Sql;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -34,6 +35,105 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class PeopleBaseApiTests extends ApiTestSupport {
     @Autowired JwtProperties jwt;
     @Autowired UserAccountRepository accounts;
+
+    private String accessToken(long accountId) {
+        return new JwtTokenService(jwt).issue(accounts.findById(accountId).orElseThrow()).value();
+    }
+
+    @Test
+    @Transactional
+    @Sql("/api-contracts.sql")
+    void contractReadRequiresCurrentNonSelfGrantAndDoesNotCombineSeparateScopes() throws Exception {
+        call(get("/api/contracts"), null, null, 401);
+        // Unconfirmed unit scopes, SELF + unrelated ORGANIZATION, absent, expired and future grants.
+        for (long id : new long[]{101, 103, 105, 107, 109, 110}) {
+            String token = accessToken(id);
+            call(get("/api/contracts"), token, null, 403);
+            call(get("/api/contracts/201"), token, null, 403);
+            call(get("/api/employees/101/contracts"), token, null, 403);
+        }
+        String current = accessToken(102);
+        call(get("/api/contracts/201"), current, null, 200);
+        jdbc.update("update account_roles set valid_to=now() - interval '1 minute' where account_id=102 and role_id=201");
+        call(get("/api/contracts/201"), current, null, 403);
+    }
+
+    @Test
+    @Transactional
+    @Sql("/api-contracts.sql")
+    void contractSearchCountsAndDirectReadsShareVisibilityAndMaskIdentity() throws Exception {
+        String token = accessToken(106);
+        var result = call(get("/api/contracts"), token, null, 200);
+        assertThat(result.required("total").asInt()).isEqualTo(9);
+        assertThat(result.required("summary").required("expiringSoon").asInt()).isEqualTo(2);
+        assertThat(result.required("items").findValuesAsString("code")).doesNotContain("CEO", "HR", "OWN");
+        assertThat(result.required("departments").findValuesAsString("name")).containsExactly("Lab");
+        for (int id : new int[]{104, 105, 106, 999}) {
+            call(get("/api/contracts/" + (id + 100)), token, null, 404);
+            call(get("/api/employees/" + id + "/contracts"), token, null, 404);
+        }
+        assertThat(call(get("/api/contracts?search=Lab103"), token, null, 200).required("total").asInt()).isOne();
+        var masked = accessToken(102);
+        call(get("/api/contracts?employeeId=103"), masked, null, 404);
+        call(get("/api/employees/103/contracts"), masked, null, 404);
+        var item = call(get("/api/contracts/202"), masked, null, 200);
+        for (String key : new String[]{"employeeId", "employeeCode", "employeeName", "department"}) {
+            assertThat(item.path(key).isNull() || item.path(key).isMissingNode()).isTrue();
+        }
+        for (String filter : new String[]{"search=Lab103", "departmentId=101", "search=Member103"}) {
+            var page = call(get("/api/contracts?" + filter), masked, null, 200);
+            assertThat(page.required("total").asInt()).isZero();
+            assertThat(page.required("departments").size()).isZero();
+        }
+    }
+
+    @Test
+    @Transactional
+    @Sql("/api-contracts.sql")
+    void contractDatesAreInclusiveAndReadPreservesAuditAndOriginalTerms() throws Exception {
+        String token = accessToken(106);
+        String audit = "select count(*) from audit_logs where entity_type='Contract'";
+        long before = jdbc.queryForObject(audit, Long.class);
+        var page = call(get("/api/contracts?expiringSoon=true"), token, null, 200);
+        assertThat(page.required("items").findValuesAsString("code")).containsExactly("DAY-30", "DAY-0");
+        assertThat(page.required("items").findValuesAsString("status")).containsOnly("ACTIVE");
+        assertThat(page.required("summary").required("active").asInt()).isEqualTo(4);
+        assertThat(page.required("summary").required("pending").asInt()).isOne();
+        assertThat(page.required("summary").required("drafts").asInt()).isOne();
+        var today = LocalDate.parse(page.required("today").asString());
+        var item = call(get("/api/contracts/210"), token, null, 200);
+        assertThat(item.required("endDate").asString()).isEqualTo(today.plusDays(10).toString());
+        assertThat(item.required("terminationDate").asString()).isEqualTo(today.minusDays(1).toString());
+        assertThat(item.propertyNames()).containsOnly("id", "code", "type", "status", "signedDate", "startDate",
+                "endDate", "terminationDate", "expiringSoon", "employeeId", "employeeCode", "employeeName", "department");
+        assertThat(page.toString()).doesNotContain("restricted reason", "salary", "document", "Asset", "finalizedBy");
+        assertThat(jdbc.queryForObject(audit, Long.class)).isEqualTo(before);
+        assertThat(jdbc.queryForObject("select sum(version) from contracts", Long.class)).isZero();
+    }
+
+    @Test
+    @Transactional
+    @Sql("/api-contracts.sql")
+    void contractHistoryHasStablePagingLiteralSearchAndValidatedFilters() throws Exception {
+        String token = accessToken(106);
+        var history = call(get("/api/employees/101/contracts?size=1&page=1"), token, null, 200);
+        assertThat(history.required("items").findValuesAsString("code")).containsExactly("NEXT");
+        assertThat(history.required("total").asInt()).isEqualTo(3);
+        assertThat(history.required("summary").required("total").asInt()).isEqualTo(3);
+        var literal = call(get("/api/contracts").param("search", "_%"), token, null, 200);
+        assertThat(literal.required("items").findValuesAsString("code")).containsExactly("DRAFT_%");
+        var owner = accounts.findByUsernameIgnoreCase(OWNER).orElseThrow();
+        call(get("/api/contracts/204"), accessToken(owner.getId()), null, 200);
+        var year = LocalDate.parse(history.required("today").asString()).plusDays(1).getYear();
+        var match = call(get("/api/contracts?type=FIXED_TERM&status=PENDING_EFFECTIVE&departmentId=101&startYear=" + year),
+                token, null, 200);
+        assertThat(match.required("items").findValuesAsString("code")).containsExactly("NEXT");
+        for (String invalid : new String[]{"size=0", "size=101", "page=-1", "startYear=0", "type=INVALID",
+                "employeeId=-3", "status=EXPIRING_SOON", "search=" + "x".repeat(121)}) {
+            call(get("/api/contracts?" + invalid), token, null, 400);
+        }
+        call(get("/api/employees/101/contracts?employeeId=103"), token, null, 400);
+    }
 
     @Test
     void logoutInvalidatesAnIssuedSession() throws Exception {

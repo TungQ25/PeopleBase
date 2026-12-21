@@ -25,6 +25,7 @@ import { NotFoundPage } from "./pages/NotFoundPage";
 
 const MyTasksPage = lazy(() => import("./pages/my-tasks/MyTasks"));
 const ResignationPage = lazy(() => import("./pages/ResignationPage"));
+const ContractsPage = lazy(() => import("./pages/ContractsPage"));
 const TemporaryInactivePage = lazy(() => import("./pages/TemporaryInactivePage"));
 const PersonnelChangesPage = lazy(() => import("./pages/PersonnelChangesPage").then(m => ({ default: m.PersonnelChangesPage })));
 const Approvals = lazy(() => import("./pages/leave-requests/Approvals"));
@@ -131,6 +132,9 @@ function App() {
             <Route path="accounts/:id" element={<NavigationRoute id="accounts"><AccountDetailPage /></NavigationRoute>} />
             <Route path="my-tasks" element={<NavigationRoute id="my-tasks">
               <Suspense fallback={<LoadingState />}><MyTasksPage /></Suspense>
+            </NavigationRoute>} />
+            <Route path="contracts/:id?" element={<NavigationRoute id="contracts">
+              <Suspense fallback={<LoadingState />}><ContractsPage /></Suspense>
             </NavigationRoute>} />
             {["my-resignation", "resignations"].map(id =>
               <Route key={id} path={id + "/:id?"} element={<NavigationRoute id={id}>

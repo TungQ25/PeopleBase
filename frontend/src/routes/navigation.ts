@@ -54,7 +54,7 @@ export const navigationCatalog: readonly NavigationSection[] = [
       ready("departments", "UI-15", vi.people.departments, "/departments", "departments", "departments"),
       ready("positions", "UI-17", vi.people.positions, "/positions", "positions", "positions"),
     ] },
-    pending("contracts", "UI-18", vi.navigation.contracts, "/contracts", "briefcase", "contracts"),
+    ready("contracts", "UI-18", vi.navigation.contracts, "/contracts", "briefcase", "contracts"),
   ] },
   { id: "hr", label: "Nghiệp vụ HR", items: [
     { id: "attendance", label: vi.navigation.attendance, icon: "calendarDays", children: [
@@ -160,8 +160,8 @@ export function postLoginPath(from: unknown, grants: readonly EffectiveGrant[] |
       (!path.endsWith("/edit") || canOpenRoute(grants, "editEmployee"))) return from;
   const accounts = navigationItems.find(entry => entry.id === "accounts")!;
   const personnel = navigationItems.find(entry => entry.id === "personnel-changes")!;
-  const resignation = /^\/(my-resignation|resignations)\/[1-9]\d*$/.exec(path);
-  if (resignation && navigationState(grants, navigationItems.find(entry => entry.id === resignation[1])!, undefined, context, preview) === "enabled") return from;
+  const detail = /^\/(my-resignation|resignations|contracts)\/[1-9]\d*$/.exec(path);
+  if (detail && navigationState(grants, navigationItems.find(entry => entry.id === detail[1])!, undefined, context, preview) === "enabled") return from;
   const inactive = navigationItems.find(entry => entry.id === "temporary-inactive")!;
   if (/^\/temporary-inactive\/[1-9]\d*$/.test(path) &&
       navigationState(grants, inactive, undefined, context, preview) === "enabled") return from;
