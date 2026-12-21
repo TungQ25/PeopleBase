@@ -35,7 +35,8 @@ public class PayrollPeriodQueryService {
         var period = authorized(id, username);
         var policy = policies.find(period.policyId());
         return new Detail(period, metadata.current(id), policy, workCredit.find(policy.workCreditPolicyId()),
-                overtime.find(policy.overtimeBasisPolicyId()));
+                overtime.find(policy.overtimeBasisPolicyId()), period.status() == PayrollPeriodStatus.OPEN
+                        && !metadata.hasSealedSources(id));
     }
 
     public History history(long id, String username) {

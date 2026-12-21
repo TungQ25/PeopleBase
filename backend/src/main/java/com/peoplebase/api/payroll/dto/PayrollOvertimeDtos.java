@@ -24,4 +24,13 @@ public final class PayrollOvertimeDtos {
 
     public record Basis(long periodId, long employeeId, long basisId, int basisVersion, List<String> componentCodes,
                         BigDecimal actualSeconds, BigDecimal earnedAmount, BigDecimal hourlyRate, List<String> blockers) {}
+
+    public record PreviewRow(long requestId, String requestStatus, long detailId, LocalDate workDate, String dayContext,
+                             long overtimePolicyId, Integer policyRevision, Long windowId, Integer confirmationVersion,
+                             String approvedSeconds, String confirmedSeconds, String outcome, String multiplier,
+                             String status, String amount, List<String> blockers) {}
+
+    public record PayPreview(long periodId, long employeeId, LocalDate startDate, LocalDate endDate, long basisId,
+                             int basisVersion, List<String> componentCodes, String actualSeconds, String earnedAmount,
+                             String hourlyRate, String amount, List<PreviewRow> rows, List<String> blockers) {}
 }

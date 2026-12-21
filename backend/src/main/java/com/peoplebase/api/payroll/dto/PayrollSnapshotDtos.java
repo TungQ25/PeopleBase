@@ -14,7 +14,10 @@ public final class PayrollSnapshotDtos {
 
     public record History(long periodId, PayrollPeriodStatus status, Instant firstLockedAt,
                           boolean historyUnknown, Integer latestVersion, Long currentSnapshotId,
-                          List<Version> items, Integer nextBeforeVersion) {}
+                          List<Version> items, Integer nextBeforeVersion, InputState inputState) {}
+
+    public record InputState(boolean historyComplete, boolean reopened, boolean blockingRun,
+                             boolean currentSnapshotUsed) {}
 
     public record Event(String action, long actorId, Instant occurredAt) {}
     public record Count(String kind, long count) {}

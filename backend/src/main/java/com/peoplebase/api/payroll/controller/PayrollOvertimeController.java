@@ -23,6 +23,11 @@ public class PayrollOvertimeController {
         return queries.basis(period, employee, actor.getName());
     }
 
+    @GetMapping("/pay-preview")
+    public PayPreview payPreview(@PathVariable long period, @PathVariable long employee, Authentication actor) {
+        return queries.payPreview(period, employee, actor.getName());
+    }
+
     @GetMapping("/history")
     public History history(@PathVariable long period, @PathVariable long employee,
                            @RequestParam(required = false) LocalDate workDate,

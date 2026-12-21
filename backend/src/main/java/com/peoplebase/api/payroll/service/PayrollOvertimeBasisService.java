@@ -65,7 +65,7 @@ public class PayrollOvertimeBasisService {
         return resolve(context).blockers();
     }
 
-    private Preview resolve(PayrollOvertimeFoundation.Context context) {
+    Preview resolve(PayrollOvertimeFoundation.Context context) {
         var target = context.authority().target();
         long employee = target.employeeId();
         long period = context.basis().periodId();

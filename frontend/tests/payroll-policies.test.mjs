@@ -8,6 +8,8 @@ import {
   latest,
 } from "../src/pages/payroll-policies/model.ts";
 import { postLoginPath } from "../src/routes/navigation.ts";
+import { componentName, componentSource, filterCatalog } from "../src/pages/payroll-policies/catalogData.ts";
+import { assignmentRate, assignmentStatus, readAssignmentRate } from "../src/pages/payroll-policies/assignmentData.ts";
 
 test("payroll access follows the specific read grant and its scope", () => {
   const path = "/payroll-policies";
@@ -18,6 +20,7 @@ test("payroll access follows the specific read grant and its scope", () => {
     ["view_compensation", "SELF", false],
     ["view_plan_assignment", "DEPARTMENT", true],
     ["manage_pay_component", "ORGANIZATION", true],
+    ["manage_pay_component", "DEPARTMENT", false],
     ["manage_compensation", "TEAM", false],
     ["run", "ORGANIZATION", false],
   ])
@@ -31,6 +34,20 @@ test("payroll access follows the specific read grant and its scope", () => {
       ok ? path : "/dashboard",
     );
 });
+test("pay component search uses the displayed label and intersects group and source", () => {
+  const entries = [
+    { code:"MEAL_ALLOWANCE",direction:"EARNING",calculationMethod:"PER_ATTENDED_DAY",rateBased:true },
+    { code:"PERSONAL_INCOME_TAX",direction:"DEDUCTION",calculationMethod:"CONFIRMED_EXTERNAL_AMOUNT",rateBased:false },
+  ];
+  assert.equal(componentName(entries[1]),"Thuế thu nhập cá nhân");
+  assert.equal(componentName(entries[0]),"Ăn ca");
+  assert.equal(componentSource(entries[0]),"assignment");
+  assert.deepEqual(filterCatalog(entries," an ca ","EARNING","assignment"),[entries[0]]);
+  assert.deepEqual(filterCatalog(entries,"meal_allowance","",""),[entries[0]]);
+  assert.deepEqual(filterCatalog(entries,"meal_allowance","DEDUCTION",""),[]);
+  assert.deepEqual(filterCatalog(entries,"thue","DEDUCTION","external"),[entries[1]]);
+  assert.deepEqual(filterCatalog(entries,"thue","DEDUCTION","approval"),[]);
+});
 test("pay rates accept whole VND including explicit zero", () => {
   assert.equal(readRate("0"), 0);
   assert.equal(readRate("20000000"), 20000000);
@@ -38,6 +55,17 @@ test("pay rates accept whole VND including explicit zero", () => {
     assert.throws(() => readRate(text));
   assert.equal(unit("MEAL_ALLOWANCE"), "ngày đủ điều kiện");
   assert.equal(unit("PHONE_ALLOWANCE"), "tháng");
+});
+test("compensation assignments retain exact VND and use an exclusive end date", () => {
+  assert.equal(readAssignmentRate("0000"),"0");
+  assert.equal(readAssignmentRate("900719925474099301"),"900719925474099301");
+  assert.equal(assignmentRate("900719925474099301","BASE_SALARY"),"900.719.925.474.099.301 ₫ / tháng");
+  for (const rate of ["", "-1", "1.1", "1e6", "12,000", "9999999999999999999"])
+    assert.throws(() => readAssignmentRate(rate));
+  const segment = { effectiveFrom:"2027-01-05", effectiveTo:"2027-02-01" };
+  assert.equal(assignmentStatus(segment,"2027-01-04"),"Sắp hiệu lực");
+  assert.equal(assignmentStatus(segment,"2027-01-05"),"Đang hiệu lực");
+  assert.equal(assignmentStatus(segment,"2027-02-01"),"Hết hiệu lực");
 });
 test("source policy covers the whole interval including open ends", () => {
   const s = { effectiveFrom: "2027-01-01", effectiveTo: "2027-02-01" };

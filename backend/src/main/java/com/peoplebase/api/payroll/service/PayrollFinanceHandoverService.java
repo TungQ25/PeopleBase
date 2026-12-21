@@ -26,6 +26,20 @@ public class PayrollFinanceHandoverService {
     private final PayrollApprovedReconciliationService reconciliations;
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
+    private record Basis(Reconciliation result,long snapshotId) {}
+
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    public HandoverCandidate candidate(@Positive long period,@Positive long reconciliation,String username) {
+        access.begin(username,Action.HANDOVER,false);
+        var basis=basis(period,reconciliation,false);
+        var c=basis.result();
+        authorizeBasis(period,c,username,false);
+        Long packet=jdbc.query("select id from payroll_finance_handovers where reconciliation_id=?",
+                (r,n)->r.getLong(1),c.id()).stream().findFirst().orElse(null);
+        if(packet==null) requireReady(c,false);
+        return new HandoverCandidate(c.id(),c.revision(),period,c.originRunId(),basis.snapshotId(),c.employeeId(),
+                c.targetPeriodId(),c.sourceFingerprint(),c.signedNetDelta(),c.blockers(),packet);
+    }
 
     @Transactional(isolation=Isolation.REPEATABLE_READ)
     public Delivery read(@Positive long period,@Positive long packet,String username) {
@@ -44,25 +58,12 @@ public class PayrollFinanceHandoverService {
         var existing=jdbc.query("select id,period_id=? and actor_id=? and payload=cast(? as jsonb) matches from payroll_finance_handovers where request_key=?",
                 (r,n)->{if(!r.getBoolean(2))throw new ConflictException("Mã lệnh đã được sử dụng.");return r.getLong(1);},period,actor,json.writeValueAsString(input),input.requestKey());
         if(!existing.isEmpty()) {var p=packet(period,existing.getFirst());authorize(p,username,Action.HANDOVER);return new Delivery(p,finance(p));}
-        var c=jdbc.query("select result from payroll_source_reconciliations where id=? and period_id=? for share",
-                (r,n)->json.readValue(r.getString(1),Reconciliation.class),input.reconciliationId(),period).stream().findFirst()
-                .orElseThrow(()->new ResourceNotFoundException("Không tìm thấy đối soát nguồn."));
-        if(c.revision()!=jdbc.queryForObject("select max(revision_no) from payroll_source_reconciliations where origin_run_id=? and employee_id=?",Integer.class,c.originRunId(),c.employeeId()))
-            throw new ConflictException("Đối soát đã có phiên bản thay thế.");
-        reconciliations.verifyCurrent(c.id());
-        access.authorize(username,runs.period(period,true),Action.HANDOVER);
-        access.authorizeEmployee(username,period,c.employeeId(),Action.HANDOVER);
-        access.authorizeEmployee(username,c.targetPeriodId(),c.employeeId(),Action.HANDOVER);
-        if(!"OPEN".equals(runs.period(c.targetPeriodId(),true).status())) throw new ConflictException("Kỳ nhận đã khóa.");
+        var basis=basis(period,input.reconciliationId(),true);
+        var c=basis.result();
+        authorizeBasis(period,c,username,true);
         if(Boolean.TRUE.equals(jdbc.queryForObject("select exists(select from payroll_finance_handovers where reconciliation_id=?)",Boolean.class,c.id())))
             throw new ConflictException("Đối soát đã có gói bàn giao.");
-        // A prior handover must finish at its owner before a new residual can be prepared.
-        if(Boolean.TRUE.equals(jdbc.queryForObject("""
-                select exists(select from payroll_finance_handovers h join payroll_source_reconciliations p on p.id=h.reconciliation_id
-                  where p.origin_run_id=? and p.employee_id=? and (not exists(select from payroll_finance_receipts r where r.handover_id=h.id)
-                    or exists(select from payroll_finance_adjustment_links l join payroll_adjustments a on a.id=l.adjustment_id
-                      where l.handover_id=h.id and a.status not in ('POSTED','REJECTED'))))
-                """,Boolean.class,c.originRunId(),c.employeeId()))) throw new ConflictException("Gói trước còn chờ Finance xử lý.");
+        requireReady(c,true);
         var lines=new ArrayList<HandoverLine>();BigDecimal remainingNet=BigDecimal.ZERO;
         for(var line:c.items()) {
             var recognized=jdbc.queryForObject("""
@@ -76,14 +77,39 @@ public class PayrollFinanceHandoverService {
         }
         long id=jdbc.queryForObject("select nextval(pg_get_serial_sequence('payroll_finance_handovers','id'))",Long.class);
         long slip=jdbc.queryForObject("select id from payroll_payslips where run_id=? and employee_id=?",Long.class,c.originRunId(),c.employeeId());
-        long snapshot=jdbc.queryForObject("select snapshot_id from payroll_runs where id=?",Long.class,c.originRunId());
-        var packet=new Packet(id,c.id(),c.revision(),period,c.originRunId(),snapshot,slip,c.employeeId(),c.targetPeriodId(),"VND",c.sourceFingerprint(),
+        var packet=new Packet(id,c.id(),c.revision(),period,c.originRunId(),basis.snapshotId(),slip,c.employeeId(),c.targetPeriodId(),"VND",c.sourceFingerprint(),
                 c.originalNet(),c.correctedNet(),remainingNet,List.copyOf(lines),c.basis(),c.blockers());
         jdbc.update("insert into payroll_finance_handovers(id,request_key,period_id,reconciliation_id,actor_id,payload,packet) values (?,?,?,?,?,cast(? as jsonb),cast(? as jsonb))",
                 id,input.requestKey(),period,c.id(),actor,json.writeValueAsString(input),json.writeValueAsString(packet));
         audit.recordAudit(actor,"PAYROLL_FINANCE_HANDOVER_PREPARED","PayrollPeriod",period,input.reason(),Map.of(),Map.of("handoverId",Long.toString(id),"reconciliationId",Long.toString(c.id()),"sourceFingerprint",c.sourceFingerprint()));
         authorize(packet,username,Action.HANDOVER);
         return new Delivery(packet,finance(packet));
+    }
+
+    private Basis basis(long period,long id,boolean lock) {
+        return jdbc.query("select result,origin_snapshot_id from payroll_source_reconciliations where id=? and period_id=?"
+                        +(lock?" for share":""),
+                (r,n)->new Basis(json.readValue(r.getString(1),Reconciliation.class),r.getLong(2)),id,period)
+                .stream().findFirst().orElseThrow(()->new ResourceNotFoundException("Không tìm thấy đối soát nguồn."));
+    }
+
+    private void authorizeBasis(long period,Reconciliation c,String username,boolean lock) {
+        access.authorize(username,runs.period(period,lock),Action.HANDOVER);
+        access.authorizeEmployee(username,period,c.employeeId(),Action.HANDOVER);
+        access.authorizeEmployee(username,c.targetPeriodId(),c.employeeId(),Action.HANDOVER);
+    }
+
+    private void requireReady(Reconciliation c,boolean lock) {
+        if(c.revision()!=jdbc.queryForObject("select max(revision_no) from payroll_source_reconciliations where origin_run_id=? and employee_id=?",
+                Integer.class,c.originRunId(),c.employeeId())) throw new ConflictException("Đối soát đã có phiên bản thay thế.");
+        reconciliations.verifyCurrent(c.id());
+        if(!"OPEN".equals(runs.period(c.targetPeriodId(),lock).status())) throw new ConflictException("Kỳ nhận đã khóa.");
+        if(Boolean.TRUE.equals(jdbc.queryForObject("""
+                select exists(select from payroll_finance_handovers h join payroll_source_reconciliations p on p.id=h.reconciliation_id
+                  where p.origin_run_id=? and p.employee_id=? and (not exists(select from payroll_finance_receipts r where r.handover_id=h.id)
+                    or exists(select from payroll_finance_adjustment_links l join payroll_adjustments a on a.id=l.adjustment_id
+                      where l.handover_id=h.id and a.status not in ('POSTED','REJECTED'))))
+                """,Boolean.class,c.originRunId(),c.employeeId()))) throw new ConflictException("Gói trước còn chờ Finance xử lý.");
     }
 
     @Transactional(isolation=Isolation.SERIALIZABLE)

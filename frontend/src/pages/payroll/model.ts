@@ -30,16 +30,27 @@ export function checkMonth(
   payout: string,
   p: { effectiveFrom: string; effectiveTo: string | null },
 ) {
-  const end = new Date(month + "-01T00:00:00Z");
-  end.setUTCMonth(end.getUTCMonth() + 1, 0);
-  const last = end.toISOString().slice(0, 10);
-  if (payout < last)
+  const range = calendarMonth(month);
+  if (!range) throw Error("Chọn tháng lương hợp lệ.");
+  if (payout < range.end)
     throw Error("Ngày trả dự kiến phải từ ngày cuối tháng trở đi.");
-  if (
-    p.effectiveFrom > month + "-01" ||
-    (p.effectiveTo && p.effectiveTo <= last)
-  )
+  if (!policyCoversMonth(p, range))
     throw Error("Chính sách lương phải bao phủ toàn bộ tháng.");
+}
+
+export function calendarMonth(value: string) {
+  if (!/^(?!0000)\d{4}-(0[1-9]|1[0-2])$/.test(value)) return null;
+  const start = value + "-01";
+  const last = new Date(start + "T00:00:00Z");
+  last.setUTCMonth(last.getUTCMonth() + 1, 0);
+  return { start, end: last.toISOString().slice(0, 10) };
+}
+
+export function policyCoversMonth(
+  policy: { effectiveFrom: string; effectiveTo: string | null },
+  range: { start: string; end: string },
+) {
+  return policy.effectiveFrom <= range.start && (!policy.effectiveTo || policy.effectiveTo > range.end);
 }
 export function money(v: number | null) {
   return v == null

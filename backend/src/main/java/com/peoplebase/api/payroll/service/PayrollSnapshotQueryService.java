@@ -6,6 +6,7 @@ import com.peoplebase.api.payroll.entity.PayrollPeriod;
 import com.peoplebase.api.payroll.repository.PayrollCoreRepository;
 import com.peoplebase.api.payroll.repository.PayrollInputLockStore;
 import com.peoplebase.api.payroll.repository.PayrollKpiBonusSourceStore;
+import com.peoplebase.api.payroll.repository.PayrollRunStore;
 import com.peoplebase.api.payroll.repository.PayrollSnapshotQueryStore;
 import com.peoplebase.api.common.exception.ResourceNotFoundException;
 import java.util.List;
@@ -22,6 +23,7 @@ public class PayrollSnapshotQueryService {
     private final PayrollInputLockStore locks;
     private final PayrollKpiBonusSourceStore cutoffs;
     private final PayrollSnapshotQueryStore snapshots;
+    private final PayrollRunStore runs;
 
     public History history(long id, Integer before, int limit, String username) {
         if (limit < 1 || limit > 100 || before != null && before < 1)
@@ -31,9 +33,12 @@ public class PayrollSnapshotQueryService {
         var rows = snapshots.versions(id, null, before, limit + 1);
         var items = List.copyOf(rows.subList(0, Math.min(rows.size(), limit)));
         var cutoff = cutoffs.cutoff(id);
+        var current = period.getInputSnapshotId();
+        var inputState = new InputState(state.complete(), state.reopened(), state.hasRun(),
+                current != null && runs.hasRunForSnapshot(id, current));
         return new History(id, period.getStatus(), cutoff.firstLockedAt(),
                 cutoff.historyUnknown(), state.version() == 0 ? null : state.version(),
-                period.getInputSnapshotId(), items, rows.size() > limit ? items.getLast().version() : null);
+                current, items, rows.size() > limit ? items.getLast().version() : null, inputState);
     }
 
     public Detail detail(long id, int version, String username) {
