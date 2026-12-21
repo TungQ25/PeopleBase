@@ -41,6 +41,12 @@ public class OvertimePolicyService {
     }
 
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    public PolicyContext context(String username) {
+        require(username);
+        return new PolicyContext(calendar.businessDateContext(clock).date(),store.schedules());
+    }
+
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
     public Policy find(long id, String username) {
         require(username);
         return store.find(id);

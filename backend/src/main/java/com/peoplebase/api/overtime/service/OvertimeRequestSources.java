@@ -11,7 +11,7 @@ import com.peoplebase.api.employee.service.EmployeeIdentityService.BusinessDateC
 import com.peoplebase.api.organization.enums.ManagementLevel;
 import com.peoplebase.api.organization.service.EmployeeAssignmentService;
 import com.peoplebase.api.overtime.dto.OvertimePolicyDtos.*;
-import com.peoplebase.api.overtime.dto.OvertimeRequestDtos.Detail;
+import com.peoplebase.api.overtime.dto.OvertimeRequestDtos.*;
 import com.peoplebase.api.overtime.enums.*;
 import com.peoplebase.api.overtime.repository.OvertimePolicyStore;
 import jakarta.persistence.EntityManager;
@@ -71,35 +71,12 @@ class OvertimeRequestSources {
 
     private Resolved resolve(Long employee, Long request, OvertimeCompensationType type, List<Detail> details,
                              BusinessDateContext now, boolean submitting, boolean reviewing, boolean historical) {
-        var target = em.find(Employee.class,employee);
-        em.refresh(target);
-        if (!historical && target.getStatus()!=EmployeeStatus.ACTIVE || target.getActualJoinDate()==null
-                || target.getActualJoinDate().isAfter(now.date()) || target.getOnboardingClosedAt()!=null
-                || "CONTRACTOR".equals(target.getEmployeeType().getCode()))
-            throw new Ineligible("Nhân viên chưa đủ điều kiện đăng ký làm thêm.");
-        if (!historical) placement(employee,now.date());
-        var last = lifecycle.approvedLastWorkingDates(employee);
-        var assignments = new TreeMap<LocalDate,Assignment>();
         for (var d : details) {
-            var date = d.workDate();
-            if (date.getYear()<1 || date.getYear()>9999 || !d.startTime().isBefore(d.endTime())
+            if (!d.startTime().isBefore(d.endTime())
                     || d.startTime().getNano()%1000!=0 || d.endTime().getNano()%1000!=0)
                 throw new BusinessRuleException("Khoảng OT phải cùng ngày và có độ chính xác tối đa micro giây.");
-            assignments.computeIfAbsent(date,day -> assignment(employee,day));
         }
-        schedules.lockAll(assignments.values().stream().map(Assignment::schedule).toList());
-        var days = new HashMap<LocalDate,Day>();
-        for (var date : assignments.keySet()) {
-            dates.lock(date);
-            if (date.isBefore(target.getActualJoinDate()) || last.size()>1
-                    || target.getTerminationDate()!=null && date.isAfter(target.getTerminationDate())
-                    || historical && target.getStatus()==EmployeeStatus.RESIGNED && last.isEmpty()
-                    || last.stream().anyMatch(x -> x.getLastWorkingDate()==null || date.isAfter(x.getLastWorkingDate()))
-                    || lifecycle.hasUnpublishedPlan(employee,date))
-                throw new Ineligible("Ngày OT nằm ngoài thời gian làm việc hợp lệ hoặc còn biến động nhân sự.");
-            placement(employee,date);
-            days.put(date,day(employee,date,assignments.get(date)));
-        }
+        var days = eligibleDays(employee,details.stream().map(Detail::workDate).toList(),now,historical);
         var warnings = new LinkedHashSet<String>();
         var lines = new ArrayList<Source>();
         var ends = new HashMap<LocalDate,LocalTime>();
@@ -113,20 +90,15 @@ class OvertimeRequestSources {
         for (var d : details) {
             var day = days.get(d.workDate());
             var a = day.assignment();
-            var matches = jdbc.queryForList("""
-                    select distinct p.id from overtime_windows w join overtime_policies p on p.id=w.policy_id
-                    where w.schedule_id=? and w.day_context=? and p.effective_period @> cast(? as date)
-                      and p.approved_at<=?
-                    """,Long.class,a.schedule(),day.context().name(),d.workDate(),java.sql.Timestamp.from(now.checkedAt()));
-            if (matches.size()!=1 || policy!=null && policy.id()!=matches.getFirst())
-                throw new ConflictException("Mọi chi tiết phải thuộc cùng một phiên bản chính sách OT hợp lệ.");
-            if (policy==null) policy = policies.find(matches.getFirst());
+            var policyId = policyId(d.workDate(),day,now);
+            if (policy!=null && policy.id()!=policyId) throw policyConflict();
+            if (policy==null) policy = policies.find(policyId);
             if (details.size()>policy.maxDetails() || (!reviewing && d.workDate().isBefore(now.date().minusDays(policy.backdateDays())))
                     || policy.minDetailMinutes()!=null && Duration.between(d.startTime(),d.endTime()).toMinutes()<policy.minDetailMinutes())
                 throw new BusinessRuleException("Vượt số chi tiết, thời hạn hồi tố hoặc chưa đủ thời lượng OT.");
-            var selected = policy.windows().stream().filter(v -> {
+            var selected = windows(policy,day).filter(v -> {
                 var w = v.window();
-                return w.scheduleId()==a.schedule() && w.dayContext()==day.context() && w.compensationType()==type
+                return w.compensationType()==type
                         && !d.startTime().isBefore(w.startTime()) && !d.endTime().isAfter(w.endTime());
             }).findFirst().orElseThrow(() -> new BusinessRuleException("Chi tiết phải nằm trọn một khung OT đúng hình thức hưởng."));
             if (day.context()==NORMAL_WORKING_DAY && day.shifts().stream().anyMatch(h ->
@@ -134,16 +106,84 @@ class OvertimeRequestSources {
                 throw new BusinessRuleException("Giờ OT trùng ca làm việc bình thường.");
             var source = new Source(d,a.id(),a.schedule(),day.context(),day.holiday(),day.settings(),day.timezone(),
                     selected.id(),selected.window().startTime(),selected.window().endTime(),selected.compensatoryPolicyId());
-            if (source.conversion()!=null && jdbc.queryForList("""
-                    select id from compensatory_policies where id=? and effective_period @> cast(? as date)
-                        and approved_at<=? for share
-                    """,Long.class,source.conversion(),d.workDate(),java.sql.Timestamp.from(now.checkedAt())).isEmpty())
+            if (!conversionAvailable(source.conversion(),d.workDate(),now))
                 throw new Ineligible("Thiếu căn cứ quy đổi nghỉ bù tại ngày OT.");
             conflicts(employee,request,source,submitting,warnings);
             lines.add(source);
         }
         if (submitting) limits.validate(employee,request,lines,policy.limits());
         return new Resolved(policy,lines,List.copyOf(warnings));
+    }
+
+    List<EditorDay> editorDays(long employee, List<LocalDate> workDates, BusinessDateContext now) {
+        var days = eligibleDays(employee,workDates,now,false);
+        var versions = new HashMap<Long,Policy>();
+        return days.entrySet().stream().map(entry -> {
+            var date = entry.getKey();
+            var day = entry.getValue();
+            var policy = versions.computeIfAbsent(policyId(date,day,now),policies::find);
+            var windows = windows(policy,day).filter(w -> conversionAvailable(w.compensatoryPolicyId(),date,now))
+                    .map(WindowView::window).map(w -> new EditorWindow(w.compensationType(),w.startTime(),w.endTime())).toList();
+            return new EditorDay(date,day.context(),policy.id(),policy.maxDetails(),now.date().minusDays(policy.backdateDays()),
+                    policy.minDetailMinutes(),windows);
+        }).toList();
+    }
+
+    private Map<LocalDate,Day> eligibleDays(long employee, List<LocalDate> workDates, BusinessDateContext now, boolean historical) {
+        var target = em.find(Employee.class,employee);
+        em.refresh(target);
+        if (!historical && target.getStatus()!=EmployeeStatus.ACTIVE || target.getActualJoinDate()==null
+                || target.getActualJoinDate().isAfter(now.date()) || target.getOnboardingClosedAt()!=null
+                || "CONTRACTOR".equals(target.getEmployeeType().getCode()))
+            throw new Ineligible("Nhân viên chưa đủ điều kiện đăng ký làm thêm.");
+        if (!historical) placement(employee,now.date());
+        var last = lifecycle.approvedLastWorkingDates(employee);
+        var assignments = new TreeMap<LocalDate,Assignment>();
+        for (var date : workDates) {
+            if (date.getYear()<1 || date.getYear()>9999)
+                throw new BusinessRuleException("Ngày làm thêm không hợp lệ.");
+            assignments.computeIfAbsent(date,day -> assignment(employee,day));
+        }
+        schedules.lockAll(assignments.values().stream().map(Assignment::schedule).toList());
+        var days = new TreeMap<LocalDate,Day>();
+        for (var date : assignments.keySet()) {
+            dates.lock(date);
+            if (date.isBefore(target.getActualJoinDate()) || last.size()>1
+                    || target.getTerminationDate()!=null && date.isAfter(target.getTerminationDate())
+                    || historical && target.getStatus()==EmployeeStatus.RESIGNED && last.isEmpty()
+                    || last.stream().anyMatch(x -> x.getLastWorkingDate()==null || date.isAfter(x.getLastWorkingDate()))
+                    || lifecycle.hasUnpublishedPlan(employee,date))
+                throw new Ineligible("Ngày OT nằm ngoài thời gian làm việc hợp lệ hoặc còn biến động nhân sự.");
+            placement(employee,date);
+            days.put(date,day(employee,date,assignments.get(date)));
+        }
+        return days;
+    }
+
+    private long policyId(LocalDate date, Day day, BusinessDateContext now) {
+        var matches = jdbc.queryForList("""
+                select distinct p.id from overtime_windows w join overtime_policies p on p.id=w.policy_id
+                where w.schedule_id=? and w.day_context=? and p.effective_period @> cast(? as date)
+                  and p.approved_at<=?
+                """,Long.class,day.assignment().schedule(),day.context().name(),date,java.sql.Timestamp.from(now.checkedAt()));
+        if (matches.size()!=1) throw policyConflict();
+        return matches.getFirst();
+    }
+
+    private ConflictException policyConflict() {
+        return new ConflictException("Mọi chi tiết phải thuộc cùng một phiên bản chính sách OT hợp lệ.");
+    }
+
+    private java.util.stream.Stream<WindowView> windows(Policy policy, Day day) {
+        return policy.windows().stream().filter(w -> w.window().scheduleId()==day.assignment().schedule()
+                && w.window().dayContext()==day.context());
+    }
+
+    private boolean conversionAvailable(Long conversion, LocalDate date, BusinessDateContext now) {
+        return conversion==null || !jdbc.queryForList("""
+                select id from compensatory_policies where id=? and effective_period @> cast(? as date)
+                    and approved_at<=? for share
+                """,Long.class,conversion,date,java.sql.Timestamp.from(now.checkedAt())).isEmpty();
     }
 
     // Recheck the day worked, not the employee's status on the later HR review date.

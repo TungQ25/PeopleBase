@@ -61,8 +61,19 @@ public class ScheduledShiftPreviewService {
 
     SchedulePreview project(Long employeeId, PreviewRequest request, String username,
                             String permission, String protectedPermission, boolean futureOnly, boolean organizationOnly) {
+        return project(employeeId,request,authorization.access(username),permission,protectedPermission,futureOnly,organizationOnly);
+    }
+
+    /** Read schedule facts for Leave without requiring Attendance access or returning them to another employee. */
+    public SchedulePreview personalLeave(PreviewRequest request, AuthorizationService.Access actor) {
+        Long employeeId = actor.employeeId();
+        if (employeeId == null || !authorization.canSelf(actor,"leave.view",employeeId)) throw AuthorizationService.denied();
+        return project(employeeId,request,actor,"leave.view","leave.view_protected",false,false);
+    }
+
+    private SchedulePreview project(Long employeeId, PreviewRequest request, AuthorizationService.Access access,
+                                    String permission, String protectedPermission, boolean futureOnly, boolean organizationOnly) {
         validate(request);
-        var access = authorization.access(username);
         if (organizationOnly) authorization.requireOrganization(access, permission);
         SortedSet<LocalDate> dates = new TreeSet<>(sources.authorityDates(employeeId, request.from(), request.to()));
         dates.add(request.from()); dates.add(request.to().minusDays(1));

@@ -26,7 +26,7 @@ public final class LeaveRequestDtos {
                              @NotNull @Positive Long evidenceAssetId, @NotBlank @Size(max=2000) String reason)
             implements Input {}
     public record Revision(long revision, long beforeShiftId, long afterShiftId, Detail before, Detail after,
-                           java.time.Instant recordedAt) {}
+                           java.time.Instant recordedAt, String reason) {}
     public record Draft(@NotNull UUID requestKey, @PositiveOrZero Long expectedVersion,
             @NotNull Type leaveType, @NotBlank @Size(max=2000) String reason,
             @NotEmpty @Size(max=124) List<@NotNull @Valid Detail> details) implements Input {}

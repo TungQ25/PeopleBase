@@ -28,8 +28,9 @@ import org.springframework.validation.annotation.Validated;
 @Validated
 @RequiredArgsConstructor
 public class CompensatoryLeaveService {
-    private static final String CREDIT = "leave.credit_compensatory";
-    private static final String VIEW = "leave.view_compensatory";
+    static final String CREDIT = "leave.credit_compensatory";
+    static final String VIEW = "leave.view_compensatory";
+    static final String ADJUST = "leave.adjust_compensatory";
     private final LeavePolicyGuard guard;
     private final AuthorizationService auth;
     private final CompensatoryJournal journal;
@@ -41,7 +42,7 @@ public class CompensatoryLeaveService {
 
     @Transactional
     public AdjustmentReceipt adjust(Long employee, @NotNull @Valid Adjustment input, String username) {
-        String permission = "leave.adjust_compensatory";
+        String permission = ADJUST;
         var actor = guard.access(username,permission);
         if (employee.equals(actor.employeeId()) || !auth.canEmployee(actor,permission,LeaveBalanceService.PROTECTED,
                 employee,actor.date())) throw AuthorizationService.denied();
@@ -146,12 +147,15 @@ public class CompensatoryLeaveService {
     void requireEligible(long employee, java.time.LocalDate date, LeavePolicyGuard.Command ctx) {
         var target = em.find(Employee.class,employee);
         em.refresh(target);
-        if (ctx.type().getStatus()!=LeaveType.Status.ACTIVE || target.getActualJoinDate()==null
-                || date.isBefore(target.getActualJoinDate())
-                || target.getTerminationDate()!=null && date.isAfter(target.getTerminationDate())
-                || "CONTRACTOR".equals(target.getEmployeeType().getCode())
-                || assignments.findEffective(employee,date).map(a -> a.getManagementLevel()==ManagementLevel.CEO).orElse(true))
+        if (ctx.type().getStatus()!=LeaveType.Status.ACTIVE || !eligible(target,date))
             throw new ConflictException("Không đủ căn cứ hưởng nghỉ bù tại ngày OT.");
+    }
+
+    boolean eligible(Employee employee, java.time.LocalDate date) {
+        return employee.getActualJoinDate()!=null && !date.isBefore(employee.getActualJoinDate())
+                && (employee.getTerminationDate()==null || !date.isAfter(employee.getTerminationDate()))
+                && !"CONTRACTOR".equals(employee.getEmployeeType().getCode())
+                && assignments.findEffective(employee.getId(),date).map(a -> a.getManagementLevel()!=ManagementLevel.CEO).orElse(false);
     }
 
     @Transactional(propagation=Propagation.MANDATORY)

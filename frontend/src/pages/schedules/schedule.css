@@ -15,6 +15,82 @@
   padding: 22px;
   margin: 16px 0;
 }
+.ws-overview {
+  margin-top: 16px;
+}
+.ws-overview .ws-scroll {
+  background: var(--surface);
+}
+.ws-overview .ws-note strong {
+  display: block;
+  margin-bottom: 4px;
+}
+.ws-shift-catalog .ws-scroll {
+  background: var(--surface);
+}
+.ws-shift-catalog .ws-note strong {
+  display: block;
+  margin-bottom: 4px;
+}
+.ws-shift-example {
+  margin: 16px 0;
+  font-size: var(--font-small);
+}
+.ws-shift-example figcaption {
+  font-weight: 600;
+}
+.ws-shift-example dl {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 8px 0 0;
+}
+.ws-shift-example dt {
+  color: var(--muted);
+}
+.ws-shift-example dd {
+  margin: 2px 0 0;
+}
+.ws-overview-summary {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+@media (max-width: 1100px) {
+  .ws-overview-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.ws .ws-assignment-view {
+  justify-content: flex-end;
+}
+.ws-assignment-filters {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin: 16px 0;
+}
+.ws-assignment-filter-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.ws-assignment-date {
+  color: var(--muted);
+  font-size: var(--font-small);
+}
+.ws-assignments .ws-scroll {
+  background: var(--surface);
+}
+@media (max-width: 900px) {
+  .ws-assignment-filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 480px) {
+  .ws-assignment-filters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .ws-bar {
   justify-content: space-between;
   margin: 12px 0;
@@ -104,6 +180,19 @@
 .ws-dialog fieldset {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
+.ws-dialog .ws-shift-window {
+  padding: 0;
+}
+.ws-shift-window legend {
+  padding: 0;
+  margin-bottom: 8px;
+  color: var(--navy);
+  font-weight: 600;
+  font-size: var(--font-small);
+}
+.ws-dialog .ws-note {
+  margin: 0;
+}
 .ws-dialog .wide {
   grid-column: 1/-1;
 }
@@ -147,9 +236,69 @@
   font-size: 14px;
   overflow-wrap: anywhere;
 }
-.ws-week select {
-  min-width: 0;
-  padding: 8px;
+.ws-week-editor {
+  width: 100%;
+  table-layout: fixed;
+  border: 1px solid var(--border);
+  border-spacing: 0;
+  border-radius: 9px;
+  font-size: var(--font-small);
+}
+.ws-week-editor th,
+.ws-week-editor td {
+  padding: 5px 7px;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.ws-week-editor th:first-child {
+  width: 24%;
+}
+.ws-week-editor thead,
+.ws-week-off {
+  background: var(--canvas);
+}
+.ws-week-off > * {
+  border-bottom: 0;
+}
+.ws-week-editor select {
+  width: 100%;
+  min-height: 38px;
+  padding-inline: 6px;
+  font-size: var(--font-small);
+  text-overflow: ellipsis;
+}
+.ws-dialog .ws-week-editor .field-error {
+  color: var(--danger);
+}
+.ws-dialog .ws-week-selected {
+  display: none;
+}
+@media (max-width: 620px) {
+  .ws-dialog .ws-week-selected {
+    display: block;
+  }
+}
+.ws-week-hours {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 10px 0 0;
+  font-size: var(--font-small);
+}
+.ws-dialog .ws-week-conflict .alert {
+  margin: 10px 0 0;
+}
+.ws-week-hours dt {
+  color: var(--muted);
+}
+.ws-week-hours dd {
+  font-weight: 600;
+  margin: 3px 0 0;
+}
+.ws-week-effective {
+  margin: 0;
+  font-size: var(--font-small);
 }
 .ws-note {
   font-size: var(--font-small);
@@ -159,52 +308,83 @@
   line-height: 1.5;
   color: #345183;
 }
-.ws-grid {
-  display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 4px;
-  margin: 20px 0;
-}
-.ws-grid strong {
-  text-align: center;
-  font-size: 13px;
-  color: var(--muted);
-  padding: 6px;
-}
-.ws-grid button {
-  background: #f7f9fc;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  min-height: 64px;
-  text-align: left;
-  padding: 9px;
+.ws-calendar-month {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ws-calendar-month label {
+  flex: 1 1 170px;
+}
+.ws-calendar-panel {
+  padding: 14px;
+}
+.ws-calendar-grid {
+  table-layout: fixed;
+}
+.ws .ws-calendar-grid th {
+  padding: 8px 6px;
+  text-align: center;
+}
+.ws .ws-calendar-grid td {
+  padding: 3px;
+  vertical-align: top;
+  white-space: normal;
+}
+.ws-calendar-grid td:last-child {
+  background: var(--canvas);
+}
+.ws-calendar-grid button {
+  width: 100%;
+  min-height: 43px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
   overflow-wrap: anywhere;
 }
-.ws-grid button:hover {
+.ws-calendar-grid button:hover {
   border-color: var(--blue);
 }
-.ws-grid .special {
+.ws-calendar-grid .special {
   background: var(--blue-soft);
   color: var(--blue-dark);
   font-weight: 700;
 }
-.ws-grid .special small {
+.ws-calendar-grid .special small {
   color: inherit;
-  max-width: 100%;
+  margin: 3px 0 0;
 }
-@media (max-width: 660px) {
-  .ws-grid button {
-    min-height: 36px;
-    padding: 6px;
-    align-items: center;
+.ws .ws-calendar-toggle {
+  display: flex;
+  align-items: center;
+}
+.ws .ws-calendar-toggle input {
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  padding: 0;
+  flex: 0 0 auto;
+  accent-color: var(--blue);
+}
+.ws-calendar .ws-scroll {
+  background: var(--surface);
+}
+@media (max-width: 620px) {
+  .ws-calendar-month label {
+    flex-basis: 100%;
   }
-  .ws-grid small {
+  .ws-calendar-panel {
+    padding: 8px;
+  }
+  .ws-calendar-grid button {
+    min-height: 36px;
+    padding: 3px;
+  }
+  .ws-calendar-grid .special small {
     display: none;
   }
-  .ws-grid .special {
+  .ws-calendar-grid .special {
     outline: 1px solid var(--blue);
   }
 }
@@ -235,4 +415,36 @@
 .ws-dialog label input,
 .ws-dialog label select {
   min-width: 0;
+}
+.ws-cycles .ws-scroll {
+  background: var(--surface);
+}
+.ws-cycle-filters label:first-child,
+.ws-cycle-filters label:nth-child(2) {
+  flex-grow: 2;
+}
+.ws-cycle-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ws-dialog .ws-cycle-group {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+}
+.ws-cycle-group legend {
+  padding: 0 5px;
+  font-weight: 600;
+}
+.ws-cycle-inclusions {
+  display: grid;
+  gap: 10px;
+}
+.ws-cycle-inclusions p,
+.ws-cycle-impact p {
+  margin: 0;
+}
+.ws-cycle-inclusions button {
+  justify-self: start;
 }

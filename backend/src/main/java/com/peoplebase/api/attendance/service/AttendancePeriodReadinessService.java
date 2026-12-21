@@ -88,7 +88,9 @@ public class AttendancePeriodReadinessService {
             if (!failures.isEmpty()) blocked.add(new EmployeeBlockers(employee, failures));
         }
         return new Readiness(id, period.getState(), period.getVersion(), start, end, now,
-                reasons.isEmpty() && blocked.isEmpty(), employees.size(), List.copyOf(reasons), List.copyOf(blocked));
+                reasons.isEmpty() && blocked.isEmpty(), employees.size(), List.copyOf(reasons), List.copyOf(blocked),
+                action==Action.VIEW ? coverage.blockingIssuesByCode(id,blocked.stream().flatMap(e -> e.days().stream())
+                        .flatMap(d -> d.issueIds().stream()).distinct().toList()) : Map.of());
     }
 
     private boolean hasReview(AttendancePeriod period, Instant now) {

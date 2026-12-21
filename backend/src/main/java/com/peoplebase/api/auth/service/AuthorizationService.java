@@ -147,14 +147,22 @@ public class AuthorizationService {
 
     public Specification<Employee> employeeScope(Access access, String permission, String protectedPermission) {
         List<Long> protectedIds = protectedEmployees(access.date());
-        return (employee, query, cb) -> employeeScope(access, permission, protectedPermission, protectedIds, employee, query, cb);
+        return (employee, query, cb) -> employeeScope(access, permission, protectedPermission, protectedIds, access.date(), employee, query, cb);
+    }
+
+    public Specification<Employee> employeeScope(Access access, String permission, String protectedPermission, LocalDate resourceDate) {
+        if (resourceDate.equals(access.date())) return employeeScope(access, permission, protectedPermission);
+        Set<Long> protectedIds = new LinkedHashSet<>(protectedEmployees(access.date()));
+        protectedIds.addAll(protectedEmployees(resourceDate));
+        return (employee, query, cb) -> employeeScope(access, permission, protectedPermission,
+                List.copyOf(protectedIds), resourceDate, employee, query, cb);
     }
 
     Specification<UserAccount> visibleAccounts(Access access, List<Long> protectedIds) {
         return (account, query, cb) -> {
             From<UserAccount, Employee> employee = account.join("employee", JoinType.LEFT);
             Predicate visibleMember = cb.and(cb.isNotNull(employee.get("id")),
-                    employeeScope(access, "account.view", "account.manage_protected", protectedIds, employee, query, cb));
+                    employeeScope(access, "account.view", "account.manage_protected", protectedIds, access.date(), employee, query, cb));
             return access.owner()
                     ? cb.or(visibleMember, cb.equal(account.get("accountType"), AccountType.SYSTEM_OWNER))
                     : visibleMember;
@@ -170,7 +178,7 @@ public class AuthorizationService {
         return locations;
     }
 
-    private Predicate employeeScope(Access access, String permission, String protectedPermission, List<Long> protectedIds,
+    private Predicate employeeScope(Access access, String permission, String protectedPermission, List<Long> protectedIds, LocalDate resourceDate,
                                     From<?, Employee> employee, CriteriaQuery<?> query, CriteriaBuilder cb) {
         List<Predicate> base = new ArrayList<>();
         List<Predicate> guarded = new ArrayList<>();
@@ -186,8 +194,8 @@ public class AuthorizationService {
                     var unit = query.subquery(Long.class);
                     var row = unit.from(EmployeeAssignment.class);
                     unit.select(row.get("id")).where(cb.equal(row.get("employee"), employee),
-                            cb.lessThanOrEqualTo(row.get("effectiveFrom"), access.date()),
-                            cb.or(cb.isNull(row.get("effectiveTo")), cb.greaterThan(row.get("effectiveTo"), access.date())),
+                            cb.lessThanOrEqualTo(row.get("effectiveFrom"), resourceDate),
+                            cb.or(cb.isNull(row.get("effectiveTo")), cb.greaterThan(row.get("effectiveTo"), resourceDate)),
                             cb.equal(row.get(team ? "team" : "department").get("id"), team ? access.teamId() : access.departmentId()));
                     yield cb.exists(unit);
                 }
@@ -229,6 +237,11 @@ public class AuthorizationService {
 
     public record Access(Long accountId, Long employeeId, boolean owner, LocalDate date, ManagementLevel level,
                          Long teamId, Long departmentId, Long teamDepartmentId, List<String> roles, List<Grant> grants) {
+
+        public Access withoutSelfGrants() {
+            return new Access(accountId, employeeId, owner, date, level, teamId, departmentId, teamDepartmentId, roles,
+                    grants.stream().filter(g -> g.scope() != DataScopeType.SELF).toList());
+        }
 
         public boolean has(String permission) {
             return grants.stream().anyMatch(grant -> grant.permission().equals(permission));

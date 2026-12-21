@@ -31,8 +31,22 @@ export const diagnostics: Record<string, string> = {
 export function validateShift(v: Record<string, string>) {
   if (v.effectiveTo && v.effectiveTo <= v.effectiveFrom)
     throw Error("Ngày kết thúc hiệu lực phải sau ngày bắt đầu hiệu lực.");
-  // Normalize optional seconds from existing revisions before comparing times.
-  const time = (s: string) => (s.length === 5 ? s + ":00" : s);
+  const fields = [
+    v.startTime,
+    v.endTime,
+    v.checkinFrom,
+    v.checkinTo,
+    v.checkoutFrom,
+    v.checkoutTo,
+  ];
+  if (fields.some((value) => value === "24:00"))
+    throw Error("24:00 nằm ngoài ngày hiện tại. Chọn giờ từ 00:00 đến 23:59.");
+  // Existing revisions can include seconds and up to six fractional digits.
+  const time = (value: string) => {
+    const [clock, fraction = ""] = value.split(".");
+    const withSeconds = clock.length === 5 ? clock + ":00" : clock;
+    return withSeconds + "." + fraction.padEnd(6, "0");
+  };
   if (time(v.endTime) <= time(v.startTime))
     throw Error(
       "Kết thúc ca phải sau " +

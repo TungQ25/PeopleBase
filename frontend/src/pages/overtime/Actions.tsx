@@ -11,32 +11,23 @@ export function Actions({ ctx, r }: { ctx: Context; r: Order }) {
     creator = account?.accountId === r.requesterId;
   const [action, set] = useState("");
   const pending = r.status === "PENDING_APPROVAL";
-  const review =
-    pending &&
-    ctx.management &&
-    !self &&
-    !creator &&
-    can("overtime.approve", nonSelfScopes);
   const labels: Record<string, string> = {
-    APPROVE: "Duyệt đơn",
-    REJECT: "Từ chối đơn",
     WITHDRAW: "Rút về nháp",
     CANCEL: "Hủy đơn",
   };
   const allowed = {
-    APPROVE: review,
-    REJECT: review,
     WITHDRAW:
       pending &&
       (self
         ? can("overtime.create", ["SELF"])
         : creator && can("overtime.create_for_others", nonSelfScopes)),
     CANCEL:
-      (pending || ["DRAFT", "APPROVED"].includes(r.status)) &&
+      ctx.management && (pending || ["DRAFT", "APPROVED"].includes(r.status)) &&
       !r.details.some((d) => d.confirmationId) &&
       can("overtime.cancel", self ? ["SELF"] : nonSelfScopes),
   };
   const url = ctx.url + "/" + r.id;
+  if (!Object.values(allowed).some(Boolean)) return null;
   return (
     <div className="ws-tools">
       {Object.entries(allowed).map(
@@ -44,9 +35,7 @@ export function Actions({ ctx, r }: { ctx: Context; r: Order }) {
           ok && (
             <button
               key={k}
-              className={
-                "button button-" + (k === "APPROVE" ? "primary" : "secondary")
-              }
+              className="button button-secondary"
               onClick={() => set(k)}
             >
               {labels[k]}
@@ -80,12 +69,6 @@ export function Actions({ ctx, r }: { ctx: Context; r: Order }) {
           <p>
             Nhân viên #{ctx.employee} · {r.reason}
           </p>
-          {action === "APPROVE" && (
-            <p>
-              Duyệt toàn bộ khoảng giờ đề nghị. Giờ thực tế cần được xác nhận
-              riêng.
-            </p>
-          )}
         </Command>
       )}
     </div>

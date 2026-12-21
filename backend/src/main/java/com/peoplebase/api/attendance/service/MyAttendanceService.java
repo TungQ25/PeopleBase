@@ -66,7 +66,8 @@ public class MyAttendanceService {
             }).toList();
             return new Day(d.workDate(), name, assigned, d.sourceCorrectionId(), shifts, d.contexts(),
                     d.diagnostics().stream().map(Diagnostic::code).distinct().toList(),
-                    results.days().stream().filter(r -> r.workDate().equals(d.workDate())).findFirst().orElse(null));
+                    results.days().stream().filter(r -> r.workDate().equals(d.workDate())).findFirst().orElse(null),
+                    d.patternContext());
         }).toList();
     }
 

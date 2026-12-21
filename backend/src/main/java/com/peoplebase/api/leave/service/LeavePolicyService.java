@@ -35,6 +35,18 @@ public class LeavePolicyService {
 
     public List<PolicyView> policies(String username) {
         guard.access(username, POLICY);
+        return policyViews();
+    }
+
+    public PolicyWorkspace workspace(String username) {
+        guard.access(username, POLICY);
+        var date = guard.businessDate();
+        boolean annualLeaveActive = types.findById(ANNUAL)
+                .filter(type -> type.getStatus() == LeaveType.Status.ACTIVE).isPresent();
+        return new PolicyWorkspace(date, annualLeaveActive, policyViews());
+    }
+
+    private List<PolicyView> policyViews() {
         return policies.findAllByOrderByCodeAscRevisionNoDesc().stream().map(this::view).toList();
     }
 

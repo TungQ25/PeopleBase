@@ -15,7 +15,9 @@ import com.peoplebase.api.employee.entity.Employee;
 import com.peoplebase.api.employee.enums.EmployeeStatus;
 import com.peoplebase.api.employee.repository.EmployeeRepository;
 import com.peoplebase.api.employee.service.EmployeeIdentityService;
+import com.peoplebase.api.organization.entity.EmployeeAssignment;
 import jakarta.persistence.EntityManager;
+import jakarta.persistence.criteria.Predicate;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import java.time.*;
@@ -45,6 +47,78 @@ public class ScheduleAssignmentService {
     private final EmployeeIdentityService businessTime;
     private final Clock clock;
     private final EntityManager em;
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public RosterPage roster(String search, Long departmentId, Long scheduleId, LocalDate effectiveOn,
+                             int page, int size, String username) {
+        var access = requireAccess(username);
+        if (!access.has("employee.view")) throw AuthorizationService.denied();
+        LocalDate day = effectiveOn == null ? access.date() : effectiveOn;
+        requireDate(day);
+        var cb = em.getCriteriaBuilder();
+        var query = cb.createTupleQuery();
+        var employee = query.from(Employee.class);
+        var id = employee.<Long>get("id");
+        var code = employee.<String>get("employeeCode");
+        var first = employee.<String>get("firstName");
+        var last = employee.<String>get("lastName");
+        List<Predicate> filters = new ArrayList<>();
+        filters.add(authorization.employeeScope(access, "employee.view", "employee.view_protected")
+                .toPredicate(employee, query, cb));
+        if (search != null && !search.isBlank()) {
+            String pattern = "%" + search.strip().toLowerCase(Locale.ROOT)
+                    .replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
+            filters.add(cb.or(cb.like(cb.lower(code), pattern, '!'),
+                    cb.like(cb.lower(cb.concat(cb.concat(first, " "), last)), pattern, '!')));
+        }
+        if (departmentId != null) {
+            var unit = query.subquery(Long.class);
+            var placement = unit.from(EmployeeAssignment.class);
+            unit.select(placement.get("id")).where(cb.equal(placement.get("employee"), employee),
+                    cb.equal(placement.get("department").get("id"), departmentId),
+                    cb.lessThanOrEqualTo(placement.get("effectiveFrom"), access.date()),
+                    cb.or(cb.isNull(placement.get("effectiveTo")),
+                            cb.greaterThan(placement.get("effectiveTo"), access.date())));
+            filters.add(cb.exists(unit));
+        }
+        var people = em.createQuery(query.multiselect(id, code, first, last)
+                .where(filters).orderBy(cb.asc(first), cb.asc(last), cb.asc(id))).getResultList();
+        if (people.isEmpty()) return new RosterPage(List.of(), 0, page, size, access.date(), day);
+
+        var effective = assignments.findEffectiveForEmployees(people.stream().map(row -> row.get(id)).toList(), day)
+                .stream().collect(Collectors.toMap(EmployeeScheduleAssignment::getEmployeeId, row -> row));
+        boolean coversProtected = access.hasOrganization(MANAGE_PROTECTED);
+        Map<LocalDate, Set<Long>> protectedByDate = new HashMap<>();
+        List<RosterEntry> visible = new ArrayList<>();
+        for (var person : people) {
+            Long employeeId = person.get(id);
+            var row = effective.get(employeeId);
+            if (scheduleId != null && (row == null || !scheduleId.equals(row.getScheduleId()))) continue;
+            if (!coversProtected && (!canReadRosterTarget(access, employeeId, day, protectedByDate)
+                    || (row != null && !day.equals(row.getEffectiveFrom())
+                    && !canReadRosterTarget(access, employeeId, row.getEffectiveFrom(), protectedByDate)))) {
+                continue;
+            }
+            visible.add(new RosterEntry(employeeId, person.get(code), person.get(first) + " " + person.get(last),
+                    row == null ? null : row.getScheduleId(), row == null ? null : row.getEffectiveFrom(),
+                    row == null ? null : row.getEffectiveTo()));
+        }
+        int from = (int) Math.min((long) page * size, visible.size());
+        int to = Math.min(from + size, visible.size());
+        return new RosterPage(visible.subList(from, to), visible.size(), page, size, access.date(), day);
+    }
+
+    private boolean canReadRosterTarget(AuthorizationService.Access access, Long employeeId, LocalDate day,
+                                        Map<LocalDate, Set<Long>> protectedByDate) {
+        // The caller already has organization-wide assignment authority. Only protected targets
+        // need the per-employee location check for the supplementary protected permission.
+        var current = protectedByDate.computeIfAbsent(access.date(),
+                date -> Set.copyOf(authorization.protectedEmployees(date)));
+        var effective = protectedByDate.computeIfAbsent(day,
+                date -> Set.copyOf(authorization.protectedEmployees(date)));
+        return (!current.contains(employeeId) && !effective.contains(employeeId))
+                || authorization.canEmployee(access, MANAGE_ASSIGNMENT, MANAGE_PROTECTED, employeeId, day);
+    }
 
     public List<AssignmentResponse> list(Long employeeId, LocalDate effectiveOn, String username) {
         var access = requireAccess(username);

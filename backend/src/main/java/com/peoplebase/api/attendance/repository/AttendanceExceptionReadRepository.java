@@ -37,13 +37,76 @@ public class AttendanceExceptionReadRepository {
                       on o.effective_period @> (l.event_at at time zone o.business_timezone)::date
                     where l.id=i.log_id and o.approved_at<=:now order by o.id desc limit 1
                 ) raw on b.id is null and c.id is null
-                where i.employee_id=:employee
+                where %s
             ), scoped as (
                 select *,case when work_date is not null then daterange(work_date,work_date,'[]')
                               else scope end as affected
                 from anchored
             )
             """;
+
+    private static final String EMPLOYEE_ISSUES = ISSUES.formatted("i.employee_id=:employee");
+    private static final String DAILY_ISSUES = ISSUES.formatted("i.employee_id in (:employees)");
+    private static final String DAILY_FILTER = """
+            where i.affected @> cast(:day as date)
+                and (cast(:code as text) is null or i.code=:code)
+                and (cast(:blocking as boolean) is null or (i.state='OPEN' and i.blocking)=:blocking)
+            """;
+
+    public long dailyCount(Map<String,Object> args) {
+        return sql.queryForObject(DAILY_ISSUES + "select count(*) from scoped i " + DAILY_FILTER,args,Long.class);
+    }
+
+    public List<Map<String,Object>> dailySearch(Map<String,Object> args) {
+        return sql.queryForList(DAILY_ISSUES + """
+                select i.*,cast(:day as date) anchor,e.employee_code,e.first_name || ' ' || e.last_name employee_name,
+                    coalesce(s.slot,b.slot,c.slot,miss.slot) slot
+                from scoped i join employees e on e.id=i.employee_id
+                left join scheduled_shifts s on s.id=i.scheduled_shift_id
+                left join attendance_calculation_results b on b.id=i.calculation_result_id
+                left join schedule_source_reconciliation_results c on c.id=i.source_reconciliation_result_id
+                left join missing_attendance_requests m on m.request_id=i.missing_request_id
+                left join scheduled_shifts miss on miss.id=m.scheduled_shift_id
+                """ + DAILY_FILTER + " order by i.created_at desc,i.id desc limit :limit offset :offset",args);
+    }
+
+    public boolean pendingAcceptanceSource(long employee, LocalDate day, java.time.Instant now) {
+        return Boolean.TRUE.equals(sql.queryForObject(EMPLOYEE_ISSUES + """
+                select exists(select from scoped i where i.affected @> cast(:day as date) and i.state='OPEN' and i.blocking
+                    and i.code in ('PENDING_MISSING_ATTENDANCE','PENDING_CORRECTION','LEAVE_ATTENDANCE_CONFLICT',
+                        'ATTENDANCE_CYCLE_CONFIGURATION_ISSUE','ATTENDANCE_CALCULATION_PENDING'))
+                """,Map.of("employee",employee,"day",day,"now",java.sql.Timestamp.from(now)),Boolean.class));
+    }
+
+    public Map<String,Long> incompleteIssues(long employee, LocalDate day) {
+        return sql.query("""
+                select v.issue_id,coalesce(b.slot,c.slot) slot
+                from reviewable_attendance_issues v
+                left join attendance_calculation_results b on v.source_type='BASE' and b.id=v.result_id
+                left join schedule_source_reconciliation_results c on v.source_type='CORRECTED' and c.id=v.result_id
+                where v.employee_id=:employee and v.work_date=:day and v.code='INCOMPLETE'
+                order by v.issue_id
+                """,Map.of("employee",employee,"day",day),rs -> {
+            Map<String,Long> result = new java.util.HashMap<>();
+            while (rs.next()) result.put(rs.getString("slot"),rs.getLong("issue_id"));
+            return Map.copyOf(result);
+        });
+    }
+
+    public record DailyIssue(long id, long employeeId, String slot, String state, boolean blocking) {}
+
+    public List<DailyIssue> dailyIssues(Map<String,Object> args) {
+        return sql.query(DAILY_ISSUES + """
+                select i.id,i.employee_id,i.state,i.blocking,coalesce(s.slot,b.slot,c.slot) slot
+                from scoped i
+                left join scheduled_shifts s on s.id=i.scheduled_shift_id
+                left join attendance_calculation_results b on b.id=i.calculation_result_id
+                left join schedule_source_reconciliation_results c on c.id=i.source_reconciliation_result_id
+                where i.affected @> cast(:day as date)
+                order by i.id
+                """, args, (rs,n) -> new DailyIssue(rs.getLong("id"),rs.getLong("employee_id"),rs.getString("slot"),
+                        rs.getString("state"),rs.getBoolean("blocking")));
+    }
 
     private static final String FILTER = """
             from scoped where affected && daterange(:from,:to,'[)')
@@ -52,7 +115,7 @@ public class AttendanceExceptionReadRepository {
             """;
 
     public List<Map<String,Object>> openIssues(Map<String,Object> args) {
-        return sql.queryForList(ISSUES + """
+        return sql.queryForList(EMPLOYEE_ISSUES + """
                 select id,code,blocking,state,log_id,details,
                        greatest(lower(affected),:from) first_day,least(upper(affected),:to) until_day from scoped
                 where state='OPEN' and blocking and affected && daterange(:from,:to,'[)') order by id
@@ -60,16 +123,16 @@ public class AttendanceExceptionReadRepository {
     }
 
     public long count(Map<String,Object> args) {
-        return sql.queryForObject(ISSUES + "select count(*) " + FILTER, args, Long.class);
+        return sql.queryForObject(EMPLOYEE_ISSUES + "select count(*) " + FILTER, args, Long.class);
     }
 
     public List<Map<String,Object>> search(Map<String,Object> args) {
-        return sql.queryForList(ISSUES + "select *,greatest(lower(affected),:from) as anchor " + FILTER
+        return sql.queryForList(EMPLOYEE_ISSUES + "select *,greatest(lower(affected),:from) as anchor " + FILTER
                 + " order by anchor desc,id desc limit :limit offset :offset", args);
     }
 
     public Map<String,Object> history(Map<String,Object> args) {
-        var rows = sql.queryForList(ISSUES + """
+        var rows = sql.queryForList(EMPLOYEE_ISSUES + """
                 select i.*,coalesce(cast(:day as date),lower(i.affected)) anchor,
                        b.run_id resolved_base,c.run_id resolved_corrected,
                        coalesce(i.period_id,review.period_id) review_period
@@ -96,7 +159,7 @@ public class AttendanceExceptionReadRepository {
     }
 
     public List<Map<String,Object>> days(Map<String,Object> args) {
-        return sql.queryForList(ISSUES + """
+        return sql.queryForList(EMPLOYEE_ISSUES + """
                 , days as (
                     select cast(:from as date)+n work_date
                     from generate_series(0,cast(:to as date)-cast(:from as date)-1) n

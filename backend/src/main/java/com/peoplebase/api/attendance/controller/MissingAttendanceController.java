@@ -2,7 +2,10 @@ package com.peoplebase.api.attendance.controller;
 
 import com.peoplebase.api.attendance.dto.MissingAttendanceDtos.*;
 import com.peoplebase.api.attendance.dto.AttendanceReadDtos.Page;
+import com.peoplebase.api.attendance.dto.MyAttendanceDtos.MissingOptions;
 import com.peoplebase.api.attendance.service.MissingAttendanceQueryService;
+import com.peoplebase.api.attendance.service.AttendanceRequestQueue;
+import com.peoplebase.api.attendance.service.MyMissingAttendanceService;
 import com.peoplebase.api.workflow.enums.WorkflowRequestStatus;
 import java.time.LocalDate;
 import com.peoplebase.api.attendance.service.MissingAttendanceService;
@@ -20,6 +23,33 @@ public class MissingAttendanceController {
     private final MissingAttendanceService service;
     private final MissingAttendanceWorkflowService workflow;
     private final MissingAttendanceQueryService queries;
+    private final AttendanceRequestQueue queues;
+    private final MyMissingAttendanceService options;
+
+    @GetMapping("/queue")
+    public AttendanceRequestQueue.Queue managementQueue(@RequestParam(required=false) String search,
+            @RequestParam(required=false) WorkflowRequestStatus status,@RequestParam(required=false) Long departmentId,
+            @RequestParam(required=false) LocalDate submittedDate,@RequestParam(defaultValue="0") int page,
+            @RequestParam(defaultValue="20") int size,Authentication actor) {
+        return queues.list(AttendanceRequestQueue.Kind.MISSING,search,status,departmentId,submittedDate,page,size,actor.getName());
+    }
+
+    @GetMapping("/on-behalf-targets")
+    public Page<AttendanceRequestQueue.Person> targets(@RequestParam LocalDate workDate,
+            @RequestParam(defaultValue="") String search,@RequestParam(defaultValue="0") int page,
+            @RequestParam(defaultValue="20") int size,Authentication actor) {
+        return options.onBehalfTargets(workDate,search,page,size,actor.getName());
+    }
+
+    @GetMapping("/employees/{employeeId}/on-behalf-options")
+    public MissingOptions onBehalfOptions(@PathVariable Long employeeId,@RequestParam LocalDate workDate,Authentication actor) {
+        return options.onBehalfOptions(employeeId,workDate,actor.getName());
+    }
+
+    @GetMapping("/employees/{employeeId}/{requestId}/review")
+    public ManagementReview managementReview(@PathVariable Long employeeId,@PathVariable Long requestId,Authentication actor) {
+        return queries.managementReview(employeeId,requestId,actor.getName());
+    }
 
     @GetMapping("/employees/{employeeId}")
     public Page<Summary> list(@PathVariable Long employeeId, @RequestParam LocalDate from,

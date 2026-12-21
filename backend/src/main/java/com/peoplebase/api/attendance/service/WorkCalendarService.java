@@ -44,11 +44,26 @@ public class WorkCalendarService {
 
     public List<CalendarDayResponse> list(@NotNull LocalDate from, @NotNull LocalDate to,
                                            CalendarDayType type, String username) {
+        return list(from, to, type, false, username);
+    }
+
+    public List<CalendarDayResponse> list(@NotNull LocalDate from, @NotNull LocalDate to,
+                                           CalendarDayType type, boolean includeInactive, String username) {
         requireAccess(username);
         requireDate(from);
         requireDate(to);
         if (to.isBefore(from)) throw new BusinessRuleException("Ngày kết thúc phải từ ngày bắt đầu trở đi.");
-        return calendar.states(from, to.plusDays(1)).stream().filter(s->s.getActive() && (type==null || s.getDayType().equals(type.name()))).map(this::response).toList();
+        return calendar.states(from, to.plusDays(1)).stream()
+                .filter(state -> (includeInactive || state.getActive())
+                        && (type == null || state.getDayType().equals(type.name())))
+                .map(this::response).toList();
+    }
+
+    public List<CalendarDayResponse> revisions(Long id, String username) {
+        requireAccess(username);
+        var history = calendar.revisions(id);
+        if (history.isEmpty()) throw new ResourceNotFoundException("Không tìm thấy ngày nghỉ id=" + id);
+        return history.stream().map(this::response).toList();
     }
 
     public CalendarDayResponse get(Long id, String username) {
