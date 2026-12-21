@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useAuth } from "../../context/AuthContext";
 import { Alert } from "../../components/Common";
 import {
@@ -10,7 +10,9 @@ import { useData } from "../my-attendance/data";
 import { url, labels, money, type Period } from "../payroll/model";
 import { names } from "../payroll-policies/model";
 import { Download } from "../payroll/Download";
-type Criteria = { period: number; employee: number | null; purpose: string };
+import { EmptyReport, ReportContext, ReportPending } from "./ReportState";
+import { positiveId, reports, type PayrollKind, type ReportScope } from "./reportModel";
+type Criteria = { period: number; employee: number | null; purpose: string; revision: number };
 type Component = { component: string; direction: string; amount: number };
 type Totals = {
   gross: number;
@@ -45,34 +47,43 @@ type Report = {
   })[];
   nextAfterEmployeeId: number | null;
 };
-export function PayrollReport() {
+export function PayrollReport({ kind, scope, employeeField }: {
+  kind: PayrollKind; scope: ReportScope; employeeField: (invalidate: () => void) => ReactNode;
+}) {
   const { can } = useAuth();
   const list = can("payroll.view", organizationScope);
-  const { state, data } = useData<Period[]>(list ? url : null);
-  const [query, set] = useState<Criteria>(),
-    [rev, reload] = useState(0);
+  const { state, data, failed } = useData<Period[]>(list ? url : null);
+  const loadingPeriods = list && !data && !failed;
+  const [query, set] = useState<Criteria>();
+  const [error, fail] = useState("");
+  const revision = useRef(0);
+  function invalidate() { set(undefined); fail(""); }
   return (
     <>
       {state}
       <form
-        className="ws-tools"
+        className="report-filters report-query"
+        onChange={invalidate}
         onSubmit={(e) => {
           e.preventDefault();
           const f = new FormData(e.currentTarget);
-          set({
-            period: Number(f.get("period")),
-            employee: Number(f.get("employee")) || null,
-            purpose: String(f.get("purpose")).trim(),
-          });
-          reload(rev + 1);
+          const period = positiveId(String(f.get("period") ?? ""));
+          const employee = scope === "employee" ? positiveId(String(f.get("employee") ?? "")) : null;
+          const purpose = String(f.get("purpose") ?? "").trim();
+          invalidate();
+          if (period == null || scope === "employee" && employee == null || !purpose) {
+            fail("Chọn kỳ, nhân viên nếu áp dụng và nhập mục đích tra cứu hợp lệ.");
+            return;
+          }
+          set({ period, employee, purpose, revision: ++revision.current });
         }}
       >
-        <label>
+        <label htmlFor="report-period">
           Kỳ lương
-          {data ? (
-            <select required name="period" defaultValue="">
-              <option value="">Chọn kỳ</option>
-              {data.map((p) => (
+          {data || loadingPeriods ? (
+            <select id="report-period" aria-label="Kỳ lương" disabled={loadingPeriods} required name="period" defaultValue="">
+              <option value="">{loadingPeriods ? "Đang tải kỳ lương…" : "Chọn kỳ"}</option>
+              {data?.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.code} · {labels[p.status]}
                 </option>
@@ -80,39 +91,34 @@ export function PayrollReport() {
             </select>
           ) : (
             <input
+              id="report-period"
               name="period"
               placeholder="ID kỳ"
               required
               type="number"
               min="1"
               max={Number.MAX_SAFE_INTEGER}
+              step="1"
             />
           )}
         </label>
+        {scope === "employee" && employeeField(invalidate)}
         <label>
-          ID nhân viên (tùy chọn)
-          <input
-            name="employee"
-            type="number"
-            min="1"
-            max={Number.MAX_SAFE_INTEGER}
-          />
+          Mục đích tra cứu
+          <input name="purpose" required maxLength={2000} />
         </label>
-        <label>
-          Mục đích tra cứu và xuất
-          <input name="purpose" required pattern=".*\S.*" maxLength={2000} />
-        </label>
-        <button className="button button-primary">Xem báo cáo</button>
+        <button className="button button-primary" disabled={loadingPeriods}>Xem báo cáo</button>
       </form>
-      <p>
-        Chỉ lấy lần tính đã duyệt và được chọn. Để trống nhân viên nếu có quyền
-        xem toàn kỳ.
-      </p>
-      {query && <Results key={rev} q={query} />}
+      <p className="report-note">Nguồn báo cáo là lần tính đầy đủ đã duyệt và được chọn.</p>
+      {error && <Alert>{error}</Alert>}
+      {query ? <Results key={query.revision} q={query} kind={kind} /> : (
+        <ReportContext period="Chưa chọn" scope={scope === "period" ? "Toàn kỳ trong phạm vi được cấp" : "Theo nhân viên"}
+          source={reports[kind].source} status="Chưa tra cứu" />
+      )}
     </>
   );
 }
-function Results({ q }: { q: Criteria }) {
+function Results({ q, kind }: { q: Criteria; kind: PayrollKind }) {
   const { account } = useAuth();
   const [pages, page] = useState<number[]>([]);
   const path = url + "/" + q.period + "/report";
@@ -120,31 +126,31 @@ function Results({ q }: { q: Criteria }) {
     "?purpose=" +
     encodeURIComponent(q.purpose) +
     (q.employee ? "&employeeId=" + q.employee : "");
-  const { data, state } = useData<Report>(
+  const result = useData<Report>(
     path + params + (pages.length ? "&afterEmployeeId=" + pages.at(-1) : ""),
   );
-  if (!data) return state;
+  const { data } = result;
+  if (!data) return <ReportPending source={reports[kind].source} failed={result.failed} status={result.errorStatus} state={result.state} />;
   const { header: h, totals: t } = data;
   if (
     h.periodId !== q.period ||
     (data.filteredEmployeeId ?? null) !== q.employee ||
-    h.currency !== "VND"
+    h.currency !== "VND" ||
+    (q.employee != null && data.employees.some(row => row.employeeId !== q.employee))
   )
     return <Alert>Phạm vi hoặc tiền tệ không khớp. Tra cứu lại.</Alert>;
+  const scope = q.employee ? "Nhân viên #" + q.employee : "Run được chọn của kỳ";
+  const detail = kind === "payrollBreakdown";
   return (
     <>
-      <h3>
-        {h.periodCode} · {displayValue(h.month, "month")} · Lần tính v
-        {h.runVersion} · Bản chụp v{h.snapshotVersion}
-      </h3>
-      <p>
-        {q.employee ? "Nhân viên #" + q.employee : "Toàn kỳ"} · {t.employees}{" "}
-        nhân viên
-      </p>
+      <ReportContext period={h.periodCode + " · " + displayValue(h.month, "month")} scope={scope}
+        source={`Lần tính v${h.runVersion} · Bản chụp v${h.snapshotVersion}`}
+        status={t.employees ? "Nguồn đã duyệt" : "Không có kết quả"} />
       {!t.employees ? (
-        <p>Không có phiếu lương trong phạm vi này.</p>
+        <EmptyReport />
       ) : (
         <>
+          <p>{t.employees} nhân viên có phiếu lương trong phạm vi báo cáo</p>
           <Amounts t={t} />
           <Lines rows={data.componentTotals} />
           {canExportPayrollReport(account?.grants) && (
@@ -165,7 +171,7 @@ function Results({ q }: { q: Criteria }) {
               </small>
             </div>
           )}
-          <h3>Chi tiết theo nhân viên</h3>
+          {detail && <><h3>Chi tiết theo nhân viên</h3>
           {data.employees.map((e) => (
             <article key={e.employeeId} className="pr-box">
               <strong>
@@ -199,7 +205,7 @@ function Results({ q }: { q: Criteria }) {
                 Trang sau
               </button>
             )}
-          </div>
+          </div></>}
         </>
       )}
     </>
