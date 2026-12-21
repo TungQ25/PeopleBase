@@ -28,10 +28,35 @@
 .report-categories > button[aria-pressed="true"] { border-color: var(--blue); background: var(--blue-soft); }
 .report-note { margin: 0; }
 .report-page .report-workspace { margin: 0; }
+.report-metrics dd { font-size: 1.125rem; }
+.report-metrics-three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.report-table { min-width: 0; }
+.report-table table { min-width: 620px; }
+.report-attendance-table table { min-width: 800px; }
+.report-table th, .report-table td { white-space: normal; vertical-align: top; overflow-wrap: anywhere; }
+.report-table th small, .report-table td small { display: block; color: var(--muted); margin-top: 4px; }
+.report-duration-chart {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  margin: 0;
+  padding: 12px 14px;
+  display: grid;
+  gap: 10px;
+}
+.report-duration-chart figcaption { font-weight: 650; }
+.report-duration-chart > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; }
+.report-duration-chart meter { grid-column: 1 / -1; width: 100%; height: 12px; }
+.report-duration-chart meter::-webkit-meter-bar { background: var(--blue-soft); border: none; }
+.report-duration-chart meter::-webkit-meter-optimum-value { background: var(--blue); }
+.report-ot-dialog .modal { width: min(760px, 100%); }
+.report-ot-dialog-body { display: grid; gap: 12px; padding: 16px 20px; }
+.report-ot-dialog-body p { margin: 0; }
+.report-ot-dialog-body > button { justify-self: end; }
 @media (max-width: 1000px) {
   .report-filters, .report-context, .report-categories { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 540px) {
   .report-filters, .report-categories { grid-template-columns: minmax(0, 1fr); }
   .report-query > button { margin-top: 0; }
+  .report-metrics-three { grid-template-columns: minmax(0, 1fr); }
 }

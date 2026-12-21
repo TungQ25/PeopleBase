@@ -7,6 +7,7 @@ import {
 import { postLoginPath } from "../src/routes/navigation.ts";
 import { selectDashboardWidgets } from "../src/dashboard/widgets.ts";
 import { availableReports, positiveId, reportAccessState, workRange } from "../src/pages/reports/reportModel.ts";
+import { attendanceCounts, leaveDays, matchesWorkWindow, reportDuration, reportMinutes } from "../src/pages/reports/workReportModel.ts";
 const grant = (permission, scope = "TEAM") => ({ permission, scope });
 const read = [
   "payroll.view",
@@ -52,6 +53,34 @@ test("restricted and incomplete sources are never presented as an authorized emp
   assert.equal(reportAccessState(409), "incomplete");
   assert.equal(reportAccessState(404), "unavailable");
   assert.equal(reportAccessState(503), "unavailable");
+});
+test("attendance counts preserve independent requirement, completion and result", () => {
+  assert.deepEqual(attendanceCounts([
+    { requirement: "REQUIRED", completion: "COMPLETE", presence: "ATTENDED" },
+    { requirement: "REQUIRED", completion: "INCOMPLETE", presence: "ATTENDED" },
+    { requirement: "REQUIRED", completion: "NO_ATTENDANCE", presence: "ABSENT" },
+    { requirement: "NOT_REQUIRED", completion: "NO_ATTENDANCE", presence: "NOT_REQUIRED" },
+    { requirement: "NOT_REQUIRED", completion: "NO_ATTENDANCE", presence: "EXCUSED_LEAVE" },
+  ]), { calculated: 5, attended: 1, incomplete: 1, excused: 1 });
+});
+test("leave coverage and overtime display preserve valid zero and unknown values", () => {
+  assert.equal(leaveDays([{ unit: "DAY" }, { unit: "MORNING_SHIFT" }, { unit: "AFTERNOON_SHIFT" }]), 2);
+  assert.equal(leaveDays([{ unit: "UNKNOWN" }]), null);
+  assert.equal(leaveDays([]), 0);
+  assert.equal(reportMinutes(null), "—");
+  assert.equal(reportMinutes(90), "1,5");
+  assert.equal(reportDuration(null), "Chưa có dữ liệu");
+  assert.equal(reportDuration(0), "0 phút");
+  assert.equal(reportDuration(13500), "3 giờ 45 phút");
+  assert.equal(reportDuration(3599.9), "1 giờ 0 phút");
+});
+test("report data is bound to the requested employee and dates", () => {
+  const expected = { employeeId: 15, from: "2026-12-18", to: "2026-12-24" };
+  const window = { ...expected, observedAt: "2026-12-24T00:00:00Z" };
+  assert.ok(matchesWorkWindow(window, expected));
+  assert.equal(matchesWorkWindow({ ...window, employeeId: 16 }, expected), false);
+  assert.equal(matchesWorkWindow({ ...window, to: "2026-12-23" }, expected), false);
+  assert.equal(matchesWorkWindow({ ...window, observedAt: "" }, expected), false);
 });
 test("dashboard keeps zero, omits missing data and ignores mismatched destination grants", () => {
   const item = {
