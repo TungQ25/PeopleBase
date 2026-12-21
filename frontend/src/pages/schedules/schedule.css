@@ -253,6 +253,7 @@
 }
 .ws-week-editor th:first-child {
   width: 24%;
+  white-space: normal;
 }
 .ws-week-editor thead,
 .ws-week-off {

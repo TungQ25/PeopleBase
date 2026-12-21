@@ -1404,10 +1404,13 @@ class LeavePolicyIntegrationTests {
     @Test void requestQueryFiltersActualDatesAndPaginatesWithoutSplittingRequests() throws Exception {
         long employee = employee(true);
         shifts(employee,true,TODAY,TODAY.plusDays(1),TODAY.plusDays(2));
+        var reader = authorized("leave.view");
+        // The organization-wide list also includes requests from earlier fixtures.
+        var filter = new LeaveQueryDtos.ManagementFilter(null,null,null,null,null,null,null,1);
+        long visibleBefore = queries.management(filter,reader).counts().visible();
         var first = submit(requests.save(employee,null,draft(Type.UNPAID_LEAVE,
                 new Detail(TODAY,Unit.DAY),new Detail(TODAY.plusDays(2),Unit.MORNING_SHIFT)),OWNER));
         var second = requests.save(employee,null,draft(Type.UNPAID_LEAVE,new Detail(TODAY.plusDays(1),Unit.DAY)),OWNER);
-        var reader = authorized("leave.view");
         String url = "/api/leave/employees/"+employee+"/requests";
         mvc.perform(get(url).with(user(reader)).param("limit","1")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.items[0].id").value(second.id()))
@@ -1425,10 +1428,13 @@ class LeavePolicyIntegrationTests {
                 .andExpect(status().isBadRequest());
         String workspace = "/api/leave/management-requests";
         mvc.perform(get(workspace).with(user(reader)).param("limit","1")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.counts.visible").value(2))
+                .andExpect(jsonPath("$.counts.visible").value(visibleBefore + 2))
                 .andExpect(jsonPath("$.items[0].request.id").value(second.id()))
                 .andExpect(jsonPath("$.items[0].employee.name").isEmpty())
                 .andExpect(jsonPath("$.nextBeforeId").value(second.id()));
+        mvc.perform(get(workspace).with(user(reader)).param("limit","1").param("beforeId",Long.toString(second.id())))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].request.id").value(first.id()))
+                .andExpect(jsonPath("$.counts.visible").value(visibleBefore + 2));
         mvc.perform(get(workspace).with(user(reader)).param("search",first.requestCode()))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.counts.visible").value(1))
                 .andExpect(jsonPath("$.items[0].request.id").value(first.id()));
