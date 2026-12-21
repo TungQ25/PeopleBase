@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonAnySetter;
 import jakarta.validation.constraints.*;
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.*;
 
 public final class PayrollRunDtos {
@@ -27,11 +28,25 @@ public final class PayrollRunDtos {
     public record Event(long id,String action,long actorId,Instant occurredAt,String reason) {}
     public record Employee(long employeeId,BigDecimal gross,BigDecimal deductions,BigDecimal net) {}
     public record History(Period period,List<Run> items,Integer nextBeforeVersion) {}
+    public enum DecisionAction { REVIEW, REJECT, APPROVE }
+    public record Decision(Period period,Run run,DecisionAction action,String fingerprint,boolean independent,
+                           Long blockingIssueCount) {}
     public record Difference(long previousRunId,long employeeId,BigDecimal previousNet,BigDecimal currentNet,
                              BigDecimal grossDelta,BigDecimal deductionDelta,BigDecimal netDelta) {}
     public record Item(long employeeId,String component,String direction,BigDecimal amount,long sourceReferenceId,String sourceKind,
                        BigDecimal quantity,BigDecimal rate,BigDecimal multiplier,String formula) {}
-    public record Detail(Period period,Run run,List<Employee> employees,List<Event> events,List<Difference> differences,List<Item> items) {}
+    public record RunReference(long id, int version, String status, long snapshotId, int snapshotVersion,
+                               boolean complete) {}
+    public record SalarySegment(LocalDate from, LocalDate toExclusive, int standardMinutes, int payableMinutes,
+                                BigDecimal monthlySalary, BigDecimal amount, long sourceReferenceId) {}
+    public record WorkSummary(Integer standardMinutes, Long payableMinutes, LocalDate firstPayableDate,
+                              LocalDate lastPayableDate) {}
+    public record EmployeeDetail(Period period, Run run, Employee employee, long resultId,
+                                 LocalDate periodStart, LocalDate periodEnd, LocalDate originalDueDate,
+                                 WorkSummary work, List<SalarySegment> salarySegments,
+                                 PayrollPayslipDtos.Deductions confirmedDeductions, List<Item> items) {}
+    public record Detail(Period period,Run run,List<Employee> employees,List<Event> events,List<Difference> differences,
+                         List<Item> items, RunReference previousRun, Long blockingIssueCount) {}
     public record Receipt(long periodId,String status,long revision,Long runId,Integer runVersion,
                           Long snapshotId,Integer snapshotVersion,boolean accepted,String blocker) {}
 }

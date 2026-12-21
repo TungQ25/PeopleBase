@@ -8,6 +8,8 @@ import java.time.LocalDate;
 public final class PayrollPolicyDtos {
     private PayrollPolicyDtos() {}
 
+    public record EffectiveSummary(LocalDate businessDate, int count) {}
+
     public record Register(@NotBlank @Size(max = 50) String planCode,
                            @NotNull @PositiveOrZero Integer expectedLastVersion,
                            @NotNull LocalDate effectiveFrom, LocalDate effectiveTo,

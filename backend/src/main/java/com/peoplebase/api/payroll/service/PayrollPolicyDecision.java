@@ -18,6 +18,10 @@ class PayrollPolicyDecision {
     private final EmployeeIdentityService calendar;
     private final Clock clock;
 
+    LocalDate businessDate() {
+        return calendar.businessDateContext(clock).date();
+    }
+
     // Called after the command authority lock, before appending the policy version.
     BusinessDateContext validate(long actor, long asset, LocalDate start, LocalDate end,
                                  int expectedVersion, IntSupplier lastVersion) {

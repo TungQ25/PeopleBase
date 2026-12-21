@@ -23,6 +23,16 @@ public class PayrollPayslipController {
     }
     @GetMapping("/{version}") public Detail detail(@PathVariable long period,@PathVariable long employee,@PathVariable int version,
             @RequestParam String purpose,Authentication actor) { return queries.detail(period,employee,version,purpose,actor.getName()); }
+    @GetMapping("/published-history") public PublishedHistory publishedHistory(@PathVariable long period, @PathVariable long employee,
+            @RequestParam(required=false) Integer beforeRunVersion, @RequestParam(defaultValue="20") int limit,
+            @RequestParam String purpose, Authentication actor) {
+        return queries.publishedHistory(period, employee, beforeRunVersion, limit, purpose, actor.getName());
+    }
+    @GetMapping("/published-history/{version}") public PublishedDetail publishedDetail(@PathVariable long period, @PathVariable long employee,
+            @PathVariable int version, @RequestParam(required=false) Integer beforeDocumentRevision,
+            @RequestParam String purpose, Authentication actor) {
+        return queries.publishedDetail(period, employee, version, beforeDocumentRevision, purpose, actor.getName());
+    }
     @GetMapping("/{version}/sources/{reference}") public Source source(@PathVariable long period,@PathVariable long employee,
             @PathVariable int version,@PathVariable long reference,@RequestParam String purpose,Authentication actor) {
         return queries.source(period,employee,version,reference,purpose,actor.getName());

@@ -38,10 +38,13 @@ public class WorkCreditSourceService {
     }
 
     Result resolve(WorkCreditFoundation.Context context) {
+        return resolve(context, eligibility.candidates(context.policy().periodId(), context.authority().target().employeeId()));
+    }
+
+    Result resolve(WorkCreditFoundation.Context context, List<PayrollPlanEligibilityService.Candidate> candidates) {
         var target = context.authority().target();
-        long employee = target.employeeId();
-        return resolve(target, context.policy(), eligibility.candidates(context.policy().periodId(), employee),
-                attendance.inspect(employee, target.from(), target.to().minusDays(1)));
+        return resolve(target, context.policy(), candidates,
+                attendance.inspect(target.employeeId(), target.from(), target.to().minusDays(1)));
     }
 
     // Readiness has already authorized every date in the month and loaded the population.

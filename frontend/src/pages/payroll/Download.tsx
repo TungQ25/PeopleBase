@@ -1,17 +1,20 @@
 import { useState, useEffect, useRef } from "react";
-import { downloadHtml,downloadWorkbook } from "../../api/client";
+import { ApiRequestError, downloadHtml, downloadWorkbook } from "../../api/client";
 import { Alert } from "../../components/Common";
 import { message } from "../my-attendance/data";
-export function Download({ path, workbook=false }: { path: string,workbook?:boolean }) {
+export function Download({ path, workbook=false, refreshDocument }: {
+  path: string; workbook?: boolean; refreshDocument?: () => void;
+}) {
   const [busy, set] = useState(false),
     [error, fail] = useState("");
+  const [stale, markStale] = useState(false);
   const controller = useRef<AbortController | null>(null);
   useEffect(() => () => controller.current?.abort(), [path]);
   return (
     <>
       <button
         className="text-button"
-        disabled={busy}
+        disabled={busy || stale}
         onClick={async () => {
           const c = new AbortController();
           controller.current = c;
@@ -26,7 +29,16 @@ export function Download({ path, workbook=false }: { path: string,workbook?:bool
             a.click();
             setTimeout(() => URL.revokeObjectURL(a.href), 1000);
           } catch (e) {
-            if (!c.signal.aborted) fail(message(e));
+            if (!c.signal.aborted) {
+              if (refreshDocument && e instanceof ApiRequestError) {
+                if (e.status === 403 || e.status === 404) {
+                  refreshDocument();
+                  return;
+                }
+                if (e.status === 409) markStale(true);
+              }
+              fail(message(e));
+            }
           } finally {
             set(false);
           }
@@ -34,7 +46,9 @@ export function Download({ path, workbook=false }: { path: string,workbook?:bool
       >
         {busy ? "Đang tải…" : workbook?"Xuất Excel":"Tải phiếu HTML"}
       </button>
-      {error && <Alert>{error}</Alert>}
+      {error && <Alert>{error} {stale && <button type="button" className="text-button" onClick={refreshDocument}>
+        Tải lại phiếu
+      </button>}</Alert>}
     </>
   );
 }

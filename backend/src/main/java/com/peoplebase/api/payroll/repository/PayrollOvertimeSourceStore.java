@@ -72,6 +72,18 @@ public class PayrollOvertimeSourceStore {
                 """, (rs, n) -> new Claim(rs.getLong(1), rs.getLong(2), rs.getLong(3)), employee, from, to);
     }
 
+    public record ApprovedInterval(long detailId, String requestStatus, BigDecimal seconds) {}
+
+    public List<ApprovedInterval> approvedIntervals(long employee, LocalDate from, LocalDate to) {
+        return jdbc.query("""
+                select d.id,h.status,extract(epoch from upper(d.approved_span)-lower(d.approved_span)) seconds
+                from overtime_request_details d join workflow_requests h on h.id=d.request_id
+                where d.employee_id=? and d.work_date>=? and d.work_date<? and d.approved_span is not null
+                    and h.status in ('APPROVED','COMPLETED')
+                """, (rs, n) -> new ApprovedInterval(rs.getLong("id"), rs.getString("status"),
+                rs.getBigDecimal("seconds")), employee, from, to);
+    }
+
     public record Confirmation(long id, int version, String status, String outcome, long windowId,
                                long attendancePeriodId, Long calculationId, Instant confirmedAt,
                                Instant start, Instant end, BigDecimal seconds, boolean blocked, boolean stale,

@@ -25,9 +25,13 @@ public class PayrollPeriodMetadataStore {
     public void lockOpen(long id) {
         var state = jdbc.queryForList("select status from payroll_periods where id=? for update", String.class, id)
                 .stream().findFirst().orElseThrow(PayrollPeriodMetadataStore::missing);
-        if (!state.equals("OPEN") || Boolean.TRUE.equals(jdbc.queryForObject(
-                "select exists(select from payroll_source_snapshots where period_id=? and sealed)", Boolean.class, id)))
+        if (!state.equals("OPEN") || hasSealedSources(id))
             throw new ConflictException("Kỳ lương không còn mở hoặc nguồn đã khóa.");
+    }
+
+    public boolean hasSealedSources(long id) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+                "select exists(select from payroll_source_snapshots where period_id=? and sealed)", Boolean.class, id));
     }
 
     public Metadata current(long id) {

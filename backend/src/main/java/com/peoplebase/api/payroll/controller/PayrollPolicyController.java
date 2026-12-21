@@ -22,6 +22,11 @@ public class PayrollPolicyController {
         return policies.list(planCode, effectiveOn, actor.getName());
     }
 
+    @GetMapping("/effective-summary")
+    public EffectiveSummary effectiveSummary(Authentication actor) {
+        return policies.effectiveSummary(actor.getName());
+    }
+
     @GetMapping("/{id}")
     public Policy detail(@PathVariable long id, Authentication actor) {
         return policies.detail(id, actor.getName());

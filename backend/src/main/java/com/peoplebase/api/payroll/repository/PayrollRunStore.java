@@ -67,7 +67,7 @@ public class PayrollRunStore {
     }
     public Run create(Period period,long actor) {
         if(period.latestRunVersion()!=null && period.latestRunVersion()==Integer.MAX_VALUE) throw new ConflictException("Không thể tăng phiên bản Run.");
-        if(Boolean.TRUE.equals(jdbc.queryForObject("select exists(select from payroll_runs where period_id=? and snapshot_id=?)",Boolean.class,period.periodId(),period.snapshotId())))
+        if (hasRunForSnapshot(period.periodId(), period.snapshotId()))
             throw new ConflictException("Snapshot đã có Run; cần mở lại và tạo snapshot thay thế.");
         int version=period.latestRunVersion()==null ? 1 : period.latestRunVersion()+1;
         jdbc.update("""
@@ -76,6 +76,12 @@ public class PayrollRunStore {
                 values (?,?,?,?,clock_timestamp(),'M01/1',0,0,0,1)
                 """,period.periodId(),period.snapshotId(),version,actor);
         return run(period.periodId(),version);
+    }
+
+    public boolean hasRunForSnapshot(long periodId, Long snapshotId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+                "select exists(select from payroll_runs where period_id=? and snapshot_id=?)",
+                Boolean.class, periodId, snapshotId));
     }
     public Period transition(Period previous,String status,Long current,Long selected) {
         if(jdbc.update("""
@@ -98,6 +104,10 @@ public class PayrollRunStore {
     }
     public boolean independent(long run,long actor) {
         return Boolean.TRUE.equals(jdbc.queryForObject("select payroll_approver_independent(?,?)",Boolean.class,run,actor));
+    }
+    public String snapshotFingerprint(long snapshot) {
+        return jdbc.queryForObject("select encode(fingerprint,'hex') from payroll_snapshot_manifests where snapshot_id=?",
+                String.class,snapshot);
     }
     public record Candidate(long id,String username) {}
     public List<Candidate> approvers() {
@@ -126,11 +136,15 @@ public class PayrollRunStore {
             throw new ConflictException("Run không còn ở trạng thái cho phép duyệt.");
     }
     public List<Item> items(long run) {
+        return items(run, null);
+    }
+    public List<Item> items(long run, Long employee) {
         return jdbc.query("""
                 select employee_id,component_code,direction,amount,source_reference_id,source_kind,basis_quantity,basis_rate,ot_multiplier,calculation_note
-                from payroll_items where run_id=? order by employee_id,component_code,source_reference_id
+                from payroll_items where run_id=? and (?::bigint is null or employee_id=?)
+                order by employee_id,component_code,source_reference_id,id
                 """,(rs,n)->new Item(rs.getLong(1),rs.getString(2),rs.getString(3),rs.getBigDecimal(4),rs.getLong(5),rs.getString(6),
-                rs.getBigDecimal(7),rs.getBigDecimal(8),rs.getBigDecimal(9),rs.getString(10)),run);
+                rs.getBigDecimal(7),rs.getBigDecimal(8),rs.getBigDecimal(9),rs.getString(10)),run,employee,employee);
     }
     public List<Difference> differences(long period,Run run) {
         return jdbc.query("""
