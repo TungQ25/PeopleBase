@@ -10,6 +10,7 @@ import com.peoplebase.api.leave.dto.LeaveQueryDtos.*;
 import com.peoplebase.api.leave.dto.LeaveRequestDtos.Type;
 import com.peoplebase.api.leave.dto.LeaveRequestDtos.Unit;
 import com.peoplebase.api.leave.repository.CompensatoryJournal;
+import com.peoplebase.api.worktasks.WorkTask;
 import java.math.BigDecimal;
 import java.text.Normalizer;
 import java.time.Instant;
@@ -383,20 +384,36 @@ public class LeaveQueryService {
             throw AuthorizationService.denied();
         if (beforeId!=null && beforeId<1) throw new BusinessRuleException("Mốc phân trang không hợp lệ.");
         if (mode==QueueMode.ROUTING && !actor.has("leave.reroute")) throw AuthorizationService.denied();
+        return queue(actor,cancellations,stage,mode,beforeId,search,false);
+    }
+
+    public List<WorkTask> pendingApprovals(Access actor) {
+        return queue(actor,false,null,QueueMode.MINE,null,"",true).items().stream().map(row -> {
+            var request = row.request();
+            return new WorkTask(WorkTask.Kind.LEAVE,request.id(),request.requestCode(),
+                    new WorkTask.Person(row.employeeId(),row.employee().name(),row.employee().code()),
+                    row.step().code(),row.submittedAt(),request.firstDate(),request.lastDate(),
+                    request.leaveType().name(),request.requestedDays());
+        }).toList();
+    }
+
+    private QueuePage queue(Access actor, boolean cancellations, QueueStage stage, QueueMode mode,
+                            Long beforeId, String search, boolean actionableOnly) {
         var time=guard.businessTime();
         var term=searchText(search.strip());
-        record Candidate(long id,long employee,long original) {}
+        record Candidate(long id,long employee,long original,Instant submittedAt) {}
         long cursor=beforeId==null?Long.MAX_VALUE:beforeId;
         var result=new ArrayList<QueueRow>();
         var filter=new Filter(null,null,null,null,null,null);
         while (true) {
             var batch=jdbc.query("""
-                    select w.id,l.employee_id,l.request_id from workflow_requests w
+                    select w.id,l.employee_id,l.request_id,w.submitted_at from workflow_requests w
                     left join leave_cancellation_requests c on c.request_id=w.id
                     join leave_requests l on l.request_id=coalesce(c.original_leave_request_id,w.id)
                     where w.status='PENDING' and w.id<? and (c.request_id is not null)=?
                     order by w.id desc limit 50
-                    """,(r,n)->new Candidate(r.getLong(1),r.getLong(2),r.getLong(3)),cursor,cancellations);
+                    """,(r,n)->new Candidate(r.getLong(1),r.getLong(2),r.getLong(3),
+                    r.getTimestamp(4)==null ? null : r.getTimestamp(4).toInstant()),cursor,cancellations);
             for (var candidate:batch) {
                 cursor=candidate.id();
                 long employee=candidate.employee();
@@ -421,7 +438,10 @@ public class LeaveQueryService {
                         && (!"CEO_MANAGER_HR".equals(step.code()) || auth.canEmployee(actor,"leave.approve_hr","leave.approve_protected",employee,d)));
                 boolean routing=!cancellations && resourceDates.stream().allMatch(d->
                         auth.canEmployee(actor,"leave.reroute","leave.approve_protected",employee,d));
-                if (!decision && !routing) continue;
+                if (actionableOnly) {
+                    if (!workflow.review(actor,employee,candidate.original(),step,time,false)
+                            .map(review -> review.approve() || review.reject()).orElse(false)) continue;
+                } else if (!decision && !routing) continue;
                 if (mode==QueueMode.ROUTING && (!routing || !workflow.review(actor,employee,candidate.original(),step,time,false)
                         .map(Review::reroute).orElse(false))) continue;
                 var person=label(actor,employee);
@@ -432,8 +452,8 @@ public class LeaveQueryService {
                 if (!term.isEmpty() && !matches(row,null,term) && !searchText(Objects.toString(person.code(),"")).contains(term)
                         && !searchText(Objects.toString(person.name(),"")).contains(term)
                         && (cancellation==null || !searchText(cancellation.requestCode()).contains(term))) continue;
-                if (result.size()==20) return new QueuePage(result,result.getLast().step().workflowId());
-                result.add(new QueueRow(employee,row.summary(),step,person,row.units(),cancellation));
+                if (!actionableOnly && result.size()==20) return new QueuePage(result,result.getLast().step().workflowId());
+                result.add(new QueueRow(employee,row.summary(),step,person,row.units(),cancellation,candidate.submittedAt()));
             }
             if(batch.size()<50) return new QueuePage(result,null);
         }

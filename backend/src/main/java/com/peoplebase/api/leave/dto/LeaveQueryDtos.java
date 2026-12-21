@@ -57,7 +57,7 @@ public final class LeaveQueryDtos {
     public enum QueueStage { MANAGER, HR }
     public enum QueueMode { MINE, BLOCKED, ROUTING }
     public record QueueRow(long employeeId, Summary request, Step step, EmployeeLabel employee, List<Unit> units,
-                           Cancellation cancellation) {}
+                           Cancellation cancellation, Instant submittedAt) {}
     public record QueuePage(List<QueueRow> items, Long nextBeforeId) {}
     public record Reconciliation(long requestId, String employeeStatus, LocalDate actualJoinDate,
                                  LocalDate terminationDate, LocalDate businessDate, List<ReconciliationSlot> slots) {}

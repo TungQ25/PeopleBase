@@ -1761,10 +1761,18 @@ class OvertimePolicyIntegrationTests {
         mvc.perform(get(queue).param("month",protectedMonth.toString()).param("search",protectedRequest.requestCode()).with(user(reviewer)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(0))
                 .andExpect(jsonPath("$.matchingRequests").value(0));
+        String inbox = "/api/my-tasks/work";
+        mvc.perform(get(inbox).param("search",protectedRequest.requestCode()).with(user(reviewer)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(0));
+        mvc.perform(get(inbox).param("search",delegated.requestCode()).with(user(reviewer)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(0));
         grant(reviewer,"ORGANIZATION","overtime.approve_protected");
         mvc.perform(get(queue).param("month",protectedMonth.toString()).param("search",protectedRequest.requestCode()).with(user(reviewer)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].canReview").value(true))
                 .andExpect(jsonPath("$.matchingRequests").value(1));
+        mvc.perform(get(inbox).param("kind","OVERTIME").param("search",protectedRequest.requestCode()).with(user(reviewer)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].requestId").value(protectedRequest.id()))
+                .andExpect(jsonPath("$.items[0].employee.name").doesNotExist());
 
         mvc.perform(get(base+"/request-targets").with(user(reviewer))).andExpect(status().isForbidden());
         grant(reviewer,"ORGANIZATION","employee.view");

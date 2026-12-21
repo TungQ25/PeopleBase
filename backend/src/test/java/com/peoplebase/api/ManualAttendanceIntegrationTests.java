@@ -9451,7 +9451,7 @@ class ManualAttendanceIntegrationTests {
     }
 
     @Test
-    void missingApplicationRecalculatesBothEventsAndReplaysWithoutDuplication() {
+    void missingApplicationRecalculatesBothEventsAndReplaysWithoutDuplication() throws Exception {
         Fixture f = fixture(true, true, false);
         missingPeriod(f);
         String sender = account(f.employee());
@@ -9461,6 +9461,17 @@ class ManualAttendanceIntegrationTests {
                 at(DAY, 12, 0, 0), "Missing checkout"), sender);
         String approver = member();
         grant(approver, "ORGANIZATION", MissingAttendanceService.APPROVE);
+        String inbox = "/api/my-tasks/work";
+        mvc.perform(get(inbox).with(user(approver))).andExpect(status().isForbidden());
+        grant(approver, "ORGANIZATION", AttendanceReadService.VIEW);
+        mvc.perform(get(inbox).param("size","1").with(user(approver))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.pendingCount").value(2)).andExpect(jsonPath("$.total").value(2))
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].requestId").value(out.requestId()));
+        mvc.perform(get(inbox).param("size","1").param("page","1").with(user(approver))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[0].requestId").value(in.requestId()));
+        mvc.perform(get(inbox).param("page","-1").with(user(approver))).andExpect(status().isBadRequest());
+        mvc.perform(get(inbox).param("kind","OVERTIME").with(user(approver))).andExpect(status().isForbidden());
         var command = workflowCommand(in, Operation.APPROVE);
         var first = missingWorkflow.act(in.requestId(), command, approver);
         assertThat(first.status()).isEqualTo("COMPLETED");
@@ -9470,6 +9481,8 @@ class ManualAttendanceIntegrationTests {
         assertThat(missingWorkflow.act(in.requestId(), command, approver)).isEqualTo(first);
         assertThat(missingWorkflow.act(out.requestId(), workflowCommand(out, Operation.APPROVE), approver)
                 .status()).isEqualTo("COMPLETED");
+        mvc.perform(get(inbox).with(user(approver))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.total").value(0)).andExpect(jsonPath("$.items").isEmpty());
         assertThat(count("""
                 select count(*) from current_attendance_calculations c
                 join attendance_calculation_results r on r.run_id=c.id

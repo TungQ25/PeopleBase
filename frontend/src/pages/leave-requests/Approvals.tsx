@@ -1,5 +1,4 @@
 import { useState, type FormEvent } from "react";
-import { useSearchParams } from "react-router-dom";
 import { Alert, EmptyState, Modal, PageHeader, Pagination, TableScroll } from "../../components/Common";
 import { DateTimeField } from "../../components/DateTimeField";
 import { useAuth } from "../../context/AuthContext";
@@ -10,6 +9,7 @@ import { date } from "../my-attendance/format";
 import { employeeLabel, statuses, stepLabels, types, units, type Department, type EmployeeLabel, type ManagementRow } from "./data";
 import { Detail } from "./Requests";
 import { PersonalDraft } from "./PersonalDraft";
+import { useSourceTarget } from "../my-tasks/useSourceTarget";
 import "../schedules/schedule.css";
 import "../attendance/management.css";
 import "./leave.css";
@@ -36,7 +36,7 @@ export default function Approvals() {
 
 function Workspace() {
   const { can } = useAuth();
-  const [params] = useSearchParams();
+  const { params, target, closeTarget } = useSourceTarget();
   const mine = params.get("assigned") === "me";
   const manager = can("leave.approve_manager",nonSelfScopes) || can("leave.reroute",nonSelfScopes);
   const hr = can("leave.approve_hr",nonSelfScopes) || can("leave.reroute",nonSelfScopes);
@@ -65,6 +65,8 @@ function Workspace() {
       </nav>
       {notice && <Alert type="info" onClose={() => show("")}>{notice}</Alert>}
       <RequestList key={tab} tab={tab} initialMode={mine ? "MINE" : ""} revision={revision} done={done} />
+      {mine && target && <Detail key={target.requestId} employee={target.employeeId} id={target.requestId}
+        management revision={revision} done={done} close={closeTarget} />}
       {creating && <CreateOnBehalf revision={revision} done={done} close={() => open(false)} />}
     </div>
   );

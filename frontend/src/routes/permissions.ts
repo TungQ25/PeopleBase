@@ -69,6 +69,20 @@ export function hasGrant(grants: readonly EffectiveGrant[] | undefined, permissi
   return grants?.some((grant) => grant.permission === permission && (!scopes || scopes.includes(grant.scope))) ?? false;
 }
 
+export function workTaskKinds(grants: readonly EffectiveGrant[] | undefined) {
+  const has = (permission: string) => hasGrant(grants, permission, nonSelfScopes);
+  return [
+    ...(has("attendance.view") && has("attendance.approve_missing_request") ? ["ATTENDANCE" as const] : []),
+    ...(has("leave.view") && ["leave.approve_manager", "leave.approve_hr", "leave.reject"].some(has) ? ["LEAVE" as const] : []),
+    ...(has("overtime.view") && has("overtime.approve") ? ["OVERTIME" as const] : []),
+  ];
+}
+
+export function canOpenPersonnelTasks(grants: readonly EffectiveGrant[] | undefined): boolean {
+  return canOpenRoute(grants, "personnelChanges") &&
+    routePermissions.tasks.some(({ permission, scopes }) => hasGrant(grants, permission, scopes));
+}
+
 export function canReadPayrollReport(grants: readonly EffectiveGrant[] | undefined) {
   return ["payroll.view", "payroll.view_report", "payroll.view_payslip"].every(p => hasGrant(grants, p, nonSelfScopes));
 }
@@ -81,7 +95,7 @@ export function canExportPayrollReport(grants: readonly EffectiveGrant[] | undef
   return canReadPayrollReport(grants) && hasGrant(grants, "payroll.export", nonSelfScopes);
 }
 
-export function canOpenRoute(grants: readonly EffectiveGrant[] | undefined, route: RouteWithPermission) {
+export function canOpenRoute(grants: readonly EffectiveGrant[] | undefined, route: RouteWithPermission): boolean {
   if (!grants) return false;
   if (route === "schedules" && canViewPeriods(grants)) return true;
   if (route === "leaveApprovals" && !hasGrant(grants,"leave.view",nonSelfScopes)) return false;
@@ -89,7 +103,7 @@ export function canOpenRoute(grants: readonly EffectiveGrant[] | undefined, rout
   if (route === "payrollPolicies" && canViewPayrollHistory(grants)) return true;
   if (route === "overview") return true;
   const requirements: readonly RequiredGrant[] = routePermissions[route];
-  if (route === "tasks" && !canOpenRoute(grants, "personnelChanges")) return false;
+  if (route === "tasks") return workTaskKinds(grants).length > 0 || canOpenPersonnelTasks(grants);
   if (route === "personnelChanges") return requirements.every(({permission, scopes}) => hasGrant(grants, permission, scopes));
   return requirements?.some(({ permission, scopes }) => hasGrant(grants, permission, scopes)) ?? false;
 }
