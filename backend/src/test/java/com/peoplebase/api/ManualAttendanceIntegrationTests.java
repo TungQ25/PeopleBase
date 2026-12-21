@@ -7661,13 +7661,16 @@ class ManualAttendanceIntegrationTests {
         assertThat(count("select count(*) from permissions where active and code='payroll.resolve_work_credit'")).isOne();
         assertThat(count("select count(*) from payroll_work_credit_decisions")).isZero();
         var oldSnapshots = jdbc.queryForList("select * from payroll_source_snapshots order by id");
-        assertThat(flyway.migrate().migrationsExecuted).isOne();
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("44");
+        var v44 = Flyway.configure().dataSource(jdbc.getDataSource()).target("44").load();
+        assertThat(v44.migrate().migrationsExecuted).isOne();
+        assertThat(v44.info().current().getVersion().getVersion()).isEqualTo("44");
         assertThat(jdbc.queryForList("select * from payroll_source_snapshots order by id")).isEqualTo(oldSnapshots);
         assertThat(count("select count(*) from payroll_snapshot_manifests")).isZero();
         assertThat(jdbc.queryForList("select * from pay_components order by code")).isEqualTo(components);
         assertThat(jdbc.queryForList("select * from role_permissions order by role_id,permission_id")).isEqualTo(roles);
         assertThat(jdbc.queryForList("select * from management_level_permissions order by id")).isEqualTo(levels);
+        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(MigrationBaseline.COUNT - 44);
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo(String.valueOf(MigrationBaseline.COUNT));
         flyway.validate();
         assertThat(flyway.migrate().migrationsExecuted).isZero();
         assertThat(jdbc.queryForMap("select * from attendance_period_versions where id=?", version)).isEqualTo(before);
