@@ -47,6 +47,7 @@ export type Detail = {
     direction: string;
     amount: number;
     sourceReferenceId: number;
+    sourceKind: string;
     quantity: number | null;
     rate: number | null;
     multiplier: number | null;

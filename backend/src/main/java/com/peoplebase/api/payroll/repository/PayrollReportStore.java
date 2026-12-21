@@ -41,6 +41,19 @@ public class PayrollReportStore {
                 group by component_code,direction order by component_code,direction
                 """,(rs,n)->new Component(rs.getString(1),rs.getString(2),rs.getBigDecimal(3)),run,employee,employee);
     }
+    public Deductions confirmedDeductionTotals(long run,Long employee,long expectedEmployees) {
+        if(expectedEmployees==0) return null;
+        return jdbc.queryForObject("""
+                select count(*),count(distinct s.employee_id),sum(d.bhxh_amount),sum(d.bhyt_amount),sum(d.bhtn_amount),sum(d.pit_amount)
+                from payroll_payslips s
+                join payroll_source_references x on x.snapshot_id=s.snapshot_id and x.employee_id=s.employee_id and x.source_kind='DEDUCTION'
+                join payroll_deduction_inputs d on d.period_id=x.period_id and d.employee_id=x.employee_id
+                    and d.version_no=x.deduction_version_no and d.confirmed
+                where s.run_id=? and (?::bigint is null or s.employee_id=?)
+                """,(rs,n)->rs.getLong(1)==expectedEmployees && rs.getLong(2)==expectedEmployees
+                ? new Deductions(rs.getBigDecimal(3),rs.getBigDecimal(4),rs.getBigDecimal(5),rs.getBigDecimal(6)) : null,
+                run,employee,employee);
+    }
     public List<Employee> employees(long run,Long employee,Long after,int limit) {
         return jdbc.query("""
                 select s.id,s.employee_id,e.employee_code,s.gross_amount,s.deduction_amount,s.net_amount,o.outstanding_amount,o.settlement_status,

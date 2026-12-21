@@ -8,7 +8,22 @@ import { postLoginPath } from "../src/routes/navigation.ts";
 import { selectDashboardWidgets } from "../src/dashboard/widgets.ts";
 import { availableReports, positiveId, reportAccessState, workRange } from "../src/pages/reports/reportModel.ts";
 import { attendanceCounts, leaveDays, matchesWorkWindow, reportDuration, reportMinutes } from "../src/pages/reports/workReportModel.ts";
+import { matchesReportPayslip, sameReportRun } from "../src/pages/reports/payrollReportModel.ts";
 const grant = (permission, scope = "TEAM") => ({ permission, scope });
+test("report pages and payslip provenance stay bound to the approved snapshot", () => {
+  const h = { periodId: 1, runId: 2, runVersion: 3, snapshotVersion: 4, currency: "VND" };
+  const row = { employeeId: 5, payslipId: 6 };
+  const v = { ...h, ...row, selected: true, complete: true, runStatus: "APPROVED" };
+  assert.ok(sameReportRun(h, h));
+  assert.ok(matchesReportPayslip(h, row, v));
+  for (const change of [{ runId: 9 }, { snapshotVersion: 9 }, { periodId: 9 }, { runVersion: 9 }]) {
+    assert.equal(sameReportRun(h, { ...h, ...change }), false);
+    assert.equal(matchesReportPayslip(h, row, { ...v, ...change }), false);
+  }
+  for (const change of [{ employeeId: 9 }, { payslipId: 9 }, { selected: false }, { runStatus: "SUPERSEDED" }]) {
+    assert.equal(matchesReportPayslip(h, row, { ...v, ...change }), false);
+  }
+});
 const read = [
   "payroll.view",
   "payroll.view_report",

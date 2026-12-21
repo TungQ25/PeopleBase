@@ -3,6 +3,7 @@ package com.peoplebase.api.payroll.service;
 import com.peoplebase.api.common.exception.*;
 import com.peoplebase.api.payroll.dto.PayrollReportDtos.*;
 import com.peoplebase.api.payroll.repository.PayrollReportStore;
+import java.time.Clock;
 import java.util.*;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -16,15 +17,19 @@ public class PayrollReportService {
     private final PayrollReportStore store;
     private final PayrollReportExporter exporter;
     private final PayrollFoundation payroll;
+    private final Clock clock;
     public Report report(long period,Long employee,Long after,int limit,String purpose,String username) {
         validate(period,employee,after,limit,purpose);
         var authority=authorize(period,employee,purpose,username,false);
+        var observedAt=clock.instant();
         var header=store.header(period); var totals=store.totals(header.runId(),employee);
         var rows=store.employees(header.runId(),employee,after,limit+1);
         var selected=List.copyOf(rows.subList(0,Math.min(limit,rows.size())));
         audit(authority,header,employee,"PAYROLL_REPORT_VIEW",purpose,null);
         return new Report(header,employee,totals,store.components(header.runId(),employee),selected,
-                rows.size()>limit?selected.getLast().employeeId():null);
+                rows.size()>limit?selected.getLast().employeeId():null,
+                store.confirmedDeductionTotals(header.runId(),employee,totals.employees()),
+                totals.employees()==0?null:totals.net().subtract(totals.outstanding()),observedAt);
     }
     public byte[] export(long period,Long employee,int expectedRunVersion,String purpose,String username) {
         validate(period,employee,null,1,purpose);

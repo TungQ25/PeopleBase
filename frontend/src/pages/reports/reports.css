@@ -52,6 +52,12 @@
 .report-ot-dialog-body { display: grid; gap: 12px; padding: 16px 20px; }
 .report-ot-dialog-body p { margin: 0; }
 .report-ot-dialog-body > button { justify-self: end; }
+.report-payroll-table { min-width: 0; }
+.report-payroll-table h3 { margin: 0 0 8px; }
+.report-payroll-table table { min-width: 260px; }
+.report-payroll-table th small { display: block; color: var(--muted); margin-top: 4px; }
+.report-payroll-table tfoot { font-weight: 650; }
+.report-source-dialog .modal { width: min(760px, 100%); }
 @media (max-width: 1000px) {
   .report-filters, .report-context, .report-categories { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

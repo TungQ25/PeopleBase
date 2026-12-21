@@ -4535,6 +4535,9 @@ class ManualAttendanceIntegrationTests {
         var two=payrollReports.report(period,null,one.nextAfterEmployeeId(),1,"Full period page 2",reporter);
         assertThat(two.employees()).singleElement().satisfies(e->assertThat(e.employeeId()).isEqualTo(second));
         assertThat(two.totals()).isEqualTo(one.totals()); assertThat(two.nextAfterEmployeeId()).isNull();
+        assertThat(two.confirmedDeductionTotals()).isEqualTo(one.confirmedDeductionTotals()).isNotNull();
+        assertThat(one.paidReconciled()).isEqualByComparingTo(BigDecimal.ZERO);
+        assertThat(one.observedAt()).isNotNull();
         assertThat(one.employees().getFirst().net().add(two.employees().getFirst().net())).isEqualByComparingTo(one.totals().net());
         assertThat(payrollReports.report(period,second,null,20,"Employee filter",reporter).totals().net()).isEqualByComparingTo(two.employees().getFirst().net());
         try(var book=new XSSFWorkbook(new java.io.ByteArrayInputStream(payrollReports.export(period,null,1,"Full Finance handover",reporter)))) {
