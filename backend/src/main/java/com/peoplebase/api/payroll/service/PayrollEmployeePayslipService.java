@@ -17,6 +17,15 @@ public class PayrollEmployeePayslipService {
     private final PayrollPayslipDocumentStore documents;
     private final PayrollPayslipArchive archive;
     private final PayrollFoundation payroll;
+    public SelfOverview overview(String q,Integer year,SelfSettlementFilter settlement,int page,int limit,String username) {
+        if(q.length()>100 || year!=null && (year<1 || year>9999) || page<1 || limit<1 || limit>100)
+            throw new BusinessRuleException("Điều kiện tra cứu phiếu lương không hợp lệ.");
+        var self=access.self(username);
+        var result=slips.selfOverview(self.employeeId(),q.strip(),year,settlement,page,limit);
+        payroll.recordAudit(self.actorId(),"PAYSLIP_SELF_OVERVIEW","Employee",self.employeeId(),
+                "Employee own published payslip overview",Map.of(),Map.of("grant",self.grant().toString()));
+        return result;
+    }
     public SelfHistory history(Long before,int limit,String username) {
         if(before!=null && before<1 || limit<1 || limit>100) throw new BusinessRuleException("Con trỏ hoặc giới hạn không hợp lệ.");
         var self=access.self(username); var ids=slips.published(self.employeeId(),before,limit+1);

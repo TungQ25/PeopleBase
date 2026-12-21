@@ -36,6 +36,13 @@ public final class PayrollPayslipDtos {
     public record PublishedDocument(int revision,String templateVersion,Instant publishedAt) {}
     public record PublishedPayslip(Version version,PublishedDocument document) {}
     public record SelfHistory(List<PublishedPayslip> items,Long nextBeforeId) {}
+    public enum SelfSettlementFilter { OUTSTANDING, OVERDUE, SETTLED, UNKNOWN }
+    public record SelfSummary(long payslipId,String periodCode,LocalDate periodStart,LocalDate periodEnd,
+                              BigDecimal gross,BigDecimal deductions,BigDecimal net,Instant publishedAt,
+                              BigDecimal outstanding,String settlementStatus) {}
+    public record SelfEarning(String component,BigDecimal amount) {}
+    public record SelfOverview(long employeeId,long publishedCount,long matchedCount,int page,List<Integer> years,
+                               SelfSummary latest,List<SelfEarning> earnings,List<SelfSummary> items) {}
     public record SelfDetail(Detail payslip,PublishedDocument document) {}
 
     public record PublishedVersion(long payslipId, long employeeId, long periodId, String periodCode,

@@ -18,6 +18,13 @@ import org.springframework.transaction.annotation.*;
 @Transactional(propagation=Propagation.MANDATORY)
 public class PayrollPayslipStore {
     private final JdbcTemplate jdbc;
+    private static final String SELF_PUBLISHED_FROM = """
+            from payroll_payslips s join payroll_periods p on p.id=s.period_id and p.selected_run_id=s.run_id
+            join payroll_runs r on r.id=s.run_id and r.status='APPROVED' and r.workflow_version=1
+            join payroll_calculation_receipts c on c.run_id=r.id
+            join lateral(select operation,recorded_at from payroll_payslip_document_events e
+                where e.payslip_id=s.id order by revision_no desc limit 1) d on d.operation in ('PUBLISH','REPLACE')
+            """;
     public List<Version> versions(long period,long employee,Integer version,Integer before,int limit) {
         return versions(period,employee,version,before,limit,false);
     }
@@ -88,13 +95,78 @@ public class PayrollPayslipStore {
         return version(row[0],employee,Math.toIntExact(row[1]));
     }
     public List<Long> published(long employee,Long before,int limit) {
-        return jdbc.queryForList("""
-                select s.id from payroll_payslips s join payroll_periods p on p.id=s.period_id and p.selected_run_id=s.run_id
-                join payroll_runs r on r.id=s.run_id and r.status='APPROVED' and r.workflow_version=1
-                join payroll_calculation_receipts c on c.run_id=r.id
-                join lateral(select operation from payroll_payslip_document_events e where e.payslip_id=s.id order by revision_no desc limit 1) d on true
-                where s.employee_id=? and d.operation<>'WITHDRAW' and (?::bigint is null or s.id<?) order by s.id desc limit ?
+        return jdbc.queryForList("select s.id " + SELF_PUBLISHED_FROM + """
+                where s.employee_id=? and (?::bigint is null or s.id<?) order by s.id desc limit ?
                 """,Long.class,employee,before,before,limit);
+    }
+
+    public SelfOverview selfOverview(long employee,String q,Integer year,SelfSettlementFilter settlement,int page,int limit) {
+        var status=settlement==null?null:settlement.name();
+        var overview=jdbc.query("""
+                with visible as (
+                    select s.id,p.code,p.start_date,p.end_date,s.gross_amount,s.deduction_amount,s.net_amount,
+                           d.recorded_at,o.outstanding_amount,o.settlement_status,extract(year from p.start_date)::int as period_year
+                """ + SELF_PUBLISHED_FROM + """
+                    left join payroll_outstanding_salaries o on o.payslip_id=s.id
+                    where s.employee_id=?
+                ), filtered as (
+                    select * from visible
+                    where strpos(lower(concat_ws(' ',code,'#'||id,to_char(start_date,'MM/YYYY'),to_char(start_date,'YYYY-MM'))),lower(?))>0
+                        and (?::int is null or period_year=?)
+                        and (?::text is null or case
+                            when settlement_status in ('SETTLED','ZERO_BALANCE_SETTLED') then 'SETTLED'
+                            when settlement_status in ('OUTSTANDING','OVERDUE') then settlement_status
+                            else 'UNKNOWN' end = ?)
+                ), totals as (
+                    select (select count(*) from visible) as published_count,
+                           count(*) as matched_count,
+                           array(select distinct period_year from visible order by period_year desc) as years
+                    from filtered
+                ), bounds as (
+                    select *,least(?::bigint,greatest(matched_count-1,0)/?)*? as page_start from totals
+                )
+                select b.published_count,b.matched_count,b.years,b.page_start,
+                       l.id,l.code,l.start_date,l.end_date,l.gross_amount,l.deduction_amount,l.net_amount,
+                       l.recorded_at,l.outstanding_amount,l.settlement_status,
+                       f.id,f.code,f.start_date,f.end_date,f.gross_amount,f.deduction_amount,f.net_amount,
+                       f.recorded_at,f.outstanding_amount,f.settlement_status
+                from bounds b
+                left join lateral (
+                    select * from visible order by start_date desc,end_date desc,id desc limit 1
+                ) l on true
+                left join lateral (
+                    select * from filtered order by start_date desc,end_date desc,id desc limit ? offset b.page_start
+                ) f on true
+                order by f.start_date desc,f.end_date desc,f.id desc
+                """,rs -> {
+            if(!rs.next()) throw new IllegalStateException("Missing SELF payslip overview totals");
+            var publishedCount=rs.getLong(1);
+            var matchedCount=rs.getLong(2);
+            var years=List.of((Integer[])rs.getArray(3).getArray());
+            var currentPage=Math.toIntExact(rs.getLong(4)/limit+1);
+            var latest=selfSummary(rs,5);
+            var items=new ArrayList<SelfSummary>();
+            do {
+                var item=selfSummary(rs,15);
+                if(item!=null) items.add(item);
+            } while(rs.next());
+            return new SelfOverview(employee,publishedCount,matchedCount,currentPage,years,latest,List.of(),items);
+        },employee,q,year,year,status,status,page-1L,limit,limit,limit);
+        if(overview.latest()==null) return overview;
+        var earnings=jdbc.query("""
+                select i.component_code,sum(i.amount) from payroll_items i join payroll_payslips s on s.id=i.payslip_id
+                where s.id=? and s.employee_id=? and i.direction='EARNING'
+                group by i.component_code order by i.component_code
+                """,(rs,n)->new SelfEarning(rs.getString(1),rs.getBigDecimal(2)),overview.latest().payslipId(),employee);
+        return new SelfOverview(employee,overview.publishedCount(),overview.matchedCount(),overview.page(),overview.years(),
+                overview.latest(),earnings,overview.items());
+    }
+
+    private SelfSummary selfSummary(ResultSet rs,int first) throws SQLException {
+        var id=rs.getObject(first,Long.class);
+        return id==null?null:new SelfSummary(id,rs.getString(first+1),rs.getObject(first+2,LocalDate.class),
+                rs.getObject(first+3,LocalDate.class),rs.getBigDecimal(first+4),rs.getBigDecimal(first+5),
+                rs.getBigDecimal(first+6),rs.getTimestamp(first+7).toInstant(),rs.getBigDecimal(first+8),rs.getString(first+9));
     }
     public Detail detail(Version v) {
         if(!v.complete()) throw new ConflictException("Phiếu lương cũ thiếu kết quả đầy đủ cần đối soát trước khi sử dụng.");
