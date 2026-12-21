@@ -120,14 +120,32 @@ test("full navigation catalog keeps genuinely unmapped bindings and HOLD closed"
 });
 
 test("verified read navigation stays available while its business module is unfinished", () => {
+  const item = navigationItems.find(i => i.id === "kpi-cycles");
+  const actor = [grant("kpi.view", "ORGANIZATION")];
+  assert.equal(item.availability, "unimplemented");
+  assert.equal(navigationState(actor, item), "enabled");
+  assert.equal(postLoginPath("/kpi-cycles", actor), "/kpi-cycles");
+  assert.equal(navigationState([], item), "hidden");
+});
+
+test("E04 requires both linkedEmployee and contract.view SELF independently from H03", () => {
   const personal = navigationItems.find(i => i.id === "my-contracts");
   const actor = [grant("contract.view", "SELF")];
   const context = { linkedEmployee: true };
-  assert.equal(personal.availability, "unimplemented");
+  assert.equal(personal.availability, "implemented");
   assert.equal(navigationState(actor, personal, undefined, context), "enabled");
   assert.equal(postLoginPath("/my-contracts", actor, context), "/my-contracts");
   assert.equal(navigationState([], personal, undefined, context), "hidden");
   assert.equal(postLoginPath("/my-contracts", actor), "/dashboard");
+  for (const scope of ["TEAM", "DEPARTMENT", "ORGANIZATION"]) {
+    const mixed = [grant("contract.view", scope), grant("employee.view_self", "SELF")];
+    assert.equal(postLoginPath("/my-contracts", mixed, context), "/dashboard");
+    assert.equal(navigationState(mixed, personal, undefined, context), "hidden");
+  }
+  const both = [...actor, grant("contract.view", "ORGANIZATION")];
+  assert.equal(postLoginPath("/my-contracts?id=201", both, context), "/my-contracts?id=201");
+  assert.equal(postLoginPath("/contracts/201", both, context), "/contracts/201");
+  assert.equal(postLoginPath("/my-contracts", both, { linkedEmployee: false }), "/dashboard");
 });
 
 test("contract directory and direct detail require a scoped management read grant", () => {

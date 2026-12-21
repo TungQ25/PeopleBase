@@ -1,17 +1,38 @@
 package com.peoplebase.api.contract.controller;
 
 import com.peoplebase.api.contract.dto.ContractPage;
+import com.peoplebase.api.contract.dto.MyContractPage;
+import com.peoplebase.api.common.exception.BusinessRuleException;
 import com.peoplebase.api.contract.service.ContractQuery;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.Map;
+import java.util.Set;
+
 @RestController
 @RequiredArgsConstructor
 @RequestMapping("/api")
 public class ContractController {
     private final ContractQuery contracts;
+
+    @GetMapping("/contracts/me")
+    public MyContractPage mine(@Valid @ModelAttribute MyContractPage.Filters filters,
+                               @RequestParam Map<String, String> params, Authentication actor) {
+        if (!Set.of("search", "type", "status", "page", "size").containsAll(params.keySet())) {
+            throw new BusinessRuleException("Bộ lọc hợp đồng cá nhân không hợp lệ.");
+        }
+        return contracts.mine(actor.getName(), filters);
+    }
+
+    @GetMapping("/contracts/me/{id}")
+    public MyContractPage.Item mine(@PathVariable String id, @RequestParam Map<String, String> params,
+                                    Authentication actor) {
+        if (!params.isEmpty()) throw new BusinessRuleException("Tham số hợp đồng cá nhân không hợp lệ.");
+        return contracts.myDetail(actor.getName(), id);
+    }
 
     @GetMapping("/contracts")
     public ContractPage list(@Valid @ModelAttribute ContractPage.Filters filters, Authentication actor) {

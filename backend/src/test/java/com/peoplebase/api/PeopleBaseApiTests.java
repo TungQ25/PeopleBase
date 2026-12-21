@@ -35,6 +35,159 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class PeopleBaseApiTests extends ApiTestSupport {
     @Autowired JwtProperties jwt;
     @Autowired UserAccountRepository accounts;
+    @Autowired jakarta.persistence.EntityManager entityManager;
+
+    private static final String MINE = "/api/contracts/me";
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-my-contracts.sql"})
+    void personalContractsRequireLinkedSelfAndRecheckGrantPeriodOnEveryRequest() throws Exception {
+        var owner = accounts.findByUsernameIgnoreCase(OWNER).orElseThrow();
+        for (var path : new String[]{MINE, MINE + "/201"}) {
+            call(get(path), null, null, 401);
+            // No Employee, ORGANIZATION only, no permission, expired, future.
+            for (long id : new long[]{owner.getId(), 102, 111, 109, 110}) {
+                call(get(path), accessToken(id), null, 403);
+            }
+        }
+        var token = accessToken(101);
+        call(get(MINE), token, null, 200);
+        jdbc.update("update account_roles set valid_to=now() - interval '1 minute' where account_id=101 and role_id=202");
+        call(get(MINE), token, null, 403);
+        call(get(MINE + "/201"), token, null, 403);
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-my-contracts.sql"})
+    void personalContractsCannotExtendInactiveResignedOrDisabledSessions() throws Exception {
+        String token = accessToken(107);
+        call(get(MINE + "/203"), token, null, 200);
+        jdbc.update("update employees set status='TEMPORARILY_INACTIVE' where id=107");
+        entityManager.clear();
+        for (var path : new String[]{MINE, MINE + "/203"}) {
+            mvc.perform(get(path).header("Authorization", "Bearer " + token)).andExpect(status().isForbidden());
+        }
+        jdbc.update("update employees set status='RESIGNED', termination_date=current_date-1 where id=107");
+        entityManager.clear();
+        call(get(MINE), token, null, 401);
+        call(get(MINE + "/203"), token, null, 401);
+        String disabled = accessToken(116);
+        jdbc.update("update user_accounts set status='DISABLED' where id=116");
+        entityManager.clear();
+        call(get(MINE), disabled, null, 401);
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-my-contracts.sql"})
+    void personalAndOrganizationReadsRemainIndependentIncludingCeoAndHrHead() throws Exception {
+        for (long id : new long[]{104, 105, 106}) {
+            String token = accessToken(id);
+            var own = call(get(MINE + "/" + (id + 100)), token, null, 200);
+            var list = call(get(MINE), token, null, 200);
+            assertThat(list.required("items").size()).isOne();
+            assertThat(list.required("current")).isEqualTo(own);
+            assertThat(list.required("items").get(0)).isEqualTo(own);
+        }
+        String both = accessToken(106);
+        call(get("/api/contracts/201"), both, null, 200);
+        call(get("/api/contracts/206"), both, null, 404);
+        call(get(MINE + "/201"), both, null, 404);
+        call(get(MINE + "/201?employeeId=101"), both, null, 400);
+        call(get(MINE + "?employeeId=101"), both, null, 400);
+        assertThat(call(get(MINE + "?search=DAY"), both, null, 200).required("total").asInt()).isZero();
+    }
+
+    private String contractSnapshot() {
+        return jdbc.queryForObject("""
+                select jsonb_build_array((select jsonb_agg(c order by id) from contracts c),
+                    (select jsonb_agg(a order by id) from audit_logs a where entity_type='Contract'))::text
+                """, String.class);
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-my-contracts.sql"})
+    void personalListSummaryAndDetailUseTheSameAllowlistWithoutWrites() throws Exception {
+        String token = accessToken(101);
+        String before = contractSnapshot();
+        var page = call(get(MINE), token, null, 200);
+        assertThat(page.propertyNames()).containsOnly("items", "current", "page", "size", "total", "summary");
+        assertThat(page.required("total").asInt()).isEqualTo(4);
+        var summary = page.required("summary");
+        assertThat(summary.propertyNames()).containsOnly("total", "active", "pending", "expiringSoon");
+        assertThat(summary.required("total").asInt()).isEqualTo(4);
+        for (String key : new String[]{"active", "pending", "expiringSoon"}) assertThat(summary.required(key).asInt()).isOne();
+        assertThat(page.required("current").required("code").asString()).isEqualTo("DAY-0");
+        var items = page.required("items");
+        assertThat(items.findValuesAsString("status")).containsExactly("PENDING_EFFECTIVE", "ACTIVE", "TERMINATED", "EXPIRED");
+        int index = 0;
+        for (int id : new int[]{208, 201, 214, 213}) {
+            var item = call(get(MINE + "/" + id), token, null, 200);
+            assertThat(item).isEqualTo(items.get(index++));
+            assertThat(item.propertyNames()).containsOnly("code", "type", "status", "signedDate", "startDate",
+                    "endDate", "terminationDate", "expiringSoon");
+        }
+        var closed = items.get(2);
+        var today = LocalDate.parse(items.get(1).required("endDate").asString());
+        assertThat(closed.required("endDate").asString()).isEqualTo(today.minusDays(6).toString());
+        assertThat(closed.required("terminationDate").asString()).isEqualTo(today.minusDays(7).toString());
+        String code = java.util.Base64.getUrlEncoder().withoutPadding()
+                .encodeToString("HĐ/214".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        assertThat(call(get(MINE + "/~" + code), token, null, 200)).isEqualTo(closed);
+        call(get(MINE + "/~" + code), accessToken(103), null, 404);
+        String expected = call(get(MINE + "/99999"), token, null, 404).required("message").asString();
+        for (String id : new String[]{"209", "215", "202", "0", "~!", "~AA", "bad"}) {
+            assertThat(call(get(MINE + "/" + id), token, null, 404).required("message").asString()).isEqualTo(expected);
+        }
+        assertThat(contractSnapshot()).isEqualTo(before);
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-my-contracts.sql"})
+    void personalWarningUsesInclusiveBusinessDatesAndNeverChangesStatus() throws Exception {
+        for (int id : new int[]{101, 103, 107, 116}) {
+            var token = accessToken(id);
+            var page = call(get(MINE), token, null, 200);
+            var current = page.required("current");
+            // 0, 30, 31 days and an indefinite term, respectively.
+            boolean soon = id == 101 || id == 103;
+            assertThat(current.required("expiringSoon").asBoolean()).isEqualTo(soon);
+            assertThat(page.required("summary").required("expiringSoon").asInt()).isEqualTo(soon ? 1 : 0);
+            assertThat(current.required("status").asString()).isEqualTo("ACTIVE");
+            assertThat(current.path("endDate").isNull()).isEqualTo(id == 116);
+        }
+        jdbc.update("update contracts set status='EXPIRED' where id=201");
+        var stored = call(get(MINE + "/201"), accessToken(101), null, 200);
+        assertThat(stored.required("status").asString()).isEqualTo("EXPIRED");
+        assertThat(stored.required("expiringSoon").asBoolean()).isFalse();
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-my-contracts.sql"})
+    void personalFiltersDoNotRevealHiddenRowsAndPaginationKeepsSummaryStable() throws Exception {
+        String token = accessToken(101);
+        var page = call(get(MINE + "?page=1&size=2"), token, null, 200);
+        assertThat(page.required("items").findValuesAsString("code")).containsExactly("HĐ/214", "OLD_%");
+        var filtered = call(get(MINE + "?type=FIXED_TERM&status=EXPIRED").param("search", "_%"), token, null, 200);
+        assertThat(filtered.required("items").findValuesAsString("code")).containsExactly("OLD_%");
+        assertThat(filtered.required("summary")).isEqualTo(page.required("summary"));
+        assertThat(filtered.required("current")).isEqualTo(page.required("current"));
+        for (String query : new String[]{"DRAFT", "HIDDEN", "DAY-30"}) {
+            assertThat(call(get(MINE + "?search=" + query), token, null, 200).required("total").asInt()).isZero();
+        }
+        for (String query : new String[]{"status=DRAFT", "status=CANCELLED", "status=INVALID", "size=0", "size=101",
+                "page=-1", "search=" + "x".repeat(51)}) call(get(MINE + "?" + query), token, null, 400);
+        var empty = call(get(MINE), accessToken(112), null, 200);
+        assertThat(empty.required("items").size()).isZero();
+        assertThat(empty.required("summary").required("total").asInt()).isZero();
+        assertThat(empty.path("current").isNull()).isTrue();
+    }
+
 
     private String accessToken(long accountId) {
         return new JwtTokenService(jwt).issue(accounts.findById(accountId).orElseThrow()).value();

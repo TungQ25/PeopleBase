@@ -38,3 +38,30 @@ export function employeeContracts(query: string, signal: AbortSignal) {
   const [id, page] = query.split("/");
   return request<ContractPage>(`/api/employees/${id}/contracts?page=${page}`, { signal, cache: "no-store" });
 }
+
+export const personalStatuses = ["ACTIVE", "PENDING_EFFECTIVE", "EXPIRED", "TERMINATED"] as const;
+export type MyContract = Pick<Contract, "code" | "type" | "startDate" | "endDate" | "signedDate" |
+  "terminationDate" | "expiringSoon"> & { status: typeof personalStatuses[number] };
+export interface MyContractPage {
+  items: MyContract[];
+  total: number;
+  page: number;
+  size: number;
+  summary: Pick<ContractPage["summary"], "total" | "active" | "pending" | "expiringSoon">;
+  current: MyContract | null;
+}
+
+export function myContracts(query: string, signal: AbortSignal) {
+  return request<MyContractPage>("/api/contracts/me" + (query ? "?" + query : ""), { signal, cache: "no-store" });
+}
+
+// The personal projection contains the official code only. Keep slashes out of the path segment.
+export function personalContractKey(code: string) {
+  return "~" + btoa(String.fromCharCode(...new TextEncoder().encode(code)))
+    .replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+}
+
+export async function myContractDetail(id: string, signal: AbortSignal) {
+  if (!/^(?:[1-9]\d{0,18}|~[A-Za-z0-9_-]{1,267})$/.test(id)) throw new Error("Liên kết hợp đồng không hợp lệ.");
+  return request<MyContract>("/api/contracts/me/" + id, { signal, cache: "no-store" });
+}

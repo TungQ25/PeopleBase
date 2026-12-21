@@ -6,6 +6,7 @@ import com.peoplebase.api.common.exception.BusinessRuleException;
 import com.peoplebase.api.common.exception.ResourceNotFoundException;
 import com.peoplebase.api.contract.dto.ContractPage;
 import com.peoplebase.api.contract.dto.ContractPage.*;
+import com.peoplebase.api.contract.dto.MyContractPage;
 import com.peoplebase.api.contract.entity.Contract;
 import com.peoplebase.api.contract.enums.ContractStatus;
 import com.peoplebase.api.employee.entity.Employee;
@@ -21,11 +22,14 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 @Service
 @RequiredArgsConstructor
@@ -42,15 +46,136 @@ public class ContractQuery {
         Access actor = authorization.access(username).withoutSelfGrants();
         // H03 requires an organization grant even when the actor manages the employee's unit.
         authorization.requireOrganization(actor, "contract.view");
-        if (!actor.date().equals(calendar.businessDate(clock.instant()))) {
-            throw new BusinessRuleException("Ngày nghiệp vụ đã thay đổi. Vui lòng tải lại.");
-        }
+        checkBusinessDate(actor);
         return new Scope(actor, authorization.employeeScope(actor, "contract.view", null),
                 authorization.employeeScope(actor, "employee.view", "employee.view_protected"));
     }
 
+    private void checkBusinessDate(Access actor) {
+        if (!actor.date().equals(calendar.businessDate(clock.instant()))) {
+            throw new BusinessRuleException("Ngày nghiệp vụ đã thay đổi. Vui lòng tải lại.");
+        }
+    }
+
     private static ResourceNotFoundException unavailable() {
         return new ResourceNotFoundException("Không tìm thấy hợp đồng trong phạm vi được xem.");
+    }
+
+    private static final Set<ContractStatus> PERSONAL = Set.of(ContractStatus.PENDING_EFFECTIVE,
+            ContractStatus.ACTIVE, ContractStatus.EXPIRED, ContractStatus.TERMINATED);
+
+    private Access personalAccess(String username) {
+        var actor = authorization.access(username);
+        if (actor.employeeId() == null || !authorization.canSelf(actor, "contract.view", actor.employeeId())) {
+            throw AuthorizationService.denied();
+        }
+        checkBusinessDate(actor);
+        return actor;
+    }
+
+    private static Predicate expiring(CriteriaBuilder cb, Root<Contract> contract, LocalDate today) {
+        return cb.and(cb.equal(contract.get("status"), ContractStatus.ACTIVE),
+                cb.isNotNull(contract.get("endDate")),
+                cb.between(contract.get("endDate"), today, today.plusDays(30)));
+    }
+
+    private static String literalSearch(String search) {
+        return "%" + search.strip().toLowerCase(Locale.ROOT)
+                .replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
+    }
+
+    private static Predicate personalScope(CriteriaBuilder cb, Root<Contract> contract, Access actor) {
+        return cb.and(cb.equal(contract.get("employee").get("id"), actor.employeeId()),
+                contract.get("status").in(PERSONAL));
+    }
+
+    private static Selection<MyContractPage.Item> personalItem(CriteriaBuilder cb, Root<Contract> c, LocalDate today) {
+        return cb.construct(MyContractPage.Item.class, c.get("contractCode"), c.get("contractType"), c.get("status"),
+                c.get("signedDate"), c.get("startDate"), c.get("endDate"), c.get("terminationDate"), expiring(cb, c, today));
+    }
+
+    public MyContractPage.Item myDetail(String username, String id) {
+        var actor = personalAccess(username);
+        var cb = em.getCriteriaBuilder();
+        var query = cb.createQuery(MyContractPage.Item.class);
+        var c = query.from(Contract.class);
+        Predicate match;
+        try {
+            // UI-08 receives only the official code. A URL-safe representation preserves slashes and Unicode.
+            if (id.startsWith("~")) {
+                byte[] bytes = Base64.getUrlDecoder().decode(id.substring(1));
+                String code = new String(bytes, StandardCharsets.UTF_8);
+                if (code.indexOf(0) >= 0 || !Base64.getUrlEncoder().withoutPadding()
+                        .encodeToString(code.getBytes(StandardCharsets.UTF_8)).equals(id.substring(1))) throw unavailable();
+                match = cb.equal(c.get("contractCode"), code);
+            } else {
+                match = cb.equal(c.get("id"), Long.parseLong(id));
+            }
+        } catch (IllegalArgumentException invalid) {
+            throw unavailable();
+        }
+        query.select(personalItem(cb, c, actor.date())).where(personalScope(cb, c, actor), match);
+        var result = em.createQuery(query).getSingleResultOrNull();
+        if (result == null) throw unavailable();
+        return result;
+    }
+
+    public MyContractPage mine(String username, MyContractPage.Filters filters) {
+        var actor = personalAccess(username);
+        if (filters.status() != null && !PERSONAL.contains(filters.status())) {
+            throw new BusinessRuleException("Trạng thái hợp đồng cá nhân không hợp lệ.");
+        }
+        var cb = em.getCriteriaBuilder();
+        var counts = cb.createQuery(MyContractPage.Summary.class);
+        var c = counts.from(Contract.class);
+        counts.select(cb.construct(MyContractPage.Summary.class, cb.count(c),
+                countIf(cb, cb.equal(c.get("status"), ContractStatus.ACTIVE)),
+                countIf(cb, cb.equal(c.get("status"), ContractStatus.PENDING_EFFECTIVE)),
+                countIf(cb, expiring(cb, c, actor.date())))).where(personalScope(cb, c, actor));
+        var summary = em.createQuery(counts).getSingleResult();
+
+        MyContractPage.Item current = null;
+        if (summary.active() > 0) {
+            var active = cb.createQuery(MyContractPage.Item.class);
+            var row = active.from(Contract.class);
+            active.select(personalItem(cb, row, actor.date())).where(personalScope(cb, row, actor),
+                    cb.equal(row.get("status"), ContractStatus.ACTIVE),
+                    cb.lessThanOrEqualTo(row.get("startDate"), actor.date()),
+                    cb.or(cb.isNull(row.get("endDate")), cb.greaterThanOrEqualTo(row.get("endDate"), actor.date())));
+            current = em.createQuery(active).getSingleResultOrNull();
+        }
+
+        int page = filters.page() == null ? 0 : filters.page();
+        int size = filters.size() == null ? 10 : filters.size();
+        var count = cb.createQuery(Long.class);
+        var target = count.from(Contract.class);
+        count.select(cb.count(target)).where(filteredPersonal(cb, target, actor, filters));
+        long total = em.createQuery(count).getSingleResult();
+        long offset = (long) page * size;
+        List<MyContractPage.Item> items = List.of();
+        if (offset < total) {
+            var query = cb.createQuery(MyContractPage.Item.class);
+            var item = query.from(Contract.class);
+            query.select(personalItem(cb, item, actor.date())).where(filteredPersonal(cb, item, actor, filters))
+                    .orderBy(cb.desc(item.get("startDate")), cb.desc(item.get("id")));
+            items = em.createQuery(query).setFirstResult(Math.toIntExact(offset)).setMaxResults(size).getResultList();
+        }
+        return new MyContractPage(items, total, page, size, summary, current);
+    }
+
+    private static Predicate filteredPersonal(CriteriaBuilder cb, Root<Contract> item, Access actor,
+                                              MyContractPage.Filters filters) {
+        Predicate visible = personalScope(cb, item, actor);
+        if (filters.status() != null) visible = cb.and(visible, cb.equal(item.get("status"), filters.status()));
+        if (filters.type() != null) visible = cb.and(visible, cb.equal(item.get("contractType"), filters.type()));
+        if (filters.search() != null && !filters.search().isBlank()) {
+            visible = cb.and(visible, cb.like(cb.lower(item.get("contractCode")), literalSearch(filters.search()), '!'));
+        }
+        return visible;
+    }
+
+    private static Expression<Long> countIf(CriteriaBuilder cb, Predicate condition) {
+        return cb.count(cb.<Integer>selectCase().when(condition, 1).otherwise(cb.nullLiteral(Integer.class)));
     }
 
     public Item detail(String username, long id) {
@@ -143,9 +268,7 @@ public class ContractQuery {
             departmentName = department.get("name");
             name = cb.concat(cb.concat(employee.get("firstName"), " "), employee.get("lastName"));
             identity = scope.identities.toPredicate(employee, query, cb);
-            expiring = cb.and(cb.equal(contract.get("status"), ContractStatus.ACTIVE),
-                    cb.isNotNull(contract.get("endDate")),
-                    cb.between(contract.get("endDate"), today, today.plusDays(30)));
+            expiring = expiring(cb, contract, today);
             if (filters != null) filter(filters);
         }
 
@@ -177,8 +300,7 @@ public class ContractQuery {
                     LocalDate.of(f.startYear(), 1, 1), LocalDate.of(f.startYear(), 12, 31)));
             if (Boolean.TRUE.equals(f.expiringSoon())) conditions.add(expiring);
             if (f.search() != null && !f.search().isBlank()) {
-                String term = "%" + f.search().strip().toLowerCase(Locale.ROOT)
-                        .replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
+                String term = literalSearch(f.search());
                 conditions.add(cb.or(cb.like(cb.lower(contract.get("contractCode")), term, '!'),
                         cb.and(identity, cb.or(cb.like(cb.lower(employee.get("employeeCode")), term, '!'),
                                 cb.like(cb.lower(name), term, '!')))));
@@ -194,7 +316,7 @@ public class ContractQuery {
         }
 
         Expression<Long> count(Predicate condition) {
-            return cb.count(cb.<Integer>selectCase().when(condition, 1).otherwise(cb.nullLiteral(Integer.class)));
+            return countIf(cb, condition);
         }
 
         Expression<String> permitted(Expression<String> value) {
