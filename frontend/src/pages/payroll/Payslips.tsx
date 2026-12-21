@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Alert, EmptyState, Modal, TableScroll } from "../../components/Common";
+import { Alert, EmptyState, TableScroll } from "../../components/Common";
 import { displayValue, timestamp } from "../../utils/localDateTime";
 import { useData } from "../my-attendance/data";
 import { names } from "../payroll-policies/model";
 import { snapshotSourceLabel } from "./inputTransitionModel";
 import { labels, type Context } from "./model";
-import { publicationLabel, readinessLabels, samePayslip, settlementLabels, type ManagedVersion, type ManagementDetail } from "./payslipManagement";
+import { publicationLabel, samePayslip, settlementLabels, type ManagedVersion, type ManagementDetail } from "./payslipManagement";
 import { sourceMoney } from "./sourceReviewModel";
 import type { Detail } from "./Slip";
+import { Publication } from "./Publication";
 
 type Query = { employee?: number; purpose: string; revision: number };
 type Page = { periodId: number; items: ManagedVersion[]; nextBeforeId: number | null };
@@ -69,7 +70,7 @@ function Roster({ ctx, path, query }: { ctx: Context; path: string; query: Query
   }, [selected, data]);
   function back() { returning.current = true; choose(undefined); }
   if (selected) return <ManagedDetail ctx={ctx} row={selected} path={path} purpose={query.purpose}
-    back={back} refresh={() => { back(); reload((n) => n + 1); }} />;
+    back={back} refreshList={() => reload((n) => n + 1)} />;
   if (!data) return state;
   if (data.periodId !== ctx.period.id || data.items.some(({ version }) =>
     version.periodId !== ctx.period.id || (query.employee !== undefined && version.employeeId !== query.employee))) {
@@ -116,15 +117,18 @@ function Roster({ ctx, path, query }: { ctx: Context; path: string; query: Query
   );
 }
 
-function ManagedDetail({ ctx, row, path, purpose, back, refresh }: {
-  ctx: Context; row: ManagedVersion; path: string; purpose: string; back: () => void; refresh: () => void;
+function ManagedDetail({ ctx, row, path, purpose, back, refreshList }: {
+  ctx: Context; row: ManagedVersion; path: string; purpose: string; back: () => void; refreshList: () => void;
 }) {
-  const [checking, check] = useState(false);
+  const [revision, reload] = useState(0);
+  const [notice, setNotice] = useState("");
+  const [showHistory, setHistory] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => { heading.current?.focus(); }, []);
   const summary = row.version;
   const params = "?" + new URLSearchParams({ purpose });
-  const { data, state } = useData<ManagementDetail>(`${path}/${summary.employeeId}/versions/${summary.runVersion}${params}`);
+  const employeePath = `${ctx.path}/employees/${summary.employeeId}/payslips/${summary.runVersion}`;
+  const { data, state } = useData<ManagementDetail>(`${path}/${summary.employeeId}/versions/${summary.runVersion}${params}`, revision);
   const valid = data && samePayslip(summary, data.payslip.version)
     && (data.latestDocument == null || data.latestDocument.payslipId === summary.payslipId);
   return (
@@ -133,9 +137,10 @@ function ManagedDetail({ ctx, row, path, purpose, back, refresh }: {
         <h3 tabIndex={-1} ref={heading}>Phiếu lương #{summary.payslipId}</h3>
         <button type="button" className="text-button" onClick={back}>Về danh sách phiếu</button>
       </div>
+      {notice && <Alert type="success">{notice}</Alert>}
       {state}
       {data && !valid && <Alert>Phiếu hoặc phiên tính đã thay đổi. <button type="button" className="text-button"
-        onClick={refresh}>Tải lại danh sách</button></Alert>}
+        onClick={() => { refreshList(); back(); }}>Tải lại danh sách</button></Alert>}
       {data && valid && (
         <>
           <dl className="pr-period-facts pr-source-cards">
@@ -148,40 +153,20 @@ function ManagedDetail({ ctx, row, path, purpose, back, refresh }: {
             <div><dt>Phát hành</dt><dd>{publicationLabel({ version: summary, latestDocument: data.latestDocument })}
               {data.latestDocument && <small>{timestamp(data.latestDocument.recordedAt)} · Tài liệu v{data.latestDocument.revision}</small>}</dd></div>
           </dl>
-          <div className="ws-tools">
-            <button type="button" className="button button-secondary" onClick={() => check(true)}>
-              Kiểm tra điều kiện phát hành
-            </button>
-          </div>
+          <Publication data={data} path={employeePath} params={params} showHistory={showHistory}
+            toggleHistory={() => setHistory(!showHistory)} refresh={(result) => {
+              setNotice(result ?? "");
+              if (result) setHistory(true);
+              refreshList();
+              reload((n) => n + 1);
+              heading.current?.focus();
+            }} />
           <ManagedAmounts data={data}
-            source={(id) => <Source path={`${ctx.path}/employees/${summary.employeeId}/payslips/${summary.runVersion}/sources/${id}${params}`}
+            source={(id) => <Source path={`${employeePath}/sources/${id}${params}`}
               reference={id} />} />
-          {checking && <PublicationCheck data={data} close={() => check(false)} />}
         </>
       )}
     </section>
-  );
-}
-
-function PublicationCheck({ data, close }: { data: ManagementDetail; close: () => void }) {
-  const version = data.payslip.version;
-  return (
-    <Modal title="Điều kiện phát hành phiếu lương" containerClassName="pr-period-dialog" onClose={close}>
-      <div className="am-detail">
-        <dl className="pr-period-facts pr-source-cards">
-          <div><dt>Phiếu lương</dt><dd>#{version.payslipId} · Nhân viên #{version.employeeId}</dd></div>
-          <div><dt>Phiên và bản chụp</dt><dd>#{version.runId} · Phiên {version.runVersion}
-            <small>Bản chụp phiên {version.snapshotVersion} · {runLabel(version.runStatus)}</small></dd></div>
-          <div><dt>Phiên được chọn của kỳ</dt><dd>{version.selected ? "Được chọn" : "Phiên ngoài lựa chọn"}</dd></div>
-          <div><dt>Tài liệu hiện hành</dt><dd>{publicationLabel({ version, latestDocument: data.latestDocument })}</dd></div>
-        </dl>
-        <Alert type={data.publicationReadiness === "READY" ? "success" : "info"}>
-          {readinessLabels[data.publicationReadiness] ?? "Chưa xác minh điều kiện phát hành"}
-        </Alert>
-        <p className="pr-note">Phát hành xét theo quyền trên phiếu và phiên được duyệt. Chi trả và thông tin ngân hàng thuộc bước riêng.</p>
-        <div className="ws-tools"><button type="button" className="button button-secondary" onClick={close}>Quay lại phiếu</button></div>
-      </div>
-    </Modal>
   );
 }
 
