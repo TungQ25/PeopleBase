@@ -1,6 +1,20 @@
 # PeopleBase approved-default rollout
 
-## Current Owner-approved defaults (ORG-02)
+## Personnel Lifecycle on Development (LIFE-06, opt-in)
+
+On 21 December 2026 Development moved from 41 to 92 bindings through the V59 IAM API. The Owner approved the 51 source/permission/scope tuples in `life06-defaults.mjs`. Profile `LIFE-06/approved-defaults-v4` adds 8 EMPLOYEE, 11 TEAM_MANAGER, 11 DEPARTMENT_MANAGER, 4 CEO, 8 HR_SPECIALIST and 9 HR_MANAGER links. The result is 46 level links and 46 role links. Startup, Flyway and individual assignments stay unchanged. See `docs/reports/IAM_PERSONNEL_LIFECYCLE_PERMISSION_ROLLOUT_REPORT.md` in the local documentation.
+
+Use `--life06` explicitly for **each** command, including rollback review. Omitting it selects ORG-02. Later examples describe the generic ORG-02 engine. For a read-only review with a SYSTEM_OWNER session and a fresh output path, run the following command.
+
+```powershell
+node tools/iam/rollout.mjs dry-run --life06 --url http://127.0.0.1:8080 --out .tmp/iam-life06-review.json
+```
+
+Expect zero operations on the configured Development target. A new write needs its own approval. Before any initial apply, verify release and DB identity, empty Account Role history, 214 active permissions, four seeded roles, exact 41 baseline tuples, configuration audit and a protected backup. Only a fresh LIVE_API plan with six operations, exactly 51 additions and no conflicts qualifies. Offline snapshots cannot establish revocation history. The live profile blocks pending changes if either configuration audit has entries, even after rollback. Review that history with the Owner before any further grant.
+
+Use separate protected files for each plan and receipt. Each PUT commits separately. On failure, reconcile the batch with both audit endpoints and the original receipt. Only confirmed deltas with matching post-write revisions qualify for rollback. A concurrent edit, unknown outcome or a different actor requires review. Never replay a partial batch to recover revoked access.
+
+## Default CLI profile (ORG-02)
 
 The executable template is now `ORG-02/approved-defaults-v3`: 41 approved links, HR_SPECIALIST/9 and HR_MANAGER/20. Only `team.create` and `team.update` were added to HR_MANAGER/ORGANIZATION; existing approved defaults remain intact. CB_SPECIALIST/FINANCE stay inactive without permissions. Team read uses `organization.view`; deactivation uses the corresponding update capability.
 
@@ -24,7 +38,7 @@ The tool remains responsible for controlled reconciliation: dry-run, reviewed ap
 
 Do not use a rollout plan to undo a Flyway migration. IAM rollback restores only its own proven API deltas; it cannot remove seeded identities or migration history. Never delete Flyway rows, alter checksums, or assume empty Role identities can be physically removed. Existing operational approvals below remain target/plan-specific and historical; a new deployment/reconciliation needs its own target preflight and authorization.
 
-This tool prepares and applies only the approved subset in `approved-template.v1.json`. The complete proposal is `default-permission-matrix.v1.json`: PROPOSED, UNRESOLVED and NOT_GRANTED cells are never executable instructions. NOT_GRANTED does not revoke a legitimate existing grant.
+The default profile prepares and applies only the approved subset in `approved-template.v1.json`. The proposal in `default-permission-matrix.v1.json` also records PROPOSED, UNRESOLVED and NOT_GRANTED cells. These statuses never authorize a write. LIFE-06 adds its separately approved entries in memory only.
 
 No database driver or SQL writer is used. The tool calls the existing authenticated Role and Management Level APIs. Backend remains the authorization authority. Default source templates never assign a Role to an Account, mutate Employee/Assignment/catalog/migrations, activate an inactive Role, or remove a non-template Permission.
 
@@ -36,7 +50,7 @@ IAM-01 plans/receipts are bound to the prior template ID/hash and cannot be used
 
 ## Plan
 
-Use Node24 already used by this repository. No package installation is required. Put the token in the named environment variable through your local secure workflow; never put it in a command line, committed file or plan. `--url` accepts an API origin without userinfo/path/query. Outputs contain policy/version metadata, not bearer tokens or employee/account identities.
+Use Node 24. No package installation is required. Put the token in the named environment variable through your local secure workflow. Keep it out of command lines, committed files and plans. `--url` accepts an API origin without userinfo/path/query. Plans contain policy, version and actor ID metadata.
 
 ```powershell
 node tools/iam/rollout.mjs dry-run --url http://127.0.0.1:18082 --token-env PEOPLEBASE_IAM_TOKEN --out .tmp/iam-plan.json
@@ -82,7 +96,7 @@ If another actor edits policy after rollout, preserve that work, inspect the dif
 ## Verification
 
 ```powershell
-node --test tools/iam/rollout.test.mjs
+node --test "tools/iam/*.test.mjs"
 ```
 
 The focused PostgreSQL fixture test is guarded by `iam01.pg` and a private database prefix; do not run it on an existing development database. Accepted IAM-01 CLI/API/Browser evidence is retained in `.tmp/iam01/`. IAM-02 rollout evidence is in `.tmp/iam02/`; IAM-03 acceptance evidence is in `.tmp/iam03/`. See `docs/reports/IAM-02_DEVELOPMENT_PERMISSION_ROLLOUT_REPORT.md` and `docs/reports/IAM-03_ACCESS_MANAGEMENT_ACCEPTANCE_REPORT.md`. Do not rerun the old IAM-01 scripts expecting its earlier 21-cell policy against the updated template.
