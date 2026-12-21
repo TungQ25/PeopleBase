@@ -436,6 +436,7 @@ class OvertimePolicyIntegrationTests {
     private Target target(boolean contract,LocalDate effectiveFrom,LocalDate protectedDate) {
         String username = member(true);
         long employee = count("select employee_id from user_accounts where username=?",username);
+        // All protected targets share the HR department. Each appointment needs its own day.
         boolean hrHead = protectedDate!=null;
         long department = hrHead
                 ? jdbc.queryForList("select id from departments where is_hr_department",Long.class).stream().findFirst()
@@ -1702,7 +1703,7 @@ class OvertimePolicyIntegrationTests {
 
     @Test void managementQueueCountsOnlyReviewableRequestsAndProtectsDirectoryAndDates() throws Exception {
         var open = target(true);
-        var protectedDate = START.plusDays(2);
+        var protectedDate = START.plusDays(4);
         var protectedTarget = target(true,START,protectedDate);
         var reviewer = reviewer();
         grant(reviewer,"ORGANIZATION","overtime.view");
@@ -1808,10 +1809,11 @@ class OvertimePolicyIntegrationTests {
 
     @Test void managementIssuesFilterProtectedTargetsBeforeTheCursorAndRedactDirectory() throws Exception {
         var ordinary = target(true);
-        var protectedTarget = target(true,START,START);
+        var protectedDate = START.plusDays(1);
+        var protectedTarget = target(true,START,protectedDate);
         var first = requests.save(ordinary.id(),null,draft(hours(START,18,19)),OWNER);
         var second = requests.save(ordinary.id(),null,draft(hours(START.plusDays(1),18,19)),OWNER);
-        var hidden = requests.save(protectedTarget.id(),null,draft(hours(START,18,19)),OWNER);
+        var hidden = requests.save(protectedTarget.id(),null,draft(hours(protectedDate,18,19)),OWNER);
         String marker = code();
         String insert = "insert into workflow_issues(request_id,code,blocking,reason,created_by_id) values(?,?,true,'fixture',?) returning id";
         long firstIssue = count(insert,first.id(),marker,ownerId);
