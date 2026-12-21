@@ -9,7 +9,7 @@ import { displayValue, timestamp } from "../../utils/localDateTime";
 import { useData } from "../my-attendance/data";
 import { url, labels, money, type Period } from "../payroll/model";
 import { names } from "../payroll-policies/model";
-import { Download } from "../payroll/Download";
+import { PayrollExportReview } from "./PayrollExportReview";
 import { PayslipSource } from "../payroll/PayslipSource";
 import type { Detail } from "../payroll/Slip";
 import { settlementLabels } from "../payroll/payslipManagement";
@@ -104,6 +104,7 @@ function Results({ q, kind }: { q: Criteria; kind: PayrollKind }) {
   const { account } = useAuth();
   const [pages, turn] = useState<{ header: ReportHeader; cursors: number[] }>();
   const [selected, choose] = useState<ReportEmployee>();
+  const [reviewing, review] = useState(false);
   const path = url + "/" + q.period + "/report";
   const params = new URLSearchParams({ purpose: q.purpose });
   if (q.employee != null) params.set("employeeId", String(q.employee));
@@ -133,8 +134,9 @@ function Results({ q, kind }: { q: Criteria; kind: PayrollKind }) {
             {" | Ghi nhận lúc "}{timestamp(data.observedAt)} · {t.employees} nhân viên · {h.currency}</p>
           {canExportPayrollReport(account?.grants) && (
             <div>
-              <Download workbook path={path + "/export?" + params + "&expectedRunVersion=" + h.runVersion} />
-              <small>Xuất toàn bộ kết quả theo bộ lọc hiển thị, gồm cả các trang khác.</small>
+              <button type="button" className="button button-secondary" onClick={() => review(true)}>Rà soát xuất báo cáo</button>
+              {reviewing && <PayrollExportReview path={path} header={h} employee={q.employee} kind={kind}
+                readPurpose={q.purpose} close={() => review(false)} />}
             </div>
           )}
           {detail && (

@@ -11,22 +11,46 @@ import org.springframework.stereotype.Component;
 
 @Component
 public class PayrollReportExporter {
+    private static final ExportSheet SUMMARY = new ExportSheet("Summary",List.of("period_id","period_code","month","run_id",
+            "run_version","snapshot_version","currency","employees","gross","deductions","net","outstanding"));
+    private static final ExportSheet REVIEWED_SUMMARY = new ExportSheet("Summary",List.of("period_id","period_code","month","run_id",
+            "run_version","snapshot_version","currency","employees","gross","deductions","net","outstanding","paid_reconciled","observed_at"));
+    private static final ExportSheet PAYSLIPS = new ExportSheet("Payslips",List.of("payslip_id","employee_id","employee_code",
+            "gross","deductions","net","outstanding","settlement_status","bhxh","bhyt","bhtn","pit"));
+    private static final ExportSheet COMPONENTS = new ExportSheet("Components",List.of("payslip_id","employee_id","component","direction","amount"));
+
+    public List<ExportSheet> sheets(ExportGroup group) {
+        if(group==null) return List.of(SUMMARY,PAYSLIPS,COMPONENTS);
+        return group==ExportGroup.SUMMARY?List.of(REVIEWED_SUMMARY):List.of(REVIEWED_SUMMARY,PAYSLIPS,COMPONENTS);
+    }
+
     public byte[] workbook(Header header,Totals totals,List<Employee> employees) {
+        return workbook(header,totals,employees,null,null);
+    }
+
+    public byte[] workbook(Header header,Totals totals,List<Employee> employees,ExportGroup group,java.time.Instant observedAt) {
         try(var book=new XSSFWorkbook(); var out=new ByteArrayOutputStream()) {
-            var summary=book.createSheet("Summary");
-            row(summary,0,"period_id","period_code","month","run_id","run_version","snapshot_version","currency","employees","gross","deductions","net","outstanding");
-            row(summary,1,header.periodId(),header.periodCode(),header.month(),header.runId(),header.runVersion(),header.snapshotVersion(),header.currency(),
-                    totals.employees(),totals.gross(),totals.deductions(),totals.net(),totals.outstanding());
-            var slips=book.createSheet("Payslips"); var components=book.createSheet("Components");
-            row(slips,0,"payslip_id","employee_id","employee_code","gross","deductions","net","outstanding","settlement_status","bhxh","bhyt","bhtn","pit");
-            row(components,0,"payslip_id","employee_id","component","direction","amount");
-            int s=1,c=1;
-            for(var e:employees) {
-                row(slips,s++,e.payslipId(),e.employeeId(),e.employeeCode(),e.gross(),e.deductions(),e.net(),e.outstanding(),e.settlementStatus(),
-                        e.confirmedDeductions().bhxh(),e.confirmedDeductions().bhyt(),e.confirmedDeductions().bhtn(),e.confirmedDeductions().pit());
-                for(var item:e.components()) row(components,c++,e.payslipId(),e.employeeId(),item.component(),item.direction(),item.amount());
+            for(var schema:sheets(group)) {
+                var sheet=book.createSheet(schema.name());
+                row(sheet,0,schema.columns().toArray());
+                sheet.createFreezePane(0,1);
             }
-            for(var sheet:List.of(summary,slips,components)) sheet.createFreezePane(0,1);
+            var values=new ArrayList<Object>(List.of(header.periodId(),header.periodCode(),header.month(),header.runId(),header.runVersion(),
+                    header.snapshotVersion(),header.currency(),totals.employees(),totals.gross(),totals.deductions(),totals.net(),totals.outstanding()));
+            if(group!=null) {
+                values.add(totals.net().subtract(totals.outstanding()));
+                values.add(observedAt);
+            }
+            row(book.getSheet("Summary"),1,values.toArray());
+            if(group!=ExportGroup.SUMMARY) {
+                var slips=book.getSheet("Payslips"); var components=book.getSheet("Components");
+                int s=1,c=1;
+                for(var e:employees) {
+                    row(slips,s++,e.payslipId(),e.employeeId(),e.employeeCode(),e.gross(),e.deductions(),e.net(),e.outstanding(),e.settlementStatus(),
+                            e.confirmedDeductions().bhxh(),e.confirmedDeductions().bhyt(),e.confirmedDeductions().bhtn(),e.confirmedDeductions().pit());
+                    for(var item:e.components()) row(components,c++,e.payslipId(),e.employeeId(),item.component(),item.direction(),item.amount());
+                }
+            }
             book.write(out); return out.toByteArray();
         } catch(IOException ex) { throw new ConflictException("Không tạo được báo cáo xuất; vui lòng thử lại toàn yêu cầu."); }
     }

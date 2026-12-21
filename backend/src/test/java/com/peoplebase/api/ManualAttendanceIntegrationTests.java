@@ -4544,6 +4544,29 @@ class ManualAttendanceIntegrationTests {
             assertThat(book.getSheet("Payslips").getLastRowNum()).isEqualTo(2);
             assertThat(new BigDecimal(book.getSheet("Summary").getRow(1).getCell(10).getStringCellValue())).isEqualByComparingTo(one.totals().net());
         }
+        String exportPath="/api/payroll/periods/"+period+"/report/export";
+        var header=one.header();
+        var preview=payrollReports.previewExport(period,null,header.runVersion(),header.runId(),header.snapshotVersion(),
+                com.peoplebase.api.payroll.dto.PayrollReportDtos.ExportGroup.SUMMARY,"QA export preview",reporter);
+        assertThat(preview.employeeCount()).isEqualTo(2);
+        assertThat(preview.sheets()).extracting(com.peoplebase.api.payroll.dto.PayrollReportDtos.ExportSheet::name)
+                .containsExactly("Summary");
+        var group=com.peoplebase.api.payroll.dto.PayrollReportDtos.ExportGroup.BREAKDOWN;
+        assertThatThrownBy(()->payrollReports.export(period,second,header.runVersion(),header.runId(),header.snapshotVersion()+1,
+                group,"Stale snapshot",reporter)).isInstanceOf(ConflictException.class);
+        assertThatThrownBy(()->payrollReports.export(period,second,header.runVersion(),header.runId(),header.snapshotVersion(),
+                group,"Unauthorized export",firstAccount)).isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
+        var response=mvc.perform(get(exportPath).with(user(reporter)).param("employeeId",Long.toString(second))
+                .param("expectedRunVersion",Integer.toString(header.runVersion())).param("expectedRunId",Long.toString(header.runId()))
+                .param("expectedSnapshotVersion",Integer.toString(header.snapshotVersion())).param("group","BREAKDOWN")
+                .param("purpose","QA export one employee")).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control","no-store")).andReturn().getResponse();
+        try(var book=new XSSFWorkbook(new java.io.ByteArrayInputStream(response.getContentAsByteArray()))) {
+            assertThat(book.getSheet("Payslips").getLastRowNum()).isOne();
+            assertThat(book.getSheet("Payslips").getRow(1).getCell(1).getStringCellValue()).isEqualTo(Long.toString(second));
+            assertThat(new BigDecimal(book.getSheet("Summary").getRow(1).getCell(10).getStringCellValue()))
+                    .isEqualByComparingTo(two.employees().getFirst().net());
+        }
         var publish=new com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Publish(UUID.randomUUID(),0,
                 com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Operation.PUBLISH,"Publish per employee");
         payslipPublications.change(period,first,1,publish,OWNER);
@@ -4560,6 +4583,8 @@ class ManualAttendanceIntegrationTests {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.employeeId").value(first))
                 .andExpect(jsonPath("$.publishedCount").value(1)).andExpect(jsonPath("$.matchedCount").value(0));
         jdbc.update("update employee_assignments set management_level='CEO',department_id=null,team_id=null where employee_id=?",first);
+        assertThatThrownBy(()->payrollReports.export(period,null,header.runVersion(),header.runId(),header.snapshotVersion(),
+                group,"Protected target export",reporter)).isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
         String management="/api/payroll/periods/"+period+"/payslips";
         mvc.perform(get(management).with(user(reporter)).param("purpose","Review scoped list").param("limit","1"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].version.employeeId").value(second))

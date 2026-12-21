@@ -58,6 +58,11 @@
 .report-payroll-table th small { display: block; color: var(--muted); margin-top: 4px; }
 .report-payroll-table tfoot { font-weight: 650; }
 .report-source-dialog .modal { width: min(760px, 100%); }
+.report-export-review { display: grid; gap: 12px; padding: 16px 20px; }
+.report-export-columns { border: 1px solid var(--border); border-radius: 10px; padding: 12px; background: var(--canvas); }
+.report-export-columns h3, .report-export-columns p, .report-export-columns dl, .report-export-columns dd { margin: 0; }
+.report-export-columns dl { display: grid; gap: 8px; margin-top: 8px; }
+.report-export-columns dt { font-weight: 650; }
 @media (max-width: 1000px) {
   .report-filters, .report-context, .report-categories { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
