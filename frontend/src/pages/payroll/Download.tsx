@@ -2,8 +2,8 @@ import { useState, useEffect, useRef } from "react";
 import { ApiRequestError, downloadHtml, downloadWorkbook } from "../../api/client";
 import { Alert } from "../../components/Common";
 import { message } from "../my-attendance/data";
-export function Download({ path, workbook=false, refreshDocument }: {
-  path: string; workbook?: boolean; refreshDocument?: () => void;
+export function Download({ path, workbook=false, refreshDocument, disabled = false }: {
+  path: string; workbook?: boolean; refreshDocument?: () => void; disabled?: boolean;
 }) {
   const [busy, set] = useState(false),
     [error, fail] = useState("");
@@ -14,7 +14,7 @@ export function Download({ path, workbook=false, refreshDocument }: {
     <>
       <button
         className="text-button"
-        disabled={busy || stale}
+        disabled={busy || stale || disabled}
         onClick={async () => {
           const c = new AbortController();
           controller.current = c;

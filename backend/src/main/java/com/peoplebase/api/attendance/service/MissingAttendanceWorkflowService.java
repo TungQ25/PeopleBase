@@ -146,8 +146,17 @@ public class MissingAttendanceWorkflowService {
 
     boolean permits(Access actor, Detail detail, Operation operation) {
         var request = detail.request();
+        return permits(actor, request.employeeId(), detail.requesterId(), request.intakeSource().name(), request.workDate(), operation);
+    }
+
+    boolean canDecide(Access actor, long employee, long requester, LocalDate day, Long assigned) {
+        return (assigned == null || assigned.equals(actor.accountId()))
+                && permits(actor, employee, requester, null, day, Operation.APPROVE);
+    }
+
+    private boolean permits(Access actor, long employee, long requester, String source, LocalDate day, Operation operation) {
         try {
-            authorize(actor,request.employeeId(),detail.requesterId(),request.intakeSource().name(),request.workDate(),operation);
+            authorize(actor,employee,requester,source,day,operation);
             return true;
         } catch (org.springframework.security.access.AccessDeniedException denied) {
             return false;

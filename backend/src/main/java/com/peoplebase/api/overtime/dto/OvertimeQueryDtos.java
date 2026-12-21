@@ -21,7 +21,8 @@ public final class OvertimeQueryDtos {
                               int dayOffMinutes, int holidayMinutes, int weekMinutes, int cycleMinutes) {}
     public record LimitUsage(BigDecimal confirmedSeconds, BigDecimal committedSeconds) {}
     public record PersonalOverview(LocalDate businessDate, String timezone, YearMonth month, Totals totals,
-                                   LimitPolicy policy, LimitUsage currentMonth, LimitUsage currentYear) {}
+                                   LimitPolicy policy, LimitUsage currentMonth, LimitUsage currentYear,
+                                   int confirmedIntervals) {}
     public record ManagementLimitUsage(LocalDate effectiveOn, LimitPolicy policy, LimitUsage month, LimitUsage year) {}
     public enum ConfirmationFilter { PENDING_CONFIRMATION, OVERDUE_CONFIRMATION, CONFIRMATION_EXCEPTION, CONFIRMED, CONFIRMED_NO_OVERTIME }
     public record ManagementFilter(YearMonth month, @Size(max=150) String search, @Positive Long departmentId,
@@ -31,7 +32,8 @@ public final class OvertimeQueryDtos {
     public record EmployeeLabel(long id, String code, String name, Department department) {}
     public record ManagementRow(EmployeeLabel employee, Summary request, boolean canReview) {}
     public record ManagementPage(YearMonth month, Totals totals, List<Department> departments,
-                                 boolean approvalQueueAvailable, List<ManagementRow> items, Long nextBeforeId) {}
+                                 boolean approvalQueueAvailable, List<ManagementRow> items, Long nextBeforeId,
+                                 int matchingRequests) {}
     public record Detail(long id, int detailNo, LocalDate workDate, String timezone, long scheduleId,
                          String dayContext, long windowId, LocalTime windowStart, LocalTime windowEnd,
                          LocalTime requestedStart, LocalTime requestedEnd, LocalTime approvedStart, LocalTime approvedEnd,

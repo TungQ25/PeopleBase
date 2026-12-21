@@ -5,6 +5,7 @@ import com.peoplebase.api.payroll.dto.PayrollReportDtos.*;
 import com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Deductions;
 import java.io.ByteArrayInputStream;
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.List;
 import org.apache.poi.ss.usermodel.CellType;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
@@ -25,6 +26,24 @@ class PayrollReportExporterTests {
             assertThat(book.getSheet("Summary").getRow(1).getCell(1).getStringCellValue()).isEqualTo(header.periodCode());
             assertThat(book.getSheet("Payslips").getRow(1).getCell(2).getCellType()).isEqualTo(CellType.STRING);
             assertThat(book.getSheet("Components").getRow(1).getCell(4).getStringCellValue()).isEqualTo(amount.toPlainString());
+        }
+    }
+
+    @Test void reviewedSummaryContainsOnlyApprovedAggregateColumns() throws Exception {
+        var header=new Header(1,"FEB","2031-02",2,3,4,"VND");
+        var observedAt=Instant.parse("2031-03-02T08:00:00Z");
+        var totals=new Totals(2,new BigDecimal("1000"),new BigDecimal("200"),new BigDecimal("800"),new BigDecimal("300"));
+        var exporter=new PayrollReportExporter();
+        var preview=exporter.sheets(ExportGroup.SUMMARY).getFirst();
+        var bytes=exporter.workbook(header,totals,List.of(),ExportGroup.SUMMARY,observedAt);
+        try(var book=new XSSFWorkbook(new ByteArrayInputStream(bytes))) {
+            assertThat(book.getNumberOfSheets()).isOne();
+            var sheet=book.getSheet(preview.name());
+            var columns=new java.util.ArrayList<String>();
+            for(var cell:sheet.getRow(0)) columns.add(cell.getStringCellValue());
+            assertThat(columns).containsExactlyElementsOf(preview.columns());
+            assertThat(sheet.getRow(1).getCell(12).getStringCellValue()).isEqualTo("500");
+            assertThat(sheet.getRow(1).getCell(13).getStringCellValue()).isEqualTo(observedAt.toString());
         }
     }
 }

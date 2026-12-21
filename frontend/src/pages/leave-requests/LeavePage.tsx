@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
 import { PageHeader, Alert } from "../../components/Common";
 import { PersonalCalendar } from "./PersonalCalendar";
@@ -31,16 +32,17 @@ export default function LeavePage() {
 }
 function Personal({ employee }: { employee: number }) {
   const { can } = useAuth();
+  const [params] = useSearchParams();
   const [tab, select] = useState("Đơn của tôi"),
     [revision, refresh] = useState(0),
     [notice, show] = useState("");
   const [yearStart, selectYear] = useState("");
-  const [creating, open] = useState(false);
+  const [creating, open] = useState(() => params.get("action") === "create" && can("leave.create", ["SELF"]));
   const requests = tab === "Đơn của tôi";
-  const params = new URLSearchParams();
-  if (requests && yearStart) params.set("yearStart",yearStart);
+  const filters = new URLSearchParams();
+  if (requests && yearStart) filters.set("yearStart",yearStart);
   const { data, state } = useData<Overview>(
-    requests ? "/api/me/leave" + (params.size ? "?" + params : "") : null,
+    requests ? "/api/me/leave" + (filters.size ? "?" + filters : "") : null,
     revision,
   );
   const ctx = {
@@ -95,7 +97,7 @@ function Personal({ employee }: { employee: number }) {
       {state}
       {data && requests && <PersonalBalances annual={data.annual} compensatory={data.compensatory} />}
       {requests && <PersonalRequests {...ctx} />}
-      {data && requests && creating && <PersonalDraft {...ctx} close={() => open(false)} />}
+      {data && requests && creating && can("leave.create", ["SELF"]) && <PersonalDraft {...ctx} close={() => open(false)} />}
       {tab === "Lịch nghỉ" && <PersonalCalendar revision={revision} />}
       {tab === "Chính sách" && <PersonalPolicy revision={revision} />}
     </div>

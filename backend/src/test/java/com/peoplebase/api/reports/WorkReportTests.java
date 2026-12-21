@@ -10,7 +10,10 @@ import com.peoplebase.api.leave.service.LeaveQueryService;
 import com.peoplebase.api.overtime.dto.OvertimeQueryDtos.Detail;
 import com.peoplebase.api.reports.WorkReportService.*;
 import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.List;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -21,9 +24,10 @@ import static org.mockito.Mockito.*;
 @Tag("legacy")
 class WorkReportTests {
     final LocalDate day = LocalDate.of(2031,2,1);
+    final Clock clock = Clock.fixed(Instant.parse("2031-02-02T00:00:00Z"),ZoneOffset.UTC);
     final AuthorizationService auth = mock(AuthorizationService.class);
     final LeaveQueryService leave = mock(LeaveQueryService.class);
-    final WorkReportService reports = new WorkReportService(auth,leave,null);
+    final WorkReportService reports = new WorkReportService(auth,leave,null,clock);
 
     void grant(DataScopeType scope) {
         var actor = mock(Access.class);
@@ -51,6 +55,7 @@ class WorkReportTests {
                     i==2?slots:List.of(),false,List.of(),List.of(),null,"Asia/Ho_Chi_Minh",null,null,null,null,List.of(),List.of(),List.of()));
         }
         var result=reports.leave(1,day,end,"viewer");
+        assertEquals(new Window(1,day,end,clock.instant()),result.window());
         assertEquals(2,result.requests().size());
         assertEquals(2,result.effectiveSlots());
         assertTrue(result.requests().getLast().effective().isEmpty());
@@ -58,6 +63,8 @@ class WorkReportTests {
 
     @Test void absentAndStaleConfirmationsAreNotZero() {
         var detail=mock(Detail.class);
+        when(detail.requestedSeconds()).thenReturn(new BigDecimal("7200"));
+        when(detail.approvedSeconds()).thenReturn(new BigDecimal("3600"));
         when(detail.confirmedSeconds()).thenReturn(BigDecimal.TEN);
         when(detail.currentVersion()).thenReturn(2);
         when(detail.confirmationId()).thenReturn(4L);
@@ -65,9 +72,22 @@ class WorkReportTests {
         when(detail.stale()).thenReturn(true);
         var stale=WorkReportService.hours(detail);
         assertNull(stale.confirmedSeconds());
-        assertNull(WorkReportService.summarize(List.of()).confirmedSeconds());
-        var report=WorkReportService.summarize(List.of(new OvertimeRow("OT",2,"APPROVED",List.of(stale,valid))));
+        var window=new Window(1,day,day,clock.instant());
+        var empty=WorkReportService.summarize(window,List.of());
+        assertNull(empty.confirmedSeconds());
+        assertNull(empty.approvedSeconds());
+        var row=new OvertimeRow("OT",2,"APPROVED",List.of(stale,valid));
+        var report=WorkReportService.summarize(window,List.of(row));
+        assertEquals(new BigDecimal("14400"),report.requestedSeconds());
+        assertEquals(new BigDecimal("7200"),report.approvedSeconds());
+        assertEquals(BigDecimal.TEN,row.confirmedSeconds());
         assertEquals(BigDecimal.TEN,report.confirmedSeconds());
         assertEquals(1,report.otherLines());
+        when(detail.stale()).thenReturn(false);
+        when(detail.confirmedSeconds()).thenReturn(BigDecimal.ZERO);
+        var zero=new OvertimeRow("ZERO",1,"COMPLETED",List.of(WorkReportService.hours(detail)));
+        var zeroReport=WorkReportService.summarize(window,List.of(zero));
+        assertEquals(BigDecimal.ZERO,zeroReport.confirmedSeconds());
+        assertEquals(1,zeroReport.confirmedLines());
     }
 }

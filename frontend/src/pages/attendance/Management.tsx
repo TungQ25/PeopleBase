@@ -1,6 +1,6 @@
 import "../schedules/schedule.css";
 import { useLayoutEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { Alert, PageHeader } from "../../components/Common";
 import { useAuth } from "../../context/AuthContext";
 import { canOpenRoute, nonSelfScopes } from "../../routes/permissions";
@@ -34,7 +34,8 @@ export function Management() {
 }
 function ManagementWorkspace() {
   const { account, can } = useAuth();
-  const [tab, go] = useState<keyof typeof tabs>("daily");
+  const [params] = useSearchParams();
+  const [tab, go] = useState<keyof typeof tabs>(() => params.get("tab") === "missing" ? "missing" : "daily");
   const [manual, showManual] = useState(false);
   const [onBehalf, showOnBehalf] = useState(false);
   const [person, selectPerson] = useState<WorkSelection>();

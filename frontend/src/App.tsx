@@ -23,7 +23,7 @@ import { AccessPage } from "./pages/AccessPage";
 import { ManagementLevelsPage } from "./pages/ManagementLevelsPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
 
-const MyTasksPage = lazy(() => import("./pages/PersonnelChangesPage").then(m => ({ default: m.MyTasksPage })));
+const MyTasksPage = lazy(() => import("./pages/my-tasks/MyTasks"));
 const ResignationPage = lazy(() => import("./pages/ResignationPage"));
 const TemporaryInactivePage = lazy(() => import("./pages/TemporaryInactivePage"));
 const PersonnelChangesPage = lazy(() => import("./pages/PersonnelChangesPage").then(m => ({ default: m.PersonnelChangesPage })));
