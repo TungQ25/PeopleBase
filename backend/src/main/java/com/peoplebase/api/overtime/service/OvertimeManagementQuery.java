@@ -46,6 +46,7 @@ public class OvertimeManagementQuery {
         var items = new ArrayList<ManagementRow>();
         var totals = new Totals(BigDecimal.ZERO,BigDecimal.ZERO,BigDecimal.ZERO,0);
         Long next = null;
+        int matching = 0;
         for (var candidate : candidates(month,filter,queue)) {
             var scope = new Scope(candidate.employee(),candidate.dates());
             if (!visibility.computeIfAbsent(scope,key -> visible(actor,key))) continue;
@@ -58,12 +59,13 @@ public class OvertimeManagementQuery {
             if (!normalized(row.requestCode()).contains(term) && !normalized(person.code()).contains(term)
                     && !normalized(person.name()).contains(term)) continue;
             totals = add(totals,candidate.monthly());
+            matching++;
             if (filter.beforeId()!=null && row.id()>=filter.beforeId()) continue;
             if (items.size()<limit) items.add(new ManagementRow(person,row,review));
             else if (next==null) next=items.getLast().request().id();
         }
         return new ManagementPage(month,totals,departments.values().stream().sorted(Comparator.comparing(Department::name)).toList(),
-                queueAvailable,items,next);
+                queueAvailable,items,next,matching);
     }
 
     private List<Candidate> candidates(YearMonth month,ManagementFilter filter,boolean queue) {

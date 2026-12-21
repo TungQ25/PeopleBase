@@ -1,4 +1,5 @@
 import { useId, useState, type FormEvent } from "react";
+import { useSearchParams } from "react-router-dom";
 import { Alert, EmptyState, Modal, PageHeader, Pagination, TableScroll } from "../../components/Common";
 import { DateTimeField } from "../../components/DateTimeField";
 import { useAuth } from "../../context/AuthContext";
@@ -56,7 +57,11 @@ type RequestTarget = { requestId: number; employee: Employee };
 
 function Workspace({ initial, managePolicy }: { initial: ManagementPage; managePolicy: boolean }) {
   const { can, account } = useAuth();
-  const [tab, switchTab] = useState<"requests" | "approval" | "confirmation" | "exceptions" | "policies" | "outcomes">("requests");
+  const [paramsFromUrl] = useSearchParams();
+  const canOpenQueue = initial.approvalQueueAvailable && can("overtime.approve", nonSelfScopes);
+  const [selectedTab, switchTab] = useState<"requests" | "approval" | "confirmation" | "exceptions" | "policies" | "outcomes">(() =>
+    paramsFromUrl.get("tab") === "approval" && canOpenQueue ? "approval" : "requests");
+  const tab = selectedTab === "approval" && !canOpenQueue ? "requests" : selectedTab;
   const queue = tab === "approval";
   const listing = tab === "requests" || queue;
   const [filters, change] = useState<Filters>({
@@ -118,7 +123,7 @@ function Workspace({ initial, managePolicy }: { initial: ManagementPage; manageP
       <PageHeader title="Quản lý tăng ca" description={description} />
       <nav className="management-ot-tabs" aria-label="Quản lý tăng ca">
         <button type="button" aria-current={tab === "requests" && "page"} onClick={() => selectTab("requests")}>Tất cả đơn</button>
-        {initial.approvalQueueAvailable && can("overtime.approve",nonSelfScopes) &&
+        {canOpenQueue &&
           <button type="button" aria-current={queue && "page"} onClick={() => selectTab("approval")}>Hàng đợi phê duyệt</button>}
         <button type="button" aria-current={tab === "confirmation" && "page"} onClick={() => selectTab("confirmation")}>Hàng đợi xác nhận</button>
         <button type="button" aria-current={tab === "exceptions" && "page"} onClick={() => selectTab("exceptions")}>Ngoại lệ</button>

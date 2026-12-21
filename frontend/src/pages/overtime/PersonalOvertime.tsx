@@ -1,4 +1,5 @@
 import { useId, useState, type ReactNode } from "react";
+import { useSearchParams } from "react-router-dom";
 import { Alert, EmptyState, PageHeader, Pagination, TableScroll } from "../../components/Common";
 import { DateTimeField } from "../../components/DateTimeField";
 import { useAuth } from "../../context/AuthContext";
@@ -38,12 +39,14 @@ function Workspace({ employee, renderDetail, overview, revision, reload, notice 
   overview: Overview; revision: number; reload: (text: string) => void; notice: string;
 }) {
   const { can } = useAuth();
+  const [params] = useSearchParams();
   const monthField = useId();
   const write = can("overtime.create",["SELF"]);
   const [month, chooseMonth] = useState(overview.month);
   const [status, chooseStatus] = useState("");
   const [pages, turn] = useState<number[]>([]);
-  const [selection, open] = useState<{ id: number; cancel?: boolean }>();
+  const [selection, open] = useState<{ id: number; cancel?: boolean } | undefined>(() =>
+    write && params.get("action") === "create" ? { id: 0 } : undefined);
   const selected = useData<Overview>(month !== overview.month || revision > 0 ? root + "?month=" + month : null,revision);
   const { data, state } = useData<{items: Row[]; nextBeforeId: number | null}>(root + "/requests?" + new URLSearchParams({
     month, limit:String(pageSize), ...(status && {status}), ...(pages.length && {beforeId:String(pages.at(-1))}),

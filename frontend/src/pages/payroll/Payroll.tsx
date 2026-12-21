@@ -38,7 +38,7 @@ function List() {
   const linkedPeriod = opening === "ot" || opening === "ot-reconcile" ? id : undefined;
   const linkedEmployee = routeId(params.get("otEmployeeId"));
   const linkedDetail = routeId(params.get("otDetailId"));
-  const [status, filter] = useState(""),
+  const [status, filter] = useState(() => params.get("status") === "OPEN" ? "OPEN" : ""),
     [plan, choosePlan] = useState(""),
     [month, chooseMonth] = useState(""),
     [monthFilterKey, resetMonth] = useState(0),

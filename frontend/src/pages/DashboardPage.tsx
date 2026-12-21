@@ -1,9 +1,10 @@
 import { formatNumber } from "../utils/format";
 import { useWorkWidgets } from "../dashboard/useWorkWidgets";
 import { Link } from "react-router-dom";
-import { PageHeader } from "../components/Common";
+import { Alert, PageHeader } from "../components/Common";
 import { Icon } from "../components/Icon";
 import { useAuth } from "../context/AuthContext";
+import { date } from "./my-attendance/format";
 import { selectDashboardWidgets } from "../dashboard/widgets";
 import type { AuthorizedDashboardResult } from "../dashboard/widgets";
 
@@ -13,14 +14,15 @@ export function DashboardPage({
   authorizedResults?: readonly AuthorizedDashboardResult[];
 }) {
   const { account } = useAuth();
+  const context = JSON.stringify([account?.accountId, account?.employeeId, account?.grants, account?.navigationContext]);
+  return <DashboardWorkspace key={context} authorizedResults={authorizedResults} />;
+}
+
+function DashboardWorkspace({ authorizedResults }: { authorizedResults: readonly AuthorizedDashboardResult[] }) {
+  const { account } = useAuth();
   const work = useWorkWidgets();
-  const { summary, attention, actions } = selectDashboardWidgets([...authorizedResults, ...work]);
+  const { summary, attention, actions } = selectDashboardWidgets([...authorizedResults, ...work.results]);
   const firstName = account?.fullName?.trim().split(/\s+/)[0];
-  const today = new Intl.DateTimeFormat("vi-VN", {
-    weekday: "long",
-    day: "2-digit",
-    month: "long",
-  }).format(new Date());
   const panels = [
     { id: "dashboard-attention", title: "Cần chú ý", items: attention },
     { id: "dashboard-actions", title: "Thao tác nhanh", items: actions },
@@ -29,13 +31,9 @@ export function DashboardPage({
   return (
     <div className="page dashboard-page">
       <PageHeader
-        eyebrow={today}
+        eyebrow={work.businessDate ? date(work.businessDate) : undefined}
         title={firstName ? `Xin chào, ${firstName}.` : "Xin chào."}
-        description={
-          summary.length || panels.length
-            ? "Tổng quan công việc của bạn trên PeopleBase."
-            : "Chưa có dữ liệu tổng quan để hiển thị."
-        }
+        description="Tổng quan công việc của bạn trên PeopleBase."
       />
 
       {summary.length > 0 && (
@@ -73,6 +71,11 @@ export function DashboardPage({
             </section>
           ))}
         </div>
+      )}
+      {work.loading && <p role="status">Đang tải dữ liệu tổng quan…</p>}
+      {work.failed && <Alert>Chưa tải được một phần dữ liệu tổng quan. <button type="button" className="text-button" onClick={work.retry}>Thử lại</button></Alert>}
+      {!work.loading && !work.failed && !summary.length && !panels.length && (
+        <p>Chưa có dữ liệu tổng quan để hiển thị.</p>
       )}
     </div>
   );

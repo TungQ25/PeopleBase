@@ -98,6 +98,7 @@ public class OvertimeQueryService {
                     coalesce(sum(extract(epoch from upper(d.approved_span)-lower(d.approved_span)))
                         filter(where w.status in ('APPROVED','COMPLETED')),0) approved,
                     coalesce(sum(v.confirmed_seconds) filter(where w.status in ('APPROVED','COMPLETED')),0) confirmed,
+                    count(v.id) filter(where w.status in ('APPROVED','COMPLETED')) confirmed_intervals,
                     count(*) filter(where w.status='APPROVED' and d.approved_span is not null and v.id is null) waiting,
                     coalesce(sum(extract(epoch from upper(d.active_window)-lower(d.active_window))) filter(where d.blocks_overlap),0) committed,
                     array(select distinct item.work_date from overtime_request_details item where item.request_id=d.request_id
@@ -107,17 +108,21 @@ public class OvertimeQueryService {
                 where d.employee_id=? and (d.work_date between ? and ? or d.work_date between ? and ?)
                 group by d.request_id,d.work_date
                 """,(r,n) -> new Daily(r.getObject("work_date",LocalDate.class),r.getBigDecimal("requested"),r.getBigDecimal("approved"),
-                r.getBigDecimal("confirmed"),r.getInt("waiting"),r.getBigDecimal("committed"),dates(r,"dates")),
+                r.getBigDecimal("confirmed"),r.getInt("confirmed_intervals"),r.getInt("waiting"),r.getBigDecimal("committed"),dates(r,"dates")),
                 employee,yearStart,yearEnd,selected.atDay(1),selected.atEndOfMonth());
         var totals = new Totals(BigDecimal.ZERO,BigDecimal.ZERO,BigDecimal.ZERO,0);
         var monthUsage = new LimitUsage(BigDecimal.ZERO,BigDecimal.ZERO);
         var yearUsage = new LimitUsage(BigDecimal.ZERO,BigDecimal.ZERO);
+        int confirmedIntervals = 0;
         for (var row : daily) {
             if (!visible.computeIfAbsent(row.dates(),days -> visible(actor,employee,days))) continue;
             var rowMonth = YearMonth.from(row.date());
-            if (selected.equals(rowMonth)) totals = new Totals(totals.requestedSeconds().add(row.requested()),
-                    totals.approvedSeconds().add(row.approved()),totals.confirmedSeconds().add(row.confirmed()),
-                    totals.pendingConfirmation()+row.waiting());
+            if (selected.equals(rowMonth)) {
+                totals = new Totals(totals.requestedSeconds().add(row.requested()),
+                        totals.approvedSeconds().add(row.approved()),totals.confirmedSeconds().add(row.confirmed()),
+                        totals.pendingConfirmation()+row.waiting());
+                confirmedIntervals += row.confirmedIntervals();
+            }
             if (currentMonth.equals(rowMonth)) monthUsage = plus(monthUsage,row);
             if (today.getYear()==row.date().getYear()) yearUsage = plus(yearUsage,row);
         }
@@ -136,10 +141,11 @@ public class OvertimeQueryService {
                 """,(r,n) -> new LimitPolicy(r.getString(1),r.getInt(2),r.getInt(3),r.getInt(4),r.getInt(5),r.getInt(6),
                 r.getInt(7),r.getInt(8),r.getInt(9)),employee,today,today,java.sql.Timestamp.from(time.checkedAt()),
                 today,today.getDayOfWeek().getValue());
-        return new PersonalOverview(today,time.timezone(),selected,totals,policies.size()==1 ? policies.getFirst() : null,monthUsage,yearUsage);
+        return new PersonalOverview(today,time.timezone(),selected,totals,policies.size()==1 ? policies.getFirst() : null,
+                monthUsage,yearUsage,confirmedIntervals);
     }
 
-    private record Daily(LocalDate date,BigDecimal requested,BigDecimal approved,BigDecimal confirmed,
+    private record Daily(LocalDate date,BigDecimal requested,BigDecimal approved,BigDecimal confirmed,int confirmedIntervals,
                          int waiting,BigDecimal committed,List<LocalDate> dates) {}
 
     private LimitUsage plus(LimitUsage usage, Daily row) {

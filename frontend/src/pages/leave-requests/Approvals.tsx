@@ -44,7 +44,11 @@ function Workspace() {
   const available: Tab[] = ["all", ...(manager ? ["manager" as const] : []), ...(hr ? ["hr" as const] : []),
     ...(can("leave.reroute",nonSelfScopes) ? ["routing" as const] : []),
     ...(cancellation ? ["cancellation" as const] : [])];
-  const [tab, setTab] = useState<Tab>(mine && manager ? "manager" : mine && hr ? "hr" : "all");
+  const [tab, setTab] = useState<Tab>(() => {
+    if (!mine) return "all";
+    if (params.get("stage") === "hr" && hr) return "hr";
+    return manager ? "manager" : hr ? "hr" : "all";
+  });
   const [revision, refresh] = useState(0);
   const [notice, show] = useState("");
   const [creating, open] = useState(false);

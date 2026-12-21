@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import catalog from "../src/dashboard/widgetCatalog.json" with { type: "json" };
 import { selectDashboardWidgets } from "../src/dashboard/widgets.ts";
+import { confirmedOvertime, todayAttendance } from "../src/dashboard/workMetrics.ts";
 
 const binding = {
   destinations: {
@@ -32,29 +33,70 @@ function definitions(...widgets) {
   return new Map(widgets.map((widget) => [widget.id, widget]));
 }
 
-test("only the six configured work widgets accept their approved permission and destination", () => {
+test("work widgets accept only their approved permission and destination", () => {
   const approved = new Map([
     ["card.today-s-attendance.self", ["attendance.view", "/my-attendance"]],
+    ["card.leave-balance.self", ["leave.view", "/my-leave"]],
+    ["card.confirmed-overtime.self", ["overtime.view", "/my-overtime"]],
     ["action.my-attendance.self", ["attendance.view", "/my-attendance"]],
-    ["action.request-leave.self", ["leave.create", "/my-leave"]],
-    ["action.request-overtime.self", ["overtime.create", "/my-overtime"]],
+    ["action.request-leave.self", ["leave.create", "/my-leave?action=create"]],
+    ["action.request-overtime.self", ["overtime.create", "/my-overtime?action=create"]],
     ["task.assigned-leave-ot-approvals.team", ["leave.approve_manager", "/leave-approvals?assigned=me"]],
-    ["card.payroll-period.role_default_scope", ["payroll.view", "/payroll"]],
+    ["task.assigned-hr-approvals.role_default_scope", ["leave.approve_hr", "/leave-approvals?assigned=me&stage=hr"]],
+    ["card.attendance-period.role_default_scope", ["attendance.view", "/work-schedules?tab=periods"]],
+    ["card.pending-ot-requests.team", ["overtime.approve", "/overtime?tab=approval"]],
+    ["card.payroll-period.role_default_scope", ["payroll.view", "/payroll?status=OPEN"]],
+    ["action.compensation-policies.role_default_scope", ["payroll.view", "/payroll-policies"]],
+    ["action.prepare-payroll.role_default_scope", ["payroll.lock_input", "/payroll?status=OPEN"]],
   ]);
   assert.equal(catalog.widgets.length, 105);
   assert.equal(new Set(catalog.widgets.map(({ id }) => id)).size, 105);
   const held = catalog.widgets.filter(({ binding }) => binding === null);
-  assert.equal(held.length, 99);
+  assert.equal(held.length, catalog.widgets.length - approved.size - 1);
   const empty = { summary: [], attention: [], actions: [] };
   assert.deepEqual(selectDashboardWidgets(held.map((widget) => result(widget))), empty);
   for (const [id, [permissionCode, to]] of approved) {
     const widget = catalog.widgets.find((item) => item.id === id);
-    assert.deepEqual(Object.keys(widget.binding.destinations), ["source"]);
     const candidate = result(widget, { destinationId: "source", permissionCode });
     const visible = selectDashboardWidgets([candidate]);
     assert.deepEqual(Object.values(visible).flat().map((item) => item.to), [to]);
     assert.deepEqual(selectDashboardWidgets([{ ...candidate, permissionCode: "other" }]), empty);
   }
+});
+
+test("the OT attention item only opens the OT queue with its own permission", () => {
+  const widget = catalog.widgets.find(item => item.id === "task.assigned-leave-ot-approvals.team");
+  const candidate = result(widget, { destinationId: "overtime", permissionCode: "overtime.approve" });
+  assert.equal(selectDashboardWidgets([candidate]).attention[0]?.to, "/overtime?tab=approval");
+  assert.deepEqual(selectDashboardWidgets([{ ...candidate, permissionCode: "leave.approve_manager" }]).attention, []);
+});
+
+test("reports use the destination binding for the actual source permission", () => {
+  const widget = catalog.widgets.find(item => item.id === "action.view-reports.organization");
+  for (const permissionCode of ["attendance.view", "leave.view", "overtime.view", "payroll.view_report"]) {
+    const candidate = result(widget, { destinationId: permissionCode, permissionCode });
+    assert.equal(selectDashboardWidgets([candidate]).actions[0]?.to, "/reports");
+    assert.deepEqual(selectDashboardWidgets([{ ...candidate, permissionCode: "payroll.view" }]).actions, []);
+  }
+});
+
+test("confirmed zero overtime is distinct from missing confirmation and missing contract data", () => {
+  assert.equal(confirmedOvertime(0, 0), "Chưa có xác nhận");
+  assert.equal(confirmedOvertime(1, 0), "0 phút");
+  assert.equal(confirmedOvertime(2, 3900), "1 giờ 5 phút");
+  assert.equal(confirmedOvertime(undefined, 0), undefined);
+});
+
+test("today's attendance keeps exemption, incomplete results and stale data separate", () => {
+  const calculation = { current: true, results: [
+    { slot: "MORNING_SHIFT", requirement: "NOT_REQUIRED", completion: "NO_ATTENDANCE", presence: null },
+    { slot: "AFTERNOON_SHIFT", requirement: "REQUIRED", completion: "INCOMPLETE", presence: null },
+  ] };
+  const overview = { businessDate: "2026-12-08", today: { attendance: { status: "CALCULATED", calculation } } };
+  assert.equal(todayAttendance(overview).detail,
+    "08/12/2026 · Ca sáng Không yêu cầu · Ca chiều Cần chấm công / Thiếu lượt");
+  overview.today.attendance.status = "STALE";
+  assert.deepEqual(todayAttendance(overview), { value: "Nguồn đã thay đổi", detail: "08/12/2026" });
 });
 
 test("a missing widget, mismatched permission, scope or destination cannot enable an item", () => {

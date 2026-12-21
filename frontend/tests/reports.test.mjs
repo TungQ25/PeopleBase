@@ -117,7 +117,7 @@ test("dashboard keeps zero, omits missing data and ignores mismatched destinatio
   const { summary } = selectDashboardWidgets([item, item]);
   assert.equal(summary.length, 1);
   assert.equal(summary[0].value, 0);
-  assert.equal(summary[0].to, "/payroll");
+  assert.equal(summary[0].to, "/payroll?status=OPEN");
 });
 test("assigned leave links open the source queue only with view and approval rights", () => {
   const item = {
