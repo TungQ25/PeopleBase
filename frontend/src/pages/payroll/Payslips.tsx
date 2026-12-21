@@ -3,7 +3,7 @@ import { Alert, EmptyState, TableScroll } from "../../components/Common";
 import { displayValue, timestamp } from "../../utils/localDateTime";
 import { useData } from "../my-attendance/data";
 import { names } from "../payroll-policies/model";
-import { snapshotSourceLabel } from "./inputTransitionModel";
+import { PayslipSource } from "./PayslipSource";
 import { labels, type Context } from "./model";
 import { publicationLabel, samePayslip, settlementLabels, type ManagedVersion, type ManagementDetail } from "./payslipManagement";
 import { sourceMoney } from "./sourceReviewModel";
@@ -162,7 +162,7 @@ function ManagedDetail({ ctx, row, path, purpose, back, refreshList }: {
               heading.current?.focus();
             }} />
           <ManagedAmounts data={data}
-            source={(id) => <Source path={`${employeePath}/sources/${id}${params}`}
+            source={(id) => <PayslipSource path={`${employeePath}/sources/${id}${params}`}
               reference={id} />} />
         </>
       )}
@@ -238,32 +238,6 @@ function ManagedAmounts({ data, source }: {
         <div><dt>Tình trạng thanh toán</dt><dd>{settlementLabel(settlement)}</dd></div>
         <div><dt>Dư phải trả theo đối soát</dt><dd>{settlement ? sourceMoney(settlement.outstanding) : "—"}</dd></div>
       </dl>
-    </>
-  );
-}
-
-const referenceLabels: Record<string, string> = {
-  assignmentId: "Phân công", contractId: "Hợp đồng", compensationId: "Phân bổ lương",
-  attendanceVersionId: "Phiên công", leaveRequestId: "Yêu cầu nghỉ", overtimeDetailId: "Chi tiết OT",
-  bonusProposalId: "Đề xuất thưởng", bonusVersion: "Phiên thưởng", manualInputId: "Khoản nhập tay",
-  deductionVersion: "Phiên khấu trừ",
-};
-
-function Source({ path, reference }: { path: string; reference: number }) {
-  const [open, set] = useState(false);
-  const { data, state } = useData<Record<string, string | number | null>>(open ? path : null);
-  return (
-    <>
-      <button type="button" className="text-button" onClick={() => set(!open)} aria-expanded={open}>
-        {open ? "Ẩn nguồn" : "Xem nguồn"}
-      </button>
-      {state}
-      {data && (data.referenceId !== reference ? <Alert>Tham chiếu nguồn không khớp.</Alert> : (
-        <>
-          <p>Nguồn #{reference} · {snapshotSourceLabel(String(data.kind))}{data.workDate && " · " + date(String(data.workDate))}</p>
-          {Object.entries(referenceLabels).map(([key, label]) => data[key] != null && <p key={key}>{label} #{data[key]}</p>)}
-        </>
-      ))}
     </>
   );
 }

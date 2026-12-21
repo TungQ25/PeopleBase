@@ -19,7 +19,7 @@ import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
         "com.peoplebase.api.auth", "com.peoplebase.api.audit", "com.peoplebase.api.common", "com.peoplebase.api.config",
         "com.peoplebase.api.employee", "com.peoplebase.api.organization",
         "com.peoplebase.api.attendance", "com.peoplebase.api.leave", "com.peoplebase.api.overtime",
-        "com.peoplebase.api.payroll", "com.peoplebase.api.reports"
+        "com.peoplebase.api.payroll", "com.peoplebase.api.reports", "com.peoplebase.api.worktasks"
 })
 @EnableJpaRepositories(basePackageClasses = {
         UserAccountRepository.class, EmployeeRepository.class, DepartmentRepository.class,

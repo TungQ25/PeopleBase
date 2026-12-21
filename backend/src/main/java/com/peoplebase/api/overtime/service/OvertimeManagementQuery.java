@@ -8,6 +8,7 @@ import com.peoplebase.api.employee.enums.EmployeeStatus;
 import com.peoplebase.api.organization.entity.EmployeeAssignment;
 import com.peoplebase.api.organization.enums.ManagementLevel;
 import com.peoplebase.api.overtime.dto.OvertimeQueryDtos.*;
+import com.peoplebase.api.worktasks.WorkTask;
 import jakarta.persistence.EntityManager;
 import java.math.BigDecimal;
 import java.text.Normalizer;
@@ -29,8 +30,24 @@ public class OvertimeManagementQuery {
     private final JdbcTemplate jdbc;
     private final EntityManager em;
 
-    private record Candidate(long employee, long requester, Summary summary, List<LocalDate> dates, Totals monthly) {}
+    private record Candidate(long employee, long requester, Summary summary, List<LocalDate> dates, Totals monthly,
+                             Instant submittedAt) {}
     private record Scope(long employee, List<LocalDate> dates) {}
+
+    public List<WorkTask> pendingApprovals(Access actor) {
+        var filter = new ManagementFilter(null,null,null,null,null,null,null,null);
+        return candidates(null,filter,true).stream().filter(candidate -> {
+            var row = candidate.summary();
+            return visible(actor,new Scope(candidate.employee(),candidate.dates()))
+                    && workflow.canReview(actor,candidate.employee(),row.id(),candidate.requester(),row.status(),candidate.dates());
+        }).map(candidate -> {
+            var row = candidate.summary();
+            var employee = label(actor,candidate.employee());
+            return new WorkTask(WorkTask.Kind.OVERTIME,row.id(),row.requestCode(),
+                    new WorkTask.Person(employee.id(),employee.name(),employee.code()),"OVERTIME_REVIEW",
+                    candidate.submittedAt(),row.firstDate(),row.lastDate(),null,row.requestedSeconds());
+        }).toList();
+    }
 
     public ManagementPage list(ManagementFilter filter,boolean queue,String username) {
         var actor = viewer(username);
@@ -46,6 +63,7 @@ public class OvertimeManagementQuery {
         var items = new ArrayList<ManagementRow>();
         var totals = new Totals(BigDecimal.ZERO,BigDecimal.ZERO,BigDecimal.ZERO,0);
         Long next = null;
+        int matching = 0;
         for (var candidate : candidates(month,filter,queue)) {
             var scope = new Scope(candidate.employee(),candidate.dates());
             if (!visibility.computeIfAbsent(scope,key -> visible(actor,key))) continue;
@@ -58,12 +76,13 @@ public class OvertimeManagementQuery {
             if (!normalized(row.requestCode()).contains(term) && !normalized(person.code()).contains(term)
                     && !normalized(person.name()).contains(term)) continue;
             totals = add(totals,candidate.monthly());
+            matching++;
             if (filter.beforeId()!=null && row.id()>=filter.beforeId()) continue;
             if (items.size()<limit) items.add(new ManagementRow(person,row,review));
             else if (next==null) next=items.getLast().request().id();
         }
         return new ManagementPage(month,totals,departments.values().stream().sorted(Comparator.comparing(Department::name)).toList(),
-                queueAvailable,items,next);
+                queueAvailable,items,next,matching);
     }
 
     private List<Candidate> candidates(YearMonth month,ManagementFilter filter,boolean queue) {
@@ -71,7 +90,7 @@ public class OvertimeManagementQuery {
         return jdbc.query("""
                 with input as (select cast(? as date) first_day,cast(? as date) last_day,cast(? as text) confirmation,
                                       cast(? as text) compensation,cast(? as text) status)
-                select w.id,w.request_code,w.status,w.version,w.requester_id,o.employee_id,
+                select w.id,w.request_code,w.status,w.version,w.requester_id,w.submitted_at,o.employee_id,
                     min(d.work_date) first_date,max(d.work_date) last_date,count(*) details,
                     array_agg(distinct d.work_date order by d.work_date) dates,
                     count(v.id) confirmed,count(*) filter(where t.effective_status='OVERDUE_CONFIRMATION') overdue,
@@ -91,13 +110,13 @@ public class OvertimeManagementQuery {
                            extract(epoch from upper(d.approved_span)-lower(d.approved_span)) approved
                 ) duration
                 cross join lateral (
-                    select d.work_date between i.first_day and i.last_day
+                    select (i.first_day is null or d.work_date between i.first_day and i.last_day)
                         and (i.confirmation is null or coalesce(v.outcome_status,t.effective_status)=i.confirmation)
                         and (i.compensation is null or coalesce(v.compensation_outcome,d.compensation_type)=i.compensation) matches
                 ) f
                 where (i.status is null or w.status=i.status)
-                    and exists(select 1 from overtime_request_details x
-                        where x.request_id=w.id and x.work_date between i.first_day and i.last_day)
+                    and (i.first_day is null or exists(select 1 from overtime_request_details x
+                        where x.request_id=w.id and x.work_date between i.first_day and i.last_day))
                 group by w.id,o.employee_id having bool_or(f.matches)
                 order by w.id desc
                 """,(r,n) -> {
@@ -109,8 +128,9 @@ public class OvertimeManagementQuery {
                     r.getBigDecimal("requested_seconds"),r.getBigDecimal("approved_seconds"),false);
             return new Candidate(r.getLong("employee_id"),r.getLong("requester_id"),summary,dates,
                     new Totals(r.getBigDecimal("month_requested"),r.getBigDecimal("month_approved"),
-                            r.getBigDecimal("month_confirmed"),r.getInt("month_pending")));
-        },month.atDay(1),month.atEndOfMonth(),Objects.toString(filter.confirmation(),null),
+                            r.getBigDecimal("month_confirmed"),r.getInt("month_pending")),
+                    r.getTimestamp("submitted_at")==null ? null : r.getTimestamp("submitted_at").toInstant());
+        },month==null ? null : month.atDay(1),month==null ? null : month.atEndOfMonth(),Objects.toString(filter.confirmation(),null),
                 Objects.toString(filter.compensation(),null),status);
     }
 

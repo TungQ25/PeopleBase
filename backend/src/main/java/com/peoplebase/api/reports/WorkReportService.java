@@ -11,6 +11,7 @@ import java.math.BigDecimal;
 import java.time.*;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
+import java.util.function.Function;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.*;
@@ -22,15 +23,25 @@ public class WorkReportService {
     private final AuthorizationService auth;
     private final LeaveQueryService leave;
     private final OvertimeQueryService overtime;
+    private final Clock clock;
 
+    public record Window(long employeeId,LocalDate from,LocalDate to,Instant observedAt) {}
     public record Slot(LocalDate date, String unit) {}
     public record LeaveRow(String code, long version, String status, String type, List<Slot> requested, List<Slot> effective) {}
-    public record LeaveReport(List<LeaveRow> requests, int effectiveSlots) {}
+    public record LeaveReport(Window window,List<LeaveRow> requests,int effectiveSlots) {}
     public record Hours(LocalDate date, LocalTime requestedStart, LocalTime requestedEnd,
             LocalTime approvedStart, LocalTime approvedEnd, Integer confirmationVersion, String status,
-            BigDecimal confirmedSeconds, String outcome, boolean needsReview) {}
-    public record OvertimeRow(String code, long version, String status, List<Hours> details) {}
-    public record OvertimeReport(List<OvertimeRow> requests, BigDecimal confirmedSeconds, int confirmedLines, int otherLines) {}
+            BigDecimal confirmedSeconds, String outcome, boolean needsReview,
+            BigDecimal requestedSeconds,BigDecimal approvedSeconds) {}
+    public record OvertimeRow(String code,long version,String status,List<Hours> details,
+                              BigDecimal requestedSeconds,BigDecimal approvedSeconds,BigDecimal confirmedSeconds) {
+        public OvertimeRow(String code,long version,String status,List<Hours> details) {
+            this(code,version,status,details,total(details,Hours::requestedSeconds),
+                    total(details,Hours::approvedSeconds),total(details,Hours::confirmedSeconds));
+        }
+    }
+    public record OvertimeReport(Window window,List<OvertimeRow> requests,BigDecimal confirmedSeconds,int confirmedLines,
+                                 int otherLines,BigDecimal requestedSeconds,BigDecimal approvedSeconds) {}
 
     private void check(long employee, LocalDate from, LocalDate to, String permission, String username) {
         if (employee < 1 || from.getYear()<1 || to.getYear()>9999 || from.isAfter(to) || ChronoUnit.DAYS.between(from,to)>=31)
@@ -41,6 +52,7 @@ public class WorkReportService {
 
     public LeaveReport leave(long employee, LocalDate from, LocalDate to, String username) {
         check(employee,from,to,"leave.view",username);
+        var window=new Window(employee,from,to,clock.instant());
         var rows = new ArrayList<LeaveRow>();
         Long cursor = null;
         do {
@@ -55,11 +67,12 @@ public class WorkReportService {
             }
             cursor = page.nextBeforeId();
         } while (cursor!=null);
-        return new LeaveReport(rows,rows.stream().mapToInt(r -> r.effective().size()).sum());
+        return new LeaveReport(window,rows,rows.stream().mapToInt(r -> r.effective().size()).sum());
     }
 
     public OvertimeReport overtime(long employee, LocalDate from, LocalDate to, String username) {
         check(employee,from,to,"overtime.view",username);
+        var window=new Window(employee,from,to,clock.instant());
         var rows = new ArrayList<OvertimeRow>();
         Long cursor = null;
         do {
@@ -71,7 +84,7 @@ public class WorkReportService {
             }
             cursor = page.nextBeforeId();
         } while (cursor!=null);
-        return summarize(rows);
+        return summarize(window,rows);
     }
 
     static boolean within(LocalDate date, LocalDate from, LocalDate to) {
@@ -82,13 +95,17 @@ public class WorkReportService {
         boolean review = d.stale() || d.resignationConflict();
         return new Hours(d.workDate(),d.requestedStart(),d.requestedEnd(),d.approvedStart(),d.approvedEnd(),
                 d.currentVersion(),d.confirmationStatus(),review || d.currentVersion()==null || d.confirmationId()==null
-                ? null : d.confirmedSeconds(),d.effectiveType(),review);
+                ? null : d.confirmedSeconds(),d.effectiveType(),review,d.requestedSeconds(),d.approvedSeconds());
     }
 
-    static OvertimeReport summarize(List<OvertimeRow> rows) {
+    static OvertimeReport summarize(Window window,List<OvertimeRow> rows) {
         var lines = rows.stream().flatMap(r -> r.details().stream()).toList();
-        var confirmed = lines.stream().map(Hours::confirmedSeconds).filter(Objects::nonNull).toList();
-        return new OvertimeReport(rows,confirmed.stream().reduce(BigDecimal::add).orElse(null),
-                confirmed.size(),lines.size()-confirmed.size());
+        var confirmed = (int)lines.stream().filter(line -> line.confirmedSeconds()!=null).count();
+        return new OvertimeReport(window,rows,total(rows,OvertimeRow::confirmedSeconds),confirmed,lines.size()-confirmed,
+                total(rows,OvertimeRow::requestedSeconds),total(rows,OvertimeRow::approvedSeconds));
+    }
+
+    private static <T> BigDecimal total(List<T> rows,Function<T,BigDecimal> duration) {
+        return rows.stream().map(duration).filter(Objects::nonNull).reduce(BigDecimal::add).orElse(null);
     }
 }

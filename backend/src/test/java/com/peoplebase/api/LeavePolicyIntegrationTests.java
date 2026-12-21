@@ -746,7 +746,7 @@ class LeavePolicyIntegrationTests {
         assertThat(balances.balance(employee,YEAR,OWNER).pending()).isZero();
     }
 
-    @Test void unavailableM1FallsBackToAuthorizedM2() {
+    @Test void unavailableM1FallsBackToAuthorizedM2() throws Exception {
         long employee = employee(true);
         shifts(employee,false,TODAY);
         long department = id("select department_id from employee_assignments where employee_id=?",employee);
@@ -765,6 +765,10 @@ class LeavePolicyIntegrationTests {
         assertThat(queries.queue(false,LeaveQueryDtos.QueueStage.MANAGER,LeaveQueryDtos.QueueMode.MINE,null,username).items())
                 .extracting(row -> row.request().id()).containsExactly(sent.id());
         assertThat(queries.queue(false,LeaveQueryDtos.QueueStage.HR,null,null,username).items()).isEmpty();
+        String inbox = "/api/my-tasks/work";
+        mvc.perform(get(inbox).param("kind","LEAVE").with(user(username))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[0].requestId").value(sent.id()))
+                .andExpect(jsonPath("$.items[0].step").value("MANAGER"));
         assertThat(queries.detail(employee,sent.id(),username).review()).singleElement().satisfies(action -> {
             assertThat(action.approve()).isTrue();
             assertThat(action.reject()).isFalse();
@@ -774,9 +778,12 @@ class LeavePolicyIntegrationTests {
         assertThat(id("select count(*) from approval_tasks where request_id=? and status='WAITING'",sent.id())).isOne();
         var next = workflow.act(employee,sent.id(),action(sent.version(),Operation.APPROVE),username);
         assertThat(next.status()).isEqualTo("PENDING_HR_APPROVAL");
+        mvc.perform(get(inbox).with(user(username))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.total").value(0));
         assertThat(id("select count(*) from leave_approval_evidence where request_id=?",sent.id())).isZero();
         var finalActor = authorized("leave.approve_hr","leave.view");
         var dispatcher = authorized("leave.reroute","leave.view");
+        mvc.perform(get(inbox).with(user(dispatcher))).andExpect(status().isForbidden());
         long replacement = id("select id from user_accounts where username=?",finalActor);
         assertThat(queries.detail(employee,sent.id(),dispatcher).review()).singleElement().satisfies(action -> {
             assertThat(action.reroute()).isTrue();
@@ -788,8 +795,13 @@ class LeavePolicyIntegrationTests {
                 .satisfies(event -> assertThat(event.alternate()).isEqualTo(replacement));
         assertThat(queries.queue(false,LeaveQueryDtos.QueueStage.HR,LeaveQueryDtos.QueueMode.MINE,null,finalActor).items())
                 .extracting(row -> row.request().id()).containsExactly(sent.id());
+        mvc.perform(get(inbox).param("search",sent.requestCode()).with(user(finalActor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.total").value(1)).andExpect(jsonPath("$.items[0].step").value("HR"))
+                .andExpect(jsonPath("$.items[0].employee.name").doesNotExist());
         var approved = workflow.act(employee,sent.id(),action(assigned.version(),Operation.APPROVE),finalActor);
         assertThat(approved.status()).isEqualTo("APPROVED");
+        mvc.perform(get(inbox).with(user(finalActor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.total").value(0));
         assertThat(id("select count(*) from approval_decisions where request_id=?",sent.id())).isEqualTo(2);
     }
 

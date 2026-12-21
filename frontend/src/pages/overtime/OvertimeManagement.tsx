@@ -14,6 +14,7 @@ import { ExceptionDesk } from "./ExceptionDesk";
 import { PolicyDesk } from "./PolicyDesk";
 import { OutcomeDesk } from "./OutcomeDesk";
 import type { ActualTarget } from "./actualModel";
+import { useSourceTarget } from "../my-tasks/useSourceTarget";
 
 type Department = { id: number; name: string };
 type Employee = { id: number; name: string | null; code: string | null; department?: Department };
@@ -56,11 +57,17 @@ type RequestTarget = { requestId: number; employee: Employee };
 
 function Workspace({ initial, managePolicy }: { initial: ManagementPage; managePolicy: boolean }) {
   const { can, account } = useAuth();
-  const [tab, switchTab] = useState<"requests" | "approval" | "confirmation" | "exceptions" | "policies" | "outcomes">("requests");
+  const {params: paramsFromUrl, target, closeTarget} = useSourceTarget();
+  const canOpenQueue = initial.approvalQueueAvailable && can("overtime.approve", nonSelfScopes);
+  const [selectedTab, switchTab] = useState<"requests" | "approval" | "confirmation" | "exceptions" | "policies" | "outcomes">(() =>
+    paramsFromUrl.get("tab") === "approval" && canOpenQueue ? "approval" : "requests");
+  const tab = selectedTab === "approval" && !canOpenQueue ? "requests" : selectedTab;
   const queue = tab === "approval";
   const listing = tab === "requests" || queue;
+  const monthFromUrl = paramsFromUrl.get("month");
   const [filters, change] = useState<Filters>({
-    search:"",month:initial.month,departmentId:"",status:"",confirmation:"",compensation:"",
+    search:"",month:queue && monthFromUrl && /^\d{4}-(0[1-9]|1[0-2])$/.test(monthFromUrl) ? monthFromUrl : initial.month,
+    departmentId:"",status:"",confirmation:"",compensation:"",
   });
   const [pages, turn] = useState<number[]>([]);
   const [revision, refresh] = useState(0);
@@ -104,6 +111,7 @@ function Workspace({ initial, managePolicy }: { initial: ManagementPage; manageP
     employee:person.id, management:true, url:"/api/overtime/employees/" + person.id + "/requests",
     done:complete, close:() => view(undefined),
   });
+  const linked = queue && target ? { id: target.employeeId, name: null, code: null } : undefined;
   const first = pages.length * pageSize + 1;
   const description = {
     requests:"Theo dõi các đơn tăng ca trong phạm vi được cấp.",
@@ -118,7 +126,7 @@ function Workspace({ initial, managePolicy }: { initial: ManagementPage; manageP
       <PageHeader title="Quản lý tăng ca" description={description} />
       <nav className="management-ot-tabs" aria-label="Quản lý tăng ca">
         <button type="button" aria-current={tab === "requests" && "page"} onClick={() => selectTab("requests")}>Tất cả đơn</button>
-        {initial.approvalQueueAvailable && can("overtime.approve",nonSelfScopes) &&
+        {canOpenQueue &&
           <button type="button" aria-current={queue && "page"} onClick={() => selectTab("approval")}>Hàng đợi phê duyệt</button>}
         <button type="button" aria-current={tab === "confirmation" && "page"} onClick={() => selectTab("confirmation")}>Hàng đợi xác nhận</button>
         <button type="button" aria-current={tab === "exceptions" && "page"} onClick={() => selectTab("exceptions")}>Ngoại lệ</button>
@@ -185,6 +193,9 @@ function Workspace({ initial, managePolicy }: { initial: ManagementPage; manageP
       </>}
       {review && <ReviewRequest id={review.requestId} ctx={ctx(review.employee)} employee={employeeLabel(review.employee)}
         close={() => inspect(undefined)} blocked={(text) => complete(text,"warning")} />}
+      {linked && target && <ReviewRequest key={target.requestId} id={target.requestId} employee={employeeLabel(linked)}
+        ctx={{...ctx(linked),done: text => { closeTarget(); complete(text); }}}
+        close={closeTarget} blocked={text => { closeTarget(); complete(text,"warning"); }} />}
       {creating && <CreateOnBehalf close={() => create(false)} complete={complete} />}
     </div>
   );

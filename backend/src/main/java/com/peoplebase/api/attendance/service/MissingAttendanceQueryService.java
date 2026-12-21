@@ -16,6 +16,7 @@ import com.peoplebase.api.common.exception.ResourceNotFoundException;
 import com.peoplebase.api.employee.repository.EmployeeRepository;
 import com.peoplebase.api.employee.service.EmployeeIdentityService;
 import com.peoplebase.api.workflow.enums.WorkflowRequestStatus;
+import com.peoplebase.api.worktasks.WorkTask;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
@@ -106,8 +107,7 @@ public class MissingAttendanceQueryService {
         }
         var actions = new ArrayList<Operation>();
         if (request.status() == WorkflowRequestStatus.PENDING && detail.pendingTaskId() != null) {
-            if ((detail.assignedToId() == null || detail.assignedToId().equals(actor.accountId()))
-                    && workflow.permits(actor,detail,Operation.APPROVE)) {
+            if (workflow.canDecide(actor,employee,detail.requesterId(),day,detail.assignedToId())) {
                 actions.add(Operation.REJECT);
                 actions.add(Operation.APPROVE);
             }
@@ -126,6 +126,32 @@ public class MissingAttendanceQueryService {
     }
 
     private record Period(long id,String state) {}
+
+    @Transactional(propagation = Propagation.MANDATORY, readOnly = true)
+    public List<WorkTask> pendingApprovals(Access actor) {
+        record Candidate(WorkTask task, long requester, Long assigned) {}
+        var pending = jdbc.query("""
+                select w.id,w.request_code,w.requester_id,w.submitted_at,t.assigned_to_id,
+                       s.work_date,m.event_type,e.id employee_id,e.first_name || ' ' || e.last_name name,e.employee_code
+                from missing_attendance_requests m join workflow_requests w on w.id=m.request_id
+                join scheduled_shifts s on s.id=m.scheduled_shift_id
+                join employees e on e.id=m.target_employee_id
+                join approval_tasks t on t.request_id=w.id and t.step_no=w.current_step_no and t.status='PENDING'
+                join permissions p on p.id=t.required_permission_id and p.code='attendance.approve_missing_request'
+                where w.status='PENDING' and w.request_type='MISSING_ATTENDANCE'
+                  and not exists (select from approval_decisions d where d.request_id=w.id)
+                """, (rs,n) -> new Candidate(new WorkTask(WorkTask.Kind.ATTENDANCE,rs.getLong("id"),
+                        rs.getString("request_code"),
+                        new WorkTask.Person(rs.getLong("employee_id"),rs.getString("name"),rs.getString("employee_code")),
+                        "ATTENDANCE_REVIEW",instant(rs,"submitted_at"),rs.getObject("work_date",LocalDate.class),null,
+                        rs.getString("event_type"),null),rs.getLong("requester_id"),rs.getObject("assigned_to_id",Long.class)));
+        return pending.stream().filter(row -> {
+            var task = row.task();
+            long employee = task.employee().id();
+            return canViewManagement(actor,employee,task.firstDate())
+                    && workflow.canDecide(actor,employee,row.requester(),task.firstDate(),row.assigned());
+        }).map(Candidate::task).toList();
+    }
 
     private History history(Row row) {
         var d = row.detail();

@@ -4535,11 +4535,37 @@ class ManualAttendanceIntegrationTests {
         var two=payrollReports.report(period,null,one.nextAfterEmployeeId(),1,"Full period page 2",reporter);
         assertThat(two.employees()).singleElement().satisfies(e->assertThat(e.employeeId()).isEqualTo(second));
         assertThat(two.totals()).isEqualTo(one.totals()); assertThat(two.nextAfterEmployeeId()).isNull();
+        assertThat(two.confirmedDeductionTotals()).isEqualTo(one.confirmedDeductionTotals()).isNotNull();
+        assertThat(one.paidReconciled()).isEqualByComparingTo(BigDecimal.ZERO);
+        assertThat(one.observedAt()).isNotNull();
         assertThat(one.employees().getFirst().net().add(two.employees().getFirst().net())).isEqualByComparingTo(one.totals().net());
         assertThat(payrollReports.report(period,second,null,20,"Employee filter",reporter).totals().net()).isEqualByComparingTo(two.employees().getFirst().net());
         try(var book=new XSSFWorkbook(new java.io.ByteArrayInputStream(payrollReports.export(period,null,1,"Full Finance handover",reporter)))) {
             assertThat(book.getSheet("Payslips").getLastRowNum()).isEqualTo(2);
             assertThat(new BigDecimal(book.getSheet("Summary").getRow(1).getCell(10).getStringCellValue())).isEqualByComparingTo(one.totals().net());
+        }
+        String exportPath="/api/payroll/periods/"+period+"/report/export";
+        var header=one.header();
+        var preview=payrollReports.previewExport(period,null,header.runVersion(),header.runId(),header.snapshotVersion(),
+                com.peoplebase.api.payroll.dto.PayrollReportDtos.ExportGroup.SUMMARY,"QA export preview",reporter);
+        assertThat(preview.employeeCount()).isEqualTo(2);
+        assertThat(preview.sheets()).extracting(com.peoplebase.api.payroll.dto.PayrollReportDtos.ExportSheet::name)
+                .containsExactly("Summary");
+        var group=com.peoplebase.api.payroll.dto.PayrollReportDtos.ExportGroup.BREAKDOWN;
+        assertThatThrownBy(()->payrollReports.export(period,second,header.runVersion(),header.runId(),header.snapshotVersion()+1,
+                group,"Stale snapshot",reporter)).isInstanceOf(ConflictException.class);
+        assertThatThrownBy(()->payrollReports.export(period,second,header.runVersion(),header.runId(),header.snapshotVersion(),
+                group,"Unauthorized export",firstAccount)).isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
+        var response=mvc.perform(get(exportPath).with(user(reporter)).param("employeeId",Long.toString(second))
+                .param("expectedRunVersion",Integer.toString(header.runVersion())).param("expectedRunId",Long.toString(header.runId()))
+                .param("expectedSnapshotVersion",Integer.toString(header.snapshotVersion())).param("group","BREAKDOWN")
+                .param("purpose","QA export one employee")).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control","no-store")).andReturn().getResponse();
+        try(var book=new XSSFWorkbook(new java.io.ByteArrayInputStream(response.getContentAsByteArray()))) {
+            assertThat(book.getSheet("Payslips").getLastRowNum()).isOne();
+            assertThat(book.getSheet("Payslips").getRow(1).getCell(1).getStringCellValue()).isEqualTo(Long.toString(second));
+            assertThat(new BigDecimal(book.getSheet("Summary").getRow(1).getCell(10).getStringCellValue()))
+                    .isEqualByComparingTo(two.employees().getFirst().net());
         }
         var publish=new com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Publish(UUID.randomUUID(),0,
                 com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Operation.PUBLISH,"Publish per employee");
@@ -4557,6 +4583,8 @@ class ManualAttendanceIntegrationTests {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.employeeId").value(first))
                 .andExpect(jsonPath("$.publishedCount").value(1)).andExpect(jsonPath("$.matchedCount").value(0));
         jdbc.update("update employee_assignments set management_level='CEO',department_id=null,team_id=null where employee_id=?",first);
+        assertThatThrownBy(()->payrollReports.export(period,null,header.runVersion(),header.runId(),header.snapshotVersion(),
+                group,"Protected target export",reporter)).isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
         String management="/api/payroll/periods/"+period+"/payslips";
         mvc.perform(get(management).with(user(reporter)).param("purpose","Review scoped list").param("limit","1"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].version.employeeId").value(second))
@@ -9423,7 +9451,7 @@ class ManualAttendanceIntegrationTests {
     }
 
     @Test
-    void missingApplicationRecalculatesBothEventsAndReplaysWithoutDuplication() {
+    void missingApplicationRecalculatesBothEventsAndReplaysWithoutDuplication() throws Exception {
         Fixture f = fixture(true, true, false);
         missingPeriod(f);
         String sender = account(f.employee());
@@ -9433,6 +9461,17 @@ class ManualAttendanceIntegrationTests {
                 at(DAY, 12, 0, 0), "Missing checkout"), sender);
         String approver = member();
         grant(approver, "ORGANIZATION", MissingAttendanceService.APPROVE);
+        String inbox = "/api/my-tasks/work";
+        mvc.perform(get(inbox).with(user(approver))).andExpect(status().isForbidden());
+        grant(approver, "ORGANIZATION", AttendanceReadService.VIEW);
+        mvc.perform(get(inbox).param("size","1").with(user(approver))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.pendingCount").value(2)).andExpect(jsonPath("$.total").value(2))
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].requestId").value(out.requestId()));
+        mvc.perform(get(inbox).param("size","1").param("page","1").with(user(approver))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[0].requestId").value(in.requestId()));
+        mvc.perform(get(inbox).param("page","-1").with(user(approver))).andExpect(status().isBadRequest());
+        mvc.perform(get(inbox).param("kind","OVERTIME").with(user(approver))).andExpect(status().isForbidden());
         var command = workflowCommand(in, Operation.APPROVE);
         var first = missingWorkflow.act(in.requestId(), command, approver);
         assertThat(first.status()).isEqualTo("COMPLETED");
@@ -9442,6 +9481,8 @@ class ManualAttendanceIntegrationTests {
         assertThat(missingWorkflow.act(in.requestId(), command, approver)).isEqualTo(first);
         assertThat(missingWorkflow.act(out.requestId(), workflowCommand(out, Operation.APPROVE), approver)
                 .status()).isEqualTo("COMPLETED");
+        mvc.perform(get(inbox).with(user(approver))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.total").value(0)).andExpect(jsonPath("$.items").isEmpty());
         assertThat(count("""
                 select count(*) from current_attendance_calculations c
                 join attendance_calculation_results r on r.run_id=c.id
