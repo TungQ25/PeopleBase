@@ -12,6 +12,11 @@ public final class PayrollPayslipDtos {
                           LocalDate periodStart,LocalDate periodEnd,LocalDate originalDueDate,
                           BigDecimal gross,BigDecimal deductions,BigDecimal net) {}
     public record History(List<Version> items,Integer nextBeforeRunVersion) {}
+    public record ManagedVersion(Version version,Document latestDocument,Settlement settlement) {}
+    public record ManagementPage(long periodId,List<ManagedVersion> items,Long nextBeforeId) {}
+    public enum PublicationReadiness { UNAPPROVED, NOT_SELECTED, MISSING_PERMISSION, ALREADY_PUBLISHED, READY }
+    public record ManagementDetail(Detail payslip,List<PayrollRunDtos.SalarySegment> salarySegments,
+                                   Document latestDocument,PublicationReadiness publicationReadiness) {}
     public record Line(long id,String component,String direction,BigDecimal amount,long sourceReferenceId,
                        String sourceKind,BigDecimal quantity,BigDecimal rate,BigDecimal multiplier,String formula) {}
     public record Segment(LocalDate from,LocalDate toExclusive,int standardMinutes,int payableMinutes,BigDecimal amount) {}
@@ -31,7 +36,17 @@ public final class PayrollPayslipDtos {
     public record PublishedDocument(int revision,String templateVersion,Instant publishedAt) {}
     public record PublishedPayslip(Version version,PublishedDocument document) {}
     public record SelfHistory(List<PublishedPayslip> items,Long nextBeforeId) {}
-    public record SelfDetail(Detail payslip,PublishedDocument document) {}
+    public enum SelfSettlementFilter { OUTSTANDING, OVERDUE, SETTLED, UNKNOWN }
+    public record SelfSummary(long payslipId,String periodCode,LocalDate periodStart,LocalDate periodEnd,
+                              BigDecimal gross,BigDecimal deductions,BigDecimal net,Instant publishedAt,
+                              BigDecimal outstanding,String settlementStatus) {}
+    public record SelfEarning(String component,BigDecimal amount) {}
+    public record SelfOverview(long employeeId,long publishedCount,long matchedCount,int page,List<Integer> years,
+                               SelfSummary latest,List<SelfEarning> earnings,List<SelfSummary> items) {}
+    public record SelfSalarySegment(LocalDate from,LocalDate toExclusive,int payableMinutes,BigDecimal monthlySalary,
+                                    BigDecimal amount) {}
+    public record SelfDetail(Detail payslip,PublishedDocument document,List<SelfSalarySegment> salarySegments,
+                             BigDecimal totalPaid) {}
 
     public record PublishedVersion(long payslipId, long employeeId, long periodId, String periodCode,
                                    int runVersion, int snapshotVersion, boolean selected, LocalDate periodStart,

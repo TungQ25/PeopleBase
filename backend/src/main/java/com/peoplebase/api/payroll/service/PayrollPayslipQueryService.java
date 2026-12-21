@@ -3,6 +3,7 @@ package com.peoplebase.api.payroll.service;
 import com.peoplebase.api.common.exception.BusinessRuleException;
 import com.peoplebase.api.common.exception.ResourceNotFoundException;
 import com.peoplebase.api.payroll.dto.PayrollPayslipDtos.*;
+import com.peoplebase.api.payroll.dto.PayrollRunDtos.SalarySegment;
 import com.peoplebase.api.payroll.repository.PayrollPayslipStore;
 import com.peoplebase.api.payroll.repository.PayrollPayslipDocumentStore;
 import java.math.BigDecimal;
@@ -19,6 +20,41 @@ public class PayrollPayslipQueryService {
     private final PayrollPayslipStore store;
     private final PayrollPayslipDocumentStore documents;
     private final PayrollFoundation payroll;
+
+    public ManagementPage management(long period,Long employee,Long before,int limit,String purpose,String username) {
+        if (period<1 || employee!=null && employee<1 || before!=null && before<1 || limit<1 || limit>100
+                || purpose==null || purpose.isBlank() || purpose.length()>2000)
+            throw new BusinessRuleException("Cần kỳ, mục đích và điều kiện tra cứu hợp lệ.");
+        var scope=access.managementScope(username,period,employee==null?store.employees(period):List.of(),employee);
+        var rows=store.management(period,scope.authorities().keySet(),before,limit+1);
+        var items=List.copyOf(rows.subList(0,Math.min(limit,rows.size())));
+        var visible=items.stream().map(row->row.version().employeeId()).distinct().toList();
+        var grants=new LinkedHashMap<String,String>();
+        for (long target : visible) {
+            var a=scope.authorities().get(target);
+            grants.put(Long.toString(target),a.grant().toString());
+            if(a.protectedGrant()!=null) grants.put("protected:"+target,a.protectedGrant().toString());
+        }
+        payroll.recordAudit(scope.actorId(),"PAYSLIP_MANAGEMENT_LIST","PayrollPeriod",period,purpose.strip(),Map.of(),grants);
+        return new ManagementPage(period,items,rows.size()>limit?items.getLast().version().payslipId():null);
+    }
+
+    public ManagementDetail managementDetail(long period,long employee,int version,String purpose,String username) {
+        validate(period,employee,purpose);
+        if (version<1) throw new BusinessRuleException("Phiên bản không hợp lệ.");
+        var authority=access.managementScope(username,period,List.of(),employee).authorities().get(employee);
+        var v=store.version(period,employee,version);
+        List<SalarySegment> segments=v.complete()?store.calculationSegments(v):List.of();
+        var detail=store.detail(v,segments);
+        var document=documents.latest(v.payslipId());
+        var readiness=!"APPROVED".equals(v.runStatus())?PublicationReadiness.UNAPPROVED
+                : !v.selected()?PublicationReadiness.NOT_SELECTED
+                : !access.canPublish(username,period,employee)?PublicationReadiness.MISSING_PERMISSION
+                : document!=null && !"WITHDRAW".equals(document.operation())?PublicationReadiness.ALREADY_PUBLISHED
+                : PublicationReadiness.READY;
+        audit(authority,v.payslipId(),employee,"VIEW",purpose,Map.of("view","management"));
+        return new ManagementDetail(detail,segments,document,readiness);
+    }
     public History history(long period,long employee,Integer before,int limit,String purpose,String username) {
         validate(period,employee,purpose);
         if(limit<1 || limit>100 || before!=null && before<1) throw new BusinessRuleException("Con trỏ hoặc giới hạn không hợp lệ.");

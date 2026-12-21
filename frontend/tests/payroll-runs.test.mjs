@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { active, approvedSelection, canCompareRuns, canExecute, canSubmitDecision, matches, matchesDecisionReceipt } from "../src/pages/payroll/runModel.ts";
 import { signed } from "../src/pages/payroll/model.ts";
 import { gatesForIssue, issueActions, issueQuery } from "../src/pages/payroll/issueModel.ts";
+import { matchesPublicationReceipt, publicationActions, publicationLabel, samePayslip } from "../src/pages/payroll/payslipManagement.ts";
 const h = {
   periodId: 1,
   status: "INPUT_LOCKED",
@@ -108,4 +109,47 @@ test("handover belongs to the selected approved version and its sealed snapshot"
   assert.equal(approvedSelection(header, { ...selected, snapshotId: 8 }), false);
   assert.equal(approvedSelection(header, { ...selected, selected: false }), false);
   assert.equal(approvedSelection(header, { ...selected, status: "SUPERSEDED" }), false);
+});
+
+test("managed detail stays bound to the selected payslip, employee and snapshot version", () => {
+  const row = { payslipId: 1, employeeId: 2, periodId: 3, runId: 4, runVersion: 5, snapshotVersion: 6,
+    runStatus: "APPROVED", selected: true, complete: true };
+  assert.ok(samePayslip(row, { ...row }));
+  for (const change of [{ employeeId: 1 }, { periodId: 2 }, { runId: 3 }, { runVersion: 4 },
+    { snapshotVersion: 5 }, { runStatus: "SUPERSEDED" }, { selected: false }, { complete: false }]) {
+    assert.equal(samePayslip(row, { ...row, ...change }), false);
+  }
+  assert.equal(publicationLabel({ version: row, latestDocument: null }), "Chưa phát hành");
+  assert.equal(publicationLabel({ version: row, latestDocument: { operation: "WITHDRAW" } }), "Đã thu hồi");
+  assert.equal(publicationLabel({ version: { ...row, runStatus: "CALCULATED" }, latestDocument: null }), "Phiếu nội bộ");
+});
+
+test("publication actions require server readiness and the exact approved document state", () => {
+  const version = { payslipId: 8, runStatus: "APPROVED", selected: true, complete: true };
+  const data = { payslip: { version }, latestDocument: null, publicationReadiness: "READY" };
+  const document = { payslipId: 8, revision: 3, operation: "WITHDRAW" };
+  assert.deepEqual(publicationActions(data), ["PUBLISH"]);
+  assert.deepEqual(publicationActions({ ...data, latestDocument: document }), ["REPUBLISH"]);
+  const activeDocument = { ...document, operation: "REPLACE" };
+  const active = { ...data, latestDocument: activeDocument, publicationReadiness: "ALREADY_PUBLISHED" };
+  assert.deepEqual(publicationActions(active), ["REPLACE", "WITHDRAW"]);
+  assert.deepEqual(publicationActions({ ...active, publicationReadiness: "MISSING_PERMISSION" }), []);
+  assert.deepEqual(publicationActions({ ...data, latestDocument: activeDocument }), []);
+  assert.deepEqual(publicationActions({ ...data, latestDocument: { ...document, payslipId: 9 } }), []);
+  assert.deepEqual(publicationActions({ ...data, latestDocument: { ...document, revision: 2147483647 } }), []);
+  for (const change of [{ runStatus: "SUPERSEDED" }, { selected: false }, { complete: false }]) {
+    assert.deepEqual(publicationActions({ ...data, payslip: { version: { ...version, ...change } } }), []);
+  }
+});
+
+test("a publication receipt must match target, next document revision and action", () => {
+  const version = { periodId: 1, employeeId: 2, runVersion: 3, payslipId: 4 };
+  const document = { payslipId: 4, revision: 5, operation: "PUBLISH" };
+  const receipt = { periodId: 1, employeeId: 2, runVersion: 3, document };
+  assert.ok(matchesPublicationReceipt(receipt, version, "REPUBLISH", 4));
+  assert.equal(matchesPublicationReceipt(receipt, version, "WITHDRAW", 4), false);
+  for (const change of [{ periodId: 7 }, { employeeId: 7 }, { runVersion: 7 }, { document: null },
+    { document: { ...document, payslipId: 7 } }, { document: { ...document, revision: 4 } }]) {
+    assert.equal(matchesPublicationReceipt({ ...receipt, ...change }, version, "REPUBLISH", 4), false);
+  }
 });

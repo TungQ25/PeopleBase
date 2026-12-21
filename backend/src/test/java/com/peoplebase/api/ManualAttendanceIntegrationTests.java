@@ -4552,7 +4552,17 @@ class ManualAttendanceIntegrationTests {
         assertThat(ownPayslips.history(null,1,secondAccount).items()).singleElement().satisfies(p->assertThat(p.version().employeeId()).isEqualTo(second));
         long secondSlip=id("select id from payroll_payslips where employee_id=? and period_id=?",second,period);
         mvc.perform(get("/api/me/payslips/"+secondSlip).with(user(firstAccount))).andExpect(status().isNotFound());
+        mvc.perform(get("/api/me/payslips/overview").with(user(firstAccount)).param("q","#"+secondSlip)
+                        .param("employeeId",Long.toString(second)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.employeeId").value(first))
+                .andExpect(jsonPath("$.publishedCount").value(1)).andExpect(jsonPath("$.matchedCount").value(0));
         jdbc.update("update employee_assignments set management_level='CEO',department_id=null,team_id=null where employee_id=?",first);
+        String management="/api/payroll/periods/"+period+"/payslips";
+        mvc.perform(get(management).with(user(reporter)).param("purpose","Review scoped list").param("limit","1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].version.employeeId").value(second))
+                .andExpect(jsonPath("$.nextBeforeId").doesNotExist());
+        mvc.perform(get(management).with(user(reporter)).param("purpose","Review protected target").param("employeeId",Long.toString(first)))
+                .andExpect(status().isForbidden());
         grant(reporter,"ORGANIZATION","payroll.view_protected"); grant(reporter,"ORGANIZATION","overtime.view");
         long reference=id("select source_reference_id from payroll_items where employee_id=? and component_code='OVERTIME_PAY'",first);
         String source="/api/payroll/periods/"+period+"/employees/"+first+"/payslips/1/sources/"+reference;
@@ -4565,6 +4575,10 @@ class ManualAttendanceIntegrationTests {
     private void exerciseEmployeePayslip(long period,long employee,String ownAccount,String other) throws Exception {
         long slip=id("select id from payroll_payslips where employee_id=? and period_id=?",employee,period);
         String history = publishedHistoryPath(period, employee);
+        String managed="/api/payroll/periods/"+period+"/payslips/"+employee+"/versions/1";
+        mvc.perform(get(managed).with(user(OWNER)).param("purpose","Verify approved selection"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.publicationReadiness").value("READY"))
+                .andExpect(jsonPath("$.payslip.version.payslipId").value(slip));
         mvc.perform(get(history).param("purpose", "Check unpublished")).andExpect(status().isUnauthorized());
         mvc.perform(get(history).with(user(OWNER)).param("purpose", "Check unpublished")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.items").isEmpty());
@@ -4572,16 +4586,38 @@ class ManualAttendanceIntegrationTests {
                 .andExpect(status().isNotFound());
         mvc.perform(get("/api/me/payslips")).andExpect(status().isUnauthorized());
         mvc.perform(get("/api/me/payslips").with(user(ownAccount))).andExpect(status().isForbidden());
+        String overview="/api/me/payslips/overview";
+        mvc.perform(get(overview)).andExpect(status().isUnauthorized());
+        mvc.perform(get(overview).with(user(ownAccount))).andExpect(status().isForbidden());
         jdbc.update("""
                 insert into management_level_permissions(management_level,permission_id,scope)
                 select 'EMPLOYEE',id,'SELF' from permissions where code='payslip.view_self'
                 """);
         mvc.perform(get("/api/me/payslips").with(user(ownAccount))).andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty());
+        mvc.perform(get(overview).with(user(ownAccount))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.publishedCount").value(0)).andExpect(jsonPath("$.latest").doesNotExist())
+                .andExpect(jsonPath("$.years").isEmpty());
         mvc.perform(get(history).with(user(ownAccount)).param("purpose", "SELF cannot access staff history"))
                 .andExpect(status().isForbidden());
         mvc.perform(get("/api/me/payslips/"+slip).with(user(ownAccount))).andExpect(status().isNotFound());
         var published=payslipPublications.change(period,employee,1,new com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Publish(UUID.randomUUID(),0,
                 com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Operation.PUBLISH,"Employee publication"),OWNER);
+        var periodStart=jdbc.queryForObject("select start_date from payroll_periods where id=?",LocalDate.class,period);
+        var settlement=jdbc.queryForObject("select settlement_status from payroll_outstanding_salaries where payslip_id=?",String.class,slip);
+        mvc.perform(get(overview).with(user(ownAccount)).param("q",YearMonth.from(periodStart).toString())
+                        .param("year",Integer.toString(periodStart.getYear())).param("settlement",settlement)
+                        .param("page","5").param("limit","1"))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(jsonPath("$.page").value(1)).andExpect(jsonPath("$.employeeId").value(employee))
+                .andExpect(jsonPath("$.items[0].payslipId").value(slip)).andExpect(jsonPath("$.latest.payslipId").value(slip))
+                .andExpect(jsonPath("$.publishedCount").value(1)).andExpect(jsonPath("$.matchedCount").value(1))
+                .andExpect(jsonPath("$.years[0]").value(periodStart.getYear())).andExpect(jsonPath("$.earnings[0].amount").isNumber())
+                .andExpect(jsonPath("$.items[0].settlementStatus").value(settlement))
+                .andExpect(jsonPath("$.items[0].outstanding").isNumber());
+        mvc.perform(get(overview).with(user(ownAccount)).param("settlement","UNKNOWN"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.publishedCount").value(1))
+                .andExpect(jsonPath("$.matchedCount").value(0)).andExpect(jsonPath("$.latest.payslipId").value(slip));
+        mvc.perform(get(overview).with(user(ownAccount)).param("limit","0")).andExpect(status().isBadRequest());
         grant(other, "ORGANIZATION", "payroll.view");
         mvc.perform(get(history).with(user(other)).param("purpose", "Check staff grants"))
                 .andExpect(status().isForbidden());
@@ -4589,6 +4625,9 @@ class ManualAttendanceIntegrationTests {
         mvc.perform(get(history + "/1").with(user(other)).param("purpose", "Check staff scope"))
                 .andExpect(status().isForbidden());
         grant(other, "ORGANIZATION", "payroll.view_payslip");
+        mvc.perform(get(managed).with(user(other)).param("purpose","Inspect with view grant"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.publicationReadiness").value("MISSING_PERMISSION"))
+                .andExpect(jsonPath("$.latestDocument.operation").value("PUBLISH"));
         mvc.perform(get(history).with(user(other)).param("purpose", "Historical publication review"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].payslipId").value(slip))
                 .andExpect(jsonPath("$.items[0].latestDocument.operation").value("PUBLISH"))
@@ -4602,32 +4641,50 @@ class ManualAttendanceIntegrationTests {
                 .andExpect(jsonPath("$.items[0].sourceReferenceId").isNumber())
                 .andExpect(jsonPath("$.settlement").doesNotExist());
         var response=mvc.perform(get("/api/me/payslips/"+slip).with(user(ownAccount))).andExpect(status().isOk())
-                .andExpect(jsonPath("$.payslip.version.employeeId").value(employee)).andExpect(jsonPath("$.document.revision").value(1)).andReturn();
-        assertThat(response.getResponse().getContentAsString()).doesNotContain("storageKey","actorId","reviewerComment","Statement","sha256");
+                .andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(jsonPath("$.payslip.version.employeeId").value(employee)).andExpect(jsonPath("$.document.revision").value(1))
+                .andExpect(jsonPath("$.salarySegments[0].monthlySalary").isNumber())
+                .andExpect(jsonPath("$.totalPaid").value(0)).andReturn();
+        assertThat(response.getResponse().getContentAsString()).doesNotContain("storageKey","actorId","reviewerComment",
+                "Statement","sha256","paymentHistory","bankAccount","transferReference");
+        verifySelfPaymentProjection(slip,ownAccount,historicalNet);
+        String documentPath="/api/me/payslips/"+slip+"/document";
         mvc.perform(get("/api/me/payslips/"+slip).with(user(other))).andExpect(status().isNotFound());
-        mvc.perform(get("/api/me/payslips/"+slip+"/document").with(user(other))).andExpect(status().isNotFound());
-        mvc.perform(get("/api/me/payslips/"+slip+"/document").with(user(ownAccount))).andExpect(status().isOk())
-                .andExpect(header().string("Cache-Control","no-store"));
+        mvc.perform(get(documentPath).with(user(other)).param("expectedRevision","1")).andExpect(status().isNotFound());
+        mvc.perform(get(documentPath).with(user(ownAccount)).param("expectedRevision","1")).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(header().string("X-Content-Type-Options","nosniff"))
+                .andExpect(header().string("Content-Disposition","attachment; filename=\"payslip.html\""))
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("Bản hiển thị: 1")));
         mvc.perform(get("/api/payroll/periods/"+period+"/employees/"+employee+"/payslips/1/sources/1")
                 .with(user(ownAccount)).param("purpose","Forbidden raw source")).andExpect(status().isForbidden());
         payslipPublications.change(period,employee,1,new com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Publish(UUID.randomUUID(),1,
                 com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Operation.REPLACE,"New display"),OWNER);
-        mvc.perform(get("/api/me/payslips/"+slip+"/document").with(user(ownAccount)).param("revision","1"))
+        mvc.perform(get(documentPath).with(user(ownAccount)).param("expectedRevision","1")).andExpect(status().isConflict());
+        mvc.perform(get(documentPath).with(user(ownAccount)).param("expectedRevision","0")).andExpect(status().isBadRequest());
+        mvc.perform(get(documentPath).with(user(ownAccount)).param("expectedRevision","2"))
                 .andExpect(status().isOk()).andExpect(content().string(org.hamcrest.Matchers.containsString("Bản hiển thị: 2")));
         payslipPublications.change(period,employee,1,new com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Publish(UUID.randomUUID(),2,
                 com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Operation.WITHDRAW,"Withdraw display"),OWNER);
+        mvc.perform(get(managed).with(user(OWNER)).param("purpose","Verify recorded withdrawal"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.latestDocument.operation").value("WITHDRAW"))
+                .andExpect(jsonPath("$.publicationReadiness").value("READY"));
         mvc.perform(get(history + "/1").with(user(other)).param("purpose", "Historical withdrawal review")
                         .param("beforeDocumentRevision", "3"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.version.latestDocument.operation").value("WITHDRAW"))
                 .andExpect(jsonPath("$.documents[0].revision").value(2))
                 .andExpect(jsonPath("$.net").value(historicalNet.stripTrailingZeros().toPlainString()));
-        mvc.perform(get("/api/me/payslips/"+slip+"/document").with(user(ownAccount))).andExpect(status().isNotFound());
+        mvc.perform(get(documentPath).with(user(ownAccount)).param("expectedRevision","2")).andExpect(status().isNotFound());
         assertThat(ownPayslips.history(null,20,ownAccount).items()).isEmpty();
+        mvc.perform(get(overview).with(user(ownAccount))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items").isEmpty()).andExpect(jsonPath("$.publishedCount").value(0));
         payslipPublications.change(period,employee,1,new com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Publish(UUID.randomUUID(),3,
                 com.peoplebase.api.payroll.dto.PayrollPayslipDtos.Operation.PUBLISH,"Reissue"),OWNER);
         assertThat(ownPayslips.detail(slip,ownAccount).document().revision()).isEqualTo(4);
         jdbc.update("update user_accounts set status='DISABLED' where username=?",ownAccount);
         mvc.perform(get("/api/me/payslips/"+slip).with(user(ownAccount))).andExpect(status().isForbidden());
+        mvc.perform(get(documentPath).with(user(ownAccount)).param("expectedRevision","4")).andExpect(status().isForbidden());
+        mvc.perform(get(overview).with(user(ownAccount))).andExpect(status().isForbidden());
         assertThat(payslipPublications.download(period,employee,1,4,"Authorized delivery preparation",OWNER)).isNotEmpty();
         assertThat(jdbc.queryForObject("select status from user_accounts where username=?",String.class,ownAccount)).isEqualTo("DISABLED");
         assertThat(count("select count(*) from audit_logs where action='PAYSLIP_SELF_DOWNLOAD'")).isEqualTo(2);
@@ -4635,6 +4692,48 @@ class ManualAttendanceIntegrationTests {
                 select count(*) from audit_logs where action='PAYSLIP_VIEW'
                     and after_data->'values'->>'publishedHistory'='true'
                 """)).isEqualTo(2);
+    }
+
+    private void verifySelfPaymentProjection(long slip,String ownAccount,BigDecimal net) {
+        long evidence=asset(ownerId);
+        long instruction=id("""
+                insert into payroll_payment_instructions(payslip_id,run_id,period_id,employee_id,version_no,method,recorded_by_id,recorded_at)
+                select id,run_id,period_id,employee_id,1,'CASH',?,now() from payroll_payslips where id=? returning id
+                """,ownerId,slip);
+        var amount=new BigDecimal("100000");
+        var remaining=net.subtract(amount);
+        long success=fixtureSelfPayment(instruction,"SUCCESS",amount,evidence,null);
+        long pending=fixtureSelfPayment(instruction,"PENDING",new BigDecimal("50000"),evidence,null);
+        jdbc.update("""
+                insert into payroll_payment_reconciliations(payment_id,payslip_id,status,net_amount,amount,entry_no,
+                    balance_before,balance_after,reconciled_by_id,reconciled_at,evidence_asset_id)
+                values(?,?,'SUCCESS',?,?,1,?,?,?,now(),?)
+                """,success,slip,net,amount,net,remaining,ownerId,evidence);
+        assertThat(pending).isPositive();
+        var partial=ownPayslips.detail(slip,ownAccount);
+        assertThat(partial.totalPaid()).isEqualByComparingTo(amount);
+        assertThat(partial.payslip().settlement().outstanding()).isEqualByComparingTo(remaining);
+        long reversed=fixtureSelfPayment(instruction,"REVERSED",amount,evidence,success);
+        jdbc.update("""
+                insert into payroll_payment_reconciliations(payment_id,payslip_id,status,net_amount,amount,entry_no,
+                    balance_before,balance_after,original_success_id,original_entry_no,reconciled_by_id,reconciled_at,evidence_asset_id)
+                values(?,?,'REVERSED',?,?,2,?,?,?,1,?,now(),?)
+                """,reversed,slip,net,amount,remaining,net,success,ownerId,evidence);
+        var restored=ownPayslips.detail(slip,ownAccount);
+        assertThat(restored.totalPaid()).isEqualByComparingTo(BigDecimal.ZERO);
+        assertThat(restored.payslip().settlement().outstanding()).isEqualByComparingTo(net);
+    }
+
+    private long fixtureSelfPayment(long instruction,String status,BigDecimal amount,long evidence,Long original) {
+        return id("""
+                insert into payroll_payment_records(instruction_id,payslip_id,period_id,run_id,employee_id,net_amount,
+                    amount,method,status,payment_date,reference,partial_reason,recorded_by_id,recorded_at,evidence_asset_id,
+                    original_success_id,original_payment_date,idempotency_key)
+                select i.id,s.id,s.period_id,s.run_id,s.employee_id,s.net_amount,?,i.method,?,current_date,
+                       ?,'Synthetic partial payment',?,now(),?,p.id,p.payment_date,?
+                from payroll_payment_instructions i join payroll_payslips s on s.id=i.payslip_id
+                left join payroll_payment_records p on p.id=? where i.id=? returning id
+                """,amount,status,code(),ownerId,evidence,code(),original,instruction);
     }
 
     private static String publishedHistoryPath(long period, long employee) {
@@ -5282,12 +5381,17 @@ class ManualAttendanceIntegrationTests {
         }
         if(mode.equals("M03_DETAIL") || mode.equals("M03_REPORT")) {
             String detailPath="/api/payroll/periods/"+period+"/employees/"+employee+"/payslips/1";
+            String management="/api/payroll/periods/"+period+"/payslips";
             mvc.perform(get(detailPath).param("purpose","Review")).andExpect(status().isUnauthorized());
             grant(approver,"ORGANIZATION","payroll.view");
             mvc.perform(get(detailPath).param("purpose","Review").with(user(approver))).andExpect(status().isForbidden());
             grant(approver,"SELF","payroll.view_payslip");
             mvc.perform(get(detailPath).param("purpose","Review").with(user(approver))).andExpect(status().isForbidden());
+            mvc.perform(get(management).param("purpose","Review").with(user(approver))).andExpect(status().isForbidden());
             grant(approver,"ORGANIZATION","payroll.view_payslip");
+            mvc.perform(get(management+"/"+employee+"/versions/1").param("purpose","Review draft").with(user(approver)))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.publicationReadiness").value("UNAPPROVED"))
+                    .andExpect(jsonPath("$.salarySegments[0].monthlySalary").value(5760000));
             var slip=payslipQueries.detail(period,employee,1,"Inspect computed version",approver);
             assertThat(slip.version().selected()).isFalse(); assertThat(slip.settlement()).isNull();
             assertThat(slip.standardMinutes()).isEqualTo(5760); assertThat(slip.payableMinutes()).isEqualTo(479);
@@ -5304,6 +5408,12 @@ class ManualAttendanceIntegrationTests {
             var history=payslipQueries.history(period,employee,null,1,"Review history",approver);
             assertThat(history.items()).singleElement().satisfies(v->assertThat(v.runVersion()).isEqualTo(2));
             assertThat(history.nextBeforeRunVersion()).isEqualTo(2);
+            long cursor=history.items().getFirst().payslipId();
+            mvc.perform(get(management).with(user(approver)).param("purpose","Review roster").param("limit","1"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].version.runVersion").value(2))
+                    .andExpect(jsonPath("$.nextBeforeId").value(cursor));
+            mvc.perform(get(management).with(user(approver)).param("purpose","Review older results").param("beforeId",Long.toString(cursor)))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].version.runStatus").value("SUPERSEDED"));
             assertThat(payslipQueries.history(period,employee,2,1,"Previous",approver).items()).singleElement()
                     .satisfies(v->assertThat(v.runStatus()).isEqualTo("SUPERSEDED"));
             assertThat(payslipQueries.detail(period,employee,1,"Retained",approver).items()).isEqualTo(slip.items());
@@ -5313,7 +5423,8 @@ class ManualAttendanceIntegrationTests {
                     payrollDecision(id("select id from user_accounts where username=?",approver))),approver);
             var approved=payslipQueries.detail(period,employee,2,"Official",approver);
             assertThat(approved.version().selected()).isTrue(); assertThat(approved.settlement().outstanding()).isEqualByComparingTo("719000");
-            assertThat(count("select count(*) from audit_logs where action='PAYSLIP_VIEW'")).isEqualTo(3);
+            assertThat(count("select count(*) from audit_logs where action='PAYSLIP_VIEW'")).isEqualTo(4);
+            assertThat(count("select count(*) from audit_logs where action='PAYSLIP_VIEW' and after_data->'values'->>'view'='management'")).isOne();
             mvc.perform(get(detailPath).with(user(approver))).andExpect(status().isBadRequest());
             if(mode.equals("M03_REPORT")) exercisePayrollReport(period,employee,approver);
             return;

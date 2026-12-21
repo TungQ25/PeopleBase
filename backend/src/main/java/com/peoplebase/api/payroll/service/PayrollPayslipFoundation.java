@@ -18,6 +18,7 @@ public class PayrollPayslipFoundation {
     private final PayrollInputStore periods;
     private final org.springframework.jdbc.core.JdbcTemplate jdbc;
     public record Authority(long actorId,Proof grant,Proof protectedGrant) {}
+    public record ManagementScope(long actorId,Map<Long,Authority> authorities) {}
     public record Self(long actorId,long employeeId,Proof grant) {}
     public Self self(String username) {
         // READ COMMITTED callers re-read authority after these locks; no stale snapshot after waiting.
@@ -33,7 +34,41 @@ public class PayrollPayslipFoundation {
     }
     public Authority staff(String username,long period,Collection<Long> employees,String permission,boolean write) {
         var actor=write?payroll.lockActor(username):auth.access(username);
+        return staff(actor,periods.period(period),employees,permission,write);
+    }
+
+    public ManagementScope managementScope(String username,long period,Collection<Long> candidates,Long employee) {
+        var actor=auth.access(username).withoutSelfGrants();
+        for (String permission : List.of("payroll.view", "payroll.view_payslip")) {
+            if (!actor.has(permission) || (!actor.owner() && actor.grants().stream()
+                    .noneMatch(g -> permission.equals(g.permission()) && actor.roles().contains(g.source()))))
+                throw AuthorizationService.denied();
+        }
         var p=periods.period(period);
+        if (employee!=null) return new ManagementScope(actor.accountId(),Map.of(employee,
+                staff(actor,p,List.of(employee),"payroll.view_payslip",false)));
+        var visible=new LinkedHashMap<Long,Authority>();
+        for (long candidate : candidates) {
+            try {
+                visible.put(candidate,staff(actor,p,List.of(candidate),"payroll.view_payslip",false));
+            } catch (org.springframework.security.access.AccessDeniedException denied) {
+                // The management list includes only targets whose full period is authorized.
+            }
+        }
+        return new ManagementScope(actor.accountId(),visible);
+    }
+
+    public boolean canPublish(String username,long period,long employee) {
+        try {
+            staff(auth.access(username).withoutSelfGrants(),periods.period(period),List.of(employee),"payroll.publish",true);
+            return true;
+        } catch (org.springframework.security.access.AccessDeniedException denied) {
+            return false;
+        }
+    }
+
+    private Authority staff(AuthorizationService.Access actor,PayrollInputStore.Period p,Collection<Long> employees,
+                            String permission,boolean write) {
         var checks=employees.stream().distinct().sorted().flatMap(e->java.util.stream.Stream.concat(
                 p.start().datesUntil(p.end().plusDays(1)),java.util.stream.Stream.of(actor.date())).distinct()
                 .map(d->auth.employeeAccess(actor,e,d))).toList();

@@ -16,10 +16,17 @@ public class PayrollEmployeePayslipController {
             @RequestParam(defaultValue="20") int limit,Authentication actor) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.history(beforeId,limit,actor.getName()));
     }
+    @GetMapping("/overview") public ResponseEntity<SelfOverview> overview(@RequestParam(defaultValue="") String q,
+            @RequestParam(required=false) Integer year,@RequestParam(required=false) SelfSettlementFilter settlement,
+            @RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="4") int limit,Authentication actor) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(service.overview(q,year,settlement,page,limit,actor.getName()));
+    }
     @GetMapping("/{id}") public ResponseEntity<SelfDetail> detail(@PathVariable long id,Authentication actor) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.detail(id,actor.getName()));
     }
-    @GetMapping("/{id}/document") public ResponseEntity<byte[]> document(@PathVariable long id,Authentication actor) {
-        return PayrollPayslipController.documentResponse(service.download(id,actor.getName()));
+    @GetMapping("/{id}/document") public ResponseEntity<byte[]> document(@PathVariable long id,
+            @RequestParam(required=false) Integer expectedRevision,Authentication actor) {
+        return PayrollPayslipController.documentResponse(service.download(id,expectedRevision,actor.getName()));
     }
 }
