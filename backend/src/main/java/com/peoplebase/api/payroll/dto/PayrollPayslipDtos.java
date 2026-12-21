@@ -43,7 +43,10 @@ public final class PayrollPayslipDtos {
     public record SelfEarning(String component,BigDecimal amount) {}
     public record SelfOverview(long employeeId,long publishedCount,long matchedCount,int page,List<Integer> years,
                                SelfSummary latest,List<SelfEarning> earnings,List<SelfSummary> items) {}
-    public record SelfDetail(Detail payslip,PublishedDocument document) {}
+    public record SelfSalarySegment(LocalDate from,LocalDate toExclusive,int payableMinutes,BigDecimal monthlySalary,
+                                    BigDecimal amount) {}
+    public record SelfDetail(Detail payslip,PublishedDocument document,List<SelfSalarySegment> salarySegments,
+                             BigDecimal totalPaid) {}
 
     public record PublishedVersion(long payslipId, long employeeId, long periodId, String periodCode,
                                    int runVersion, int snapshotVersion, boolean selected, LocalDate periodStart,

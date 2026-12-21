@@ -38,10 +38,21 @@ public class PayrollEmployeePayslipService {
     }
     public SelfDetail detail(long payslip,String username) {
         var self=access.self(username); var v=owned(payslip,self.employeeId()); var current=current(v);
-        var result=new SelfDetail(slips.detail(v),published(current)); audit(self,v,"VIEW",current.revision()); return result;
+        var segments=slips.calculationSegments(v);
+        var detail=slips.detail(v,segments);
+        var salary=segments.stream().map(segment->new SelfSalarySegment(segment.from(),segment.toExclusive(),
+                segment.payableMinutes(),segment.monthlySalary(),segment.amount())).toList();
+        // The V57 balance is the original approved net minus reconciled payments, with reversals restored.
+        var balance=detail.settlement()==null?null:detail.settlement().outstanding();
+        var paid=balance==null?null:v.net().subtract(balance);
+        audit(self,v,"VIEW",current.revision());
+        return new SelfDetail(detail,published(current),salary,paid);
     }
-    public byte[] download(long payslip,String username) {
+    public byte[] download(long payslip,Integer expectedRevision,String username) {
         var self=access.self(username); var v=owned(payslip,self.employeeId()); var current=current(v);
+        if(expectedRevision!=null && expectedRevision<1) throw new BusinessRuleException("Phiên bản tài liệu không hợp lệ.");
+        if(expectedRevision!=null && expectedRevision!=current.revision())
+            throw new ConflictException("Phiếu lương đã có bản phát hành mới. Tải lại chi tiết để xem và tải phiên hiện hành.");
         var bytes=archive.read(documents.asset(payslip,current.revision())); audit(self,v,"DOWNLOAD",current.revision()); return bytes;
     }
     private Version owned(long payslip,long employee) {

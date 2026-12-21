@@ -6,14 +6,13 @@ import { timestamp, displayValue } from "../../utils/localDateTime";
 import { useData } from "../my-attendance/data";
 import { names } from "../payroll-policies/model";
 import { money } from "./model";
-import { Slip, type Detail } from "./Slip";
-import { visible, readId } from "./selfSlip";
+import { Slip, type Detail, type PersonalDetail } from "./Slip";
+import { publishedDetail, readId, selfSettlementLabel } from "./selfSlip";
 import { Download } from "./Download";
 import "../schedules/schedule.css";
 import "../attendance/management.css";
 import "./payroll.css";
 
-type Published = { revision: number; publishedAt: string };
 type Summary = Pick<Detail["version"], "payslipId" | "periodCode" | "periodStart" | "periodEnd" | "gross" | "deductions" | "net"> & {
   publishedAt: string;
   settlementStatus: string | null;
@@ -39,10 +38,8 @@ const settlementFilters = {
   SETTLED: "Đã tất toán",
   UNKNOWN: "Chưa có dữ liệu",
 };
-const settlementLabels: Record<string, string> = { ...settlementFilters, ZERO_BALANCE_SETTLED: "Đã tất toán số dư 0" };
-
 const periodMonth = (start: string) => "Tháng " + start.slice(5, 7) + "/" + start.slice(0, 4);
-const settlementLabel = (row: Summary) => settlementLabels[row.settlementStatus ?? "UNKNOWN"] ?? settlementFilters.UNKNOWN;
+const settlementLabel = (row: Summary) => selfSettlementLabel(row.settlementStatus);
 const amount = (value: number | null | undefined) => value == null ? "—" : money(value);
 const number = (value: number) => value.toLocaleString("vi-VN");
 
@@ -150,14 +147,8 @@ function List({ employee }: { employee: number }) {
           <EmptyState title="Chưa có phiếu lương đã phát hành" description="Phiếu sẽ xuất hiện khi được phát hành cho bạn." />
         ))}
       </section>
-      {id !== null && (
-        <Modal title="Chi tiết phiếu lương" onClose={() => {
-          navigate({}, { replace: true });
-          refresh((n) => n + 1);
-        }}>
-          <Personal id={readId(id)} employee={employee} rev={revision} />
-        </Modal>
-      )}
+      {id !== null && <Personal id={readId(id)} employee={employee} rev={revision}
+        close={() => navigate({}, { replace: true })} reload={() => refresh((n) => n + 1)} />}
     </div>
   );
 }
@@ -205,32 +196,24 @@ function Highlights({ data, open }: { data: Overview; open: (id: number) => void
   );
 }
 
-function Personal({
-  id,
-  employee,
-  rev,
-}: {
-  id: number | null;
-  employee: number;
-  rev: number;
+function Personal({ id, employee, rev, close, reload }: {
+  id: number | null; employee: number; rev: number; close: () => void; reload: () => void;
 }) {
   const path = root + "/" + id;
-  const { state, data } = useData<{ payslip: Detail; document: Published }>(
-    id ? path : null,
-    rev,
-  );
-  if (!id) return <Alert>Mã phiếu không hợp lệ.</Alert>;
-  if (!data) return state;
-  if (!visible(data.payslip.version, employee, id))
-    return <Alert>Không xác minh được phiếu.</Alert>;
+  const { state, data } = useData<PersonalDetail>(id ? path : null, rev);
+  const verified = data && id && publishedDetail(data.payslip.version, data.document, employee, id);
   return (
-    <div className="page am pr">
-      <p>
-        Phiên {data.document.revision} · Phát hành{" "}
-        {timestamp(data.document.publishedAt)}
-      </p>
-      <Slip data={data.payslip} />
-      <Download path={path + "/document"} />
-    </div>
+    <Modal title="Chi tiết phiếu lương" containerClassName="pr-self-dialog" onClose={close}>
+      <div className="pr-self-dialog-body">
+        {!id && <Alert>Mã phiếu không hợp lệ.</Alert>}
+        {state}
+        {data && (verified ? <Slip data={data} /> : <Alert>Không xác minh được phiếu lương.</Alert>)}
+        <div className="pr-self-dialog-footer">
+          {data && verified && <Download key={data.document.revision} refreshDocument={reload}
+            path={path + "/document?expectedRevision=" + data.document.revision} />}
+          <button type="button" className="button button-secondary" onClick={close}>Đóng chi tiết</button>
+        </div>
+      </div>
+    </Modal>
   );
 }

@@ -25,7 +25,8 @@ public class PayrollEmployeePayslipController {
     @GetMapping("/{id}") public ResponseEntity<SelfDetail> detail(@PathVariable long id,Authentication actor) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.detail(id,actor.getName()));
     }
-    @GetMapping("/{id}/document") public ResponseEntity<byte[]> document(@PathVariable long id,Authentication actor) {
-        return PayrollPayslipController.documentResponse(service.download(id,actor.getName()));
+    @GetMapping("/{id}/document") public ResponseEntity<byte[]> document(@PathVariable long id,
+            @RequestParam(required=false) Integer expectedRevision,Authentication actor) {
+        return PayrollPayslipController.documentResponse(service.download(id,expectedRevision,actor.getName()));
     }
 }
