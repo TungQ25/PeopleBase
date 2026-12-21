@@ -46,7 +46,7 @@ export const navigationCatalog: readonly NavigationSection[] = [
     pending("my-contracts", "UI-08", "Hợp đồng của tôi", "/my-contracts", "document", "myContracts", "VERIFIED", "linkedEmployee"),
     { ...ready("my-payslips", "UI-09", "Phiếu lương của tôi", "/my-payslips", "wallet", "myPayslips"), eligibility: "personalWorkflowsSupported" },
     pending("my-performance", "UI-10", "Đánh giá của tôi", "/my-performance", "target", "myPerformance", "PREVIEW", "personalWorkflowsSupported"),
-    pending("my-resignation", "UI-11", "Đơn nghỉ việc của tôi", "/my-resignation", "logout", "myResignation", "PREVIEW", "personalWorkflowsSupported"),
+    { ...ready("my-resignation", "UI-11", "Đơn nghỉ việc của tôi", "/my-resignation", "logout", "myResignation"), eligibility: "personalWorkflowsSupported" },
   ] },
   { id: "people", label: "Quản lý nhân sự", items: [
     ready("employees", "UI-12", vi.people.employees, "/employees", "employees", "employees"),
@@ -68,8 +68,8 @@ export const navigationCatalog: readonly NavigationSection[] = [
     ready("overtime-management", "UI-24", vi.navigation.overtimeManagement, "/overtime", "clock", "overtime"),
     { id: "personnel", label: "Đề nghị nhân sự", icon: "employees", children: [
       ready("personnel-changes", "UI-25", vi.navigation.personnelChanges, "/personnel-changes", "transfer", "personnelChanges"),
-      pending("temporary-inactive", "UI-26", "Tạm ngừng làm việc", "/temporary-inactive", "user", "personnel"),
-      pending("resignations", "UI-27", "Quản lý nghỉ việc", "/resignations", "logout", "personnel"),
+      ready("temporary-inactive", "UI-26", "Tạm ngừng làm việc", "/temporary-inactive", "user", "temporaryInactive"),
+      ready("resignations", "UI-27", "Quản lý nghỉ việc", "/resignations", "logout", "personnelChanges"),
     ] },
   ] },
   { id: "talent-finance", label: "Nhân sự và tài chính", items: [
@@ -160,6 +160,11 @@ export function postLoginPath(from: unknown, grants: readonly EffectiveGrant[] |
       (!path.endsWith("/edit") || canOpenRoute(grants, "editEmployee"))) return from;
   const accounts = navigationItems.find(entry => entry.id === "accounts")!;
   const personnel = navigationItems.find(entry => entry.id === "personnel-changes")!;
+  const resignation = /^\/(my-resignation|resignations)\/[1-9]\d*$/.exec(path);
+  if (resignation && navigationState(grants, navigationItems.find(entry => entry.id === resignation[1])!, undefined, context, preview) === "enabled") return from;
+  const inactive = navigationItems.find(entry => entry.id === "temporary-inactive")!;
+  if (/^\/temporary-inactive\/[1-9]\d*$/.test(path) &&
+      navigationState(grants, inactive, undefined, context, preview) === "enabled") return from;
   if (/^\/personnel-changes\/(?:history\/)?[1-9]\d*$/.test(path) &&
       navigationState(grants, personnel, undefined, context, preview) === "enabled") return from;
   if (/^\/accounts\/[1-9]\d*$/.test(path) && navigationState(grants, accounts, undefined, context, preview) === "enabled") return from;

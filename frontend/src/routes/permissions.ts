@@ -27,6 +27,10 @@ const routePermissions = {
   editEmployee: [{ permission: "employee.update" }],
   accounts: [{ permission: "account.view" }],
   tasks: [
+    { permission: "resignation.decide_manager", scopes: nonSelfScopes },
+    { permission: "resignation.decide_hr", scopes: organizationScope },
+    { permission: "temporary_inactive.decide_manager", scopes: nonSelfScopes },
+    { permission: "temporary_inactive.decide_hr", scopes: nonSelfScopes },
     { permission: "personnel_change.decide_minor", scopes: nonSelfScopes },
     { permission: "personnel_change.decide_major_hr", scopes: nonSelfScopes },
     { permission: "personnel_change.decide_major_ceo", scopes: nonSelfScopes },
@@ -37,7 +41,7 @@ const routePermissions = {
   myContracts: [{ permission: "contract.view" }],
   myPayslips: [{ permission: "payslip.view_self", scopes: ["SELF"] }],
   myPerformance: [{ permission: "kpi.view" }],
-  myResignation: [{ permission: "lifecycle.view" }],
+  myResignation: [{ permission: "employee.view_self", scopes: ["SELF"] }],
   contracts: [{ permission: "contract.view", scopes: nonSelfScopes }],
   attendance: [{ permission: "attendance.view", scopes: nonSelfScopes }],
   schedules: [
@@ -52,6 +56,7 @@ const routePermissions = {
   leaveBalances: [{ permission: "leave.view_compensatory", scopes: organizationScope }, { permission: "leave.administer_balance", scopes: organizationScope }, { permission: "leave.manage_assignment", scopes: organizationScope }, { permission: "leave.manage_policy", scopes: organizationScope }],
   overtime: [{ permission: "overtime.view", scopes: nonSelfScopes }, { permission: "overtime.manage_policy", scopes: organizationScope }],
   personnel: [{ permission: "lifecycle.view", scopes: nonSelfScopes }],
+  temporaryInactive: [{ permission: "employee.view_self", scopes: ["SELF"] }],
   personnelChanges: [
     { permission: "lifecycle.view", scopes: nonSelfScopes },
     { permission: "employee.view", scopes: nonSelfScopes },
@@ -89,6 +94,7 @@ export function canOpenRoute(grants: readonly EffectiveGrant[] | undefined, rout
   if (route === "payrollPolicies" && canViewPayrollHistory(grants)) return true;
   if (route === "overview") return true;
   const requirements: readonly RequiredGrant[] = routePermissions[route];
+  if (route === "temporaryInactive" && canOpenRoute(grants,"personnelChanges")) return true;
   if (route === "tasks" && !canOpenRoute(grants, "personnelChanges")) return false;
   if (route === "personnelChanges") return requirements.every(({permission, scopes}) => hasGrant(grants, permission, scopes));
   return requirements?.some(({ permission, scopes }) => hasGrant(grants, permission, scopes)) ?? false;
