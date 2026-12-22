@@ -15,8 +15,6 @@ import org.springframework.data.repository.query.Param;
 public interface PayrollPolicyRepository extends Repository<PayComponent, String> {
     Optional<PayComponent> findById(String code);
 
-    List<PayComponent> findAllByOrderByCodeAsc();
-
     List<PayComponent> findByDirectionOrderByCode(PayComponentType direction);
 
     @Query("select p from PayrollPolicy p where p.id=:id")

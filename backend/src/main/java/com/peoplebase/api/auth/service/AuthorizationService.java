@@ -79,11 +79,6 @@ public class AuthorizationService {
                     .forEach(row -> grants.add(new Grant((String) row[0], (DataScopeType) row[1], level.name())));
         }
 
-        if (employee.getStatus()==EmployeeStatus.TEMPORARILY_INACTIVE) {
-            var personal=grants.stream().filter(g -> g.scope()==DataScopeType.SELF
-                    && g.permission().equals("employee.view_self")).toList();
-            return new Access(account.getId(),employeeId,false,date,level,null,null,null,List.of(),personal);
-        }
         var roles = em.createQuery("""
                 select r from AccountRole a join a.role r left join a.hrAppointment binding
                 where a.account = :account and r.active = true and a.validFrom <= :now

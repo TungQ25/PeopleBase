@@ -1,5 +1,3 @@
-import { formatNumber } from "../utils/format";
-import { useWorkWidgets } from "../dashboard/useWorkWidgets";
 import { Link } from "react-router-dom";
 import { PageHeader } from "../components/Common";
 import { Icon } from "../components/Icon";
@@ -13,37 +11,36 @@ export function DashboardPage({
   authorizedResults?: readonly AuthorizedDashboardResult[];
 }) {
   const { account } = useAuth();
-  const work = useWorkWidgets();
-  const { summary, attention, actions } = selectDashboardWidgets([...authorizedResults, ...work]);
+  const { summary, attention, actions } = selectDashboardWidgets(authorizedResults);
   const firstName = account?.fullName?.trim().split(/\s+/)[0];
-  const today = new Intl.DateTimeFormat("vi-VN", {
+  const today = new Intl.DateTimeFormat("en-GB", {
     weekday: "long",
     day: "2-digit",
     month: "long",
   }).format(new Date());
   const panels = [
-    { id: "dashboard-attention", title: "Cần chú ý", items: attention },
-    { id: "dashboard-actions", title: "Thao tác nhanh", items: actions },
+    { id: "dashboard-attention", title: "Needs attention", items: attention },
+    { id: "dashboard-actions", title: "Quick actions", items: actions },
   ].filter(({ items }) => items.length > 0);
 
   return (
     <div className="page dashboard-page">
       <PageHeader
         eyebrow={today}
-        title={firstName ? `Xin chào, ${firstName}.` : "Xin chào."}
+        title={firstName ? `Good to see you, ${firstName}.` : "Good to see you."}
         description={
           summary.length || panels.length
-            ? "Tổng quan công việc của bạn trên PeopleBase."
-            : "Chưa có dữ liệu tổng quan để hiển thị."
+            ? "Here’s what’s happening across your PeopleBase workspace."
+            : "There’s nothing to show in your overview yet."
         }
       />
 
       {summary.length > 0 && (
-        <section className="dashboard-summary" aria-label="Tổng quan">
+        <section className="dashboard-summary" aria-label="Summary">
           {summary.map(({ key, label, to, scopeLabel, detail, value }) => (
             <Link className="panel dashboard-metric" to={to} key={key}>
               <span className="dashboard-metric-label">{label}</span>
-              <strong>{typeof value === "number" ? formatNumber(value) : value}</strong>
+              <strong>{typeof value === "number" ? value.toLocaleString() : value}</strong>
               <small>{scopeLabel}{detail && ` · ${detail}`}</small>
             </Link>
           ))}

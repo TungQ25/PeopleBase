@@ -1,55 +1,129 @@
-import { formatUtc, formatDateTime } from "../utils/format";
-import { displayCode, moduleLabel, roleLabel, auditField, auditValue } from "../locale/labels.ts";
-import { permissionLabel } from "../locale/permissions.ts";
-import { vi } from "../locale/vi.ts";
-import {useEffect,useState} from "react";
-import {Link,NavLink,useLocation,useParams} from "react-router-dom";
-import {rolesApi as api} from "../api/roles";
-import type {RoleAudit,RoleDirectory,RoleHistory,RoleMember,RolePage,RoleView,RoleWorkspace} from "../api/roles";
-import {errorMessage} from "../api/client";
-import {Alert,EmptyState,LoadingState,PageHeader} from "../components/Common";
-import {useAuth} from "../context/AuthContext";
-import {RoleEditor} from "./RoleEditor";
-import {RolePermissionFilters,filterRolePermissions,RolePager} from "../components/RoleConfiguration";
-import "./AccessPage.css";
-const base="/access";
-function NoRows({title="Không có kết quả phù hợp"}:{title?:string}){return <EmptyState title={title} description="Thử bộ lọc khác hoặc kiểm tra phạm vi dữ liệu được phép xem."/>;}
+import { useEffect, useState } from "react";
+import type { FormEvent } from "react";
+import { accessApi } from "../api/peoplebase";
+import { errorMessage } from "../api/client";
+import { Alert, LoadingState, PageHeader } from "../components/Common";
+import { useAuth } from "../context/AuthContext";
+import { organizationScope } from "../routes/permissions";
+import type { AccessCatalog, DataScope, ManagementLevel, RoleDefinition } from "../types";
 
-export function AccessPage(){
- const {id}=useParams(),location=useLocation(),{account}=useAuth();const [data,setData]=useState<RoleWorkspace>(),[error,setError]=useState(""),[reload,setReload]=useState(0),[loaded,setLoaded]=useState("");
- const key=`${location.pathname}:${reload}:${JSON.stringify(account?.grants)}`;
- useEffect(()=>{let active=true;api.workspace().then(r=>{if(active){setData(r);setError("");setLoaded(key);}}).catch(e=>{if(active){setData(undefined);setError(errorMessage(e));setLoaded(key);}});return()=>{active=false;};},[key]);
- const section=location.pathname.split("/")[2]??"",role=data?.roles.find(r=>String(r.id)===id),editing=section==="new"||location.pathname.endsWith("/edit")||location.pathname.endsWith("/permissions");
- return <div className="page role-access"><PageHeader eyebrow={vi.access.accountAndAccessManagement} title={vi.access.rolesAndPermissions} description="Quản lý vai trò bổ sung và quyền truy cập nghiệp vụ."/><nav className="access-tabs" aria-label="Các mục trong Vai trò & Quyền hạn"><NavLink to={base} end className={!['catalog','matrix','scopes','audit'].includes(section)?"active":""}>{vi.access.roles}</NavLink>{[['catalog',vi.access.permissionCatalog],['matrix',vi.access.permissionMatrix],['scopes',vi.access.dataScope],['audit',vi.access.changeAudit]].map(([path,label])=><NavLink key={path} to={`${base}/${path}`}>{label}</NavLink>)}</nav>
- {error&&<Alert>{error} <button className="text-button" onClick={()=>setReload(n=>n+1)}>{vi.common.retry}</button></Alert>}{loaded!==key?<LoadingState/>:data&&<>
- {editing?section==="new"||role?<RoleEditor key={`${role?.id??'new'}:${role?.revision??key}`} role={role} workspace={data} permissionsOnly={location.pathname.endsWith('/permissions')} reload={()=>setReload(n=>n+1)}/>:<Alert>Không tìm thấy vai trò.</Alert>:id?role?<RoleDetail key={`${role.id}:${key}`} role={role} workspace={data}/>:<Alert>Không tìm thấy vai trò. <Link to={base}>Quay lại danh sách vai trò</Link></Alert>:section==='catalog'||section==='matrix'?<Catalog workspace={data} matrix={section==='matrix'}/>:section==='scopes'?<Scopes workspace={data}/>:section==='audit'?<Audit roles={data.roles}/>:<Directory workspace={data}/>}
- </>}</div>;
-}
-function Directory({workspace}:{workspace:RoleWorkspace}){
- const [filters,setFilters]=useState({search:"",active:"",scope:""}),[page,setPage]=useState(0),[data,setData]=useState<RoleDirectory>(),[error,setError]=useState(""),[loaded,setLoaded]=useState(""),[retry,setRetry]=useState(0);const key=JSON.stringify({...filters,page,retry});
- useEffect(()=>{let active=true;const f=JSON.parse(key);delete f.retry;const timer=setTimeout(()=>{api.directory({...f,size:20}).then(r=>{if(active){setData(r);setError("");setLoaded(key);}}).catch(e=>{if(active){setData(undefined);setError(errorMessage(e));setLoaded(key);}});},150);return()=>{active=false;clearTimeout(timer);};},[key]);
- function filter(name:keyof typeof filters,value:string){setFilters({...filters,[name]:value});setPage(0);}
- return <><Alert type="info">Mỗi vai trò có một phạm vi mặc định. Cấp quản lý và việc bổ nhiệm quản lý được quản lý riêng. Không cấp quyền trực tiếp cho người dùng hoặc kế thừa quyền giữa các vai trò.</Alert>{data&&<div className="access-cards">{[['Tổng số vai trò',data.summary.total],['Vai trò đang hoạt động',data.summary.active],['Vai trò ngừng hoạt động',data.summary.inactive],[vi.access.permissionCatalog,data.summary.permissions]].map(([name,n])=><section className="panel" key={name}><span>{name}</span><strong>{n}</strong></section>)}</div>}<section className="panel"><div className="panel-heading"><h2>Danh sách vai trò</h2>{workspace.canCreate&&<Link className="button button-primary" to={`${base}/new`}>{vi.access.createRole}</Link>}</div><div className="access-filters"><label><span>{vi.common.search}</span><input type="search" maxLength={150} placeholder={vi.access.searchNameOrCode} value={filters.search} onChange={e=>filter('search',e.target.value)}/></label><label><span>{vi.common.status}</span><select value={filters.active} onChange={e=>filter('active',e.target.value)}><option value="">{vi.common.allStatuses}</option><option value="true">{vi.common.active}</option><option value="false">{vi.common.inactive}</option></select></label><label><span>{vi.access.defaultScope}</span><select value={filters.scope} onChange={e=>filter('scope',e.target.value)}><option value="">Tất cả phạm vi</option>{workspace.scopeOptions.map(s=><option key={s} value={s}>{displayCode(s)}</option>)}</select></label></div>{error&&<Alert>{error} <button className="text-button" onClick={()=>setRetry(n=>n+1)}>{vi.common.retry}</button></Alert>}{loaded!==key?<LoadingState/>:data&&<><div className="table-wrap"><table className="employee-table"><thead><tr><th>Mã / Tên vai trò</th><th>{vi.access.defaultScope}</th><th>{vi.access.permissions}</th><th>Tài khoản hiện có thể xem</th><th>{vi.common.status}</th><th>{vi.common.action}</th></tr></thead><tbody>{data.roles.items.map(r=><tr key={r.id}><td><strong>{r.code}</strong><small className="table-secondary">{roleLabel(r.code, r.name)}</small></td><td>{displayCode(r.scope)}</td><td>{r.permissions.length}</td><td>{r.visibleAccountCount??vi.common.restricted}</td><td>{r.active?vi.common.active:vi.common.inactive}</td><td><Link to={`${base}/${r.id}`}>{vi.common.view}</Link></td></tr>)}</tbody></table></div>{!data.roles.items.length&&<NoRows/>}<RolePager {...data.roles} onPage={setPage}/></>}</section><Alert type="info">Vai trò Trưởng bộ phận nhân sự cần có quyết định bổ nhiệm hợp lệ và được cấp riêng. Bạn có thể cấp hoặc thu hồi vai trò trong Quản lý tài khoản. <Link to="/management-levels">Xem cấp quản lý</Link></Alert></>;
-}
-function RoleDetail({role,workspace}:{role:RoleView;workspace:RoleWorkspace}){
- const location=useLocation();return <><Link className="text-button" to={base}>← Tất cả vai trò</Link>{(location.state as {saved?:boolean}|null)?.saved&&<Alert type="success">Đã lưu cấu hình vai trò.</Alert>}<section className="panel access-padding"><h2>{roleLabel(role.code, role.name)} · Thông tin vai trò</h2><dl className="access-info">{[[vi.access.roleCode,role.code],[vi.access.roleName,roleLabel(role.code, role.name)],[vi.access.defaultScope,displayCode(role.scope)],[vi.common.status,role.active?vi.common.active:vi.common.inactive],['Phiên bản',role.version],[vi.common.description,role.description??'—']].map(([k,v])=><div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl><div className="row-actions">{role.canConfigure&&<><Link className="button button-secondary" to={`${base}/${role.id}/edit`}>Chỉnh sửa vai trò</Link><Link className="button button-primary" to={`${base}/${role.id}/permissions`}>{vi.access.configurePermissions}</Link></>}<Link className="button button-secondary" to={`${base}/matrix`}>{vi.access.viewMatrix}</Link></div></section><section className="panel"><div className="panel-heading"><h2>{vi.access.permissions}</h2><span>{role.permissions.length} quyền đã chọn · {displayCode(role.scope)}</span></div><div className="table-wrap"><table className="employee-table"><thead><tr><th>{vi.access.permission}</th><th>{vi.access.module}</th><th>{vi.common.status}</th></tr></thead><tbody>{role.permissions.map(code=>{const p=workspace.permissions.find(p=>p.code===code);return <tr key={code}><td>{permissionLabel(code, p?.name)}<small className="table-secondary">{code}</small></td><td>{p ? moduleLabel(p.module) : "—"}</td><td>{p?.active?vi.common.active:vi.common.inactive}</td></tr>;})}</tbody></table></div>{!role.permissions.length&&<NoRows title="Chưa chọn quyền nào"/>}<p className="access-padding">Phạm vi mặc định áp dụng cho toàn bộ vai trò. Quyền bắt buộc trong phạm vi Bản thân thuộc cấu hình cấp quản lý.</p></section><Assignments role={role}/><Alert type="info">Hệ thống lưu căn cứ bổ nhiệm và lịch sử cấp vai trò Trưởng bộ phận nhân sự. Người kế nhiệm hoặc CEO không tự động nhận vai trò này.</Alert></>;
-}
-function Assignments({role}:{role:RoleView}){
- const [mode,setMode]=useState<'members'|'history'>('members'),[page,setPage]=useState(0),[members,setMembers]=useState<RolePage<RoleMember>>(),[history,setHistory]=useState<RolePage<RoleHistory>>(),[error,setError]=useState(""),[loaded,setLoaded]=useState(""),[retry,setRetry]=useState(0);const key=`${mode}:${page}:${retry}`;
- useEffect(()=>{let active=true;if(role.visibleAccountCount!==null)(mode==='members'?api.members(role.id,page).then(r=>{if(active)setMembers(r);}):api.history(role.id,page).then(r=>{if(active)setHistory(r);})).then(()=>{if(active){setError("");setLoaded(key);}}).catch(e=>{if(active){setError(errorMessage(e));setLoaded(key);setMembers(undefined);setHistory(undefined);}});return()=>{active=false;};},[role.id,role.visibleAccountCount,page,mode,key]);
- const result=mode==='members'?members:history;return <section className="panel"><div className="panel-heading"><h2>Tài khoản được cấp và lịch sử cấp vai trò</h2>{role.visibleAccountCount!==null&&<Link to="/accounts">Xem tài khoản</Link>}</div>{role.visibleAccountCount===null?<p className="access-padding">Quyền của bạn giới hạn danh sách tài khoản có thể xem.</p>:<><div className="access-filters">{(['members','history'] as const).map(m=><button key={m} className={'button button-'+(mode===m?'primary':'secondary')} aria-pressed={mode===m} onClick={()=>{setMode(m);setPage(0);}}>{m==='members'?'Tài khoản hiện tại':'Lịch sử cấp vai trò'}</button>)}</div><p className="access-padding">Số tài khoản hiện tại tính theo thời hạn cấp, kể cả vai trò ngừng hoạt động. Quyền thực tế còn phụ thuộc trạng thái vai trò, điều kiện, phạm vi và nhiệm kỳ. Lịch sử chỉ gồm tài khoản bạn được xem.</p>{error&&<Alert>{error} <button className="text-button" onClick={()=>setRetry(n=>n+1)}>{vi.common.retry}</button></Alert>}{loaded!==key?<LoadingState/>:result&&<><div className="table-wrap"><table className="employee-table"><thead>{mode==='members'?<tr><th>{vi.access.account}</th><th>{vi.people.employees}</th><th>{vi.common.action}</th></tr>:<tr><th>Tài khoản / Nhân viên</th><th>Hiệu lực từ</th><th>Hiệu lực đến</th><th>Người cấp / thu hồi</th><th>Nhiệm kỳ</th><th>{vi.common.reason}</th></tr>}</thead><tbody>{mode==='members'?members?.items.map(m=><tr key={m.accountId}><td>{m.username}</td><td>{m.fullName??'—'}<small className="table-secondary">{m.employeeCode}</small></td><td><Link to={`/accounts/${m.accountId}`}>Xem tài khoản</Link></td></tr>):history?.items.map(g=><tr key={g.id}><td><Link to={`/accounts/${g.account.accountId}`}>{g.account.username}</Link><small className="table-secondary">{g.account.fullName}</small></td><td>{formatDateTime(g.validFrom)}</td><td>{g.validTo ? formatDateTime(g.validTo) : "Không thời hạn"}</td><td>{g.grantedBy}<small className="table-secondary">{g.revokedBy??'—'}</small></td><td>{g.hrAppointmentId??'—'}</td><td className="access-wrap">{g.reason}</td></tr>)}</tbody></table></div>{!result.items.length&&<NoRows/>}<RolePager {...result} onPage={setPage}/></>}</>}</section>;
-}
-function Catalog({workspace,matrix}:{workspace:RoleWorkspace;matrix:boolean}){
- const [search,setSearch]=useState(""),[module,setModule]=useState(""),[status,setStatus]=useState("");const visible=filterRolePermissions(workspace.permissions,search,module).filter(p=>!status||String(p.active)===status);
- return <section className="panel"><div className="panel-heading"><h2>{matrix?'Quyền theo vai trò':vi.access.permissionCatalog}</h2><span>Dùng chung với cấp quản lý</span></div><RolePermissionFilters permissions={workspace.permissions} {...{search,module,setSearch,setModule}}/>{!matrix&&<div className="access-filters"><label><span>{vi.common.status}</span><select value={status} onChange={e=>setStatus(e.target.value)}><option value="">{vi.common.allStatuses}</option><option value="true">{vi.common.active}</option><option value="false">{vi.common.inactive}</option></select></label></div>}<div className="table-wrap"><table className="employee-table"><thead><tr><th>{vi.access.permission}</th>{matrix?workspace.roles.map(r=><th key={r.id}><Link to={`${base}/${r.id}`}>{roleLabel(r.code, r.name)}</Link><small className="table-secondary">{r.active?vi.common.active:vi.common.inactive}</small></th>):<><th>{vi.access.module}</th><th>{vi.common.description}</th><th>{vi.common.status}</th></>}</tr></thead><tbody>{matrix&&<tr><th>{vi.access.defaultScope}</th>{workspace.roles.map(r=><td key={r.id}>{displayCode(r.scope)}</td>)}</tr>}{visible.map(p=><tr key={p.code}><td>{permissionLabel(p.code, p.name)}<small className="table-secondary">{p.code}</small></td>{matrix?workspace.roles.map(r=><td key={r.id}>{r.permissions.includes(p.code)?vi.access.selected:'—'}</td>):<><td>{moduleLabel(p.module)}</td><td className="access-wrap">{p.description??'—'}</td><td>{p.active?vi.common.active:vi.common.inactive}</td></>}</tr>)}</tbody></table></div>{!visible.length&&<NoRows/>}<p className="access-padding">Mỗi vai trò có một phạm vi mặc định cho mọi quyền. Hệ thống kiểm tra riêng điều kiện, thời hạn, phạm vi và đối tượng được bảo vệ. Không thể thay đổi danh mục quyền tại đây.</p></section>;
-}
-function Scopes({workspace}:{workspace:RoleWorkspace}){
- const descriptions={SELF:'Dữ liệu của bản thân khi đủ điều kiện thực hiện thao tác',TEAM:'Nhóm thuộc nhiệm kỳ quản lý có hiệu lực và phù hợp với quy định của thao tác',DEPARTMENT:'Phòng ban thuộc nhiệm kỳ quản lý có hiệu lực và phù hợp với quy định của thao tác',ORGANIZATION:'Toàn tổ chức đối với thao tác được phép. Đối tượng được bảo vệ cần quyền riêng.'};
- return <><section className="panel"><div className="panel-heading"><h2>Bốn phạm vi dữ liệu</h2></div><div className="table-wrap"><table className="employee-table"><thead><tr><th>Phạm vi</th><th>Ý nghĩa</th></tr></thead><tbody>{workspace.scopeOptions.map(s=><tr key={s}><td>{displayCode(s)}</td><td>{descriptions[s]}</td></tr>)}</tbody></table></div></section><section className="panel access-padding"><h2>Quyền và phạm vi phải cùng nguồn cấp</h2><p>Một lần cấp có hiệu lực phải bao gồm cả quyền thao tác và phạm vi bao phủ đối tượng. Quyền khác có phạm vi rộng hơn không mở rộng phạm vi của thao tác này.</p><p>Thu hồi một vai trò vẫn giữ các quyền hợp lệ từ nguồn khác. Phạm vi quản lý cần nhiệm kỳ có hiệu lực. Phạm vi toàn tổ chức vẫn phải tuân thủ quy định nghiệp vụ và bảo vệ dữ liệu.</p></section><Alert type="info">Cấp quản lý quy định phạm vi cho từng quyền. Vai trò có một phạm vi mặc định. Việc cấp và thu hồi thuộc Quản lý tài khoản. Phân công thuộc quy trình nhân sự. CEO và chủ sở hữu hệ thống là hai đối tượng khác nhau.</Alert></>;
-}
-function Audit({roles}:{roles:RoleView[]}){
- const [filters,setFilters]=useState({roleId:'',action:'',from:'',to:''}),[page,setPage]=useState(0),[result,setResult]=useState<RolePage<RoleAudit>>(),[error,setError]=useState(''),[loaded,setLoaded]=useState(''),[retry,setRetry]=useState(0);const key=JSON.stringify({...filters,page,retry});
- useEffect(()=>{let active=true;const f=JSON.parse(key);delete f.retry;api.audit({...f,size:20}).then(r=>{if(active){setResult(r);setError('');setLoaded(key);}}).catch(e=>{if(active){setResult(undefined);setError(errorMessage(e));setLoaded(key);}});return()=>{active=false;};},[key]);
- function filter(field:keyof typeof filters,value:string){setFilters({...filters,[field]:value});setPage(0);}
- return <section className="panel"><div className="panel-heading"><h2>Nhật ký cấu hình</h2></div><div className="access-filters"><label><span>{vi.access.roles}</span><select value={filters.roleId} onChange={e=>filter('roleId',e.target.value)}><option value="">Tất cả vai trò</option>{roles.map(r=><option key={r.id} value={r.id}>{roleLabel(r.code, r.name)}</option>)}</select></label><label><span>{vi.common.action}</span><select value={filters.action} onChange={e=>filter('action',e.target.value)}><option value="">{vi.access.allChanges}</option><option value="ROLE_CREATED">{displayCode("ROLE_CREATED")}</option><option value="ROLE_CONFIGURED">{displayCode("ROLE_CONFIGURED")}</option></select></label>{(['from','to'] as const).map(f=><label key={f}><span>{f==='from'?'Từ ngày':'Đến ngày'} (UTC)</span><input type="date" value={filters[f]} onChange={e=>filter(f,e.target.value)}/></label>)}</div>{error&&<Alert>{error} <button className="text-button" onClick={()=>setRetry(n=>n+1)}>{vi.common.retry}</button></Alert>}{loaded!==key?<LoadingState/>:result&&<><div className="table-wrap"><table className="employee-table"><thead><tr><th>Thời gian (UTC) / Người thực hiện</th><th>{vi.access.roles}</th><th>{vi.common.action}</th><th>Trước / Sau</th><th>{vi.common.reason}</th></tr></thead><tbody>{result.items.map(a=><tr key={a.id}><td>{formatUtc(a.occurredAt)}<small className="table-secondary">{a.actor}</small></td><td>{a.role ? roleLabel(a.role) : a.roleId}</td><td>{displayCode(a.action)}</td><td className="access-wrap">{[...new Set([...Object.keys(a.before),...Object.keys(a.after)])].map(k=><div key={k}><strong>{auditField(k)}</strong>: {auditValue(k, a.before[k])} → {auditValue(k, a.after[k])}</div>)}</td><td className="access-wrap">{a.reason}</td></tr>)}</tbody></table></div>{!result.items.length&&<NoRows title={vi.access.noConfigurationChanges}/>}<RolePager {...result} onPage={setPage}/></>}</section>;
+const scopes: DataScope[] = ["SELF", "TEAM", "DEPARTMENT", "ORGANIZATION"];
+const levels: ManagementLevel[] = ["EMPLOYEE", "TEAM_MANAGER", "DEPARTMENT_MANAGER", "CEO"];
+
+export function AccessPage() {
+  const { can, refreshAccount } = useAuth();
+  const canConfigureRole = can("role.configure", organizationScope);
+  const [catalog, setCatalog] = useState<AccessCatalog>();
+  const [editing, setEditing] = useState<RoleDefinition | "new">();
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    accessApi.catalog().then((data) => { if (active) setCatalog(data); })
+      .catch((failure) => { if (active) setError(errorMessage(failure)); });
+    return () => { active = false; };
+  }, []);
+
+  async function save(work: () => Promise<unknown>) {
+    setBusy(true);
+    setError("");
+    try {
+      await work();
+      setEditing(undefined);
+      setCatalog(await accessApi.catalog());
+      await refreshAccount();
+    } catch (failure) {
+      setError(errorMessage(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function saveRole(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    const previous = editing === "new" ? undefined : editing;
+    void save(() => accessApi.saveRole(previous?.id ?? null, {
+      code: String(data.get("code")), name: String(data.get("name")),
+      description: String(data.get("description") ?? "").trim() || null,
+      scope: data.get("scope") as DataScope, active: data.has("active"),
+      permissions: data.getAll("permission").map(String), version: previous?.version, reason: String(data.get("reason")),
+    }));
+  }
+
+  function saveLevel(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    void save(() => accessApi.levelPermission(data.get("level") as ManagementLevel, String(data.get("permission")),
+      (data.get("scope") || null) as DataScope | null, String(data.get("reason"))));
+  }
+
+  const role = editing === "new" ? undefined : editing;
+  return (
+    <div className="page">
+      <PageHeader title="Roles & permissions" action={canConfigureRole && (
+        <button className="button button-primary" onClick={() => setEditing("new")}>Create role</button>
+      )} />
+      {error && <Alert>{error}</Alert>}
+      {!catalog && !error && <LoadingState />}
+      {catalog && <>
+        <section className="panel form-section">
+          <div className="panel-heading"><h2>Additional roles</h2></div>
+          <div className="table-wrap"><table className="employee-table">
+            <thead><tr><th>Role</th><th>Default scope</th><th>Permissions</th><th>Status</th><th /></tr></thead>
+            <tbody>{catalog.roles.map((entry) => <tr key={entry.id}>
+              <td>{entry.name}<small className="table-secondary">{entry.code}</small></td>
+              <td>{entry.scope}</td><td>{entry.permissions.join(", ") || "—"}</td><td>{entry.active ? "Active" : "Inactive"}</td>
+              <td>{canConfigureRole && <button className="text-button" onClick={() => setEditing(entry)}>Edit</button>}</td>
+            </tr>)}</tbody>
+          </table></div>
+        </section>
+        {editing && canConfigureRole && <section className="panel form-section">
+          <div className="panel-heading"><h2>{role ? role.name : "New role"}</h2></div>
+          <form key={role?.id ?? "new"} className="modal-form" onSubmit={saveRole}>
+            <div className="form-grid">
+              <label><span>Code</span><input name="code" defaultValue={role?.code} pattern="[A-Z][A-Z0-9_]{0,49}" readOnly={!!role} required /></label>
+              <label><span>Name</span><input name="name" defaultValue={role?.name} maxLength={150} required /></label>
+              <label><span>Description</span><textarea name="description" defaultValue={role?.description ?? ""} maxLength={2000} /></label>
+              <label><span>Default scope</span><select name="scope" defaultValue={role?.scope ?? "SELF"}>
+                {scopes.map((scope) => <option key={scope}>{scope}</option>)}
+              </select></label>
+            </div>
+            <label><span><input type="checkbox" name="active" defaultChecked={role?.active ?? true} /> Active</span></label>
+            <fieldset><legend>Permissions</legend>
+              {catalog.permissions.map((p) => <label key={p.code}>
+                <span><input type="checkbox" name="permission" value={p.code} defaultChecked={role?.permissions.includes(p.code)} /> {p.code}</span>
+              </label>)}
+            </fieldset>
+            <label><span>Reason</span><textarea name="reason" required maxLength={2000} /></label>
+            <div className="row-actions">
+              <button className="button button-primary" disabled={busy}>Save role</button>
+              <button className="button button-secondary" type="button" onClick={() => setEditing(undefined)}>Cancel</button>
+            </div>
+          </form>
+        </section>}
+        <section className="panel form-section">
+          <div className="panel-heading"><h2>Management level permissions</h2></div>
+          <div className="table-wrap"><table className="employee-table">
+            <thead><tr><th>Level</th><th>Permission</th><th>Scope</th><th>Required</th></tr></thead>
+            <tbody>{catalog.levels.map((entry) => <tr key={entry.level + entry.permission}>
+              <td>{entry.level}</td><td>{entry.permission}</td><td>{entry.scope}</td><td>{entry.mandatory ? "Yes" : "—"}</td>
+            </tr>)}</tbody>
+          </table></div>
+          {can("management_level.configure", organizationScope) && <form className="modal-form" onSubmit={saveLevel}>
+            <div className="form-grid">
+              <label><span>Level</span><select name="level">{levels.map((level) => <option key={level}>{level}</option>)}</select></label>
+              <label><span>Permission</span><select name="permission" required><option value="">Choose permission</option>
+                {catalog.permissions.map((p) => <option key={p.code}>{p.code}</option>)}</select></label>
+              <label><span>Scope</span><select name="scope">{scopes.map((scope) => <option key={scope}>{scope}</option>)}
+                <option value="">Remove permission</option></select></label>
+              <label><span>Reason</span><input name="reason" maxLength={2000} required /></label>
+            </div>
+            <button className="button button-primary" disabled={busy}>Save level permission</button>
+          </form>}
+        </section>
+      </>}
+    </div>
+  );
 }

@@ -10,7 +10,7 @@ import lombok.Setter;
 import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.SourceType;
 
-/** Attendance issue and its original source references, including V29 and V32 runs. */
+/** V7 persistence facts; SQL owns generated ranges and composite/temporal integrity. */
 @Getter
 @Setter
 @NoArgsConstructor
@@ -37,18 +37,6 @@ public class AttendanceIssue {
 
     @Column(name = "result_id")
     private Long resultId;
-
-    @Column(name = "calculation_run_id", updatable = false)
-    private Long calculationRunId;
-
-    @Column(name = "calculation_result_id", updatable = false)
-    private Long calculationResultId;
-
-    @Column(name = "source_reconciliation_run_id", updatable = false)
-    private Long sourceReconciliationRunId;
-
-    @Column(name = "source_reconciliation_result_id", updatable = false)
-    private Long sourceReconciliationResultId;
 
     @Column(name = "missing_request_id")
     private Long missingRequestId;
@@ -114,7 +102,7 @@ public class AttendanceIssue {
 
     public enum State { OPEN, RESOLVED }
 
-    public enum Code { INCOMPLETE, PENDING_MISSING_ATTENDANCE, LEAVE_ATTENDANCE_CONFLICT, UNMATCHED, UNSCHEDULED_ATTENDANCE, ATTENDANCE_CYCLE_CONFIGURATION_ISSUE, PENDING_CORRECTION, ATTENDANCE_CALCULATION_PENDING }
+    public enum Code { INCOMPLETE, PENDING_MISSING_ATTENDANCE, LEAVE_ATTENDANCE_CONFLICT, UNMATCHED, UNSCHEDULED_ATTENDANCE, ATTENDANCE_CYCLE_CONFIGURATION_ISSUE, PENDING_CORRECTION }
 
     public enum Resolution { ATTENDANCE_CORRECTION, ACKNOWLEDGED_NO_ACTION, ACCEPT_AS_INCOMPLETE, SOURCE_RESOLVED, MATCHED_TO_OVERTIME }
 }

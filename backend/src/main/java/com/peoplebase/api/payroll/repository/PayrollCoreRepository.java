@@ -16,13 +16,6 @@ public interface PayrollCoreRepository extends Repository<PayrollPeriod, Long> {
     Optional<PayrollPeriod> findById(Long id);
     Optional<PayrollPeriod> findByCode(String code);
 
-    @Query(value = """
-            select exists(select from payroll_periods
-                where plan_code=:plan and period_span && daterange(:firstDay,:lastDay,'[]'))
-            """, nativeQuery = true)
-    boolean overlaps(@Param("plan") String plan, @Param("firstDay") LocalDate firstDay,
-                     @Param("lastDay") LocalDate lastDay);
-
     @Query("select s from PayrollSourceSnapshot s where s.periodId=:period order by s.versionNo")
     List<PayrollSourceSnapshot> findSnapshots(@Param("period") Long periodId);
 

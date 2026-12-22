@@ -17,10 +17,6 @@ import org.hibernate.annotations.SourceType;
 @Table(name = "work_schedules")
 public class WorkSchedule {
 
-    /** Null on the original catalog: subsequent immutable revisions have an availability date. */
-    @Column(name = "available_from")
-    private java.time.LocalDate availableFrom;
-
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     @Setter(AccessLevel.NONE)

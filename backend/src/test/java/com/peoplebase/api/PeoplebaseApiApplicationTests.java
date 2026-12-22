@@ -1,16 +1,19 @@
 package com.peoplebase.api;
 
-import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.ActiveProfiles;
 
-@Tag("integration")
-@TestPropertySource("classpath:h2-integration.properties")
-@SpringBootTest(properties = "spring.datasource.url=jdbc:h2:mem:peoplebase-context;MODE=PostgreSQL")
+@SpringBootTest(properties = {
+        "spring.datasource.url=jdbc:h2:mem:peoplebase-context;MODE=PostgreSQL;DB_CLOSE_DELAY=-1",
+        "spring.datasource.username=sa", "spring.datasource.password=",
+        "spring.datasource.driver-class-name=org.h2.Driver",
+        "spring.jpa.hibernate.ddl-auto=create-drop", "spring.flyway.enabled=false",
+        "spring.docker.compose.enabled=false",
+        "app.security.jwt.secret=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "app.bootstrap.admin.username=", "app.bootstrap.admin.password="
+})
 @ActiveProfiles("test")
-@Tag("h2")
 class PeoplebaseApiApplicationTests {
 
     @Test

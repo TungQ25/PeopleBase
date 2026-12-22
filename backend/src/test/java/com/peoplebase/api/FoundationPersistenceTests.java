@@ -20,7 +20,6 @@ import org.hibernate.boot.registry.StandardServiceRegistry;
 import org.hibernate.boot.registry.StandardServiceRegistryBuilder;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.springframework.data.domain.Sort;
@@ -38,11 +37,8 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.*;
 
 /** Uses an explicitly provisioned disposable PostgreSQL cluster, without application startup. */
-@Tag("integration")
-@Tag("persistence")
 @EnabledIfSystemProperty(named = "er01.test.url",
-        matches = "jdbc:postgresql://(127\\.0\\.0\\.1:(?:55463|55444)|peoplebase-schedule-regression-test:5432)/peoplebase_er01_[a-f0-9]{12}")
-@Tag("postgres")
+        matches = "jdbc:postgresql://127\\.0\\.0\\.1:55463/peoplebase_er01_[a-f0-9]{12}")
 class FoundationPersistenceTests {
     private static final String URL = System.getProperty("er01.test.url");
     private static final String USER = "er01_test";
@@ -56,10 +52,9 @@ class FoundationPersistenceTests {
     @BeforeAll
     static void migrateAndValidateFoundation() {
         flyway = Flyway.configure().dataSource(URL, USER, "")
-                .locations("classpath:db/migration").failOnMissingLocations(true)
                 .cleanDisabled(true).baselineOnMigrate(false).load();
         assertThat(flyway.info().applied()).isEmpty();
-        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(MigrationBaseline.COUNT);
+        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(11);
         flyway.validate();
         assertThat(flyway.migrate().migrationsExecuted).isZero();
         registry = new StandardServiceRegistryBuilder()
@@ -96,11 +91,8 @@ class FoundationPersistenceTests {
     }
 
     @Test
-    void validatesAllFoundationMappingsAgainstCurrentBaseline() {
-        assertThat(flyway.info().applied()).hasSize(MigrationBaseline.COUNT)
-                .extracting(migration -> migration.getVersion().getVersion())
-                .containsExactlyElementsOf(java.util.stream.IntStream.rangeClosed(1, MigrationBaseline.COUNT)
-                        .mapToObj(Integer::toString).toList());
+    void validatesAllFoundationMappingsAgainstElevenMigrations() {
+        assertThat(flyway.info().applied()).hasSize(11);
         assertThat(factory.getMetamodel().getEntities()).hasSize(18);
         assertThat(factory.getMetamodel().entity(EmployeeStatusPeriod.class)
                 .getAttribute("status").getJavaType()).isEqualTo(EmployeePeriodStatus.class);

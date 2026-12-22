@@ -1,4 +1,3 @@
-import { vi } from "../locale/vi.ts";
 import type { PropsWithChildren } from "react";
 import "../pages/LoginPage.css";
 import promiseDot from "../assets/login/promise-dot.svg";
@@ -39,35 +38,36 @@ export function AuthLayout({ mode = "signin", children }: PropsWithChildren<{ mo
       <aside className="login-visual">
         <div className="visual-copy">
           <span className="visual-pill">
-            <img src={assets.promiseDot} alt="" aria-hidden="true" /> Quản lý nhân sự dễ dàng
+            <img src={assets.promiseDot} alt="" aria-hidden="true" /> People, organized.
           </span>
-          <h2>Đồng hành cùng đội ngũ của bạn.</h2>
+          <h2>A clear home for your growing team.</h2>
           <p>
-            Quản lý hồ sơ nhân viên, phòng ban, chức danh và quyền truy cập trên cùng một hệ thống.
+            Keep employee records, departments, positions, and system access
+            connected without the clutter.
           </p>
         </div>
         <div className="people-stack" aria-hidden="true">
           <div className="person-card person-one">
             <span className="person-avatar"><img className="tile-background" src={assets.employeeTile} alt="" /><img className="feature-icon" src={assets.employeeIcon} alt="" /></span>
             <span>
-              <strong>{vi.people.employeeProfile}</strong>
-              <small>Hồ sơ và tình trạng làm việc</small>
+              <strong>Employee records</strong>
+              <small>Profiles and employment status</small>
             </span>
             <img className="online-dot" src={assets.employeeDot} alt="" />
           </div>
           <div className="person-card person-two">
             <span className="person-avatar"><img className="tile-background" src={assets.organizationTile} alt="" /><img className="feature-icon" src={assets.organizationIcon} alt="" /></span>
             <span>
-              <strong>{vi.people.organization}</strong>
-              <small>Phòng ban và chức danh</small>
+              <strong>Organization</strong>
+              <small>Departments and positions</small>
             </span>
             <img className="online-dot" src={assets.organizationDot} alt="" />
           </div>
           <div className="person-card person-three">
             <span className="person-avatar"><img className="tile-background" src={assets.accessTile} alt="" /><img className="feature-icon" src={assets.accessIcon} alt="" /></span>
             <span>
-              <strong>Quản lý truy cập</strong>
-              <small>Tài khoản và vai trò</small>
+              <strong>Access control</strong>
+              <small>Accounts and system roles</small>
             </span>
             <img className="online-dot" src={assets.accessDot} alt="" />
           </div>
@@ -75,7 +75,7 @@ export function AuthLayout({ mode = "signin", children }: PropsWithChildren<{ mo
           <img className="orbit orbit-two" src={assets.orbitInner} alt="" />
         </div>
         <p className="visual-footer">
-          PeopleBase <span>•</span> Không gian làm việc
+          PeopleBase <span>•</span> Foundation workspace
         </p>
       </aside>
     </Root>
