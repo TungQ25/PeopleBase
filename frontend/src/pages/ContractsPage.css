@@ -73,6 +73,15 @@
 .personal-detail .personal-terms dd { margin: 0; }
 .personal-detail .modal-footer { padding: 14px 22px; }
 .contract-draft .modal { width: min(680px, 100%); }
+.contract-draft .renewal-source {
+  display: grid;
+  gap: 5px;
+  padding: 14px;
+  background: #f3f6fb;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
 .contract-draft fieldset { border: 0; padding: 0; margin: 0; min-width: 0; align-items: start; }
 .contract-draft small { color: #54627b; font-weight: 400; }
 .contract-draft label, .contract-draft select, .contract-draft input { min-width: 0; max-width: 100%; }

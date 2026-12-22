@@ -36,6 +36,7 @@ public class ContractQuery {
     private final EntityManager em;
     private final AuthorizationService authorization;
     private final EmployeeIdentityService calendar;
+    private final ContractRenewalPolicy renewals;
     private final Clock clock;
 
     private record Scope(Access actor, Specification<Employee> targets, Specification<Employee> identities) {}
@@ -176,15 +177,31 @@ public class ContractQuery {
         return cb.count(cb.<Integer>selectCase().when(condition, 1).otherwise(cb.nullLiteral(Integer.class)));
     }
 
-    public Item detail(String username, long id) {
+    public Detail detail(String username, long id) {
         var scope = scope(username);
+        var item = readItem(scope, id, true);
+        if (item == null) throw unavailable();
+        if (item.draftVersion() != null) {
+            var draft = em.find(Contract.class, id);
+            var source = draft.getPreviousContract();
+            if (source == null) return new Detail(item, null);
+            var offer = readItem(scope, source.getId(), false) == null ? null
+                    : renewals.offer(source, id, scope.actor.date());
+            return new Detail(offer == null ? item.withoutEdit() : item, offer);
+        }
+        if (item.status() != ContractStatus.DRAFT && item.employeeId() != null
+                && ContractDraftPolicy.canCreate(scope.actor) && scope.actor.hasOrganization(ContractDraftPolicy.RENEW)) {
+            return new Detail(item, renewals.offer(em.find(Contract.class, id), null, scope.actor.date()));
+        }
+        return new Detail(item, null);
+    }
+
+    private Item readItem(Scope scope, long id, boolean detail) {
         var cb = em.getCriteriaBuilder();
         var query = cb.createQuery(Item.class);
         var rows = new Rows(cb, query, scope, null, null);
         rows.conditions.add(cb.equal(rows.contract.get("id"), id));
-        var item = em.createQuery(query.select(rows.item()).where(rows.where())).getSingleResultOrNull();
-        if (item == null) throw unavailable();
-        return item;
+        return em.createQuery(query.select(rows.item(detail)).where(rows.where())).getSingleResultOrNull();
     }
 
     public ContractPage list(String username, Long employeeId, Filters filters) {
@@ -227,7 +244,7 @@ public class ContractQuery {
         if (offset < total) {
             var query = cb.createQuery(Item.class);
             var rows = new Rows(cb, query, scope, employeeId, filters);
-            query.select(rows.item()).where(rows.where())
+            query.select(rows.item(false)).where(rows.where())
                     .orderBy(cb.desc(rows.contract.get("startDate")), cb.desc(rows.contract.get("id")));
             items = em.createQuery(query).setFirstResult(Math.toIntExact(offset)).setMaxResults(size).getResultList();
         }
@@ -307,14 +324,14 @@ public class ContractQuery {
             return cb.<String>selectCase().when(identity, value).otherwise(cb.nullLiteral(String.class));
         }
 
-        Selection<Item> item() {
+        Selection<Item> item(boolean detail) {
             return cb.construct(Item.class, contract.get("id"), contract.get("contractCode"), contract.get("contractType"),
                     contract.get("status"), contract.get("signedDate"), contract.get("startDate"), contract.get("endDate"),
                     contract.get("terminationDate"), expiring,
                     cb.<Long>selectCase().when(identity, employee.get("id")).otherwise(cb.nullLiteral(Long.class)),
                     permitted(employee.get("employeeCode")),
                     permitted(name), permitted(departmentName),
-                    ContractDraftPolicy.editableVersion(cb, query, employee, contract, actor));
+                    ContractDraftPolicy.editableVersion(cb, query, employee, contract, actor, detail));
         }
     }
 }

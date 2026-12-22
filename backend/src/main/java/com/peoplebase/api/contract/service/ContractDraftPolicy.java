@@ -18,6 +18,7 @@ import java.time.LocalDate;
 final class ContractDraftPolicy {
     static final String CREATE = "contract.create";
     static final String UPDATE = "contract.update_draft";
+    static final String RENEW = "contract.renew";
 
     private ContractDraftPolicy() {}
 
@@ -63,11 +64,14 @@ final class ContractDraftPolicy {
     }
 
     static Expression<Long> editableVersion(CriteriaBuilder cb, CriteriaQuery<?> query, Root<Employee> employee,
-                                            Root<Contract> contract, Access actor) {
+                                            Root<Contract> contract, Access actor, boolean detail) {
         if (!actor.hasOrganization(UPDATE)) return cb.nullLiteral(Long.class);
+        var origin = cb.and(cb.isNull(contract.get("previousContract")), evidence(cb, query, contract, "CREATE"));
+        // Linked drafts need a fresh check of their source and chain on UI-19.
+        if (detail) origin = cb.or(origin, cb.and(cb.isNotNull(contract.get("previousContract")),
+                evidence(cb, query, contract, "RENEW")));
         var editable = cb.and(eligible(cb, employee), cb.equal(contract.get("status"), ContractStatus.DRAFT),
-                cb.isNull(contract.get("previousContract")), cb.isNull(contract.get("finalizedAt")),
-                evidence(cb, query, contract, "CREATE"), cb.not(evidence(cb, query, contract, "FINALIZE")));
+                origin, cb.isNull(contract.get("finalizedAt")), cb.not(evidence(cb, query, contract, "FINALIZE")));
         return cb.<Long>selectCase().when(editable, contract.get("version")).otherwise(cb.nullLiteral(Long.class));
     }
 

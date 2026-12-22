@@ -26,7 +26,15 @@ public final class ContractDraft {
         private static final Set<String> TERMS = Set.of("code", "type", "startDate", "endDate", "signedDate");
 
         public static Input parse(JsonNode body, boolean create) {
-            String key = create ? "employeeId" : "version";
+            return parse(body, create ? "employeeId" : "version");
+        }
+
+        public static Input renewal(JsonNode body) {
+            return parse(body, "sourceVersion");
+        }
+
+        private static Input parse(JsonNode body, String key) {
+            boolean create = key.equals("employeeId");
             if (!body.isObject() || body.propertyNames().stream().anyMatch(k -> !TERMS.contains(k) && !key.equals(k))) {
                 throw new BusinessRuleException("Chỉ được gửi các trường của bản nháp.");
             }

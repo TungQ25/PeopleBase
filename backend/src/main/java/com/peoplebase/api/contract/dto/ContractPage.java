@@ -1,5 +1,7 @@
 package com.peoplebase.api.contract.dto;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import com.peoplebase.api.contract.enums.ContractStatus;
 import com.peoplebase.api.contract.enums.ContractType;
 import jakarta.validation.constraints.*;
@@ -16,9 +18,16 @@ public record ContractPage(List<Item> items, long total, int page, int size, Loc
 
     public record Summary(long total, long active, long pending, long expiringSoon, long drafts) {}
     public record Department(Long id, String name) {}
+    public record Renewal(String sourceCode, LocalDate effectiveEnd, LocalDate suggestedStart,
+                          @JsonInclude(JsonInclude.Include.NON_NULL) Long sourceVersion) {}
+    public record Detail(@JsonUnwrapped Item item, @JsonInclude(JsonInclude.Include.NON_NULL) Renewal renewal) {}
     public record Item(long id, String code, ContractType type, ContractStatus status,
                        LocalDate signedDate, LocalDate startDate, LocalDate endDate, LocalDate terminationDate,
                        boolean expiringSoon, Long employeeId, String employeeCode, String employeeName, String department,
-                       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-                       Long draftVersion) {}
+                       @JsonInclude(JsonInclude.Include.NON_NULL) Long draftVersion) {
+        public Item withoutEdit() {
+            return new Item(id, code, type, status, signedDate, startDate, endDate, terminationDate,
+                    expiringSoon, employeeId, employeeCode, employeeName, department, null);
+        }
+    }
 }

@@ -3,5 +3,5 @@ package com.peoplebase.api;
 final class MigrationBaseline {
     private MigrationBaseline() {}
 
-    static final int COUNT = 60;
+    static final int COUNT = 61;
 }

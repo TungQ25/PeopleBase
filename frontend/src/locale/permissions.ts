@@ -49,6 +49,7 @@ const permissions = new Map(Object.entries({
   "attendance.void_manual_log_protected": "Hủy bản ghi chấm công thủ công cho đối tượng được bảo vệ",
   "contract.create": "Tạo hợp đồng nháp",
   "contract.update_draft": "Chỉnh sửa hợp đồng nháp",
+  "contract.renew": "Tạo bản nháp gia hạn hợp đồng",
   "contract.finalize": "Hoàn tất hợp đồng lao động",
   "contract.update": "Chỉnh sửa hợp đồng lao động",
   "contract.view": "Xem hợp đồng lao động",

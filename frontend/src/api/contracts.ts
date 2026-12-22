@@ -3,6 +3,7 @@ import { request } from "./client.ts";
 export interface Contract {
   id: number;
   draftVersion?: number;
+  renewal?: { sourceCode: string; effectiveEnd: string; suggestedStart: string; sourceVersion?: number };
   code: string;
   type: "PROBATION" | "FIXED_TERM" | "INDEFINITE_TERM";
   status: "DRAFT" | "PENDING_EFFECTIVE" | "ACTIVE" | "EXPIRED" | "TERMINATED" | "CANCELLED";
@@ -53,13 +54,14 @@ export function draftEmployees(query: string, signal: AbortSignal) {
 }
 
 type DraftTerms = Pick<Contract, "code" | "type" | "startDate" | "endDate" | "signedDate">;
-type DraftTarget = { employeeId: number } | { id: number; version: number };
+type DraftTarget = { employeeId: number } | { id: number; version: number } | { id: number; sourceVersion: number };
 
 export function saveDraft({ code, type, startDate, endDate, signedDate }: DraftTerms, target: DraftTarget) {
-  const editing = "id" in target;
-  const key = editing ? { version: target.version } : { employeeId: target.employeeId };
-  return request<{ id: number; version: number }>(editing ? "/api/contracts/" + target.id : "/api/contracts", {
-    method: editing ? "PATCH" : "POST",
+  const path = "id" in target ? "/api/contracts/" + target.id : "/api/contracts";
+  const key = "sourceVersion" in target ? { sourceVersion: target.sourceVersion }
+    : "version" in target ? { version: target.version } : { employeeId: target.employeeId };
+  return request<{ id: number; version: number }>("sourceVersion" in target ? path + "/renewals" : path, {
+    method: "version" in target ? "PATCH" : "POST",
     body: JSON.stringify({ ...key, code: code.trim(), type, startDate, endDate, signedDate }),
   });
 }

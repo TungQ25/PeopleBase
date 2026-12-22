@@ -45,6 +45,238 @@ class PeopleBaseApiTests extends ApiTestSupport {
         return jdbc.queryForObject("select current_date", LocalDate.class);
     }
 
+    private Map<String, Object> renewal(String code, int offset, long version) {
+        return new java.util.HashMap<>(Map.of("code", code, "type", "INDEFINITE_TERM",
+                "startDate", draftDay().plusDays(offset), "sourceVersion", version));
+    }
+
+    private String renewals(long id) {
+        return CONTRACTS + "/" + id + "/renewals";
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql"})
+    void renewalCreatesAndEditsOnlyTheSuccessorWithOneAuditPerChange() throws Exception {
+        var writer = accessToken(106);
+        var source = call(get(CONTRACTS + "/202"), writer, null, 200).required("renewal");
+        assertThat(source.required("suggestedStart").asString()).isEqualTo(draftDay().plusDays(31).toString());
+        assertThat(source.required("sourceVersion").asLong()).isZero();
+        var created = call(post(renewals(202)), writer, renewal("  HĐ/gia-01  ", 31, 0), 201);
+        long id = created.required("id").asLong();
+        String path = CONTRACTS + "/" + id;
+        var detail = call(get(path), writer, null, 200);
+        assertThat(detail.required("draftVersion").asLong()).isZero();
+        assertThat(detail.required("renewal").required("sourceCode").asString()).isEqualTo("DAY-30");
+        assertThat(detail.required("renewal").has("sourceVersion")).isFalse();
+        assertThat(call(get(CONTRACTS + "/202"), writer, null, 200).has("renewal")).isFalse();
+        call(get(MINE + "/" + id), accessToken(103), null, 404);
+        assertThat(call(get(MINE), accessToken(103), null, 200).toString()).doesNotContain("HĐ/gia-01");
+        call(patch(path), writer, Map.of("version", 0, "startDate", draftDay().plusDays(30)), 400);
+        call(patch(path), writer, Map.of("version", 0, "startDate", draftDay().plusDays(35), "code", "EDIT"), 200);
+        call(patch(path), writer, Map.of("version", 0, "code", "STALE"), 409);
+        assertThat(jdbc.queryForObject("""
+                select contract_code='EDIT' and status='DRAFT' and version=1 and employee_id=103
+                  and previous_contract_id=202 and contract_type='INDEFINITE_TERM' and start_date=current_date+35
+                  and signed_date is null and end_date is null and effective_period is null and finalized_at is null
+                  and finalized_by_id is null and termination_date is null and updated_by_id=106
+                from contracts where id=?
+                """, Boolean.class, id)).isTrue();
+        assertThat(jdbc.queryForList("""
+                select action from audit_logs where entity_type='Contract' and entity_id=? and actor_id=106
+                  and actor_username='member106' and occurred_at is not null and after_data->>'previous_contract_id'='202'
+                  and ((action='RENEW' and before_data is null and after_data->>'contract_code'='HĐ/gia-01')
+                    or (action='UPDATE_DRAFT' and before_data->>'contract_code'='HĐ/gia-01'
+                      and before_data->>'previous_contract_id'='202' and after_data->>'contract_code'='EDIT'))
+                order by id
+                """, String.class, id)).containsExactly("RENEW", "UPDATE_DRAFT");
+        assertThat(jdbc.queryForObject("select count(*) from audit_logs where entity_type='Contract' and entity_id=?",
+                Integer.class, id)).isEqualTo(2);
+        assertThat(jdbc.queryForList("select action from audit_logs where entity_type='Contract' and entity_id=202 order by id",
+                String.class)).containsExactly("CREATE", "FINALIZE");
+        call(post(renewals(202)), writer, renewal("SECOND", 33, 0), 409);
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql"})
+    void renewalUsesConfirmedTerminationAndAcceptsExpiredSourcesAndGaps() throws Exception {
+        var writer = accessToken(106);
+        var source = call(get(CONTRACTS + "/210"), writer, null, 200);
+        assertThat(source.required("endDate").asString()).isEqualTo(draftDay().plusDays(10).toString());
+        assertThat(source.required("renewal").required("effectiveEnd").asString()).isEqualTo(draftDay().minusDays(1).toString());
+        call(post(renewals(210)), writer, renewal("OVERLAP", -1, 0), 400);
+        var terms = renewal("EARLY-END", 0, 0);
+        terms.put("type", "PROBATION");
+        call(post(renewals(210)), writer, terms, 400);
+        terms.put("endDate", draftDay().plusDays(3));
+        call(post(renewals(210)), writer, terms, 201);
+        call(post(renewals(211)), writer, renewal("GAP", 7, 0), 201);
+        assertThat(jdbc.queryForObject("select start_date=current_date+7 from contracts where previous_contract_id=211",
+                Boolean.class)).isTrue();
+        call(post(renewals(201)), writer, renewal("BOUNDARY", 0, 0), 400);
+        call(post(renewals(201)), writer, renewal("NEXT-DAY", 1, 0), 201);
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql"})
+    void renewalRejectsClosedOpenEndedStaleAndForgedSourceRequests() throws Exception {
+        var writer = accessToken(106);
+        for (int id : new int[]{207, 208, 209, 212, 221, 222}) {
+            assertThat(call(get(CONTRACTS + "/" + id), writer, null, 200).has("renewal")).isFalse();
+            call(post(renewals(id)), writer, renewal("INVALID", 35, 0), 409);
+        }
+        var terms = renewal("INJECT", 1, 0);
+        for (String field : new String[]{"previousContractId", "employeeId", "version", "status", "finalizedAt",
+                "compensation", "effectivePeriod", "signedBy", "updatedById"}) {
+            terms.put(field, 103);
+            call(post(renewals(201)), writer, terms, 400);
+            terms.remove(field);
+        }
+        terms.remove("sourceVersion");
+        call(post(renewals(201)), writer, terms, 400);
+        call(post(renewals(224)), writer, renewal("STALE", 1, 0), 409);
+        var saved = call(post(renewals(224)), writer, renewal("NEW", 1, 3), 201);
+        assertThat(saved.required("version").asLong()).isZero();
+        String path = CONTRACTS + "/" + saved.required("id").asLong();
+        for (String field : new String[]{"employeeId", "previousContractId", "sourceVersion"}) {
+            call(patch(path), writer, Map.of("version", 0, field, 105), 400);
+        }
+        var ordinary = draft(101, "BYPASS");
+        ordinary.put("previousContractId", 201);
+        call(post(CONTRACTS), writer, ordinary, 400);
+        call(patch(CONTRACTS + "/209"), writer, Map.of("version", 0, "previousContractId", 201), 400);
+        call(post(renewals(201)), writer, renewal("VOID", 1, 0), 409);
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql"})
+    void renewalRequiresIndependentOrganizationGrantsAndRechecksOnEdit() throws Exception {
+        var terms = renewal("AUTH", 1, 0);
+        for (int id : new int[]{102, 103, 112}) call(post(renewals(201)), accessToken(id), terms, 403);
+        var writer = accessToken(106);
+        jdbc.update("delete from role_permissions where role_id=205 and permission_id=(select id from permissions where code='contract.update_draft')");
+        String path = CONTRACTS + "/" + call(post(renewals(201)), writer, terms, 201).required("id").asLong();
+        assertThat(call(get(path), writer, null, 200).has("draftVersion")).isFalse();
+        call(patch(path), writer, Map.of("version", 0, "code", "NO"), 403);
+        jdbc.update("update role_permissions set permission_id=(select id from permissions where code='contract.update_draft') where role_id=205");
+        entityManager.clear();
+        call(post(renewals(211)), writer, terms, 403);
+        jdbc.update("update account_roles set valid_to=now()-interval '1 minute' where account_id=106 and role_id=208");
+        jdbc.update("insert into role_permissions(role_id,permission_id) select 205,id from permissions where code='contract.create'");
+        entityManager.clear();
+        assertThat(call(get(CONTRACTS + "/211"), writer, null, 200).has("renewal")).isFalse();
+        call(post(renewals(211)), writer, terms, 403);
+        call(patch(path), writer, Map.of("version", 0, "code", "UPDATE-OK"), 200);
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql"})
+    void renewalChecksOwnerSelfAndProtectionAtSourceOldAndNewDates() throws Exception {
+        var writer = accessToken(106);
+        var owner = accessToken(accounts.findByUsernameIgnoreCase(OWNER).orElseThrow().getId());
+        for (int id : new int[]{204, 205, 206, 99999}) call(post(renewals(id)), writer, renewal("NO", 11, 0), 404);
+        call(post(renewals(204)), owner, renewal("OWNER", 11, 0), 201);
+        jdbc.update("update manager_assignments set effective_to=current_date where manager_id=105");
+        entityManager.clear();
+        call(post(renewals(205)), writer, renewal("FORMER", 11, 0), 404);
+        var id = call(post(renewals(223)), owner, renewal("HISTORIC", 1, 3), 201).required("id").asLong();
+        assertThat(call(get(CONTRACTS + "/" + id), writer, null, 200).has("draftVersion")).isFalse();
+        call(patch(CONTRACTS + "/" + id), writer, Map.of("version", 0, "code", "NO"), 409);
+        jdbc.update("update manager_assignments set effective_from=current_date+14, effective_to=null where manager_id=105");
+        entityManager.clear();
+        call(post(renewals(205)), writer, renewal("FUTURE", 14, 0), 404);
+        var next = call(post(renewals(205)), writer, renewal("VALID", 11, 0), 201).required("id").asLong();
+        call(patch(CONTRACTS + "/" + next), writer, Map.of("version", 0, "startDate", draftDay().plusDays(15)), 404);
+        jdbc.update("update manager_assignments set effective_from=current_date+11 where manager_id=105");
+        entityManager.clear();
+        call(patch(CONTRACTS + "/" + next), writer, Map.of("version", 0, "startDate", draftDay().plusDays(12)), 404);
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql"})
+    void renewalEnforcesLwdWithoutChangingWorkflowOrOpeningCoverage() throws Exception {
+        var writer = accessToken(106);
+        call(post(renewals(203)), writer, renewal("AFTER", 32, 0), 409);
+        var terms = renewal("LWD", 1, 3);
+        call(post(renewals(220)), writer, terms, 404);
+        terms.put("type", "FIXED_TERM");
+        terms.put("endDate", draftDay().plusDays(6));
+        call(post(renewals(220)), writer, terms, 404);
+        terms.put("endDate", draftDay().plusDays(5));
+        long id = call(post(renewals(220)), writer, terms, 201).required("id").asLong();
+        call(patch(CONTRACTS + "/" + id), writer, Map.of("version", 0, "endDate", draftDay().plusDays(6)), 404);
+        assertThat(jdbc.queryForObject("select status from workflow_requests where id=501", String.class)).isEqualTo("APPROVED");
+        assertThat(jdbc.queryForObject("select status from employees where id=107", String.class)).isEqualTo("ACTIVE");
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql"})
+    void renewalRejectsFinalizedSuccessorsInvalidChainsAndPreviouslyFinalizedDrafts() throws Exception {
+        var writer = accessToken(106);
+        var id = call(post(renewals(211)), writer, renewal("PENDING", 2, 0), 201).required("id").asLong();
+        jdbc.update("""
+                update contracts set status='PENDING_EFFECTIVE', signed_date=current_date, finalized_at=now(),
+                    finalized_by_id=updated_by_id where id=?
+                """, id);
+        call(post(renewals(211)), writer, renewal("BRANCH", 3, 0), 409);
+        jdbc.update("update contracts set status='DRAFT', finalized_at=null, finalized_by_id=null where id=?", id);
+        call(patch(CONTRACTS + "/" + id), writer, Map.of("version", 0, "code", "REPLACED"), 409);
+        var other = call(post(renewals(202)), writer, renewal("FIRST", 31, 0), 201).required("id").asLong();
+        jdbc.update("""
+                insert into contracts(contract_code,employee_id,contract_type,start_date,previous_contract_id,updated_by_id)
+                values ('LEGACY-BRANCH',103,'INDEFINITE_TERM',current_date+32,202,106)
+                """);
+        call(patch(CONTRACTS + "/" + other), writer, Map.of("version", 0, "code", "NO"), 409);
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql"})
+    void renewalAllowsLinearHistoryAndBlocksLegacyDescendantsOfAnUnfinalizedDraft() throws Exception {
+        var writer = accessToken(106);
+        var terms = renewal("GEN-2", 0, 0);
+        terms.put("type", "FIXED_TERM");
+        terms.put("endDate", draftDay().plusDays(7));
+        long second = call(post(renewals(211)), writer, terms, 201).required("id").asLong();
+        jdbc.update("""
+                update contracts set status='ACTIVE', signed_date=current_date, finalized_at=now(),
+                    finalized_by_id=updated_by_id, version=1 where id=?
+                """, second);
+        entityManager.clear();
+        call(post(renewals(second)), writer, renewal("STALE", 8, 0), 409);
+        long third = call(post(renewals(second)), writer, renewal("GEN-3", 8, 1), 201).required("id").asLong();
+        String path = CONTRACTS + "/" + third;
+        call(patch(path), writer, Map.of("version", 0, "code", "EDIT-GEN-3"), 200);
+        assertThat(jdbc.queryForObject("select previous_contract_id from contracts where id=?", Long.class, third))
+                .isEqualTo(second);
+        call(post(renewals(211)), writer, renewal("BRANCH-ROOT", 10, 0), 409);
+        jdbc.update("""
+                insert into contracts(contract_code,employee_id,contract_type,start_date,previous_contract_id,updated_by_id)
+                values ('BAD-TAIL',110,'INDEFINITE_TERM',current_date+20,?,106)
+                """, third);
+        assertThat(call(get(path), writer, null, 200).has("draftVersion")).isFalse();
+        call(patch(path), writer, Map.of("version", 1, "code", "NO"), 409);
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql"})
+    void renewalCannotInferEmployeeFromMaskedSourceOrUseSelfScopeForCreation() throws Exception {
+        var writer = accessToken(106);
+        jdbc.update("update account_roles set valid_to=now()-interval '1 minute' where account_id=106 and role_id=102");
+        entityManager.clear();
+        var source = call(get(CONTRACTS + "/202"), writer, null, 200);
+        assertThat(source.path("employeeId").isNull()).isTrue();
+        assertThat(source.has("renewal")).isFalse();
+        call(post(renewals(202)), writer, renewal("MASKED", 31, 0), 403);
+    }
+
     private Map<String, Object> draft(long employee, String code) {
         return new java.util.HashMap<>(Map.of("employeeId", employee, "code", code, "type", "FIXED_TERM",
                 "startDate", draftDay(), "endDate", draftDay().plusDays(5)));

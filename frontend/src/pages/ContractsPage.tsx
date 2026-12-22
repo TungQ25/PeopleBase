@@ -58,12 +58,17 @@ function Detail({ id }: { id: string }) {
   const location = useLocation();
   const navigate = useNavigate();
   const [editing, edit] = useState(new URLSearchParams(location.search).get("edit") === "1");
+  const [renewing, renew] = useState(false);
   return <>
     <PageHeader title={data?.code ?? "Chi tiết hợp đồng"} eyebrow={vi.navigation.contracts}
       action={<Link className="button button-secondary" to="/contracts">Về danh sách</Link>} />
     {location.state?.draftSaved && <Alert type="success">Đã lưu bản nháp.</Alert>}
     {state}
     {data && <>
+      {data.renewal?.sourceVersion != null && <>
+        <button className="button button-primary" onClick={() => renew(true)}>Gia hạn hợp đồng</button>
+        {renewing && <ContractDraftModal item={data} close={() => renew(false)} />}
+      </>}
       {canEdit(data) ? <button className="button button-primary" onClick={() => edit(true)}>Sửa bản nháp</button>
         : editing && <Alert type="warning">Không thể sửa hợp đồng này.</Alert>}
       {editing && canEdit(data) && <ContractDraftModal item={data} close={() => {
@@ -75,6 +80,7 @@ function Detail({ id }: { id: string }) {
           <dl>
             <div><dt>Loại hợp đồng</dt><dd>{types[data.type]}</dd></div>
             <div><dt>Trạng thái</dt><dd><Status item={data} /></dd></div>
+            {data.status === "DRAFT" && data.renewal && <div><dt>Hợp đồng nguồn</dt><dd>{data.renewal.sourceCode}</dd></div>}
             <div><dt>Ngày ký</dt><dd>{formatDate(data.signedDate)}</dd></div>
             <div><dt>Ngày bắt đầu</dt><dd>{formatDate(data.startDate)}</dd></div>
             <div><dt>Ngày kết thúc theo thỏa thuận</dt><dd>{data.endDate ? formatDate(data.endDate) : "Không xác định thời hạn"}</dd></div>

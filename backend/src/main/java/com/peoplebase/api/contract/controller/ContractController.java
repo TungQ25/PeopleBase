@@ -33,6 +33,12 @@ public class ContractController {
         return drafts.create(actor.getName(), ContractDraft.Input.parse(body, true));
     }
 
+    @PostMapping("/contracts/{id}/renewals")
+    @ResponseStatus(org.springframework.http.HttpStatus.CREATED)
+    public ContractDraft.Saved renew(@PathVariable long id, @RequestBody JsonNode body, Authentication actor) {
+        return drafts.renew(actor.getName(), id, ContractDraft.Input.renewal(body));
+    }
+
     @PatchMapping("/contracts/{id}")
     public ContractDraft.Saved update(@PathVariable long id, @RequestBody JsonNode body, Authentication actor) {
         return drafts.update(actor.getName(), id, ContractDraft.Input.parse(body, false));
@@ -66,7 +72,7 @@ public class ContractController {
     }
 
     @GetMapping("/contracts/{id}")
-    public ContractPage.Item detail(@PathVariable long id, Authentication actor) {
+    public ContractPage.Detail detail(@PathVariable long id, Authentication actor) {
         return contracts.detail(actor.getName(), id);
     }
 }
