@@ -1,0 +1,12 @@
+.account-role-manager h3 { margin: 0; font-size: 17px; }
+.account-role-history { list-style: none; padding: 0; margin: 0; display: grid; gap: 12px; }
+.account-role-history li { border: 1px solid var(--border); padding: 14px; border-radius: 9px; overflow-wrap: anywhere; }
+.role-history-heading { display: flex; justify-content: space-between; gap: 12px; }
+.role-history-heading span { font-size: 12px; color: var(--text-muted); }
+.account-role-history p { margin: 7px 0; font-size: 13px; }
+.role-reason { white-space: pre-wrap; overflow-wrap: anywhere; }
+.role-grant-form, .role-confirmation { display: grid; gap: 17px; }
+.role-confirmation p { margin: 0; }
+.role-date-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.role-date-fields label { min-width: 0; }
+@media (max-width: 560px) { .role-date-fields { grid-template-columns: 1fr; } }

@@ -18,6 +18,7 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
@@ -45,12 +46,14 @@ public class DepartmentController {
     }
 
     @PutMapping("/{id}")
-    public DepartmentResponse update(@PathVariable Long id, @Valid @RequestBody DepartmentUpdateRequest request, Authentication actor) {
-        return departmentService.update(id, request, actor.getName());
+    public DepartmentResponse update(@PathVariable Long id, @Valid @RequestBody DepartmentUpdateRequest request, Authentication actor,
+                                     @RequestHeader(value = "If-Match", required = false) String revision) {
+        return departmentService.update(id, request, actor.getName(), revision);
     }
 
     @PatchMapping("/{id}/status")
-    public DepartmentResponse updateStatus(@PathVariable Long id, @Valid @RequestBody ActiveStatusRequest request, Authentication actor) {
-        return departmentService.updateStatus(id, request.active(), actor.getName());
+    public DepartmentResponse updateStatus(@PathVariable Long id, @Valid @RequestBody ActiveStatusRequest request, Authentication actor,
+                                           @RequestHeader(value = "If-Match", required = false) String revision) {
+        return departmentService.updateStatus(id, request.active(), actor.getName(), revision);
     }
 }

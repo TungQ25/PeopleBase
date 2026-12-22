@@ -1,12 +1,15 @@
 import { request } from "./client.ts";
 import type {
   Account,
+  AccountDetail,
+  AccountDirectory,
+  AccountDirectoryQuery,
   AccountLifecycleAction,
   ActivationDelivery,
   AccessCatalog,
   DataScope,
   ManagementLevel,
-  PageResult,
+  EmployeeDirectory,
   RoleDefinition,
   RoleGrant,
   RoleGrantOptions,
@@ -57,9 +60,11 @@ export const departmentApi = {
   update: (
     id: number,
     payload: Pick<Department, "code" | "name" | "description">,
+    revision: string,
   ) =>
-    request<Department>(`/api/departments/${id}`, {
+    request<Department>(`/api/organization/departments/${id}`, {
       method: "PUT",
+      headers: { "If-Match": `"${revision}"` },
       body: JSON.stringify(payload),
     }),
   updateStatus: (id: number, active: boolean) =>
@@ -85,9 +90,11 @@ export const positionApi = {
   update: (
     id: number,
     payload: Pick<Position, "code" | "name" | "description" | "responsibilities">,
+    revision: string,
   ) =>
-    request<Position>(`/api/positions/${id}`, {
+    request<Position>(`/api/organization/positions/${id}`, {
       method: "PUT",
+      headers: { "If-Match": `"${revision}"` },
       body: JSON.stringify(payload),
     }),
   updateStatus: (id: number, active: boolean) =>
@@ -97,16 +104,29 @@ export const positionApi = {
     }),
 };
 
+export const organizationApi = {
+  createTeam: (departmentId: number, payload: {code: string; name: string; description: string | null}, revision: string) => request<{id:number;revision:string}>(`/api/organization/departments/${departmentId}/teams`,{method:"POST",headers:{"If-Match":`"${revision}"`},body:JSON.stringify(payload)}),
+  updateTeam: (departmentId: number, id: number, payload: {name: string; description: string | null}, revision: string) => request<{id:number;revision:string}>(`/api/organization/departments/${departmentId}/teams/${id}`,{method:"PUT",headers:{"If-Match":`"${revision}"`},body:JSON.stringify(payload)}),
+  deactivationCheck: (path: string) => request<import("../types").OrganizationDeactivationCheck>(`/api/organization${path}/deactivation-check`),
+  deactivate: (path: string, reason: string, revision: string) => request<{id:number;active:boolean;revision:string}>(`/api/organization${path}/deactivate`,{method:"POST",headers:{"If-Match":`"${revision}"`},body:JSON.stringify({reason,confirmed:true})}),
+  departments: () => request<import("../types").OrganizationDepartmentEntry[]>("/api/organization/departments"),
+  department: (id: number) => request<import("../types").OrganizationDepartmentDetail>(`/api/organization/departments/${id}`),
+  team: (departmentId: number, teamId: number) => request<import("../types").OrganizationTeamDetail>(`/api/organization/departments/${departmentId}/teams/${teamId}`),
+};
+
 export const employeeApi = {
-  list: (filters?: { departmentId?: number; status?: EmployeeStatus; search?: string; page?: number }) => {
+  list: (filters?: { departmentId?: number; teamId?: number; status?: EmployeeStatus; employeeTypeCode?: string; managementLevel?: ManagementLevel; search?: string; page?: number }) => {
     const params = new URLSearchParams();
     if (filters?.departmentId)
       params.set("departmentId", String(filters.departmentId));
+    if (filters?.teamId) params.set("teamId", String(filters.teamId));
+    if (filters?.employeeTypeCode) params.set("employeeTypeCode", filters.employeeTypeCode);
+    if (filters?.managementLevel) params.set("managementLevel", filters.managementLevel);
     if (filters?.status) params.set("status", filters.status);
     if (filters?.search) params.set("search", filters.search);
     if (filters?.page) params.set("page", String(filters.page));
     const query = params.toString();
-    return request<PageResult<Employee>>(`/api/employees${query ? `?${query}` : ""}`);
+    return request<EmployeeDirectory>(`/api/employees${query ? `?${query}` : ""}`);
   },
   get: (id: number) => request<Employee>(`/api/employees/${id}`),
   me: () => request<Employee>("/api/employees/me"),
@@ -121,7 +141,7 @@ export const employeeApi = {
       body: JSON.stringify(payload),
     }),
   update: (id: number, payload: EmployeeUpdatePayload) =>
-    request<Employee>(`/api/employees/${id}`, {
+    request<Employee | undefined>(`/api/employees/${id}`, {
       method: "PUT",
       body: JSON.stringify(payload),
     }),
@@ -130,18 +150,27 @@ export const employeeApi = {
     request<TeamOption[]>("/api/employees/teams?departmentId=" + departmentId),
   provision: (id: number) =>
     request<EmployeeCreationResponse>("/api/employees/" + id + "/account", { method: "POST" }),
-  confirmJoin: (id: number, payload: { actualJoinDate: string; reason?: string; evidenceAssetId?: number }) =>
+  confirmJoin: (id: number, payload: { version: number; actualJoinDate: string; reason?: string; evidenceAssetId?: number }) =>
     request<Employee>("/api/employees/" + id + "/confirm-join", { method: "POST", body: JSON.stringify(payload) }),
-  cancelOnboarding: (id: number, payload: { reason: string; evidenceAssetId: number }) =>
+  cancelOnboarding: (id: number, payload: { version: number; reason: string; evidenceAssetId: number }) =>
     request<Employee>("/api/employees/" + id + "/cancel-onboarding", { method: "POST", body: JSON.stringify(payload) }),
 };
 
 export const accountApi = {
   list: () => request<Account[]>("/api/accounts"),
-  lifecycle: (id: number, action: AccountLifecycleAction, reason: string) =>
-    request<Account>(`/api/accounts/${id}/lifecycle/${action}`, { method: "POST", body: JSON.stringify({ reason }) }),
-  resend: (id: number) =>
-    request<{ delivery: ActivationDelivery }>(`/api/accounts/${id}/resend-activation`, { method: "POST" }),
+  directory: (query: AccountDirectoryQuery) => {
+    const params = new URLSearchParams();
+    Object.entries(query).forEach(([key, value]) => { if (value !== undefined && value !== "") params.set(key, String(value)); });
+    return request<AccountDirectory>(`/api/accounts?${params}`);
+  },
+  detail: (id: number) => request<AccountDetail>(`/api/accounts/${id}`),
+  lifecycle: (id: number, action: AccountLifecycleAction, reason: string, version: number) =>
+    request<Account>(`/api/accounts/${id}/lifecycle/${action}`, { method: "POST", body: JSON.stringify({ reason, version }) }),
+  activationOptions: (id: number) => request<import("../types").ActivationOptions>(`/api/accounts/${id}/activation-options`),
+  passwordResetOptions: (id: number) => request<import("../types").ActivationOptions>(`/api/accounts/${id}/password-reset-options`),
+  resetPassword: (id: number, reason: string) => request<{delivery: ActivationDelivery}>(`/api/accounts/${id}/reset-password`, {method: "POST", body: JSON.stringify({reason})}),
+  resend: (id: number, reason?: string) =>
+    request<{ delivery: ActivationDelivery }>(`/api/accounts/${id}/resend-activation`, { method: "POST", body: JSON.stringify({ reason }) }),
 };
 
 export const accessApi = {

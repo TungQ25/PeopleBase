@@ -13,6 +13,8 @@ import org.springframework.data.repository.query.Param;
 public interface AttendanceLogRepository extends JpaRepository<AttendanceLog, Long> {
     List<AttendanceLog> findByEmployeeIdOrderByEventAtAscIdAsc(Long employeeId);
 
+    Optional<AttendanceLog> findByIdempotencyKey(String idempotencyKey);
+
     @Query("select r from AttendanceLogRevision r where r.logId=:log order by r.revisionNo")
     List<AttendanceLogRevision> findRevisions(@Param("log") Long logId);
 

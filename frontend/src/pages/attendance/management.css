@@ -1,0 +1,56 @@
+.am .ws-panel,
+.am-detail,
+.am section {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+.am .ws-panel {
+  margin-top: 16px;
+  padding: 20px;
+}
+.am-scroll {
+  overflow: auto;
+  max-width: 100%;
+}
+.am-scroll table {
+  width: 100%;
+  white-space: nowrap;
+}
+.am-line {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 12px 0;
+  border-bottom: 1px solid #e3e7f1;
+}
+.am-line span {
+  flex: 1;
+  min-width: min(100%, 220px);
+}
+.am-detail {
+  padding: 20px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.am-detail label {
+  display: grid;
+  gap: 6px;
+}
+.am-detail p,
+.am h3 {
+  margin: 0;
+}
+.am .ws-tools {
+  flex-wrap: wrap;
+}
+.am .ws-tools label,
+.am .ws-tools select {
+  min-width: 0;
+  max-width: 100%;
+}
+.am button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

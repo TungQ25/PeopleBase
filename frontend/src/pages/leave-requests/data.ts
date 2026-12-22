@@ -1,0 +1,85 @@
+export const types: Record<string, string> = {
+  ANNUAL_LEAVE: "Phép năm",
+  UNPAID_LEAVE: "Nghỉ không lương",
+  COMPENSATORY_LEAVE: "Nghỉ bù",
+};
+export const statuses: Record<string, string> = {
+  DRAFT: "Nháp",
+  PENDING: "Chờ duyệt",
+  PENDING_HR_APPROVAL: "Chờ nhân sự duyệt",
+  PENDING_MANAGER_APPROVAL: "Chờ quản lý duyệt",
+  APPROVED: "Đã duyệt",
+  CANCELLED: "Đã hủy",
+  REJECTED: "Đã từ chối",
+  PENDING_CANCELLATION_APPROVAL: "Chờ duyệt hủy",
+};
+export const units: Record<string, string> = {
+  MORNING_SHIFT: "Ca sáng",
+  AFTERNOON_SHIFT: "Ca chiều",
+  DAY: "Cả ngày",
+};
+export const operations: Record<string, string> = {
+  CREATE: "Tạo đơn",
+  DRAFT: "Lưu nháp",
+  EDIT: "Sửa đơn",
+  UPDATE: "Cập nhật",
+  SUBMIT: "Gửi đơn",
+  APPROVE: "Duyệt",
+  REJECT: "Từ chối",
+  REROUTE: "Đổi người duyệt",
+  WITHDRAW: "Rút đơn",
+  REQUEST_CANCEL: "Đề nghị hủy",
+};
+export type Shift = { date: string; unit: string; scheduledShiftId: number };
+export type Summary = {
+  id: number;
+  requestCode: string;
+  leaveType: string;
+  status: string;
+  version: number;
+  firstDate: string;
+  lastDate: string;
+  requestedDays: number;
+};
+export type Step = {
+  workflowId: number;
+  code: string;
+  assigned: number | null;
+  mine: boolean;
+  blocked: boolean;
+  reason: string;
+};
+export type Details = {
+  createdByMe: boolean;
+  steps: Step[];
+  decisions: {
+    workflowId: number;
+    decision: string;
+    decidedAt: string;
+    reason: string;
+  }[];
+  request: Summary;
+  reason: string;
+  shifts: Shift[];
+  effectiveShifts: Shift[];
+  events: {
+    operation: string;
+    workflowId: number;
+    recordedAt: string;
+    status: string;
+  }[];
+  cancellations: { id: number; status: string; version: number }[];
+  corrections: {
+    revision: number;
+    before: Shift;
+    after: Shift;
+    recordedAt: string;
+  }[];
+};
+export type Context = {
+  management?: boolean;
+  employee: number;
+  revision: number;
+  done: (text: string) => void;
+};
+export const path = (id: number) => "/api/leave/employees/" + id + "/requests";

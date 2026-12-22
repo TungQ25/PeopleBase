@@ -1,0 +1,35 @@
+package com.peoplebase.api.payroll.dto;
+
+import java.math.BigDecimal;
+import java.time.*;
+import java.util.*;
+import jakarta.validation.constraints.*;
+
+public final class PayrollPayslipDtos {
+    private PayrollPayslipDtos() {}
+    public record Version(long payslipId,long periodId,String periodCode,long employeeId,long runId,int runVersion,
+                          int snapshotVersion,String runStatus,boolean selected,boolean complete,
+                          LocalDate periodStart,LocalDate periodEnd,LocalDate originalDueDate,
+                          BigDecimal gross,BigDecimal deductions,BigDecimal net) {}
+    public record History(List<Version> items,Integer nextBeforeRunVersion) {}
+    public record Line(long id,String component,String direction,BigDecimal amount,long sourceReferenceId,
+                       String sourceKind,BigDecimal quantity,BigDecimal rate,BigDecimal multiplier,String formula) {}
+    public record Segment(LocalDate from,LocalDate toExclusive,int standardMinutes,int payableMinutes,BigDecimal amount) {}
+    public record Credit(LocalDate date,String slot,int standardMinutes,int payableMinutes,String reason) {}
+    public record Settlement(BigDecimal outstanding,String status) {}
+    public record Deductions(BigDecimal bhxh,BigDecimal bhyt,BigDecimal bhtn,BigDecimal pit) {}
+    public record Detail(Version version,String currency,Integer standardMinutes,int payableMinutes,List<Segment> salarySegments,
+                         List<Credit> workCredits,List<Line> items,Deductions confirmedDeductions,Settlement settlement) {}
+    public record Source(long referenceId,String kind,LocalDate workDate,Long assignmentId,Long contractId,Long compensationId,
+                         Long attendanceVersionId,Long leaveRequestId,Long overtimeDetailId,Long bonusProposalId,Integer bonusVersion,
+                         Long manualInputId,Integer deductionVersion) {}
+    public enum Operation { PUBLISH,REPLACE,WITHDRAW }
+    public record Publish(@NotNull UUID requestKey,@NotNull @PositiveOrZero Integer expectedRevision,@NotNull Operation operation,
+                          @NotBlank @Size(max=2000) String reason) implements PayrollRunDtos.Input {}
+    public record Document(long payslipId,int revision,String operation,String templateVersion,Instant recordedAt,Long actorId) {}
+    public record Publication(long periodId,long employeeId,int runVersion,Document document) {}
+    public record PublishedDocument(int revision,String templateVersion,Instant publishedAt) {}
+    public record PublishedPayslip(Version version,PublishedDocument document) {}
+    public record SelfHistory(List<PublishedPayslip> items,Long nextBeforeId) {}
+    public record SelfDetail(Detail payslip,PublishedDocument document) {}
+}

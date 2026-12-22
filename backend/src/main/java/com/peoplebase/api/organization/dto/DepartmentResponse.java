@@ -11,6 +11,8 @@ public record DepartmentResponse(
         boolean hrDepartment,
         LocalDateTime createdAt,
         LocalDateTime updatedAt,
-        boolean canUpdate
+        boolean canUpdate,
+        boolean canCreateEmployee,
+        String revision
 ) {
 }

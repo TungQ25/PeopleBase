@@ -1,0 +1,1469 @@
+{
+  "info": {
+    "name": "PeopleBase | API lab",
+    "description": "Use only with the disposable API database and api-fixture.sql. Run folders in order once per fresh database. Request names start with the expected HTTP status. Never export populated secrets.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "const base = pm.variables.get('baseUrl');",
+          "if (base !== 'http://127.0.0.1:18081' || !pm.environment.get('password')) {",
+          "    pm.execution.skipRequest();",
+          "    throw new Error('Select the disposable API lab environment and set its local password.');",
+          "}",
+          "pm.variables.set('passwordJson', JSON.stringify(pm.environment.get('password')));",
+          "pm.variables.set('today', new Date().toISOString().slice(0, 10));"
+        ]
+      }
+    },
+    {
+      "listen": "test",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "const expected = Number(pm.info.requestName.slice(0, 3));",
+          "pm.test('HTTP ' + expected, function () {",
+          "    pm.response.to.have.status(expected);",
+          "});",
+          "pm.test('Response contract and sensitive fields', function () {",
+          "    const raw = pm.response.text();",
+          "    if ([202, 204].includes(expected)) {",
+          "        if (raw !== '') throw new Error('Expected empty body');",
+          "        return;",
+          "    }",
+          "    if (!/^application\\/json\\b/i.test(pm.response.headers.get('Content-Type'))) throw new Error('Expected JSON');",
+          "    const result = pm.response.json();",
+          "    if (!result || typeof result !== 'object') throw new Error('Expected object or array');",
+          "    if (/\"(passwordHash|tokenVersion|cccd[^\"]*|secret|digest|stackTrace)\"\\s*:/i.test(raw) ||",
+          "        raw.includes(pm.environment.get('password'))) throw new Error('Sensitive response');",
+          "    if (expected >= 400 && (result.status !== expected || !result.error || !result.message ||",
+          "        !result.timestamp || !result.path || !result.fieldErrors || result.accessToken)) throw new Error('Invalid ApiError');",
+          "});"
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "1 | Authentication and self service",
+      "item": [
+        {
+          "name": "401 | No session",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/auth/me",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ]
+          }
+        },
+        {
+          "name": "400 | Missing username",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/auth/login",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "202 | Unknown reset recipient",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/auth/password/reset/request",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"absent\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "400 | Invalid link activate",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/auth/activate",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"token\": \"invalid\",\n  \"password\": {{passwordJson}}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "400 | Invalid link password/reset",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/auth/password/reset",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"token\": \"invalid\",\n  \"password\": {{passwordJson}}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "200 | Login member",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/auth/login",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"{{member}}\",\n  \"password\": {{passwordJson}}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.environment.unset('accessToken');",
+                  "pm.test('Issue bearer session', function () {",
+                  "    const data = pm.response.json();",
+                  "    if (pm.response.code !== 200 || !data.accessToken || data.tokenType !== 'Bearer' ||",
+                  "        !data.expiresAt || data.account.username !== pm.environment.get('member')) throw new Error('Invalid login');",
+                  "    pm.environment.set('accessToken', data.accessToken);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "200 | Read session",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/auth/me",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Member identity', () => { if (String(pm.response.json().accountId) !== pm.environment.get('memberId')) throw new Error('Wrong identity'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "400 | Reject short password",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/auth/change-password",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"currentPassword\": {{passwordJson}},\n  \"password\": \"short\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "200 | Read own profile",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/employees/me",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Capture profileVersion', function () {",
+                  "    const value = pm.response.json().version;",
+                  "    if (!Number.isInteger(value)) throw new Error('Missing numeric field');",
+                  "    pm.environment.set('profileVersion', String(value));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "200 | Update own contact",
+          "request": {
+            "method": "PUT",
+            "url": "{{baseUrl}}/api/employees/me",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"phone\": \"{{phone}}\",\n  \"address\": \"{{address}}\",\n  \"version\": {{profileVersion}}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "403 | No directory permissions",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/employees",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ]
+          }
+        },
+        {
+          "name": "403 | No policy administration",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/access/catalog",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ]
+          }
+        },
+        {
+          "name": "204 | Logout member",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/auth/logout",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ]
+          }
+        },
+        {
+          "name": "401 | Revoked session",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/auth/me",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.environment.unset('accessToken');"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "2 | Account and access administration",
+      "item": [
+        {
+          "name": "200 | Login owner",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/auth/login",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"{{owner}}\",\n  \"password\": {{passwordJson}}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.environment.unset('accessToken');",
+                  "pm.test('Issue bearer session', function () {",
+                  "    const data = pm.response.json();",
+                  "    if (pm.response.code !== 200 || !data.accessToken || data.tokenType !== 'Bearer' ||",
+                  "        !data.expiresAt || data.account.username !== pm.environment.get('owner')) throw new Error('Invalid login');",
+                  "    pm.environment.set('accessToken', data.accessToken);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "200 | Accounts",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/accounts",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ]
+          }
+        },
+        {
+          "name": "400 | Reject empty lock reason",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/accounts/{{targetId}}/lifecycle/LOCK",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "200 | Catalog",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/access/catalog",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ]
+          }
+        },
+        {
+          "name": "400 | Protect mandatory SELF",
+          "request": {
+            "method": "PUT",
+            "url": "{{baseUrl}}/api/access/levels/EMPLOYEE/permissions/employee.view_self",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"{{reason}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "201 | Create role",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/access/roles",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"{{sampleCode}}\",\n  \"name\": \"{{sampleName}}\",\n  \"scope\": \"ORGANIZATION\",\n  \"active\": true,\n  \"permissions\": [\n    \"role.view\"\n  ],\n  \"reason\": \"{{reason}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Capture roleId', function () {",
+                  "    const value = pm.response.json().id;",
+                  "    if (!Number.isInteger(value)) throw new Error('Missing numeric field');",
+                  "    pm.environment.set('roleId', String(value));",
+                  "});",
+                  "pm.test('Capture roleVersion', function () {",
+                  "    const value = pm.response.json().version;",
+                  "    if (!Number.isInteger(value)) throw new Error('Missing numeric field');",
+                  "    pm.environment.set('roleVersion', String(value));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "200 | Edit role",
+          "request": {
+            "method": "PUT",
+            "url": "{{baseUrl}}/api/access/roles/{{roleId}}",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"{{sampleCode}}\",\n  \"name\": \"{{sampleName}} updated\",\n  \"scope\": \"ORGANIZATION\",\n  \"active\": true,\n  \"permissions\": [\n    \"role.view\"\n  ],\n  \"reason\": \"{{reason}}\",\n  \"version\": {{roleVersion}}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "200 | Check grant options",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/access/accounts/{{targetId}}/grant-options",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ]
+          }
+        },
+        {
+          "name": "201 | Grant role",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/access/accounts/{{targetId}}/grants",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"roleId\": {{roleId}},\n  \"reason\": \"{{reason}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Capture grantId', function () {",
+                  "    const value = pm.response.json().id;",
+                  "    if (!Number.isInteger(value)) throw new Error('Missing numeric field');",
+                  "    pm.environment.set('grantId', String(value));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "200 | Show grant",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/access/accounts/{{targetId}}/grants",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Role assigned', () => { if (!pm.response.json().some(g => g.role === pm.environment.get('sampleCode'))) throw new Error('Missing grant'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "204 | Revoke role",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/access/accounts/{{targetId}}/grants/{{grantId}}/revoke",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"{{reason}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "3 | Organization",
+      "item": [
+        {
+          "name": "201 | Create departments",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/departments",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"{{sampleCode}}\",\n  \"name\": \"{{sampleName}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Capture departmentsId', function () {",
+                  "    const value = pm.response.json().id;",
+                  "    if (!Number.isInteger(value)) throw new Error('Missing numeric field');",
+                  "    pm.environment.set('departmentsId', String(value));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "409 | Duplicate departments",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/departments",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"{{sampleCode}}\",\n  \"name\": \"{{sampleName}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "200 | List departments",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/departments?active=true",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ]
+          }
+        },
+        {
+          "name": "200 | Edit departments",
+          "request": {
+            "method": "PUT",
+            "url": "{{baseUrl}}/api/departments/{{departmentsId}}",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"{{sampleCode}}\",\n  \"name\": \"{{sampleName}} revised\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "200 | Deactivate departments",
+          "request": {
+            "method": "PATCH",
+            "url": "{{baseUrl}}/api/departments/{{departmentsId}}/status",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"active\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "200 | Read saved departments",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/departments/{{departmentsId}}",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Inactive', () => { if (pm.response.json().active !== false) throw new Error('Still active'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "404 | Missing departments",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/departments/{{missingId}}",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ]
+          }
+        },
+        {
+          "name": "201 | Create positions",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/positions",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"{{sampleCode}}\",\n  \"name\": \"{{sampleName}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Capture positionsId', function () {",
+                  "    const value = pm.response.json().id;",
+                  "    if (!Number.isInteger(value)) throw new Error('Missing numeric field');",
+                  "    pm.environment.set('positionsId', String(value));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "409 | Duplicate positions",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/positions",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"{{sampleCode}}\",\n  \"name\": \"{{sampleName}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "200 | List positions",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/positions?active=true",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ]
+          }
+        },
+        {
+          "name": "200 | Edit positions",
+          "request": {
+            "method": "PUT",
+            "url": "{{baseUrl}}/api/positions/{{positionsId}}",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"{{sampleCode}}\",\n  \"name\": \"{{sampleName}} revised\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "200 | Deactivate positions",
+          "request": {
+            "method": "PATCH",
+            "url": "{{baseUrl}}/api/positions/{{positionsId}}/status",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"active\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "200 | Read saved positions",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/positions/{{positionsId}}",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Inactive', () => { if (pm.response.json().active !== false) throw new Error('Still active'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "404 | Missing positions",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/positions/{{missingId}}",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "4 | Employee onboarding",
+      "item": [
+        {
+          "name": "200 | Directory",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/employees?size=100",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ]
+          }
+        },
+        {
+          "name": "200 | Types",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/employees/types",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ]
+          }
+        },
+        {
+          "name": "200 | Teams",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/employees/teams?departmentId={{department}}",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ]
+          }
+        },
+        {
+          "name": "201 | Create intern",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/employees",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"firstName\": \"Postman\",\n  \"lastName\": \"Lab\",\n  \"dateOfBirth\": \"1990-01-01\",\n  \"gender\": \"OTHER\",\n  \"phone\": \"{{phone}}\",\n  \"address\": \"{{address}}\",\n  \"personalEmail\": \"lab@private.test\",\n  \"hireDate\": \"{{today}}\",\n  \"departmentId\": {{department}},\n  \"teamId\": {{team}},\n  \"positionId\": {{position}},\n  \"employeeTypeCode\": \"INTERN\",\n  \"cccdNumber\": \"synthetic-postman\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Capture employeeId', function () {",
+                  "    const value = pm.response.json().employee.id;",
+                  "    if (!Number.isInteger(value)) throw new Error('Missing numeric field');",
+                  "    pm.environment.set('employeeId', String(value));",
+                  "});",
+                  "pm.test('Capture employeeVersion', function () {",
+                  "    const value = pm.response.json().employee.version;",
+                  "    if (!Number.isInteger(value)) throw new Error('Missing numeric field');",
+                  "    pm.environment.set('employeeVersion', String(value));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "200 | Update profile",
+          "request": {
+            "method": "PUT",
+            "url": "{{baseUrl}}/api/employees/{{employeeId}}",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"firstName\": \"Postman\",\n  \"lastName\": \"Lab\",\n  \"dateOfBirth\": \"1990-01-01\",\n  \"gender\": \"OTHER\",\n  \"phone\": \"{{phone}}\",\n  \"address\": \"{{address}} revised\",\n  \"personalEmail\": \"lab@private.test\",\n  \"version\": {{employeeVersion}}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "200 | Provision account",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/employees/{{employeeId}}/account",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Capture pendingId', function () {",
+                  "    const value = pm.response.json().employee.accountId;",
+                  "    if (!Number.isInteger(value)) throw new Error('Missing numeric field');",
+                  "    pm.environment.set('pendingId', String(value));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "200 | Resend without SMTP",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/accounts/{{pendingId}}/resend-activation",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Mail disabled', () => { if (pm.response.json().delivery !== 'UNSENT') throw new Error('Unexpected delivery'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "200 | Confirm join",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/employees/{{employeeId}}/confirm-join",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"actualJoinDate\": \"{{today}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "409 | Reject cancellation after joining",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/employees/{{employeeId}}/cancel-onboarding",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"{{reason}}\",\n  \"evidenceAssetId\": 1\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "200 | Read active employee",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/employees/{{employeeId}}",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Active', () => { if (pm.response.json().status !== 'ACTIVE') throw new Error('Not active'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "204 | Logout owner",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/auth/logout",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.environment.unset('accessToken');"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

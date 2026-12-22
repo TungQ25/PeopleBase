@@ -16,6 +16,14 @@ export interface Account {
   lastLoginAt: string | null;
   lifecycleActions: AccountLifecycleAction[];
   canResendActivation: boolean;
+  canResetPassword: boolean;
+  navigationContext?: NavigationContext | null;
+  version: number;
+}
+
+export interface NavigationContext {
+  linkedEmployee: boolean;
+  personalWorkflowsSupported: boolean;
 }
 
 export interface LoginResponse {
@@ -25,6 +33,32 @@ export interface LoginResponse {
   account: Account;
 }
 
+export interface AccountDirectoryQuery {
+  search?: string;
+  accountType?: Account["accountType"] | "";
+  status?: AccountStatus | "";
+  managementLevel?: ManagementLevel | "";
+  role?: string;
+  departmentId?: string;
+  page: number;
+  size: number;
+}
+
+export interface AccountDirectory extends PageResult<Account> {
+  summary: { total: number; active: number; pendingActivation: number; locked: number; disabled: number };
+  filters: { roles: string[]; departments: { id: number; name: string }[] };
+}
+
+export interface AccountDetail {
+  account: Account;
+  employee: {
+    employeeId: number; employeeCode: string; fullName: string; employeeStatus: EmployeeStatus;
+    workEmail: string; department: { id: number; name: string } | null; managementLevel: ManagementLevel | null;
+  } | null;
+  effectivePermissions: EffectiveGrant[] | null;
+  canViewEmployee: boolean;
+}
+
 export interface Department {
   id: number;
   code: string;
@@ -32,7 +66,9 @@ export interface Department {
   description: string | null;
   active: boolean;
   hrDepartment: boolean;
+  canCreateEmployee: boolean;
   canUpdate: boolean;
+  revision: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -44,9 +80,18 @@ export interface Position {
   description: string | null;
   responsibilities: string | null;
   active: boolean;
+  revision: string;
   createdAt: string;
   updatedAt: string;
 }
+
+export interface OrganizationManager { state: "ASSIGNED" | "UNASSIGNED" | "NOT_AUTHORIZED"; employeeId: number | null; name: string | null }
+export interface OrganizationEmployee { id: number; code: string; name: string; position: string; managementLevel: string; status: string }
+export interface OrganizationTeam { id: number; code: string; name: string; description: string | null; active: boolean; departmentId: number; version: number; manager: OrganizationManager; employeeCount: number | null; revision: string; canUpdate: boolean }
+export interface OrganizationDepartmentEntry { department: Department; manager: OrganizationManager; employeeCount: number | null; teamCount: number }
+export interface OrganizationDepartmentDetail { department: Department; asOf: string; manager: OrganizationManager; employeeCount: number | null; teams: OrganizationTeam[]; employees: OrganizationEmployee[]; canCreateTeam: boolean }
+export interface OrganizationDeactivationCheck {kind: "DEPARTMENT" | "TEAM" | "POSITION"; id: number; name: string; active: boolean; revision: string; activeTeams: number; currentEmployees: number; futureEmployees: number; currentManagers: number; futureManagers: number; approvedChanges: number; allowed: boolean}
+export interface OrganizationTeamDetail { team: OrganizationTeam; asOf: string; employees: OrganizationEmployee[] }
 
 export type ManagementLevel = "EMPLOYEE" | "TEAM_MANAGER" | "DEPARTMENT_MANAGER" | "CEO";
 export type ReportingProfile = "HR_SPECIALIST";
@@ -68,7 +113,25 @@ interface ReportingManager {
   fullName: string;
 }
 
+export interface EmployeeDirectory extends PageResult<Pick<Employee,
+  "id" | "employeeCode" | "fullName" | "companyEmail" | "departmentName" | "teamId" | "teamName" | "positionName" |
+  "managementLevel" | "employeeTypeCode" | "employeeTypeName" | "status"> & { canEdit: boolean }> {
+  counts: Partial<Record<EmployeeStatus, number>>;
+  units: { departmentId: number; departmentName: string; teamId: number | null; teamName: string | null }[];
+  types: { code: string; name: string }[];
+  levels: ManagementLevel[];
+}
+
 export interface Employee extends EmployeePersonal {
+  businessDate: string;
+  profileVisible: boolean;
+  accountVisible: boolean;
+  canViewDepartment: boolean;
+  canViewTeam: boolean;
+  employeeTypeName: string;
+  assignmentFrom: string | null;
+  assignmentTo: string | null;
+  personalEmailEditable: boolean;
   actions: EmployeeAction[];
   id: number;
   employeeCode: string;
@@ -128,6 +191,7 @@ export interface EmployeeTypeOption {
 }
 
 export interface TeamOption {
+  canProvision: boolean;
   id: number;
   name: string;
 }
@@ -177,14 +241,20 @@ export interface RoleGrant {
   effectiveFrom: string;
   effectiveTo: string | null;
   reason: string;
+  scope: DataScope;
+  grantedBy: string;
+  revokedBy: string | null;
+  hrAppointmentId: number | null;
+  roleActive: boolean;
 }
 
 export interface RoleGrantOptions {
   canAssign: boolean;
-  roles: { id: number; name: string }[];
+  roles: { id: number; name: string; code: string; scope: DataScope }[];
   revocableGrantIds: number[];
 }
 
 export type AccountLifecycleAction = "LOCK" | "UNLOCK" | "DISABLE" | "REVOKE_SESSIONS";
 export type ActivationDelivery = "SENT" | "UNSENT" | "NOT_NEEDED";
+export interface ActivationOptions { eligible: boolean; destination: string | null; retryAt: string | null; serverTime: string }
 export interface PageResult<T> { items: T[]; total: number; page: number; size: number }
