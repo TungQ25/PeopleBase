@@ -20,10 +20,6 @@ public interface CompensatoryLeaveRepository extends Repository<CompensatoryLeav
                 l.previous_entry_no AS "previousEntryNo",
                 l.entry_kind AS "entryKind",
                 l.minutes AS "minutes",
-                l.delta_seconds AS "deltaSeconds",
-                l.remainder_before AS "remainderBefore",
-                l.remainder_after AS "remainderAfter",
-                l.leave_request_id AS "leaveRequestId",
                 l.available_before AS "availableBefore",
                 l.available_after AS "availableAfter",
                 l.posting_id AS "postingId",
@@ -52,10 +48,6 @@ public interface CompensatoryLeaveRepository extends Repository<CompensatoryLeav
                 l.previous_entry_no AS "previousEntryNo",
                 l.entry_kind AS "entryKind",
                 l.minutes AS "minutes",
-                l.delta_seconds AS "deltaSeconds",
-                l.remainder_before AS "remainderBefore",
-                l.remainder_after AS "remainderAfter",
-                l.leave_request_id AS "leaveRequestId",
                 l.available_before AS "availableBefore",
                 l.available_after AS "availableAfter",
                 l.posting_id AS "postingId",
@@ -84,10 +76,6 @@ public interface CompensatoryLeaveRepository extends Repository<CompensatoryLeav
         Long getPreviousEntryNo();
         String getEntryKind();
         Long getMinutes();
-        BigDecimal getDeltaSeconds();
-        BigDecimal getRemainderBefore();
-        BigDecimal getRemainderAfter();
-        Long getLeaveRequestId();
         Long getAvailableBefore();
         Long getAvailableAfter();
         Long getPostingId();

@@ -1,9 +1,0 @@
-.rs-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.rs-grid, .rs-columns { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit,minmax(min(100%,175px),1fr)); }
-.rs-columns { grid-template-columns: repeat(auto-fit,minmax(min(100%,340px),1fr)); }
-.rs-dates { background: var(--blue-soft); color: var(--blue-dark); padding: 16px; border-radius: 10px; margin-top: 20px; }
-.rs-dates strong { display: block; margin-top: 6px; }
-.rs-page .employee-table small { white-space: normal; overflow-wrap: anywhere; }
-.rs-command label { margin: 16px 0; }
-.rs-page .pc-source { margin-block: 16px; }
-.rs-page .rs-actions:not(.pc-filters *) { margin-top: 12px; }

@@ -10,7 +10,6 @@ public record PositionResponse(
         String responsibilities,
         boolean active,
         LocalDateTime createdAt,
-        LocalDateTime updatedAt,
-        String revision
+        LocalDateTime updatedAt
 ) {
 }

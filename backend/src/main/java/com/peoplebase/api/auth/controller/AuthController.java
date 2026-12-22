@@ -3,8 +3,6 @@ package com.peoplebase.api.auth.controller;
 import com.peoplebase.api.auth.dto.*;
 import com.peoplebase.api.auth.security.JwtTokenService;
 import com.peoplebase.api.auth.security.JwtTokenService.TokenIdentity;
-import com.peoplebase.api.auth.security.AuthenticationRequestGate;
-import com.peoplebase.api.auth.security.ForgotPasswordDispatcher;
 import com.peoplebase.api.auth.service.AccountProvisioningService;
 import com.peoplebase.api.auth.service.AccountService;
 import com.peoplebase.api.common.exception.UnauthorizedException;
@@ -24,12 +22,9 @@ public class AuthController {
     private final AccountService accounts;
     private final AccountProvisioningService provisioning;
     private final JwtTokenService tokens;
-    private final AuthenticationRequestGate rateGate;
-    private final ForgotPasswordDispatcher forgotDispatcher;
 
     @PostMapping("/login")
     public LoginResponse login(@Valid @RequestBody LoginRequest request) {
-        rateGate.login(request.username());
         var account = accounts.authenticate(request.username(), request.password());
         var token = tokens.issue(account);
         return new LoginResponse(token.value(), "Bearer", token.expiresAt(), accounts.getCurrentAccount(account.getUsername()));
@@ -61,7 +56,7 @@ public class AuthController {
     @PostMapping("/password/reset/request")
     @ResponseStatus(HttpStatus.ACCEPTED)
     public void requestReset(@Valid @RequestBody ResetRequest request) {
-        forgotDispatcher.submit(request.username());
+        provisioning.requestPasswordReset(request.username());
     }
 
     @PostMapping("/password/reset")

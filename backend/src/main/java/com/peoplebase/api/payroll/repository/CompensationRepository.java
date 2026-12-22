@@ -14,7 +14,6 @@ import org.springframework.data.repository.query.Param;
 /** Exact V11 Core readers; no capture/calculation/approval or settlement writer. */
 public interface CompensationRepository extends Repository<CompensationAssignment, Long> {
     Optional<CompensationAssignment> findById(Long id);
-    boolean existsByIdAndEmployeeId(Long id, Long employeeId);
 
     @Query("select c from CompensationAssignment c where c.employeeId=:employee and c.componentCode=:component and c.effectiveFrom<=:date and (c.effectiveTo is null or :date<c.effectiveTo)")
     Optional<CompensationAssignment> findEffectiveAt(@Param("employee") Long employeeId, @Param("component") String componentCode, @Param("date") LocalDate date);
