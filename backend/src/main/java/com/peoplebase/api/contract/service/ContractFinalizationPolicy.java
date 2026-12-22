@@ -22,16 +22,21 @@ class ContractFinalizationPolicy {
     static final String FINALIZE = "contract.finalize";
     private final EntityManager em;
     private final JdbcTemplate sql;
+    private final ContractHistory history;
 
     static boolean authorized(Access actor) {
         // AuthorizationService only retains HR_MANAGER bound to the actor's current HR Head appointment.
         return actor.hasOrganization("contract.view") && actor.hasOrganization(FINALIZE)
-                && (actor.owner() || actor.roles().contains(AuthorizationService.HR_MANAGER));
+                && headOrOwner(actor);
+    }
+
+    static boolean headOrOwner(Access actor) {
+        return actor.owner() || actor.roles().contains(AuthorizationService.HR_MANAGER);
     }
 
     // Shared by the read-only preview and the command after acquiring the employee and source locks.
-    Finalization preview(Contract draft, Renewal renewal, LocalDate today) {
-        String blocker = blocker(draft, renewal, today);
+    Finalization preview(Contract draft, Renewal renewal, LocalDate today, ContractHistory.State state) {
+        String blocker = blocker(draft, renewal, today, state);
         if (blocker != null) return new Finalization(null, null, today, blocker);
         ContractStatus status = today.isBefore(draft.getStartDate()) ? ContractStatus.PENDING_EFFECTIVE
                 : draft.getEndDate() != null && today.isAfter(draft.getEndDate()) ? ContractStatus.EXPIRED
@@ -39,13 +44,13 @@ class ContractFinalizationPolicy {
         return new Finalization(draft.getVersion(), status, today, null);
     }
 
-    private String blocker(Contract draft, Renewal renewal, LocalDate today) {
+    private String blocker(Contract draft, Renewal renewal, LocalDate today, ContractHistory.State state) {
         var start = draft.getStartDate();
         var end = draft.getEndDate();
         var employee = draft.getEmployee();
         String code = draft.getContractCode();
         if (draft.getStatus() != ContractStatus.DRAFT || draft.getFinalizedAt() != null
-                || draft.getFinalizedBy() != null || !originalDraft(draft.getId())) {
+                || draft.getFinalizedBy() != null || !ContractHistory.draft(state)) {
             return "Không đủ chứng cứ về lịch sử bản nháp để chốt.";
         }
         if (draft.getSignedDate() == null) return "Bổ sung ngày ký trước khi chốt hợp đồng.";
@@ -67,20 +72,8 @@ class ContractFinalizationPolicy {
                 """, Boolean.class, employee.getId(), draft.getId(), start, end))) {
             return "Thời hạn trùng với hợp đồng đã chốt, tính cả ngày đầu và ngày cuối.";
         }
-        if (payrollUsed(draft)) return "Thời hạn liên quan đến nguồn lương đã sử dụng hoặc kỳ đã khóa. Cần đối soát trước khi chốt.";
+        if (history.payrollUsed(draft.getId(), start, end)) return "Thời hạn liên quan đến nguồn lương đã sử dụng hoặc kỳ đã khóa. Cần đối soát trước khi chốt.";
         return null;
-    }
-
-    private boolean originalDraft(long id) {
-        return Boolean.TRUE.equals(sql.queryForObject("""
-                select exists(select from contracts c join audit_logs a on a.entity_type='Contract' and a.entity_id=c.id
-                    where c.id=? and a.actor_id is not null and a.before_data is null and a.after_data->>'status'='DRAFT'
-                    and a.after_data->>'employee_id'=c.employee_id::text
-                    and a.action=case when c.previous_contract_id is null then 'CREATE' else 'RENEW' end
-                    and (a.after_data->>'previous_contract_id') is not distinct from c.previous_contract_id::text)
-                and not exists(select from audit_logs where entity_type='Contract' and entity_id=? and action='FINALIZE')
-                and not exists(select from contracts where previous_contract_id=?)
-                """, Boolean.class, id, id, id));
     }
 
     private boolean eligible(Employee employee, LocalDate start, LocalDate end, LocalDate today) {
@@ -97,16 +90,5 @@ class ContractFinalizationPolicy {
                     where r.target_employee_id=? and w.status in ('APPROVED','COMPLETED')
                     and r.approved_last_working_date=?)
                 """, Boolean.class, employee.getId(), end));
-    }
-
-    private boolean payrollUsed(Contract draft) {
-        // PayrollContractStore resolves by period even when no typed reference to this draft exists.
-        return Boolean.TRUE.equals(sql.queryForObject("""
-                select exists(select from payroll_periods p where p.period_span && daterange(?,?,'[]')
-                    and (p.status<>'OPEN' or p.input_lock_history_unknown or p.first_input_locked_at is not null
-                        or exists(select from payroll_source_snapshots s where s.period_id=p.id)))
-                or exists(select from compensation_assignments where contract_id=?)
-                or exists(select from payroll_source_references where contract_id=?)
-                """, Boolean.class, draft.getStartDate(), draft.getEndDate(), draft.getId(), draft.getId()));
     }
 }

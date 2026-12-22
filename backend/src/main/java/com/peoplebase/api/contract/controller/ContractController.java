@@ -41,15 +41,25 @@ public class ContractController {
         return drafts.finalizeContract(actor, id, ContractDraft.Input.parse(body, false).version());
     }
 
+    @PostMapping("/contracts/{id}/return-to-draft")
+    public ContractDraft.Saved returnToDraft(@PathVariable long id, @RequestBody JsonNode body, Authentication actor) {
+        return drafts.returnToDraft(actor, id, ContractDraft.Decision.parse(body));
+    }
+
+    @PostMapping("/contracts/{id}/cancel")
+    public ContractDraft.Saved cancel(@PathVariable long id, @RequestBody JsonNode body, Authentication actor) {
+        return drafts.cancel(actor, id, ContractDraft.Decision.parse(body));
+    }
+
     @PostMapping("/contracts/{id}/renewals")
     @ResponseStatus(org.springframework.http.HttpStatus.CREATED)
     public ContractDraft.Saved renew(@PathVariable long id, @RequestBody JsonNode body, Authentication actor) {
-        return drafts.renew(actor.getName(), id, ContractDraft.Input.renewal(body));
+        return drafts.renew(actor, id, ContractDraft.Input.renewal(body));
     }
 
     @PatchMapping("/contracts/{id}")
     public ContractDraft.Saved update(@PathVariable long id, @RequestBody JsonNode body, Authentication actor) {
-        return drafts.update(actor.getName(), id, ContractDraft.Input.parse(body, false));
+        return drafts.update(actor, id, ContractDraft.Input.parse(body, false));
     }
 
     @GetMapping("/contracts/me")

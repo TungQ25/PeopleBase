@@ -71,7 +71,9 @@ final class ContractDraftPolicy {
         if (detail) origin = cb.or(origin, cb.and(cb.isNotNull(contract.get("previousContract")),
                 evidence(cb, query, contract, "RENEW")));
         var editable = cb.and(eligible(cb, employee), cb.equal(contract.get("status"), ContractStatus.DRAFT),
-                origin, cb.isNull(contract.get("finalizedAt")), cb.not(evidence(cb, query, contract, "FINALIZE")));
+                origin, cb.isNull(contract.get("finalizedAt")));
+        // Only detail replays the full audit chain before exposing a returned draft for editing.
+        if (!detail) editable = cb.and(editable, cb.not(evidence(cb, query, contract, "FINALIZE")));
         return cb.<Long>selectCase().when(editable, contract.get("version")).otherwise(cb.nullLiteral(Long.class));
     }
 

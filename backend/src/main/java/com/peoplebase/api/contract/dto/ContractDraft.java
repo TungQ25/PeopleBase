@@ -21,6 +21,25 @@ public final class ContractDraft {
     public record People(List<Person> items, long total, int page, int size) {}
     public record Saved(long id, long version) {}
 
+    public record Decision(long version, String reason) {
+        public static Decision parse(JsonNode body) {
+            if (!body.isObject() || !body.propertyNames().equals(Set.of("version", "reason", "confirmed"))
+                    || !body.path("confirmed").isBoolean() || !body.path("confirmed").asBoolean()) {
+                throw new BusinessRuleException("Cần phiên bản, lý do và xác nhận thao tác.");
+            }
+            var value = body.path("version");
+            if (!value.isIntegralNumber() || !value.canConvertToLong() || value.asLong() < 0) {
+                throw invalid("version", "Thiếu phiên bản hợp đồng hợp lệ.");
+            }
+            var raw = body.path("reason");
+            String reason = raw.isString() ? raw.asString().strip() : "";
+            if (reason.isBlank() || reason.indexOf(0) >= 0 || reason.length() > 2000) {
+                throw invalid("reason", "Nhập lý do từ 1 đến 2.000 ký tự.");
+            }
+            return new Decision(value.asLong(), reason);
+        }
+    }
+
     // A PATCH distinguishes omission (retain the value) from null (clear an optional date).
     public record Input(Long employeeId, Long version, JsonNode body) {
         private static final Set<String> TERMS = Set.of("code", "type", "startDate", "endDate", "signedDate");

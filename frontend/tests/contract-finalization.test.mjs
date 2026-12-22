@@ -1,6 +1,36 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { finalizeContract } from "../src/api/contracts.ts";
+import { decideContract, finalizeContract } from "../src/api/contracts.ts";
+
+test("return and cancel send only version, trimmed reason and confirmation", async t => {
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, { method, body }) => {
+    requests.push([new URL(url).pathname, method, JSON.parse(body)]);
+    return Response.json({ id: 208, version: 1 });
+  });
+  for (const command of ["return-to-draft", "cancel"]) {
+    await decideContract(208, command, 0, "  Sai thời hạn  ");
+  }
+  const data = { version: 0, reason: "Sai thời hạn", confirmed: true };
+  assert.deepEqual(requests, [
+    ["/api/contracts/208/return-to-draft", "POST", data],
+    ["/api/contracts/208/cancel", "POST", data],
+  ]);
+});
+
+test("return and cancel do not retry stale versions or lost responses", async t => {
+  for (const command of ["return-to-draft", "cancel"]) {
+    for (const status of [409, 0]) {
+      const fetch = t.mock.method(globalThis, "fetch", async () => {
+        if (status === 0) throw new TypeError();
+        return Response.json({}, { status });
+      });
+      await assert.rejects(decideContract(208, command, 1, "Sai thời hạn"), { status });
+      assert.equal(fetch.mock.callCount(), 1);
+      fetch.mock.restore();
+    }
+  }
+});
 
 test("finalize sends only the expected version, including zero, and returns the server decision", async t => {
   const receipt = { id: 301, version: 1, status: "ACTIVE" };

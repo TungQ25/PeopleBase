@@ -45,6 +45,282 @@ class PeopleBaseApiTests extends ApiTestSupport {
         return jdbc.queryForObject("select current_date", LocalDate.class);
     }
 
+    private static final String BACK = "/return-to-draft";
+    private static final String CANCEL = "/cancel";
+
+    private Map<String,Object> decide(long version) {
+        return Map.of("version", version, "reason", "  Sai thời hạn  ", "confirmed", true);
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql",
+            "/api-contract-finalize.sql", "/api-contract-decisions.sql"})
+    void cancelRequiresExplicitDecisionAndDoesNotReuseCodeOrRequireEmployment() throws Exception {
+        var specialist = accessToken(106);
+        var path = CONTRACTS + "/310";
+        var detail = call(get(path), specialist, null, 200);
+        assertThat(detail.required("actions").required("cancelVersion").asLong()).isZero();
+        for (var body : new Object[]{INITIAL, Map.of("version",0,"confirmed",true),
+                Map.of("reason","ok","confirmed",true), Map.of("version",0,"reason"," ","confirmed",true),
+                Map.of("version",0,"reason","x".repeat(2001),"confirmed",true),
+                Map.of("version",0,"reason","ok","confirmed",false),
+                Map.of("version",0,"reason","ok","confirmed",true,"status","ACTIVE")}) {
+            call(post(path + CANCEL), specialist, body, 400);
+        }
+        call(post(path + CANCEL), specialist, decide(1), 409);
+        call(post(path + CANCEL), specialist, decide(0), 200);
+        call(post(path + CANCEL), specialist, decide(1), 409);
+        call(post(CONTRACTS + "/311" + CANCEL), specialist, decide(0), 200);
+        call(patch(path), specialist, Map.of("version",1,"code","NEW"), 409);
+        call(post(finish(310)), accessToken(105), Map.of("version",1), 409);
+        assertThat(jdbc.queryForObject("""
+                select status='CANCELLED' and cancelled_at is not null and cancelled_by_id=106 and version=1
+                and cancellation_reason='Sai thời hạn' and finalized_at is null and effective_period is null
+                from contracts where id=310
+                """, Boolean.class)).isTrue();
+        assertThat(jdbc.queryForObject("select status from employees where id=114", String.class)).isEqualTo("RESIGNED");
+        call(post(renewals(210)), specialist, renewal("FIN-310", 2, 0), 409);
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql",
+            "/api-contract-finalize.sql", "/api-contract-decisions.sql"})
+    void restrictDecisionsByScopeAppointmentCurrentAndHistoricalProtection() throws Exception {
+        var head = accessToken(105);
+        var author = accessToken(106);
+        var owner = accessToken(accounts.findByUsernameIgnoreCase(OWNER).orElseThrow().getId());
+        for (var op : new String[]{BACK,CANCEL}) {
+            var path = CONTRACTS + "/208" + op;
+            call(post(path), accessToken(102), decide(0), 403);
+            call(post(path), author, decide(0), 403);
+            for (int id : new int[]{319,320}) call(post(CONTRACTS + "/" + id + op), head, decide(0), 404);
+        }
+        call(post(CONTRACTS + "/319" + CANCEL), owner, decide(0), 200);
+        jdbc.update("update employee_assignments set effective_to=current_date where employee_id=104");
+        jdbc.update("""
+                insert into contracts(id,contract_code,employee_id,contract_type,start_date,updated_by_id)
+                values(390,'PAST-CEO',104,'INDEFINITE_TERM',current_date-5,106)
+                """);
+        entityManager.clear();
+        call(post(CONTRACTS + "/390" + CANCEL), head, decide(0), 404);
+        jdbc.update("update roles set default_scope='SELF' where id=211");
+        entityManager.clear();
+        call(post(CONTRACTS + "/208" + BACK), head, decide(0), 403);
+        jdbc.update("update roles set default_scope='ORGANIZATION' where id=211");
+        jdbc.update("update account_roles set valid_to=now()-interval '1 hour' where account_id=105 and role_id=212");
+        entityManager.clear();
+        call(post(CONTRACTS + "/208" + CANCEL), head, decide(0), 403);
+        jdbc.update("update manager_assignments set effective_to=current_date where manager_id=105");
+        entityManager.clear();
+        call(post(CONTRACTS + "/208" + BACK), head, decide(0), 403);
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql",
+            "/api-contract-finalize.sql", "/api-contract-decisions.sql"})
+    void rejectEffectiveClosedMissingOrContradictoryHistoryAndDependentSuccessors() throws Exception {
+        var head = accessToken(105);
+        jdbc.update("""
+                insert into contracts(id,contract_code,employee_id,contract_type,start_date,signed_date,updated_by_id)
+                values (380,'DUE',108,'INDEFINITE_TERM',current_date,current_date,106)
+                """);
+        jdbc.update("""
+                update contracts set status='PENDING_EFFECTIVE',finalized_at=now(),finalized_by_id=105 where id=380
+                """);
+        jdbc.update("""
+                insert into contracts(id,contract_code,employee_id,contract_type,start_date,signed_date,updated_by_id)
+                values(381,'OVERDUE',102,'INDEFINITE_TERM',current_date-1,current_date-2,106)
+                """);
+        jdbc.update("update contracts set status='PENDING_EFFECTIVE',finalized_at=now(),finalized_by_id=105 where id=381");
+        jdbc.update("""
+                insert into contracts(contract_code,employee_id,contract_type,start_date,previous_contract_id,updated_by_id)
+                values ('DEPENDENT',101,'INDEFINITE_TERM',current_date+12,208,106)
+                """);
+        for (int id : new int[]{201,208,210,211,212,380,381}) {
+            for (String op : new String[]{BACK,CANCEL}) call(post(CONTRACTS + "/" + id + op), head, decide(0), 409);
+        }
+        call(post(CONTRACTS + "/301" + BACK), head, decide(0), 409);
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql",
+            "/api-contract-finalize.sql", "/api-contract-decisions.sql"})
+    void cancelPendingHidesSelfWithoutDiscardingEvidenceOrReconcilingResignation() throws Exception {
+        var head = accessToken(105);
+        var path = CONTRACTS + "/307";
+        call(post(finish(307)), head, INITIAL, 200);
+        call(get(MINE + "/307"), accessToken(103), null, 200);
+        call(post(path + CANCEL), accessToken(106), decide(1), 403);
+        call(post(path + CANCEL), head, decide(1), 200);
+        assertThat(call(get(path),head,null,200).required("status").asString()).isEqualTo("CANCELLED");
+        call(get(MINE + "/307"), accessToken(103), null, 404);
+        assertThat(jdbc.queryForObject("""
+                select finalized_at is not null and finalized_by_id=105 and cancelled_by_id=105
+                and effective_period is null and version=2 from contracts where id=307
+                """,Boolean.class)).isTrue();
+        call(post(CONTRACTS + "/313" + CANCEL), accessToken(106), decide(0), 200);
+        assertThat(jdbc.queryForObject("select status from workflow_requests where id=501",String.class)).isEqualTo("APPROVED");
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql",
+            "/api-contract-finalize.sql", "/api-contract-decisions.sql"})
+    void replaceOnlyTerminalVerifiedCancelledSuccessors() throws Exception {
+        var author = accessToken(106);
+        var first = call(post(renewals(210)),author,renewal("FIRST-CANCEL",1,0),201).required("id").asLong();
+        call(post(CONTRACTS + "/" + first + CANCEL),author,decide(0),200);
+        call(post(renewals(first)),author,renewal("VOID-SOURCE",3,1),409);
+        var next = call(post(renewals(210)),author,renewal("SECOND-CANCEL",2,0),201).required("id").asLong();
+        call(post(CONTRACTS + "/" + next + CANCEL),author,decide(0),200);
+        assertThat(call(get(CONTRACTS + "/210"),author,null,200).has("renewal")).isTrue();
+        jdbc.update("""
+                insert into contracts(contract_code,employee_id,contract_type,start_date,previous_contract_id,updated_by_id)
+                values ('DEPENDENT',109,'INDEFINITE_TERM',current_date+12,?,106)
+                """,first);
+        call(post(renewals(210)),author,renewal("UNSAFE",1,0),409);
+        assertThat(jdbc.queryForObject("""
+                select count(*) from contracts where previous_contract_id=210 and status='CANCELLED'
+                """, Long.class)).isEqualTo(2);
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql",
+            "/api-contract-finalize.sql", "/api-contract-decisions.sql"})
+    void returnEditAndFinalizeAgainKeepsIdentityAndEveryEvent() throws Exception {
+        var head = accessToken(105);
+        var author = accessToken(106);
+        var self = accessToken(103);
+        var path = CONTRACTS + "/307";
+        var originalZone = jdbc.queryForObject("show time zone", String.class);
+        jdbc.execute("set local time zone 'Pacific/Honolulu'");
+        assertThat(jdbc.queryForObject("""
+                select a.after_data->>'created_at' <> to_jsonb(c)->>'created_at'
+                  and (a.after_data->>'created_at')::timestamptz=c.created_at
+                from contracts c join audit_logs a on a.entity_id=c.id and a.entity_type='Contract'
+                where c.id=307 and a.action='CREATE'
+                """, Boolean.class)).isTrue();
+        call(post(finish(307)), head, INITIAL, 200);
+        jdbc.queryForObject("select set_config('TimeZone', ?, true)", String.class, originalZone);
+        call(get(MINE + "/307"), self, null, 200);
+        call(post(path + BACK), head, INITIAL, 400);
+        call(post(path + BACK), head, decide(0), 409);
+        call(post(path + BACK), head, decide(1), 200);
+        call(get(MINE + "/307"), self, null, 404);
+        var returned = call(get(path),author,null,200);
+        assertThat(returned.required("actions").required("codeLocked").asBoolean()).isTrue();
+        assertThat(returned.required("draftVersion").asLong()).isEqualTo(2);
+        assertThat(jdbc.queryForObject("""
+                select status='DRAFT' and finalized_at is null and finalized_by_id is null
+                and effective_period is null from contracts where id=307
+                """, Boolean.class)).isTrue();
+        call(post(path + CANCEL),author,decide(2),403);
+        call(patch(path),author,Map.of("version",2,"code","NO"),409);
+        for (var key : new String[]{"previousContractId","employeeId","finalizedAt","status"}) {
+            call(patch(path),author,Map.of("version",2,key,201),400);
+        }
+        call(patch(path),author,Map.of("version",2,"startDate",draftDay().plusDays(30)),200);
+        call(post(finish(307)),head,Map.of("version",3),409);
+        call(patch(path),author,Map.of("version",3,"startDate",draftDay().plusDays(32),
+                "endDate",draftDay().plusDays(44),"type","PROBATION","signedDate",draftDay()),200);
+        call(post(finish(307)),head,Map.of("version",4),200);
+        call(get(MINE + "/307"),self,null,200);
+        call(post(path + BACK),head,decide(5),200);
+        call(post(path + CANCEL),head,decide(6),200);
+        assertThat(jdbc.queryForList("""
+                select action from audit_logs where entity_type='Contract' and entity_id=307 order by id
+                """,String.class)).containsExactly("CREATE","FINALIZE","RETURN_TO_DRAFT","UPDATE_DRAFT",
+                "UPDATE_DRAFT","FINALIZE","RETURN_TO_DRAFT","CANCEL");
+        assertThat(jdbc.queryForObject("""
+                select count(*) from audit_logs a join audit_logs r on r.entity_type='ContractReturnReason' and r.entity_id=a.id
+                where a.entity_type='Contract' and a.action='RETURN_TO_DRAFT' and a.entity_id=307 and a.actor_id=105
+                  and a.before_data->>'status'='PENDING_EFFECTIVE' and a.after_data->>'status'='DRAFT'
+                  and r.actor_id=a.actor_id and r.reason='Sai thời hạn' and r.action='RECORD_REASON'
+                """,Long.class)).isEqualTo(2);
+        assertThat(jdbc.queryForObject("""
+                select contract_code='FIN-307' and employee_id=103 and version=7 and status='CANCELLED'
+                from contracts where id=307
+                """,Boolean.class)).isTrue();
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql",
+            "/api-contract-finalize.sql", "/api-contract-decisions.sql"})
+    void returnedRenewalReservesTheSlotUntilCancelledEvenForOwner() throws Exception {
+        var author = accessToken(106);
+        var owner = accessToken(accounts.findByUsernameIgnoreCase(OWNER).orElseThrow().getId());
+        var terms = renewal("KEPT", 1, 0);
+        terms.put("signedDate",draftDay());
+        long id = call(post(renewals(210)),author,terms,201).required("id").asLong();
+        call(post(finish(id)),owner,INITIAL,200);
+        call(post(CONTRACTS + "/" + id + BACK),owner,decide(1),200);
+        call(post(renewals(210)),author,renewal("COMPETING",2,0),409);
+        call(patch(CONTRACTS + "/" + id),author,Map.of("version",2,"startDate",draftDay().minusDays(1)),400);
+        call(post(CONTRACTS + "/" + id + CANCEL),owner,decide(2),200);
+        call(post(renewals(210)),author,renewal("REPLACEMENT",2,0),201);
+        assertThat(jdbc.queryForObject("select previous_contract_id from contracts where id=?",Long.class,id)).isEqualTo(210);
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql",
+            "/api-contract-finalize.sql", "/api-contract-decisions.sql"})
+    void refinalizationChecksNewLastDayAndKeepsApprovedRequest() throws Exception {
+        var head = accessToken(105);
+        call(post(finish(307)),head,INITIAL,200);
+        call(post(CONTRACTS + "/307" + BACK),head,decide(1),200);
+        jdbc.update("""
+                insert into workflow_requests(id,request_code,request_type,requester_id,target_employee_id,reason)
+                values (503,'RETURN-LWD','RESIGNATION',103,103,'API fixture')
+                """);
+        jdbc.update("""
+                insert into resignation_requests(request_id,target_employee_id,proposed_last_working_date,approved_last_working_date)
+                values (503,103,current_date+40,current_date+40)
+                """);
+        jdbc.update("""
+                update workflow_requests set status='APPROVED',submitted_at=now(),routing_snapshot='{}',decided_at=now(),
+                    effective_date=current_date+41 where id=503
+                """);
+        call(post(finish(307)),head,Map.of("version",2),409);
+        call(post(CONTRACTS + "/307" + CANCEL),head,decide(2),200);
+        assertThat(jdbc.queryForObject("select status from workflow_requests where id=503",String.class)).isEqualTo("APPROVED");
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql",
+            "/api-contract-finalize.sql", "/api-contract-decisions.sql","/api-contract-payroll.sql"})
+    void payrollResolverDropsPendingOnReturnAndCancelAndRechecksSnapshots() throws Exception {
+        var head = accessToken(105);
+        var locked = payrollContracts.resolve(601,108);
+        var empty = payrollContracts.resolve(602,108);
+        call(post(finish(302)),head,INITIAL,200);
+        assertThat(payrollContracts.resolve(602,108).get(1).result().name()).isEqualTo("PENDING_EFFECTIVE");
+        call(post(CONTRACTS + "/302" + BACK),head,decide(1),200);
+        assertThat(payrollContracts.resolve(602,108)).isEqualTo(empty);
+        call(post(finish(302)),head,Map.of("version",2),200);
+        call(post(CONTRACTS + "/302" + CANCEL),head,decide(3),200);
+        assertThat(payrollContracts.resolve(602,108)).isEqualTo(empty);
+        call(post(finish(304)),head,INITIAL,200);
+        call(post(CONTRACTS + "/304" + BACK),head,decide(1),200);
+        call(post(finish(322)),head,INITIAL,200);
+        jdbc.update("""
+                insert into payroll_source_snapshots(id,period_id,version_no,policy_id,work_credit_policy_id,
+                    overtime_basis_policy_id,prepared_by_id) values (602,602,1,601,601,601,106)
+                """);
+        for (var op : new String[]{BACK,CANCEL}) call(post(CONTRACTS + "/322" + op),head,decide(1),409);
+        call(post(finish(304)),head,Map.of("version",2),409);
+        call(post(CONTRACTS + "/304" + CANCEL),head,decide(2),409);
+        call(patch(CONTRACTS + "/304"),accessToken(106),Map.of("version",2,"type","PROBATION"),409);
+        assertThat(payrollContracts.resolve(601,108)).isEqualTo(locked);
+    }
+
     private String finish(long id) {
         return CONTRACTS + "/" + id + "/finalize";
     }

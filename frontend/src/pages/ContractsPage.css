@@ -33,17 +33,19 @@
 .contract-draft .finalize-check { display: flex; align-items: flex-start; gap: 10px; }
 .finalize-check input[type="checkbox"] { flex: none; width: 18px; height: 18px; margin: 2px 0; }
 .contract-draft .contract-panels { margin: 0; }
-.contract-draft .contract-panels dl { margin: 0; }
+.contract-draft .contract-panels dl { margin: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.contract-draft .contract-period { grid-column: 1 / -1; }
+.contract-draft textarea { display: block; width: 100%; min-width: 0; resize: vertical; margin-top: 6px; }
 .contract-panels { grid-template-columns: repeat(auto-fit, minmax(min(100%, 25rem), 1fr)); }
 .contract-panels dt, .contracts-page td small { color: #54627b; font-size: var(--font-caption); }
 .contract-panels dd { margin: 5px 0 0; overflow-wrap: anywhere; }
 .contracts-page table { min-width: 830px; }
 .contracts-page td { overflow-wrap: anywhere; max-width: 18rem; }
 .contracts-page td small, .contracts-page .contract-warning { display: block; margin-top: 3px; }
-.contracts-page .contract-ACTIVE { background: #e5f7ee; color: #146446; }
-.contracts-page .contract-PENDING_EFFECTIVE { background: #fff3d8; color: #834900; }
+:is(.contracts-page, .contract-draft) .contract-ACTIVE { background: #e5f7ee; color: #146446; }
+:is(.contracts-page, .contract-draft) .contract-PENDING_EFFECTIVE { background: #fff3d8; color: #834900; }
 .contracts-page small.contract-warning { color: #914e05; }
-.contracts-page .contract-TERMINATED, .contracts-page .contract-CANCELLED { color: #91343f; background: #fff0f2; }
+.contracts-page .contract-TERMINATED, :is(.contracts-page, .contract-draft) .contract-CANCELLED { color: #91343f; background: #fff0f2; }
 .personal-contracts .panel-heading { align-items: center; flex-wrap: wrap; }
 .personal-contracts .panel-heading h2 { margin: 0; }
 .personal-current .panel-heading { padding: 0; }

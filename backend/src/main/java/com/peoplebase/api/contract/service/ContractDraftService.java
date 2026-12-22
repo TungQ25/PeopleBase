@@ -13,6 +13,7 @@ import com.peoplebase.api.contract.dto.ContractDraft.*;
 import com.peoplebase.api.contract.dto.ContractPage.Renewal;
 import com.peoplebase.api.contract.dto.ContractPage.Finalized;
 import com.peoplebase.api.contract.entity.Contract;
+import com.peoplebase.api.contract.enums.ContractStatus;
 import com.peoplebase.api.contract.repository.ContractRepository;
 import com.peoplebase.api.employee.entity.Employee;
 import com.peoplebase.api.employee.service.EmployeeIdentityService;
@@ -36,6 +37,8 @@ import java.util.Objects;
 
 import static com.peoplebase.api.contract.service.ContractDraftPolicy.*;
 import static com.peoplebase.api.contract.service.ContractFinalizationPolicy.FINALIZE;
+import static com.peoplebase.api.contract.service.ContractHistory.CANCEL;
+import static com.peoplebase.api.contract.service.ContractHistory.RETURN;
 
 @Service
 @RequiredArgsConstructor
@@ -48,6 +51,7 @@ public class ContractDraftService {
     private final EntityManager em;
     private final JdbcTemplate sql;
     private final Clock clock;
+    private final ContractHistory history;
 
     private Access access(String username, String permission) {
         var actor = auth.access(username).withoutSelfGrants();
@@ -116,12 +120,14 @@ public class ContractDraftService {
     }
 
     @Transactional
-    public Saved renew(String username, long sourceId, Input input) {
+    public Saved renew(Authentication session, long sourceId, Input input) {
+        String username = session.getName();
         var initial = access(username, RENEW);
         var selected = queries.detail(username, sourceId).item();
         if (selected.employeeId() == null) throw missing();
         long employeeId = selected.employeeId();
         var actor = lock(username, initial, employeeId, sourceId, RENEW);
+        checkSession(session, actor);
         // Re-read eligibility, visibility, version and any committed successor after waiting.
         var current = queries.detail(username, sourceId);
         var offer = current.renewal();
@@ -135,7 +141,9 @@ public class ContractDraftService {
         requireEligible(actor, true, employeeId, terms);
         draft.setEmployee(em.getReference(Employee.class, employeeId));
         draft.setPreviousContract(em.getReference(Contract.class, sourceId));
-        return save(draft, terms, actor, username, RENEW);
+        var saved = save(draft, terms, actor, username, RENEW);
+        checkSession(session, actor);
+        return saved;
     }
 
     private static void checkStart(Terms terms, Renewal offer) {
@@ -146,33 +154,111 @@ public class ContractDraftService {
     }
 
     @Transactional
-    public Saved update(String username, long id, Input input) {
+    public Saved update(Authentication session, long id, Input input) {
+        String username = session.getName();
         var initial = access(username, UPDATE);
-        // Do not take LIFE or contract locks on an invisible target.
-        queries.detail(username, id);
-        var employeeId = sql.query("select employee_id from contracts where id=?", (r,n) -> r.getLong(1), id)
-                .stream().findFirst().orElseThrow(ContractDraftService::missing);
+        var employeeId = visibleEmployee(username, id);
         var actor = lock(username, initial, employeeId, id, UPDATE);
+        checkSession(session, actor);
         // Reuse H03 visibility, including the original start date and immutable FINALIZE evidence.
         var detail = queries.detail(username, id);
         if (!input.version().equals(detail.item().draftVersion())) throw stale();
         var contract = contracts.findById(id).orElseThrow(ContractDraftService::missing);
         if (!employeeId.equals(contract.getEmployee().getId()) || !input.version().equals(contract.getVersion())) throw stale();
         var terms = input.terms(contract);
+        boolean returned = detail.actions() != null && detail.actions().codeLocked();
+        if (returned && (!contract.getContractCode().equals(terms.code())
+                || history.payrollUsed(id, terms.startDate(), terms.endDate()))) throw stale();
         if (contract.getPreviousContract() != null) checkStart(terms, detail.renewal());
         requireEligible(actor, false, employeeId, terms);
         if (terms.equals(new Terms(contract.getContractCode(), contract.getContractType(), contract.getStartDate(),
                 contract.getEndDate(), contract.getSignedDate()))) return new Saved(id, contract.getVersion());
-        return save(contract, terms, actor, username, UPDATE);
+        long cursor = returned ? history.lastEvent(id) : 0;
+        var saved = save(contract, terms, actor, username, UPDATE);
+        if (returned) history.verify(contract, cursor, actor.accountId(), input.version(),
+                ContractStatus.DRAFT, "UPDATE_DRAFT", null);
+        checkSession(session, actor);
+        return saved;
+    }
+
+    @Transactional
+    public Saved returnToDraft(Authentication session, long id, Decision decision) {
+        return transition(session, id, decision, RETURN);
+    }
+
+    @Transactional
+    public Saved cancel(Authentication session, long id, Decision decision) {
+        return transition(session, id, decision, CANCEL);
+    }
+
+    private Saved transition(Authentication session, long id, Decision decision, String permission) {
+        String username = session.getName();
+        var initial = access(username, permission);
+        boolean cancel = CANCEL.equals(permission);
+        if (!ContractHistory.allowed(initial, permission, cancel)) throw AuthorizationService.denied();
+        var employee = visibleEmployee(username, id);
+        var actor = lock(username, initial, employee, id, permission);
+        checkSession(session, actor);
+        var detail = queries.detail(username, id);
+        var actions = detail.actions();
+        var contract = contracts.findById(id).orElseThrow(ContractDraftService::missing);
+        if (contract.getStatus() != ContractStatus.DRAFT && contract.getStatus() != ContractStatus.PENDING_EFFECTIVE) {
+            throw stale();
+        }
+        boolean original = history.inspect(id) == ContractHistory.State.ORIGINAL;
+        if (!ContractHistory.allowed(actor, permission, original)) throw AuthorizationService.denied();
+        if (actions == null || !employee.equals(contract.getEmployee().getId())
+                || !Objects.equals(decision.version(), cancel ? actions.cancelVersion() : actions.returnVersion())
+                || contract.getVersion() != decision.version()) throw stale();
+
+        long cursor = history.lastEvent(id);
+        var account = em.getReference(UserAccount.class, actor.accountId());
+        var before = contract.getStatus();
+        contract.setUpdatedBy(account);
+        if (cancel) {
+            contract.setStatus(ContractStatus.CANCELLED);
+            contract.setCancelledBy(account);
+            contract.setCancellationReason(decision.reason());
+            contract.setCancelledAt(clock.instant());
+        } else {
+            contract.setStatus(ContractStatus.DRAFT);
+            contract.setFinalizedBy(null);
+            contract.setFinalizedAt(null);
+        }
+        flushTransition(contract);
+        if (!cancel) history.attachReason(id, cursor, actor.accountId(), decision.reason());
+        history.verify(contract, cursor, actor.accountId(), decision.version(), before,
+                cancel ? "CANCEL" : "RETURN_TO_DRAFT", cancel ? decision.reason() : null);
+        if (history.inspect(id) != (cancel ? ContractHistory.State.CANCELLED : ContractHistory.State.RETURNED)) {
+            throw stale();
+        }
+        checkSession(session, actor);
+        var live = access(username, permission);
+        if (!ContractHistory.allowed(live, permission, original)) throw AuthorizationService.denied();
+        if (!live.accountId().equals(actor.accountId()) || !live.date().equals(actor.date())) throw stale();
+        return new Saved(id, contract.getVersion());
+    }
+
+    private Long visibleEmployee(String username, long id) {
+        // Apply H03 scope before acquiring locks. The identity projection can be masked.
+        queries.detail(username, id);
+        return sql.query("select employee_id from contracts where id=?", (r,n) -> r.getLong(1), id)
+                .stream().findFirst().orElseThrow(ContractDraftService::missing);
+    }
+
+    private void flushTransition(Contract contract) {
+        try {
+            contracts.saveAndFlush(contract);
+        } catch (OptimisticLockingFailureException | DataIntegrityViolationException conflict) {
+            throw stale();
+        }
     }
 
     @Transactional
     public Finalized finalizeContract(Authentication session, long id, long version) {
         String username = session.getName();
         var initial = access(username, FINALIZE);
-        queries.detail(username, id);
-        var employee = sql.query("select employee_id from contracts where id=?", (r,n) -> r.getLong(1), id)
-                .stream().findFirst().orElseThrow(ContractDraftService::missing);
+        var employee = visibleEmployee(username, id);
         var actor = lock(username, initial, employee, id, FINALIZE);
         checkSession(session, actor);
         var detail = queries.detail(username, id);
@@ -188,24 +274,13 @@ public class ContractDraftService {
         }
         recheckFinalizer(username, actor);
         var account = em.getReference(UserAccount.class, actor.accountId());
+        long cursor = history.lastEvent(id);
         draft.setFinalizedBy(account);
         draft.setUpdatedBy(account);
         draft.setFinalizedAt(clock.instant());
         draft.setStatus(preview.expectedStatus());
-        try {
-            contracts.saveAndFlush(draft);
-        } catch (OptimisticLockingFailureException | DataIntegrityViolationException conflict) {
-            throw new ConflictException("Không thể chốt hợp đồng. Kiểm tra phiên bản, thời hạn và tải lại.");
-        }
-        // Fail closed even when an audit trigger silently omits an insert.
-        if (draft.getVersion() != version + 1 || !Boolean.TRUE.equals(sql.queryForObject("""
-                select count(*)=1 and bool_and(a.actor_id=c.finalized_by_id and c.finalized_by_id=?
-                    and a.before_data->>'status'='DRAFT' and a.after_data->>'status'=c.status
-                    and a.after_data->>'finalized_at' is not null and c.version=?
-                    and c.effective_period=daterange(c.start_date,c.end_date,'[]'))
-                from contracts c join audit_logs a on a.entity_type='Contract' and a.entity_id=c.id
-                where c.id=? and a.action='FINALIZE'
-                """, Boolean.class, actor.accountId(), version + 1, id))) throw stale();
+        flushTransition(draft);
+        history.verify(draft, cursor, actor.accountId(), version, ContractStatus.DRAFT, "FINALIZE", null);
         checkSession(session, actor);
         recheckFinalizer(username, actor);
         return new Finalized(id, draft.getVersion(), draft.getStatus());
@@ -247,22 +322,29 @@ public class ContractDraftService {
                 select g.id from account_roles g join roles r on r.id=g.role_id
                 where g.account_id=? order by g.id for share of g,r
                 """, initial.accountId());
-        if (FINALIZE.equals(permission)) {
+        if (contract != null) {
             sql.queryForList("select id from contracts where employee_id=? order by id for update", employee);
-            // Payroll also locks the policy owner first. Keep period locks scoped to the proposed span.
+            // All source and successor periods, under the same owner lock as the payroll writer.
             sql.queryForList("""
-                    select p.id from payroll_periods p join contracts c on c.id=?
-                    where p.period_span && daterange(c.start_date,c.end_date,'[]')
+                    select p.id from payroll_periods p where exists(select from contracts c
+                        where c.employee_id=? and p.period_span && daterange(c.start_date,c.end_date,'[]'))
                     order by p.id for share of p
-                    """, contract);
-        } else if (contract != null) sql.queryForList("""
-                select id from contracts where id=? or id=(select previous_contract_id from contracts where id=?)
-                order by id for update
-                """, contract, contract);
+                    """, employee);
+        }
         // Discard the preflight authorization snapshot after any lock wait.
         em.clear();
+        if (RETURN.equals(permission) || CANCEL.equals(permission)) {
+            // Stabilize approved exits, including a pending exception after LWD. Removing a never-effective
+            // contract does not require re-eligibility for hiring and never resolves the resignation itself.
+            sql.queryForList("""
+                    select r.approved_last_working_date from resignation_requests r
+                    join workflow_requests w on w.id=r.request_id
+                    where r.target_employee_id=? and w.status in ('APPROVED','COMPLETED')
+                    order by w.id for share of r,w
+                    """, employee);
+        }
         var actor = access(username, permission);
-        if (!day.equals(actor.date()) || !initial.accountId().equals(actor.accountId())
+        if (!initial.date().equals(actor.date()) || !day.equals(actor.date()) || !initial.accountId().equals(actor.accountId())
                 || !Objects.equals(initial.employeeId(), actor.employeeId())) throw stale();
         return actor;
     }

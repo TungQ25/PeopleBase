@@ -38,6 +38,7 @@ public class ContractQuery {
     private final EmployeeIdentityService calendar;
     private final ContractRenewalPolicy renewals;
     private final ContractFinalizationPolicy finalization;
+    private final ContractHistory history;
     private final Clock clock;
 
     private record Scope(Access actor, Specification<Employee> targets, Specification<Employee> identities) {}
@@ -182,21 +183,29 @@ public class ContractQuery {
         var scope = scope(username);
         var item = readItem(scope, id, true);
         if (item == null) throw unavailable();
-        boolean finalizer = ContractFinalizationPolicy.authorized(scope.actor);
-        if (item.status() == ContractStatus.DRAFT && (item.draftVersion() != null || finalizer)) {
-            var draft = em.find(Contract.class, id);
-            var source = draft.getPreviousContract();
-            var offer = source == null || readItem(scope, source.getId(), false) == null ? null
-                    : renewals.offer(source, id, scope.actor.date());
-            if (source != null && offer == null) item = item.withoutEdit();
-            var preview = finalizer ? finalization.preview(draft, offer, scope.actor.date()) : null;
-            return new Detail(item, offer, preview);
+        Actions actions = null;
+        if (item.status() == ContractStatus.DRAFT || item.status() == ContractStatus.PENDING_EFFECTIVE) {
+            var contract = em.find(Contract.class, id);
+            var state = history.inspect(id);
+            actions = history.actions(contract, state, scope.actor);
+            if (item.status() == ContractStatus.DRAFT) {
+                boolean finalizer = ContractFinalizationPolicy.authorized(scope.actor);
+                var source = contract.getPreviousContract();
+                var offer = source == null || item.draftVersion() == null && !finalizer
+                        || readItem(scope, source.getId(), false) == null ? null
+                        : renewals.offer(source, id, scope.actor.date());
+                if (!ContractHistory.draft(state) || source != null && offer == null
+                        || state == ContractHistory.State.RETURNED
+                        && history.payrollUsed(id, contract.getStartDate(), contract.getEndDate())) item = item.withoutEdit();
+                var preview = finalizer ? finalization.preview(contract, offer, scope.actor.date(), state) : null;
+                return new Detail(item, offer, preview, actions);
+            }
         }
         if (item.status() != ContractStatus.DRAFT && item.employeeId() != null
                 && ContractDraftPolicy.canCreate(scope.actor) && scope.actor.hasOrganization(ContractDraftPolicy.RENEW)) {
-            return new Detail(item, renewals.offer(em.find(Contract.class, id), null, scope.actor.date()), null);
+            return new Detail(item, renewals.offer(em.find(Contract.class, id), null, scope.actor.date()), null, actions);
         }
-        return new Detail(item, null, null);
+        return new Detail(item, null, null, actions);
     }
 
     private Item readItem(Scope scope, long id, boolean detail) {

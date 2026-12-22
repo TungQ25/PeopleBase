@@ -108,7 +108,9 @@ export default function ContractDraftModal({ item, close }: { item?: Contract; c
       </div>}
       <fieldset className="form-grid" disabled={pending || blocked}>
         <label className={item ? undefined : "field-full"}>Số hợp đồng *
-          <input name="code" required defaultValue={renewing ? "" : item?.code} placeholder="Nhập số hợp đồng duy nhất" /></label>
+          <input name="code" required readOnly={item?.actions?.codeLocked} defaultValue={renewing ? "" : item?.code}
+            placeholder="Nhập số hợp đồng duy nhất" />
+          {item?.actions?.codeLocked && <small>Số hợp đồng đã khóa từ lần chốt đầu tiên.</small>}</label>
         {item && <label>Nhân viên<input disabled value={item.employeeName ? item.employeeName + " · " + item.employeeCode : "—"} /></label>}
         <label>Loại hợp đồng *<select name="type" value={type} onChange={event => {
           setType(event.target.value as Contract["type"]);

@@ -5,6 +5,7 @@ type FinalizedStatus = "PENDING_EFFECTIVE" | "ACTIVE" | "EXPIRED";
 export interface Contract {
   id: number;
   draftVersion?: number;
+  actions?: { returnVersion: number | null; cancelVersion: number | null; codeLocked: boolean };
   finalization?: {
     version: number | null;
     expectedStatus: FinalizedStatus | null;
@@ -48,6 +49,12 @@ export function contractDetail(id: string, signal: AbortSignal) {
 export function finalizeContract(id: number, version: number) {
   return request<{ id: number; version: number; status: FinalizedStatus }>(
     "/api/contracts/" + id + "/finalize", { method: "POST", body: JSON.stringify({ version }) });
+}
+
+export function decideContract(id: number, command: "cancel" | "return-to-draft", version: number, reason: string) {
+  return request<{ id: number; version: number }>("/api/contracts/" + id + "/" + command, {
+    method: "POST", body: JSON.stringify({ version, reason: reason.trim(), confirmed: true }),
+  });
 }
 
 export function employeeContracts(query: string, signal: AbortSignal) {

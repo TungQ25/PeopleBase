@@ -1,0 +1,197 @@
+package com.peoplebase.api.contract.service;
+
+import com.peoplebase.api.auth.service.AuthorizationService.Access;
+import com.peoplebase.api.contract.dto.ContractPage.Actions;
+import com.peoplebase.api.contract.entity.Contract;
+import com.peoplebase.api.contract.enums.ContractStatus;
+import com.peoplebase.api.common.exception.ConflictException;
+import com.peoplebase.api.common.exception.BusinessRuleException;
+import com.peoplebase.api.employee.service.EmployeeIdentityService;
+import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Component;
+
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+
+@Component
+@RequiredArgsConstructor
+class ContractHistory {
+    static final String RETURN = "contract.return_to_draft";
+    static final String CANCEL = "contract.cancel";
+    private final JdbcTemplate sql;
+    private final EmployeeIdentityService calendar;
+
+    enum State { ORIGINAL, RETURNED, PENDING, CANCELLED, INVALID }
+
+    static boolean allowed(Access actor, String permission, boolean original) {
+        return actor.hasOrganization("contract.view") && actor.hasOrganization(permission)
+                && (ContractFinalizationPolicy.headOrOwner(actor)
+                    || original && CANCEL.equals(permission) && actor.roles().contains("HR_SPECIALIST"));
+    }
+
+    Actions actions(Contract contract, State history, Access actor) {
+        boolean pending = history == State.PENDING && actor.date().isBefore(contract.getStartDate());
+        boolean original = history == State.ORIGINAL;
+        boolean returned = history == State.RETURNED;
+        boolean canReturn = pending && allowed(actor, RETURN, false);
+        boolean canCancel = (pending || original || returned) && allowed(actor, CANCEL, original);
+        if (!canReturn && !canCancel && !returned) return null;
+        if (payrollUsed(contract.getId(), contract.getStartDate(), contract.getEndDate())) {
+            canReturn = canCancel = false;
+        }
+        return new Actions(canReturn ? contract.getVersion() : null, canCancel ? contract.getVersion() : null, returned);
+    }
+
+    // Replay only paths that have never been effective. V6 snapshots omit version and update metadata.
+    // Require a single uninterrupted sequence, including earlier cycles, up to the actual row.
+    State inspect(long id) {
+        var events = sql.query("""
+                with snapshots as (
+                    -- TIMESTAMPTZ in V6 JSON uses the writer's session offset. Rehydrate only for
+                    -- comparison so equal instants survive changes of connection or time zone.
+                    select a.*, to_jsonb(jsonb_populate_record(null::contracts,after_data)) recorded,
+                        case when before_data is not null then
+                            to_jsonb(jsonb_populate_record(null::contracts,before_data)) end preceding_row
+                    from audit_logs a where entity_type='Contract' and entity_id=?
+                      and action not in ('UPLOAD_FILE','REPLACE_FILE')
+                ), events as (
+                    select s.*, lag(recorded) over (order by id) prior,
+                           count(*) filter (where action='FINALIZE') over (order by id) finalized
+                    from snapshots s
+                )
+                select action, occurred_at, after_data->>'status' target, (after_data->>'start_date')::date starts,
+                    case when action='RETURN_TO_DRAFT' then (
+                        select case when count(*)=1 and bool_and(r.actor_id=e.actor_id and r.actor_username=e.actor_username
+                                   and r.action='RECORD_REASON' and r.occurred_at=e.occurred_at)
+                               then max(r.reason) end
+                        from audit_logs r where r.entity_type='ContractReturnReason' and r.entity_id=e.id
+                    ) else reason end reason,
+                    actor_id is not null and after_data->>'id'=c.id::text
+                      and after_data->>'employee_id'=c.employee_id::text
+                      and (after_data->>'previous_contract_id') is not distinct from c.previous_contract_id::text
+                      and (c.previous_contract_id is null or exists(select from contracts source
+                          where source.id=c.previous_contract_id and source.employee_id=c.employee_id
+                            and (after_data->>'start_date')::date > coalesce(source.termination_date,source.end_date)))
+                      and (finalized=0 or after_data->>'contract_code'=c.contract_code)
+                      and preceding_row is not distinct from prior
+                      and case action
+                        when 'CREATE' then c.previous_contract_id is null
+                        when 'RENEW' then c.previous_contract_id is not null
+                        when 'UPDATE_DRAFT' then true
+                        when 'FINALIZE' then after_data->>'finalized_by_id'=actor_id::text
+                            and after_data->>'finalized_at' is not null and after_data->>'signed_date' is not null
+                        when 'RETURN_TO_DRAFT' then after_data->>'finalized_at' is null
+                            and after_data->>'finalized_by_id' is null
+                        when 'CANCEL' then after_data->>'cancelled_by_id'=actor_id::text
+                            and after_data->>'cancelled_at' is not null and after_data->>'cancellation_reason'=reason
+                        else false end valid,
+                    recorded - array['effective_period','version','updated_at','updated_by_id']
+                        = to_jsonb(c)-array['effective_period','version','updated_at','updated_by_id'] current_row_matches
+                from events e join contracts c on c.id=e.entity_id
+                where not exists(select from contracts child where child.previous_contract_id=c.id)
+                order by e.id
+                """, (r,n) -> new Event(r.getString("action"), r.getString("target"), r.getString("reason"),
+                r.getObject("occurred_at", LocalDateTime.class), r.getObject("starts", LocalDate.class),
+                r.getBoolean("valid"), r.getBoolean("current_row_matches")), id);
+        if (events.isEmpty() || !events.getLast().matches()) return State.INVALID;
+        State state = null;
+        LocalDateTime previous = null;
+        for (var event : events) {
+            if (!event.valid() || event.start() == null || previous != null && event.time().isBefore(previous)) {
+                return State.INVALID;
+            }
+            var next = switch (event.action()) {
+                case "CREATE", "RENEW" -> state == null && event.is("DRAFT") ? State.ORIGINAL : State.INVALID;
+                case "UPDATE_DRAFT" -> draft(state) && event.is("DRAFT") ? state : State.INVALID;
+                case "FINALIZE" -> draft(state) && event.is("PENDING_EFFECTIVE") && beforeStart(event)
+                        ? State.PENDING : State.INVALID;
+                case "RETURN_TO_DRAFT" -> state == State.PENDING && event.is("DRAFT") && event.justified()
+                        && beforeStart(event) ? State.RETURNED : State.INVALID;
+                case "CANCEL" -> (draft(state) || state == State.PENDING && beforeStart(event))
+                        && event.justified() && event.is("CANCELLED") ? State.CANCELLED : State.INVALID;
+                default -> State.INVALID;
+            };
+            if (next == State.INVALID) return next;
+            state = next;
+            previous = event.time();
+        }
+        return state;
+    }
+
+    static boolean draft(State state) {
+        return state == State.ORIGINAL || state == State.RETURNED;
+    }
+
+    private boolean beforeStart(Event event) {
+        try {
+            return calendar.businessDate(event.time().toInstant(ZoneOffset.UTC)).isBefore(event.start());
+        } catch (BusinessRuleException missingHistoricalCalendar) {
+            return false;
+        }
+    }
+
+    private record Event(String action, String target, String reason, LocalDateTime time, LocalDate start,
+                         boolean valid, boolean matches) {
+        boolean is(String status) { return status.equals(target); }
+        boolean justified() { return reason != null && !reason.isBlank(); }
+    }
+
+    // V6 leaves reason null on RETURN_TO_DRAFT and V3 is append-only. Store only the reason
+    // under the generated audit ID, never a second Contract event or a second state snapshot.
+    void attachReason(long id, long cursor, long actor, String reason) {
+        int inserted = sql.update("""
+                insert into audit_logs(entity_type,entity_id,action,actor_id,actor_username,occurred_at,reason)
+                select 'ContractReturnReason',id,'RECORD_REASON',actor_id,actor_username,occurred_at,?
+                from audit_logs where entity_type='Contract' and entity_id=? and action='RETURN_TO_DRAFT'
+                    and id>? and actor_id=? and reason is null
+                """, reason, id, cursor, actor);
+        if (inserted != 1 || !Boolean.TRUE.equals(sql.queryForObject("""
+                select count(*)=1 and bool_and(r.reason=?) from audit_logs a join audit_logs r
+                    on r.entity_type='ContractReturnReason' and r.entity_id=a.id
+                where a.entity_type='Contract' and a.entity_id=? and a.id>? and a.action='RETURN_TO_DRAFT'
+                """, Boolean.class, reason, id, cursor))) {
+            throw new ConflictException("Không lưu được lý do trả về bản nháp.");
+        }
+    }
+
+    long lastEvent(long id) {
+        return sql.queryForObject("""
+                select coalesce(max(id),0) from audit_logs where entity_type='Contract' and entity_id=?
+                """, Long.class, id);
+    }
+
+    // Pin the event for this write, not the number of FINALIZE events over the entire lifetime.
+    void verify(Contract row, long cursor, long actor, long version, ContractStatus before,
+                String action, String reason) {
+        if (row.getVersion() != version + 1 || !Boolean.TRUE.equals(sql.queryForObject("""
+                select count(*)=1 and bool_and(a.actor_id=? and a.action=? and c.version=?
+                    and a.before_data->>'status'=? and a.after_data->>'status'=?
+                    and a.reason is not distinct from ?::text and a.occurred_at is not null
+                    and a.after_data=to_jsonb(c)-array['effective_period','version','updated_at','updated_by_id']
+                    and case a.action
+                        when 'FINALIZE' then c.finalized_by_id=a.actor_id and c.finalized_at is not null
+                            and c.effective_period=daterange(c.start_date,c.end_date,'[]')
+                        when 'CANCEL' then c.cancelled_by_id=a.actor_id and c.cancelled_at is not null
+                            and c.cancellation_reason=a.reason and c.effective_period is null
+                        else c.finalized_at is null and c.finalized_by_id is null and c.effective_period is null end)
+                from contracts c join audit_logs a on a.entity_type='Contract' and a.entity_id=c.id
+                where c.id=? and a.id>?
+                """, Boolean.class, actor, action, version + 1, before.name(), row.getStatus().name(),
+                reason, row.getId(), cursor))) {
+            throw new ConflictException("Không xác minh được lịch sử hợp đồng. Vui lòng tải lại.");
+        }
+    }
+
+    boolean payrollUsed(long id, LocalDate start, LocalDate end) {
+        // The day resolver uses period intersection even without a typed reference.
+        return Boolean.TRUE.equals(sql.queryForObject("""
+                select exists(select from payroll_periods p where p.period_span && daterange(?,?,'[]')
+                    and (p.status<>'OPEN' or p.input_lock_history_unknown or p.first_input_locked_at is not null
+                        or exists(select from payroll_source_snapshots s where s.period_id=p.id)))
+                or exists(select from compensation_assignments where contract_id=?)
+                or exists(select from payroll_source_references where contract_id=?)
+                """, Boolean.class, start, end, id, id));
+    }
+}
