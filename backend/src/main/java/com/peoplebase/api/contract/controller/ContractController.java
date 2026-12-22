@@ -1,6 +1,8 @@
 package com.peoplebase.api.contract.controller;
 
 import com.peoplebase.api.contract.dto.ContractPage;
+import com.peoplebase.api.contract.dto.ContractDraft;
+import com.peoplebase.api.contract.service.ContractDraftService;
 import com.peoplebase.api.contract.dto.MyContractPage;
 import com.peoplebase.api.common.exception.BusinessRuleException;
 import com.peoplebase.api.contract.service.ContractQuery;
@@ -8,6 +10,7 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
+import tools.jackson.databind.JsonNode;
 
 import java.util.Map;
 import java.util.Set;
@@ -17,6 +20,23 @@ import java.util.Set;
 @RequestMapping("/api")
 public class ContractController {
     private final ContractQuery contracts;
+    private final ContractDraftService drafts;
+
+    @GetMapping("/contracts/draft-employees")
+    public ContractDraft.People candidates(@Valid @ModelAttribute ContractDraft.Candidates filters, Authentication actor) {
+        return drafts.candidates(actor.getName(), filters);
+    }
+
+    @PostMapping("/contracts")
+    @ResponseStatus(org.springframework.http.HttpStatus.CREATED)
+    public ContractDraft.Saved create(@RequestBody JsonNode body, Authentication actor) {
+        return drafts.create(actor.getName(), ContractDraft.Input.parse(body, true));
+    }
+
+    @PatchMapping("/contracts/{id}")
+    public ContractDraft.Saved update(@PathVariable long id, @RequestBody JsonNode body, Authentication actor) {
+        return drafts.update(actor.getName(), id, ContractDraft.Input.parse(body, false));
+    }
 
     @GetMapping("/contracts/me")
     public MyContractPage mine(@Valid @ModelAttribute MyContractPage.Filters filters,

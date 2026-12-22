@@ -38,6 +38,195 @@ class PeopleBaseApiTests extends ApiTestSupport {
     @Autowired jakarta.persistence.EntityManager entityManager;
 
     private static final String MINE = "/api/contracts/me";
+    private static final String CONTRACTS = "/api/contracts";
+    private static final String CANDIDATES = CONTRACTS + "/draft-employees";
+
+    private LocalDate draftDay() {
+        return jdbc.queryForObject("select current_date", LocalDate.class);
+    }
+
+    private Map<String, Object> draft(long employee, String code) {
+        return new java.util.HashMap<>(Map.of("employeeId", employee, "code", code, "type", "FIXED_TERM",
+                "startDate", draftDay(), "endDate", draftDay().plusDays(5)));
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql"})
+    void contractDraftCreationAndPartialEditAuditExactActorAndDoNotConferCoverage() throws Exception {
+        String writer = accessToken(106);
+        var created = call(post(CONTRACTS), writer, draft(103, "  HĐ/Thử-01  "), 201);
+        long id = created.required("id").asLong();
+        String path = CONTRACTS + "/" + id;
+        var detail = call(get(path), writer, null, 200);
+        assertThat(detail.required("code").asString()).isEqualTo("HĐ/Thử-01");
+        assertThat(detail.required("status").asString()).isEqualTo("DRAFT");
+        assertThat(detail.required("draftVersion").asLong()).isZero();
+        assertThat(detail.path("signedDate").isNull()).isTrue();
+        assertThat(call(get(path), accessToken(102), null, 200).has("draftVersion")).isFalse();
+        call(get(MINE + "/" + id), accessToken(103), null, 404);
+        var edit = call(patch(path), writer, Map.of("version", 0, "code", "HĐ/sửa-02", "signedDate", draftDay()), 200);
+        assertThat(edit.required("version").asLong()).isOne();
+        call(patch(path), writer, Map.of("version", 0, "code", "STALE"), 409);
+        assertThat(jdbc.queryForObject("""
+                select status='DRAFT' and effective_period is null and version=1 and employee_id=103 and updated_by_id=106
+                    and contract_code='HĐ/sửa-02' and signed_date=current_date and finalized_at is null
+                from contracts where id=?
+                """, Boolean.class, id)).isTrue();
+        assertThat(jdbc.queryForList("""
+                select action from audit_logs where entity_type='Contract' and entity_id=? order by id
+                """, String.class, id)).containsExactly("CREATE", "UPDATE_DRAFT");
+        assertThat(jdbc.queryForObject("""
+                select count(*) from audit_logs where entity_type='Contract' and entity_id=? and actor_id=106
+                and actor_username='member106' and occurred_at is not null and (
+                    (action='CREATE' and before_data is null and after_data->>'contract_code'='HĐ/Thử-01') or
+                    (action='UPDATE_DRAFT' and before_data->>'contract_code'='HĐ/Thử-01'
+                        and after_data->>'contract_code'='HĐ/sửa-02'))
+                """, Integer.class, id)).isEqualTo(2);
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql"})
+    void contractDraftGuardDeniesMixedExpiredMissingAndRevokedGrants() throws Exception {
+        call(post(CONTRACTS), null, draft(101,"NO"), 401);
+        for (long account : new long[]{101, 102, 103, 112}) {
+            String token = accessToken(account);
+            call(get(CANDIDATES).param("startDate", draftDay().toString()), token, null, 403);
+            call(post(CONTRACTS), token, draft(101,"NO"), 403);
+            call(patch(CONTRACTS + "/209"), token, Map.of("version", 0, "code", "NO"), 403);
+        }
+        var token = accessToken(106);
+        assertThat(call(get(CONTRACTS), token, null, 200).required("canCreate").asBoolean()).isTrue();
+        jdbc.update("update account_roles set valid_to=now()-interval '1 minute' where account_id=106 and role_id=205");
+        assertThat(call(get(CONTRACTS), token, null, 200).required("canCreate").asBoolean()).isFalse();
+        call(post(CONTRACTS), token, draft(101,"NO"), 403);
+        call(patch(CONTRACTS + "/209"), token, Map.of("version", 0, "code", "NO"), 403);
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql"})
+    void contractDraftSeparatesActionsAndRejectsEditingOwnDraft() throws Exception {
+        var writer = accessToken(106);
+        var owner = accessToken(accounts.findByUsernameIgnoreCase(OWNER).orElseThrow().getId());
+        long own = call(post(CONTRACTS), owner, draft(106, "SELF"), 201).required("id").asLong();
+        call(patch(CONTRACTS + "/" + own), writer, Map.of("version", 0, "code", "NOT-ALLOWED"), 404);
+        call(patch(CONTRACTS + "/" + own), owner, Map.of("version", 0, "code", "OWNER-EDIT"), 200);
+
+        jdbc.update("delete from role_permissions where role_id=205 and permission_id=(select id from permissions where code='contract.update_draft')");
+        entityManager.clear();
+        long id = call(post(CONTRACTS), writer, draft(103, "CREATE-ONLY"), 201).required("id").asLong();
+        String path = CONTRACTS + "/" + id;
+        assertThat(call(get(path), writer, null, 200).has("draftVersion")).isFalse();
+        call(patch(path), writer, Map.of("version", 0, "code", "NO"), 403);
+
+        jdbc.update("update role_permissions set permission_id=(select id from permissions where code='contract.update_draft') where role_id=205");
+        entityManager.clear();
+        assertThat(call(get(CONTRACTS), writer, null, 200).required("canCreate").asBoolean()).isFalse();
+        call(post(CONTRACTS), writer, draft(103, "NO"), 403);
+        call(patch(path), writer, Map.of("version", 0, "code", "UPDATE-ONLY"), 200);
+        call(patch(path), writer, Map.of("version", 1, "code", "UPDATE-ONLY"), 200);
+        assertThat(jdbc.queryForObject("select count(*) from audit_logs where entity_type='Contract' and entity_id=?",
+                Integer.class, id)).isEqualTo(2);
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql"})
+    void contractDraftSelectorAndWritesFilterBeforePagingAndRespectApprovedLwd() throws Exception {
+        var writer = accessToken(106);
+        var today = draftDay();
+        var eligible = call(get(CANDIDATES).param("startDate", today.toString())
+                .param("endDate", today.plusDays(5).toString()).param("size","50"), writer, null, 200);
+        assertThat(eligible.required("items").findValuesAsString("code"))
+                .contains("LAB107", "LAB115", "LAB116").doesNotContain("LAB104","LAB105","LAB106","LAB113","LAB114");
+        assertThat(eligible.required("total").asInt()).isEqualTo(eligible.required("items").size());
+        for (int id : new int[]{104,105,106,113,114,9999}) {
+            var hidden = call(get(CANDIDATES).param("startDate", today.toString()).param("search","LAB"+id)
+                    .param("size","1"), writer, null, 200);
+            assertThat(hidden.required("total").asInt()).isZero();
+            call(post(CONTRACTS), writer, draft(id,"OUTSIDE"), 404);
+        }
+        var beyond = draft(107,"LATE");
+        beyond.put("endDate",today.plusDays(6));
+        call(post(CONTRACTS), writer, beyond, 404);
+        var onTime = call(post(CONTRACTS), writer, draft(107,"LWD"), 201);
+        call(patch(CONTRACTS + "/" + onTime.required("id").asLong()), writer,
+                Map.of("version", 0, "endDate", today.plusDays(6)), 404);
+        var early = draft(103,"EARLY");
+        early.put("startDate",today.minusDays(11));
+        call(post(CONTRACTS), writer, early, 404);
+        call(post(CONTRACTS), writer, draft(115,"PREPARE"), 201);
+        call(post(CONTRACTS), writer, draft(116,"PAUSED"), 201);
+        assertThat(jdbc.queryForObject("select actual_join_date is null and status='PENDING_ONBOARDING' from employees where id=115", Boolean.class)).isTrue();
+        assertThat(jdbc.queryForObject("select status from workflow_requests where id=501", String.class)).isEqualTo("APPROVED");
+        assertThat(jdbc.queryForObject("select count(*) from compensation_assignments", Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("select count(*) from payroll_periods", Integer.class)).isZero();
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql"})
+    void contractDraftProtectsOldAndNewStartEvenForFormerHrHead() throws Exception {
+        var writer = accessToken(106);
+        var owner = accessToken(accounts.findByUsernameIgnoreCase(OWNER).orElseThrow().getId());
+        var original = draft(105,"HR-OLD");
+        original.put("startDate",draftDay().minusDays(2));
+        long oldId = call(post(CONTRACTS),owner,original,201).required("id").asLong();
+        jdbc.update("update manager_assignments set effective_to=current_date where manager_id=105");
+        entityManager.clear();
+        call(patch(CONTRACTS + "/" + oldId),writer,Map.of("version",0,"startDate",draftDay()),404);
+        call(post(CONTRACTS),writer,original,404);
+        long nextId = call(post(CONTRACTS),writer,draft(105,"HR-NEXT"),201).required("id").asLong();
+        call(patch(CONTRACTS + "/" + nextId),writer,Map.of("version",0,"startDate",draftDay().minusDays(1)),404);
+        call(post(CONTRACTS),owner,draft(104,"CEO-OWNER"),201);
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql"})
+    void contractDraftRejectsSystemFieldsClosedAndPreviouslyFinalizedTerms() throws Exception {
+        var writer = accessToken(106);
+        for (var key : new String[]{"status","finalizedAt","finalizedBy","terminationDate","updatedById",
+                "previousContractId","effectivePeriod","compensation","audit","version"}) {
+            var body = draft(101,"NO");
+            body.put(key,1);
+            call(post(CONTRACTS),writer,body,400);
+        }
+        for (var key : new String[]{"employeeId","status","updatedAt","previousContractId","finalizedAt"}) {
+            call(patch(CONTRACTS + "/209"),writer,Map.of("version",0,key,1),400);
+        }
+        for (int id : new int[]{201,208,210,211,212}) {
+            call(patch(CONTRACTS + "/" + id),writer,Map.of("version",0,"code","NO"),409);
+        }
+        jdbc.update("update contracts set status='DRAFT',finalized_at=null,finalized_by_id=null where id=208");
+        assertThat(call(get(CONTRACTS + "/208"),writer,null,200).has("draftVersion")).isFalse();
+        call(patch(CONTRACTS + "/208"),writer,Map.of("version",0,"code","CHANGED"),409);
+        assertThat(jdbc.queryForObject("select contract_code from contracts where id=208",String.class)).isEqualTo("NEXT");
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql"})
+    void contractDraftValidatesTermsAllowsOverlapAndReservesCancelledCode() throws Exception {
+        String writer = accessToken(106);
+        for (String code : new String[]{"   ", "x".repeat(51)}) call(post(CONTRACTS),writer,draft(101,code),400);
+        var data = draft(101,"DRAFT-1");
+        data.put("type","INDEFINITE_TERM");
+        call(post(CONTRACTS),writer,data,400);
+        data.remove("endDate");
+        call(post(CONTRACTS),writer,data,201);
+        data.put("type","PROBATION");
+        data.put("code","DRAFT-2");
+        call(post(CONTRACTS),writer,data,400);
+        data.put("endDate",draftDay().minusDays(1));
+        call(post(CONTRACTS),writer,data,400);
+        data.put("endDate",draftDay());
+        call(post(CONTRACTS),writer,data,201);
+        call(post(CONTRACTS),writer,draft(101,"VOID"),409);
+    }
+
 
     @Test
     @Transactional

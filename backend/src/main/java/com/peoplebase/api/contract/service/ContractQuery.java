@@ -12,8 +12,6 @@ import com.peoplebase.api.contract.enums.ContractStatus;
 import com.peoplebase.api.employee.entity.Employee;
 import com.peoplebase.api.employee.service.EmployeeIdentityService;
 import com.peoplebase.api.organization.entity.EmployeeAssignment;
-import com.peoplebase.api.organization.entity.ManagerAssignment;
-import com.peoplebase.api.organization.enums.ManagementLevel;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.criteria.*;
 import lombok.RequiredArgsConstructor;
@@ -79,7 +77,7 @@ public class ContractQuery {
                 cb.between(contract.get("endDate"), today, today.plusDays(30)));
     }
 
-    private static String literalSearch(String search) {
+    static String literalSearch(String search) {
         return "%" + search.strip().toLowerCase(Locale.ROOT)
                 .replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
     }
@@ -233,7 +231,8 @@ public class ContractQuery {
                     .orderBy(cb.desc(rows.contract.get("startDate")), cb.desc(rows.contract.get("id")));
             items = em.createQuery(query).setFirstResult(Math.toIntExact(offset)).setMaxResults(size).getResultList();
         }
-        return new ContractPage(items, total, page, size, scope.actor.date(), summary, departments);
+        return new ContractPage(items, total, page, size, scope.actor.date(), summary, departments,
+                ContractDraftPolicy.canCreate(scope.actor));
     }
 
     private static Predicate visible(Scope scope, Root<Employee> employee, CriteriaQuery<?> query, CriteriaBuilder cb) {
@@ -243,6 +242,8 @@ public class ContractQuery {
     }
 
     private static final class Rows {
+        final CriteriaQuery<?> query;
+        final Access actor;
         final CriteriaBuilder cb;
         final Root<Contract> contract;
         final Root<Employee> employee;
@@ -253,16 +254,19 @@ public class ContractQuery {
 
         Rows(CriteriaBuilder cb, CriteriaQuery<?> query, Scope scope, Long employeeId, Filters filters) {
             this.cb = cb;
+            this.query = query;
+            actor = scope.actor;
             contract = query.from(Contract.class);
             employee = query.from(Employee.class);
             conditions.add(cb.equal(contract.get("employee"), employee));
             conditions.add(visible(scope, employee, query, cb));
             if (employeeId != null) conditions.add(cb.equal(employee.get("id"), employeeId));
-            if (!scope.actor.owner()) excludeProtectedAtStart(query);
+            if (!actor.owner()) conditions.add(ContractDraftPolicy.unprotected(cb, query, employee, contract.get("startDate")));
 
             var today = scope.actor.date();
             var assignment = employee.join(EmployeeAssignment.class, JoinType.LEFT);
-            assignment.on(cb.equal(assignment.get("employee"), employee), effective(assignment, cb.literal(today)));
+            assignment.on(cb.equal(assignment.get("employee"), employee),
+                    ContractDraftPolicy.effective(cb, assignment, cb.literal(today)));
             var department = assignment.join("department", JoinType.LEFT);
             departmentId = department.get("id");
             departmentName = department.get("name");
@@ -270,26 +274,6 @@ public class ContractQuery {
             identity = scope.identities.toPredicate(employee, query, cb);
             expiring = expiring(cb, contract, today);
             if (filters != null) filter(filters);
-        }
-
-        private Predicate effective(From<?, ?> row, Expression<LocalDate> date) {
-            return cb.and(cb.lessThanOrEqualTo(row.get("effectiveFrom"), date),
-                    cb.or(cb.isNull(row.get("effectiveTo")), cb.greaterThan(row.get("effectiveTo"), date)));
-        }
-
-        // A later transfer must not unmask contracts issued to a protected target.
-        private void excludeProtectedAtStart(CriteriaQuery<?> query) {
-            Path<LocalDate> start = contract.get("startDate");
-            var executives = query.subquery(Long.class);
-            var level = executives.from(EmployeeAssignment.class);
-            executives.select(level.get("id")).where(cb.equal(level.get("employee"), employee),
-                    cb.equal(level.get("managementLevel"), ManagementLevel.CEO), effective(level, start));
-            var heads = query.subquery(Long.class);
-            var head = heads.from(ManagerAssignment.class);
-            heads.select(head.get("id")).where(cb.equal(head.get("manager"), employee),
-                    cb.isTrue(head.get("department").get("hrDepartment")), effective(head, start));
-            conditions.add(cb.not(cb.exists(executives)));
-            conditions.add(cb.not(cb.exists(heads)));
         }
 
         private void filter(Filters f) {
@@ -329,7 +313,8 @@ public class ContractQuery {
                     contract.get("terminationDate"), expiring,
                     cb.<Long>selectCase().when(identity, employee.get("id")).otherwise(cb.nullLiteral(Long.class)),
                     permitted(employee.get("employeeCode")),
-                    permitted(name), permitted(departmentName));
+                    permitted(name), permitted(departmentName),
+                    ContractDraftPolicy.editableVersion(cb, query, employee, contract, actor));
         }
     }
 }

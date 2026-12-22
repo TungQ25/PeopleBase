@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
+import ContractDraftModal from "./ContractDraftModal";
 import { statuses, types, useContracts } from "./contractView";
 import { contractDetail, contractList, employeeContracts, type Contract, type ContractPage } from "../api/contracts";
 import { Alert, EmptyState, PageHeader, Pagination, TableScroll } from "../components/Common";
@@ -10,6 +11,10 @@ import "./ContractsPage.css";
 function Status({ item }: { item: Contract }) {
   return <><span className={"badge contract-" + item.status}>{statuses[item.status]}</span>
     {item.expiringSoon && <small className="contract-warning">Sắp hết hạn</small>}</>;
+}
+
+function canEdit(item: Contract) {
+  return item.status === "DRAFT" && item.draftVersion != null;
 }
 
 function Results({ data, selectPage, history = false }: {
@@ -28,7 +33,9 @@ function Results({ data, selectPage, history = false }: {
         <td>{types[item.type]}</td>
         <td>{formatDate(item.startDate)}</td><td>{formatDate(item.terminationDate ?? item.endDate)}</td>
         <td><Status item={item} /></td>
-        <td><Link className="text-button" aria-label={"Xem hợp đồng " + item.code} to={"/contracts/" + item.id}>Xem</Link></td>
+        <td><Link className="text-button" aria-label={"Xem hợp đồng " + item.code} to={"/contracts/" + item.id}>Xem</Link>
+          {!history && canEdit(item) && <div><Link className="text-button" to={"/contracts/" + item.id + "?edit=1"}
+            aria-label={"Sửa bản nháp " + item.code}>Sửa bản nháp</Link></div>}</td>
       </tr>)}</tbody></table>
     </TableScroll> : <EmptyState title="Không có hợp đồng phù hợp" description="Kiểm tra lại bộ lọc hoặc phạm vi được xem." />}
     {(total > 0 || page > 0) && <Pagination onPrevious={page ? () => selectPage(page - 1) : undefined}
@@ -48,11 +55,21 @@ function History({ employeeId }: { employeeId: number }) {
 
 function Detail({ id }: { id: string }) {
   const { data, state } = useContracts(contractDetail, id);
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [editing, edit] = useState(new URLSearchParams(location.search).get("edit") === "1");
   return <>
     <PageHeader title={data?.code ?? "Chi tiết hợp đồng"} eyebrow={vi.navigation.contracts}
       action={<Link className="button button-secondary" to="/contracts">Về danh sách</Link>} />
+    {location.state?.draftSaved && <Alert type="success">Đã lưu bản nháp.</Alert>}
     {state}
     {data && <>
+      {canEdit(data) ? <button className="button button-primary" onClick={() => edit(true)}>Sửa bản nháp</button>
+        : editing && <Alert type="warning">Không thể sửa hợp đồng này.</Alert>}
+      {editing && canEdit(data) && <ContractDraftModal item={data} close={() => {
+        if (location.search) navigate("/contracts/" + id, { replace: true });
+        else edit(false);
+      }} />}
       <div className="contract-panels">
         <section className="panel"><h2>Thông tin hợp đồng</h2>
           <dl>
@@ -77,11 +94,14 @@ function Detail({ id }: { id: string }) {
 
 function Directory({ query, change }: { query: string; change: (query: string) => void }) {
   const filters = new URLSearchParams(query);
+  const [creating, create] = useState(false);
   const { data, state } = useContracts(contractList, query);
   const summary = data?.summary;
   const expiring = filters.get("expiringSoon") === "true";
   return <>
-    <PageHeader title={vi.navigation.contracts} description="Tra cứu hợp đồng và theo dõi thời hạn trong phạm vi được xem." />
+    <PageHeader title={vi.navigation.contracts} description="Tra cứu hợp đồng và theo dõi thời hạn trong phạm vi được xem."
+      action={data?.canCreate && <button className="button button-primary" onClick={() => create(true)}>+ Tạo bản nháp</button>} />
+    {creating && data?.canCreate && <ContractDraftModal close={() => create(false)} />}
     {summary && <section aria-label="Tổng quan hợp đồng" className="summary-grid">
       <div>Tổng số hợp đồng<strong>{formatNumber(summary.total)}</strong></div>
       <div>Đang hiệu lực<strong>{formatNumber(summary.active)}</strong></div>
@@ -135,8 +155,9 @@ function Directory({ query, change }: { query: string; change: (query: string) =
 
 export default function ContractsPage() {
   const { id } = useParams();
+  const location = useLocation();
   const [query, change] = useState("");
-  return <div className="page contracts-page">{!id ? <Directory query={query} change={change} />
-    : /^[1-9]\d*$/.test(id) ? <Detail id={id} /> : <Alert>Số định danh hợp đồng không hợp lệ. <Link to="/contracts">Về danh sách</Link></Alert>}
+  return <div className="page contracts-page">{!id ? <Directory key={location.key} query={query} change={change} />
+    : /^[1-9]\d*$/.test(id) ? <Detail key={location.key} id={id} /> : <Alert>Số định danh hợp đồng không hợp lệ. <Link to="/contracts">Về danh sách</Link></Alert>}
   </div>;
 }

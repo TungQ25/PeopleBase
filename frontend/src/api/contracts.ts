@@ -2,6 +2,7 @@ import { request } from "./client.ts";
 
 export interface Contract {
   id: number;
+  draftVersion?: number;
   code: string;
   type: "PROBATION" | "FIXED_TERM" | "INDEFINITE_TERM";
   status: "DRAFT" | "PENDING_EFFECTIVE" | "ACTIVE" | "EXPIRED" | "TERMINATED" | "CANCELLED";
@@ -17,6 +18,7 @@ export interface Contract {
 }
 
 export interface ContractPage {
+  canCreate: boolean;
   items: Contract[];
   total: number;
   page: number;
@@ -37,6 +39,29 @@ export function contractDetail(id: string, signal: AbortSignal) {
 export function employeeContracts(query: string, signal: AbortSignal) {
   const [id, page] = query.split("/");
   return request<ContractPage>(`/api/employees/${id}/contracts?page=${page}`, { signal, cache: "no-store" });
+}
+
+interface DraftPeople {
+  items: { id: number; code: string; name: string }[];
+  total: number;
+  page: number;
+  size: number;
+}
+
+export function draftEmployees(query: string, signal: AbortSignal) {
+  return request<DraftPeople>("/api/contracts/draft-employees?" + query, { signal, cache: "no-store" });
+}
+
+type DraftTerms = Pick<Contract, "code" | "type" | "startDate" | "endDate" | "signedDate">;
+type DraftTarget = { employeeId: number } | { id: number; version: number };
+
+export function saveDraft({ code, type, startDate, endDate, signedDate }: DraftTerms, target: DraftTarget) {
+  const editing = "id" in target;
+  const key = editing ? { version: target.version } : { employeeId: target.employeeId };
+  return request<{ id: number; version: number }>(editing ? "/api/contracts/" + target.id : "/api/contracts", {
+    method: editing ? "PATCH" : "POST",
+    body: JSON.stringify({ ...key, code: code.trim(), type, startDate, endDate, signedDate }),
+  });
 }
 
 export const personalStatuses = ["ACTIVE", "PENDING_EFFECTIVE", "EXPIRED", "TERMINATED"] as const;

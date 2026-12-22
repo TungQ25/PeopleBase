@@ -31,5 +31,5 @@ export function useContracts<T>(load: (key: string, signal: AbortSignal) => Prom
   if (result.data) return { data: result.data };
   const forbidden = result.error instanceof ApiRequestError && result.error.status === 403;
   return { state: <Alert>{forbidden ? "Bạn không có quyền xem hợp đồng trong phạm vi này." : errorMessage(result.error)}
-    {" "}<button className="text-button" onClick={() => retry(n => n + 1)}>Thử lại</button></Alert> };
+    {" "}<button type="button" className="text-button" onClick={() => retry(n => n + 1)}>Thử lại</button></Alert> };
 }

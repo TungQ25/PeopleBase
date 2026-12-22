@@ -8,7 +8,7 @@ import java.time.LocalDate;
 import java.util.List;
 
 public record ContractPage(List<Item> items, long total, int page, int size, LocalDate today,
-                           Summary summary, List<Department> departments) {
+                           Summary summary, List<Department> departments, boolean canCreate) {
     public record Filters(@Size(max = 120) String search, ContractStatus status, ContractType type,
                           @Positive Long departmentId, @Min(1) @Max(9999) Integer startYear,
                           Boolean expiringSoon, @Positive Long employeeId,
@@ -18,5 +18,7 @@ public record ContractPage(List<Item> items, long total, int page, int size, Loc
     public record Department(Long id, String name) {}
     public record Item(long id, String code, ContractType type, ContractStatus status,
                        LocalDate signedDate, LocalDate startDate, LocalDate endDate, LocalDate terminationDate,
-                       boolean expiringSoon, Long employeeId, String employeeCode, String employeeName, String department) {}
+                       boolean expiringSoon, Long employeeId, String employeeCode, String employeeName, String department,
+                       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                       Long draftVersion) {}
 }
