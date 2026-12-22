@@ -20,7 +20,10 @@ public record ContractPage(List<Item> items, long total, int page, int size, Loc
     public record Department(Long id, String name) {}
     public record Renewal(String sourceCode, LocalDate effectiveEnd, LocalDate suggestedStart,
                           @JsonInclude(JsonInclude.Include.NON_NULL) Long sourceVersion) {}
-    public record Detail(@JsonUnwrapped Item item, @JsonInclude(JsonInclude.Include.NON_NULL) Renewal renewal) {}
+    public record Finalization(Long version, ContractStatus expectedStatus, LocalDate businessDate, String blocker) {}
+    public record Finalized(long id, long version, ContractStatus status) {}
+    public record Detail(@JsonUnwrapped Item item, @JsonInclude(JsonInclude.Include.NON_NULL) Renewal renewal,
+                         @JsonInclude(JsonInclude.Include.NON_NULL) Finalization finalization) {}
     public record Item(long id, String code, ContractType type, ContractStatus status,
                        LocalDate signedDate, LocalDate startDate, LocalDate endDate, LocalDate terminationDate,
                        boolean expiringSoon, Long employeeId, String employeeCode, String employeeName, String department,

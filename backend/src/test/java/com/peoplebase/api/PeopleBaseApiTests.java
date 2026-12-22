@@ -45,6 +45,253 @@ class PeopleBaseApiTests extends ApiTestSupport {
         return jdbc.queryForObject("select current_date", LocalDate.class);
     }
 
+    private String finish(long id) {
+        return CONTRACTS + "/" + id + "/finalize";
+    }
+
+    private static final Map<String, Integer> INITIAL = Map.of("version", 0);
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql", "/api-contract-finalize.sql"})
+    void finalizeChecksSignatureAgainstBusinessDateIndependentlyOfStart() throws Exception {
+        var head = accessToken(105);
+        jdbc.update("update contracts set signed_date=current_date+1 where id=307");
+        var preview = call(get(CONTRACTS + "/307"), head, null, 200).required("finalization");
+        assertThat(preview.hasNonNull("version")).isFalse();
+        assertThat(preview.required("blocker").asString()).contains("Ngày ký");
+        String audit = "select count(*) from audit_logs where entity_type='Contract' and entity_id=307";
+        var count = jdbc.queryForObject(audit, Long.class);
+        var rejected = call(post(finish(307)), head, INITIAL, 400);
+        assertThat(jdbc.queryForObject(audit, Long.class)).isEqualTo(count);
+        assertThat(rejected.required("message").asString()).isEqualTo(preview.required("blocker").asString());
+        assertThat(jdbc.queryForObject("""
+                select signed_date=current_date+1 and status='DRAFT' and version=0 and finalized_at is null
+                  and effective_period is null and not exists(select from audit_logs
+                  where entity_type='Contract' and entity_id=307 and action='FINALIZE')
+                from contracts where id=307
+                """, Boolean.class)).isTrue();
+        jdbc.update("update contracts set signed_date=current_date where id=303");
+        for (int id : new int[]{303,304}) {
+            var ready = call(get(CONTRACTS + "/" + id), head, null, 200).required("finalization");
+            assertThat(ready.required("version").asLong()).isZero();
+            assertThat(call(post(finish(id)), head, INITIAL, 200).required("status"))
+                    .isEqualTo(ready.required("expectedStatus"));
+        }
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql", "/api-contract-finalize.sql"})
+    void finalizeChecksBoundHeadAndCreatesOneImmutableEventWithoutChangingSelfProjection() throws Exception {
+        var head = accessToken(105);
+        var self = accessToken(103);
+        call(get(MINE + "/307"), self, null, 404);
+        var preview = call(get(CONTRACTS + "/301"), head, null, 200).required("finalization");
+        assertThat(preview.required("expectedStatus").asString()).isEqualTo("ACTIVE");
+        assertThat(preview.required("version").asLong()).isZero();
+        var result = call(post(finish(301)), head, INITIAL, 200);
+        assertThat(result.required("version").asLong()).isOne();
+        assertThat(result.required("status").asString()).isEqualTo("ACTIVE");
+        call(post(finish(301)), head, INITIAL, 409);
+        call(patch(CONTRACTS + "/301"), accessToken(106), Map.of("version",1,"code","REWRITE"), 409);
+        var detail = call(get(CONTRACTS + "/301"), head, null, 200);
+        assertThat(detail.has("finalization") || detail.has("draftVersion")).isFalse();
+        assertThat(detail.required("code").asString()).isEqualTo("FIN-301");
+        call(post(finish(307)), head, INITIAL, 200);
+        var personal = call(get(MINE + "/307"), self, null, 200);
+        assertThat(personal.required("status").asString()).isEqualTo("PENDING_EFFECTIVE");
+        assertThat(personal.propertyNames()).containsOnly("code","type","status","startDate","endDate","signedDate",
+                "terminationDate","expiringSoon");
+        assertThat(jdbc.queryForObject("""
+                select finalized_at is not null and finalized_by_id=105 and updated_by_id=105 and version=1
+                  and signed_date=current_date-5 and effective_period=daterange(current_date,current_date+5,'[)')
+                from contracts where id=301
+                """,Boolean.class)).isTrue();
+        assertThat(jdbc.queryForList("select action from audit_logs where entity_type='Contract' and entity_id=301 order by id",
+                String.class)).containsExactly("CREATE","FINALIZE");
+        assertThat(jdbc.queryForObject("""
+                select actor_id=105 and actor_username='member105' and occurred_at is not null
+                  and before_data->>'status'='DRAFT' and after_data->>'status'='ACTIVE'
+                  and after_data->>'finalized_by_id'='105' and after_data->>'finalized_at' is not null
+                from audit_logs where entity_type='Contract' and entity_id=301 and action='FINALIZE'
+                """,Boolean.class)).isTrue();
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql", "/api-contract-finalize.sql"})
+    void finalizeRejectsMissingWrongScopedExpiredAndRevokedAuthority() throws Exception {
+        call(post(finish(301)), null, INITIAL, 401);
+        call(post(finish(301)), accessToken(102), INITIAL, 403);
+        var specialist = accessToken(106);
+        assertThat(call(get(CONTRACTS + "/301"), specialist, null, 200).has("finalization")).isFalse();
+        call(post(finish(301)), specialist, INITIAL, 403);
+        var head = accessToken(105);
+        jdbc.update("update roles set default_scope='SELF' where id=210");
+        entityManager.clear();
+        call(post(finish(301)), head, INITIAL, 403);
+        jdbc.update("update roles set default_scope='ORGANIZATION' where id=210");
+        jdbc.update("update account_roles set valid_to=now()-interval '1 minute' where account_id=105 and role_id=210");
+        entityManager.clear();
+        call(post(finish(301)), head, INITIAL, 403);
+        jdbc.update("update account_roles set valid_to=now()+interval '1 day' where account_id=105 and role_id=210");
+        jdbc.update("update account_roles set valid_to=now()-interval '1 minute' where account_id=105 and role_id=201");
+        entityManager.clear();
+        call(post(finish(301)), head, INITIAL, 403);
+        jdbc.update("update account_roles set valid_to=now()+interval '1 day' where account_id=105 and role_id=201");
+        jdbc.update("update manager_assignments set effective_to=current_date where manager_id=105");
+        entityManager.clear();
+        call(post(finish(301)), head, INITIAL, 403);
+        assertThat(jdbc.queryForObject("select version from contracts where id=301",Long.class)).isZero();
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql", "/api-contract-finalize.sql"})
+    void finalizeRespectsCurrentAndHistoricProtectionAndSystemOwner() throws Exception {
+        var head = accessToken(105);
+        for (int id : new int[]{319,320,9999}) call(post(finish(id)), head, INITIAL, 404);
+        var owner = accessToken(accounts.findByUsernameIgnoreCase(OWNER).orElseThrow().getId());
+        call(post(finish(319)), owner, INITIAL, 200);
+        jdbc.update("update employee_assignments set effective_to=current_date+12 where employee_id=104");
+        jdbc.update("""
+                insert into contracts(id,contract_code,employee_id,contract_type,start_date,signed_date,updated_by_id)
+                values (350,'AFTER-CEO',104,'INDEFINITE_TERM',current_date+13,current_date,106)
+                """);
+        entityManager.clear();
+        call(post(finish(350)), head, INITIAL, 404);
+        jdbc.update("update employee_assignments set effective_to=current_date where employee_id=104");
+        jdbc.update("""
+                insert into contracts(id,contract_code,employee_id,contract_type,start_date,end_date,signed_date,updated_by_id)
+                values (351,'FORMER-CEO',104,'FIXED_TERM',current_date-9,current_date-7,current_date-10,106)
+                """);
+        entityManager.clear();
+        call(post(finish(351)), head, INITIAL, 404);
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql", "/api-contract-finalize.sql"})
+    void finalizeValidatesStoredTermsAndRejectsClientEvidenceStaleOrPreviouslyFinalized() throws Exception {
+        var head = accessToken(105);
+        for (var key : new String[]{"finalizedAt","finalizedBy","employeeId","status","effectivePeriod","signedDate",
+                "type","endDate","previousContractId","reason","code"}) {
+            call(post(finish(301)), head, Map.of("version",0,key,"fake"), 400);
+        }
+        for (var body : new Object[]{Map.of(), Map.of("version",-1), Map.of("version","0")}) {
+            call(post(finish(301)), head, body, 400);
+        }
+        call(post(finish(301)), head, Map.of("version",1), 409);
+        call(post(finish(308)), head, INITIAL, 400);
+        call(patch(CONTRACTS + "/308"), accessToken(106), Map.of("version",0,"signedDate",draftDay()), 200);
+        call(post(finish(308)), head, INITIAL, 409);
+        call(post(finish(308)), head, Map.of("version",1), 200);
+        for (int id : new int[]{201,208,210,211,212}) call(post(finish(id)), head, INITIAL, 409);
+        jdbc.update("update contracts set status='DRAFT',finalized_at=null,finalized_by_id=null where id=208");
+        entityManager.clear();
+        call(post(finish(208)), head, INITIAL, 409);
+        jdbc.update("update contracts set contract_code=chr(9) where id=325");
+        entityManager.clear();
+        call(post(finish(325)), head, INITIAL, 409);
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql", "/api-contract-finalize.sql"})
+    void finalizeChecksActualJoinStatusAndApprovedLastDayWithoutApplyingLifecycle() throws Exception {
+        var head = accessToken(105);
+        for (int id : new int[]{309,310,311,313,314}) call(post(finish(id)), head, INITIAL, 409);
+        call(post(finish(312)), head, INITIAL, 200);
+        assertThat(jdbc.queryForObject("select status from employees where id=111", String.class)).isEqualTo("TEMPORARILY_INACTIVE");
+        assertThat(jdbc.queryForObject("select actual_join_date is null from employees where id=115",Boolean.class)).isTrue();
+        jdbc.update("""
+                insert into workflow_requests(id,request_code,request_type,requester_id,target_employee_id,reason)
+                values (502,'FINAL-LWD','RESIGNATION',109,109,'API fixture')
+                """);
+        jdbc.update("""
+                insert into resignation_requests(request_id,target_employee_id,proposed_last_working_date,approved_last_working_date)
+                values (502,109,current_date+5,current_date+5)
+                """);
+        jdbc.update("""
+                update workflow_requests set status='APPROVED',submitted_at=now(),routing_snapshot='{}',decided_at=now(),
+                    effective_date=current_date+6 where id=502
+                """);
+        call(post(finish(328)), head, INITIAL, 409);
+        call(post(finish(315)), head, INITIAL, 200);
+        assertThat(jdbc.queryForObject("select status from workflow_requests where id=502",String.class)).isEqualTo("APPROVED");
+        assertThat(jdbc.queryForObject("select status from employees where id=109",String.class)).isEqualTo("ACTIVE");
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql", "/api-contract-finalize.sql"})
+    void finalizeUsesInclusiveBoundariesAndAllEffectiveRanges() throws Exception {
+        var head = accessToken(105);
+        for (int id : new int[]{316,317,318,321}) call(post(finish(id)), head, INITIAL, 409);
+        assertThat(call(post(finish(305)), head, INITIAL, 200).required("status").asString()).isEqualTo("EXPIRED");
+        assertThat(call(post(finish(325)), head, INITIAL, 200).required("status").asString()).isEqualTo("ACTIVE");
+        assertThat(call(post(finish(304)), head, INITIAL, 200).required("status").asString()).isEqualTo("PENDING_EFFECTIVE");
+        assertThat(call(post(finish(306)), head, INITIAL, 200).required("status").asString()).isEqualTo("ACTIVE");
+        assertThat(jdbc.queryForObject("select upper_inf(effective_period) from contracts where id=306",Boolean.class)).isTrue();
+        call(post(finish(302)), head, INITIAL, 409);
+        call(post(finish(303)), head, INITIAL, 409);
+        call(post(finish(324)), head, INITIAL, 200);
+        call(post(finish(307)), head, INITIAL, 200);
+        assertThat(call(get(MINE + "/307"), accessToken(103), null, 200).required("status").asString())
+                .isEqualTo("PENDING_EFFECTIVE");
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql", "/api-contract-finalize.sql"})
+    void finalizeRenewalRevalidatesTerminationGapAndSuccessorChainWithoutEditGrant() throws Exception {
+        var head = accessToken(105);
+        var terms = renewal("RENEW-FINAL", 2, 0);
+        terms.put("signedDate", draftDay());
+        var id = call(post(renewals(210)), accessToken(106), terms, 201).required("id").asLong();
+        var detail = call(get(CONTRACTS + "/" + id), head, null, 200);
+        assertThat(detail.has("draftVersion")).isFalse();
+        assertThat(detail.required("renewal").required("effectiveEnd").asString()).isEqualTo(draftDay().minusDays(1).toString());
+        call(post(finish(id)), head, INITIAL, 200);
+        assertThat(jdbc.queryForObject("""
+                select end_date=current_date+10 and termination_date=current_date-1 and status='TERMINATED' and version=0
+                from contracts where id=210
+                """,Boolean.class)).isTrue();
+        terms.put("code","BRANCHED");
+        long invalid = call(post(renewals(211)), accessToken(106), terms, 201).required("id").asLong();
+        jdbc.update("""
+                insert into contracts(contract_code,employee_id,contract_type,start_date,previous_contract_id,updated_by_id)
+                values ('OTHER-SUCCESSOR',110,'INDEFINITE_TERM',current_date+5,211,106)
+                """);
+        call(post(finish(invalid)), head, INITIAL, 409);
+    }
+
+    @Autowired com.peoplebase.api.payroll.service.PayrollContractResolver payrollContracts;
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql", "/api-contract-finalize.sql",
+            "/api-contract-payroll.sql"})
+    void finalizePreservesLockedPayrollAndRechecksTheRealDayResolver() throws Exception {
+        var head = accessToken(105);
+        var locked = payrollContracts.resolve(601,108);
+        assertThat(locked).allSatisfy(day -> assertThat(day.result().name()).isEqualTo("MISSING_PRIMARY_CONTRACT"));
+        call(post(finish(305)), head, INITIAL, 409);
+        call(post(finish(303)), head, INITIAL, 409);
+        assertThat(payrollContracts.resolve(602,108).getFirst().result().name()).isEqualTo("MISSING_PRIMARY_CONTRACT");
+        call(post(finish(301)), head, INITIAL, 200);
+        call(post(finish(304)), head, INITIAL, 200);
+        var days = payrollContracts.resolve(602,108);
+        assertThat(days.getFirst().result().name()).isEqualTo("COVERED");
+        assertThat(days.get(4).contract().id()).isEqualTo(301);
+        assertThat(days.get(5).result().name()).isEqualTo("PENDING_EFFECTIVE");
+        assertThat(payrollContracts.resolve(601,108)).isEqualTo(locked);
+        assertThat(jdbc.queryForObject("select status from payroll_periods where id=601",String.class)).isEqualTo("INPUT_LOCKED");
+        assertThat(jdbc.queryForObject("select count(*) from compensation_assignments",Long.class)).isZero();
+        assertThat(jdbc.queryForObject("select count(*) from payroll_runs",Long.class)).isZero();
+    }
+
     private Map<String, Object> renewal(String code, int offset, long version) {
         return new java.util.HashMap<>(Map.of("code", code, "type", "INDEFINITE_TERM",
                 "startDate", draftDay().plusDays(offset), "sourceVersion", version));

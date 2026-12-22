@@ -30,6 +30,10 @@
 .contract-search, .contract-actions { grid-column: 1 / -1; }
 .contract-actions label { display: flex; align-items: center; margin-right: auto; }
 .contract-actions input { width: 16px; height: 16px; }
+.contract-draft .finalize-check { display: flex; align-items: flex-start; gap: 10px; }
+.finalize-check input[type="checkbox"] { flex: none; width: 18px; height: 18px; margin: 2px 0; }
+.contract-draft .contract-panels { margin: 0; }
+.contract-draft .contract-panels dl { margin: 0; }
 .contract-panels { grid-template-columns: repeat(auto-fit, minmax(min(100%, 25rem), 1fr)); }
 .contract-panels dt, .contracts-page td small { color: #54627b; font-size: var(--font-caption); }
 .contract-panels dd { margin: 5px 0 0; overflow-wrap: anywhere; }

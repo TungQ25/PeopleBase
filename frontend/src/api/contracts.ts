@@ -1,8 +1,16 @@
 import { request } from "./client.ts";
 
+type FinalizedStatus = "PENDING_EFFECTIVE" | "ACTIVE" | "EXPIRED";
+
 export interface Contract {
   id: number;
   draftVersion?: number;
+  finalization?: {
+    version: number | null;
+    expectedStatus: FinalizedStatus | null;
+    businessDate: string;
+    blocker: string | null;
+  };
   renewal?: { sourceCode: string; effectiveEnd: string; suggestedStart: string; sourceVersion?: number };
   code: string;
   type: "PROBATION" | "FIXED_TERM" | "INDEFINITE_TERM";
@@ -35,6 +43,11 @@ export function contractList(query: string, signal: AbortSignal) {
 
 export function contractDetail(id: string, signal: AbortSignal) {
   return request<Contract>("/api/contracts/" + id, { signal, cache: "no-store" });
+}
+
+export function finalizeContract(id: number, version: number) {
+  return request<{ id: number; version: number; status: FinalizedStatus }>(
+    "/api/contracts/" + id + "/finalize", { method: "POST", body: JSON.stringify({ version }) });
 }
 
 export function employeeContracts(query: string, signal: AbortSignal) {

@@ -33,6 +33,14 @@ public class ContractController {
         return drafts.create(actor.getName(), ContractDraft.Input.parse(body, true));
     }
 
+    @PostMapping("/contracts/{id}/finalize")
+    public ContractPage.Finalized finalizeContract(@PathVariable long id, @RequestBody JsonNode body, Authentication actor) {
+        if (!body.isObject() || body.size() != 1 || !body.has("version")) {
+            throw new BusinessRuleException("Chỉ gửi phiên bản hợp đồng cần chốt.");
+        }
+        return drafts.finalizeContract(actor, id, ContractDraft.Input.parse(body, false).version());
+    }
+
     @PostMapping("/contracts/{id}/renewals")
     @ResponseStatus(org.springframework.http.HttpStatus.CREATED)
     public ContractDraft.Saved renew(@PathVariable long id, @RequestBody JsonNode body, Authentication actor) {

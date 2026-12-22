@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import ContractDraftModal from "./ContractDraftModal";
+import ContractFinalize from "./ContractFinalize";
 import { statuses, types, useContracts } from "./contractView";
 import { contractDetail, contractList, employeeContracts, type Contract, type ContractPage } from "../api/contracts";
 import { Alert, EmptyState, PageHeader, Pagination, TableScroll } from "../components/Common";
@@ -63,14 +64,19 @@ function Detail({ id }: { id: string }) {
     <PageHeader title={data?.code ?? "Chi tiết hợp đồng"} eyebrow={vi.navigation.contracts}
       action={<Link className="button button-secondary" to="/contracts">Về danh sách</Link>} />
     {location.state?.draftSaved && <Alert type="success">Đã lưu bản nháp.</Alert>}
+    {location.state?.finalized && <Alert type="success">Đã chốt hợp đồng.</Alert>}
+    {location.state?.conflict && <Alert type="warning">Không thể chốt. Hãy kiểm tra lại trạng thái và điều kiện mới nhất.</Alert>}
     {state}
     {data && <>
       {data.renewal?.sourceVersion != null && <>
         <button className="button button-primary" onClick={() => renew(true)}>Gia hạn hợp đồng</button>
         {renewing && <ContractDraftModal item={data} close={() => renew(false)} />}
       </>}
-      {canEdit(data) ? <button className="button button-primary" onClick={() => edit(true)}>Sửa bản nháp</button>
-        : editing && <Alert type="warning">Không thể sửa hợp đồng này.</Alert>}
+      {data.status === "DRAFT" && <div className="contract-actions">
+        <ContractFinalize item={data} />
+        {canEdit(data) && <button className="button button-secondary" onClick={() => edit(true)}>Sửa bản nháp</button>}
+      </div>}
+      {editing && !canEdit(data) && <Alert type="warning">Không thể sửa hợp đồng này.</Alert>}
       {editing && canEdit(data) && <ContractDraftModal item={data} close={() => {
         if (location.search) navigate("/contracts/" + id, { replace: true });
         else edit(false);
