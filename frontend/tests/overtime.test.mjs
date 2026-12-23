@@ -75,6 +75,12 @@ test("OT outcome shows signed ledger fractions exactly and distinguishes unavail
   assert.equal(exactDuration("0",true), "0 phút");
   assert.equal(exactDuration(null,true), "—");
 });
+test("reconciliation keeps opposite credit and reversal signs across the minute boundary", () => {
+  assert.equal(exactDuration("60.000000000001", true), "+1 phút 0,000000000001 giây");
+  assert.equal(exactDuration("-60.000000000001", true), "−1 phút 0,000000000001 giây");
+  assert.equal(exactDuration("0.000000", true), "0,000000 giây");
+});
+
 test("OT owner links accept only positive, safely representable identifiers", () => {
   assert.equal(routeId("23"),23);
   for (const value of ["https://example.com","-1","0","1e3","9007199254740993",null]) {

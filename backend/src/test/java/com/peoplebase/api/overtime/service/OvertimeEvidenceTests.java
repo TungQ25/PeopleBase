@@ -38,6 +38,20 @@ class OvertimeEvidenceTests {
         assertThat(calculate(start,end,List.of(event(-100,true),event(0,false))).start()).isNull();
     }
 
+    @Test void simultaneousCheckoutAndCheckinAtApprovalStartAreAmbiguous() {
+        var result = calculate(start, end, List.of(event(-60,true), event(0,false),
+                event(0,true), event(7200,false)));
+        assertThat(result).isEqualTo(new Calculation(null,null,null,null,"AMBIGUOUS"));
+    }
+
+    @Test void exactApprovalBoundariesNeedNoClippingButAdjacentEvidenceGrantsNothing() {
+        var in = event(0,true);
+        var out = event(7200,false);
+        assertThat(calculate(start,end,List.of(in,out))).isEqualTo(new Calculation(in,out,start,end,null));
+        assertThat(calculate(start,end,List.of(event(7200,true),event(7500,false))))
+                .isEqualTo(new Calculation(null,null,null,null,"MISSING_OR_OUTSIDE"));
+    }
+
     @Test void sharedPairOnlyCoversDisjointIntersections() {
         var events = List.of(event(-10,true),event(7300,false));
         var middle = start.plusSeconds(3600);
