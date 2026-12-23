@@ -55,6 +55,32 @@ class ScheduleWorkHoursTests {
     }
 
     @Test
+    void aShortAfternoonRevisionMustReachTheFirstScheduledDayToConflict() {
+        var morning = revision(MONDAY, null, "08:00", "12:00");
+        var tuesday = MONDAY.plusDays(1);
+        var nextMonday = MONDAY.plusWeeks(1);
+        var endsBeforeOccurrence = revision(tuesday, nextMonday, "11:30", "16:00");
+        var includesOccurrence = revision(tuesday, nextMonday.plusDays(1), "11:30", "16:00");
+
+        assertThatCode(() -> validate(List.of(morning), endsBeforeOccurrence, MONDAY))
+                .doesNotThrowAnyException();
+        assertThatThrownBy(() -> validate(List.of(morning), includesOccurrence, MONDAY))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("2026-12-28");
+    }
+
+    @Test
+    void overlappingClockTimesOnDifferentWeekdaysDoNotConflict() {
+        var pattern = List.of(MONDAY_PATTERN.get(0),
+                new WorkScheduleDayRequest((short) 6, AFTERNOON_SHIFT, 2L));
+        var morning = revision(MONDAY, null, "08:00", "13:30");
+        var afternoon = revision(MONDAY, null, "13:00", "17:00");
+        assertThatCode(() -> ScheduleCatalogService.validateWorkHours(
+                pattern, Map.of(1L, List.of(morning), 2L, List.of(afternoon)), MONDAY, "TEST"))
+                .doesNotThrowAnyException();
+    }
+
+    @Test
     void checksLaterCoEffectiveShiftRevisions() {
         var afternoon = revision(MONDAY, null, "13:00", "17:00");
         var old = revision(MONDAY, MONDAY.plusDays(7), "08:00", "12:00");

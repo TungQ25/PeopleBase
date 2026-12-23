@@ -7,6 +7,27 @@ import { adjacentMonth, calendarMonth } from '../src/pages/schedules/calendarMon
 import { checkInclusions, readCycleRule } from '../src/pages/attendance/cycleRules.ts'
 import { postLoginPath } from '../src/routes/navigation.ts'
 
+test('assignment lookup respects a one-day leap date and gaps between schedules', () => {
+  const leap = { effectiveFrom: '2028-02-29', effectiveTo: '2028-03-01' }
+  const later = { effectiveFrom: '2028-03-03', effectiveTo: null }
+  const rows = [later, leap]
+  assert.equal(assignmentOn(rows, '2028-02-29'), leap)
+  assert.equal(assignmentOn(rows, '2028-03-01'), undefined)
+  assert.equal(assignmentOn(rows, '2028-03-02'), undefined)
+  assert.equal(assignmentOn(rows, '2028-03-03'), later)
+})
+
+test('assignment deep link requires organization scope on the assignment grant itself', () => {
+  const path = '/work-schedules?tab=assign'
+  const permission = 'attendance.manage_assignment'
+  const employeeView = { permission: 'employee.view', scope: 'ORGANIZATION' }
+  for (const scope of ['SELF', 'TEAM', 'DEPARTMENT']) {
+    assert.equal(postLoginPath(path, [{ permission, scope }, employeeView]), '/dashboard')
+  }
+  assert.equal(postLoginPath(path, [{ permission: 'attendance.manage_assignment_protected', scope: 'ORGANIZATION' }]), '/dashboard')
+  assert.equal(postLoginPath(path, [{ permission, scope: 'ORGANIZATION' }, employeeView]), path)
+})
+
 test('inclusive selection becomes a half-open API interval across leap days and years',()=>{
  assert.deepEqual(rangeForApi('2028-02-29','2028-02-29'),{from:'2028-02-29',to:'2028-03-01'})
  assert.equal(rangeForApi('2028-01-01','2028-12-31').to,'2029-01-01')
@@ -35,6 +56,25 @@ test('weekly hours use slot intervals and exclude the break between shifts', () 
     [1, intervals.get(1)],
     [2, { startTime: '11:59:59.999999', endTime: '17:30' }],
   ])), null)
+})
+
+test('equal daily totals count every working day without adding the midday break', () => {
+  const days = [1, 2, 3, 4, 5, 6].flatMap(weekday => [
+    { weekday, slot: 'MORNING_SHIFT', shiftId: 1 },
+    { weekday, slot: 'AFTERNOON_SHIFT', shiftId: 2 },
+  ])
+  const intervals = new Map([
+    [1, { startTime: '08:00', endTime: '12:00' }],
+    [2, { startTime: '13:30', endTime: '17:30' }],
+  ])
+  assert.deepEqual(weeklyHours(days, intervals), { daily: [28800], weekly: 172800 })
+})
+
+test('a zero-length or overnight shift cannot contribute a weekly total', () => {
+  const days = [{ weekday: 6, slot: 'AFTERNOON_SHIFT', shiftId: 2 }]
+  for (const endTime of ['17:00', '01:00']) {
+    assert.equal(weeklyHours(days, new Map([[2, { startTime: '17:00', endTime }]])), null)
+  }
 })
 
 test('choosing a shift revision treats the ending day as exclusive', () => {
@@ -84,6 +124,13 @@ test('holiday month uses inclusive dates and a Monday-first grid', () => {
   assert.equal(calendarMonth('0001-02').to, '0001-02-28')
   assert.equal(adjacentMonth('2026-12', 1), '2027-01')
   assert.equal(adjacentMonth('0001-01', -1), '0001-01')
+})
+
+test('a six-week holiday grid keeps the last day and excludes adjacent months', () => {
+  const { weeks } = calendarMonth('2026-11')
+  assert.deepEqual(weeks[5], ['2026-11-30', null, null, null, null, null, null])
+  assert.deepEqual(weeks.flat().filter(Boolean),
+    Array.from({ length: 30 }, (_, i) => '2026-11-' + String(i + 1).padStart(2, '0')))
 })
 
 test('cycle coverage accepts adjacent periods and rejects overlap or coverage outside the cycle', () => {
