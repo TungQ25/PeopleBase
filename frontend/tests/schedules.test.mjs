@@ -37,6 +37,25 @@ test('weekly hours use slot intervals and exclude the break between shifts', () 
   ])), null)
 })
 
+test('equal daily totals count every working day without adding the midday break', () => {
+  const days = [1, 2, 3, 4, 5, 6].flatMap(weekday => [
+    { weekday, slot: 'MORNING_SHIFT', shiftId: 1 },
+    { weekday, slot: 'AFTERNOON_SHIFT', shiftId: 2 },
+  ])
+  const intervals = new Map([
+    [1, { startTime: '08:00', endTime: '12:00' }],
+    [2, { startTime: '13:30', endTime: '17:30' }],
+  ])
+  assert.deepEqual(weeklyHours(days, intervals), { daily: [28800], weekly: 172800 })
+})
+
+test('a zero-length or overnight shift cannot contribute a weekly total', () => {
+  const days = [{ weekday: 6, slot: 'AFTERNOON_SHIFT', shiftId: 2 }]
+  for (const endTime of ['17:00', '01:00']) {
+    assert.equal(weeklyHours(days, new Map([[2, { startTime: '17:00', endTime }]])), null)
+  }
+})
+
 test('choosing a shift revision treats the ending day as exclusive', () => {
   const prior = { id: 1, effectiveFrom: '2026-12-01', effectiveTo: '2026-12-18' }
   const next = { id: 2, effectiveFrom: '2026-12-18', effectiveTo: null }
@@ -84,6 +103,13 @@ test('holiday month uses inclusive dates and a Monday-first grid', () => {
   assert.equal(calendarMonth('0001-02').to, '0001-02-28')
   assert.equal(adjacentMonth('2026-12', 1), '2027-01')
   assert.equal(adjacentMonth('0001-01', -1), '0001-01')
+})
+
+test('a six-week holiday grid keeps the last day and excludes adjacent months', () => {
+  const { weeks } = calendarMonth('2026-11')
+  assert.deepEqual(weeks[5], ['2026-11-30', null, null, null, null, null, null])
+  assert.deepEqual(weeks.flat().filter(Boolean),
+    Array.from({ length: 30 }, (_, i) => '2026-11-' + String(i + 1).padStart(2, '0')))
 })
 
 test('cycle coverage accepts adjacent periods and rejects overlap or coverage outside the cycle', () => {
