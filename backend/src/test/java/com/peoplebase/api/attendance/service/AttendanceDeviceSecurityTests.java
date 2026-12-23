@@ -8,7 +8,7 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 
-@Tag("legacy")
+@Tag("unit")
 class AttendanceDeviceSecurityTests {
  private AttendanceDeviceSecurity security(boolean enabled,String secret){return new AttendanceDeviceSecurity(new TransportPeerResolver(),enabled,secret,"","","");}
  @Test void proofIsCanonicalAndNeverUsesForwardedAddress() {
@@ -24,6 +24,13 @@ class AttendanceDeviceSecurityTests {
   assertThatThrownBy(()->security(true,"").requireReady()).isInstanceOf(ConflictException.class);
   String same=Base64.getEncoder().encodeToString(new byte[32]);
   assertThat(new AttendanceDeviceSecurity(new TransportPeerResolver(),true,same,same,"","").keyReady()).isFalse();
+ }
+ @Test void checkinRequiresBothEnablementAndAnIndependentAuditKeyOfAtLeast32Bytes() {
+  String minimum = Base64.getEncoder().encodeToString(new byte[32]);
+  String tooShort = Base64.getEncoder().encodeToString(new byte[31]);
+  assertThatThrownBy(() -> security(true, tooShort).requireReady()).isInstanceOf(ConflictException.class);
+  assertThatThrownBy(() -> security(false, minimum).requireReady()).isInstanceOf(ConflictException.class);
+  assertThatCode(() -> security(true, minimum).requireReady()).doesNotThrowAnyException();
  }
  @Test void onlyCanonicalBoundedNetworksAreAccepted() {
   var s=security(false,"");assertThat(s.cidr("192.0.2.0/24")).isEqualTo("192.0.2.0/24");
