@@ -20,6 +20,15 @@ test('pending replacement preserves old proof and uses candidate only when serve
   assert.equal(readCredential(11,20,2),null);assert.equal(readCandidate(10,21),null);
   assert.deepEqual(readCredential(10,20),old);
 });
+test('a damaged replacement never substitutes the old device for the active one', () => {
+  values.clear();
+  const old = { deviceId: 1, key: createDeviceKey() };
+  saveCredential(10, 20, old);
+  saveCandidate(10, 20, { deviceId: 2, label: 'Replacement', key: 'incomplete' });
+  assert.equal(readCredential(10, 20, 2), null);
+  assert.deepEqual(readCredential(10, 20, 1), old);
+});
+
 test('registration retry retains request and proof until response is persisted',()=>{
   const attempt={requestKey:crypto.randomUUID(),label:'Synthetic',deviceKey:createDeviceKey()};
   saveRegistration(10,20,attempt);assert.deepEqual(readRegistration(10,20),attempt);

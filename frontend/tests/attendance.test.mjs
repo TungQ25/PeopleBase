@@ -5,6 +5,13 @@ import { displayedPeriod, selectPeriod } from '../src/pages/my-attendance/overvi
 import { historyRows, recordedShiftSeconds } from '../src/pages/my-attendance/historyRows.ts';
 import { networkStatus, pendingCheckinKeys, readPendingCheckin, storePendingCheckin, unconfirmedCheckin } from '../src/pages/my-attendance/checkin.ts';
 import { ApiRequestError } from '../src/api/client.ts';
+test('a timeout or unreadable success keeps the retry key, a rejected check-in does not', () => {
+  for (const status of [408, 200, 201]) {
+    assert.equal(unconfirmedCheckin(new ApiRequestError(status)), true);
+  }
+  assert.equal(unconfirmedCheckin(new ApiRequestError(409)), false);
+});
+
 test('attendance timestamps use business timezone and 24 hour time', () => {
   assert.equal(eventTime('2026-12-14T06:00:00Z'), '13:00');
   assert.equal(eventTime('2026-12-13T17:00:00Z'), '00:00');
