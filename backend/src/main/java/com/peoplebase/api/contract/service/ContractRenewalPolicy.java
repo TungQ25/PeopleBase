@@ -37,7 +37,7 @@ class ContractRenewalPolicy {
 
     // V6 pins the employee and predecessor and makes the chain acyclic. UNION also bounds a corrupt legacy cycle.
     // Every ancestor must have exactly its known child. The selected source may only have the draft being edited.
-    private boolean consistent(long id, Long draftId, LocalDate today) {
+    boolean consistent(long id, Long draftId, LocalDate today) {
         // A cancelled sibling is history only if every step proves that it never took effect.
         var cancelled = sql.query("""
                 with recursive ancestors(id) as (
@@ -66,7 +66,7 @@ class ContractRenewalPolicy {
                     and exists (select 1 from audit_logs a where a.entity_type='Contract' and a.entity_id=c.id
                         and a.action='FINALIZE' and a.actor_id=c.finalized_by_id)
                     and case c.status
-                        when 'ACTIVE' then c.end_date is not null and ? between c.start_date and c.end_date
+                        when 'ACTIVE' then ? >= c.start_date and (c.end_date is null or ? <= c.end_date)
                         when 'EXPIRED' then c.end_date is not null and c.end_date < ?
                         when 'TERMINATED' then c.termination_date is not null and c.termination_date <= ?
                             and c.terminated_at is not null and c.terminated_by_id is not null
@@ -83,7 +83,7 @@ class ContractRenewalPolicy {
                             and a.action='RENEW' and a.after_data->>'previous_contract_id'=c.id::text)))
                 )
                 from chain x join contracts c on c.id=x.id left join contracts child on child.id=x.child_id
-                """, Boolean.class, id, draftId, draftId, today, today, today));
+                """, Boolean.class, id, draftId, draftId, today, today, today, today));
     }
 
     private record Cancelled(long id, LocalDate start, LocalDate end) {}

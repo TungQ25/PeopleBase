@@ -39,6 +39,7 @@ import static com.peoplebase.api.contract.service.ContractDraftPolicy.*;
 import static com.peoplebase.api.contract.service.ContractFinalizationPolicy.FINALIZE;
 import static com.peoplebase.api.contract.service.ContractHistory.CANCEL;
 import static com.peoplebase.api.contract.service.ContractHistory.RETURN;
+import static com.peoplebase.api.contract.service.ContractTerminationPolicy.TERMINATE;
 
 @Service
 @RequiredArgsConstructor
@@ -59,6 +60,7 @@ public class ContractDraftService {
         auth.requireOrganization(actor, permission);
         if ((CREATE.equals(permission) || RENEW.equals(permission)) && !canCreate(actor)) throw AuthorizationService.denied();
         if (FINALIZE.equals(permission) && !ContractFinalizationPolicy.authorized(actor)) throw AuthorizationService.denied();
+        if (TERMINATE.equals(permission) && !ContractTerminationPolicy.authorized(actor)) throw AuthorizationService.denied();
         if (!actor.date().equals(calendar.businessDate(clock.instant()))) throw stale();
         return actor;
     }
@@ -239,6 +241,41 @@ public class ContractDraftService {
         return new Saved(id, contract.getVersion());
     }
 
+    @Transactional
+    public Saved terminate(Authentication session, long id, Terminate input) {
+        var username = session.getName();
+        var initial = access(username, TERMINATE);
+        var employee = visibleEmployee(username, id);
+        var actor = lock(username, initial, employee, id, TERMINATE);
+        checkSession(session, actor);
+        if (!input.terminationDate().equals(actor.date())) {
+            throw new BusinessRuleException("Ngày chấm dứt phải là ngày nghiệp vụ hiện tại.");
+        }
+        var offer = queries.detail(username, id).termination();
+        var decision = input.decision();
+        var row = contracts.findById(id).orElseThrow(ContractDraftService::missing);
+        if (offer == null || offer.version() != decision.version() || !employee.equals(row.getEmployee().getId())
+                || !offer.businessDate().equals(input.terminationDate())) {
+            throw new ConflictException("Hợp đồng hoặc điều kiện chấm dứt đã thay đổi. Vui lòng tải lại.");
+        }
+        long cursor = history.lastEvent(id);
+        checkSession(session, actor);
+        recheck(username, actor, TERMINATE);
+        var account = em.getReference(UserAccount.class, actor.accountId());
+        row.setUpdatedBy(account);
+        row.setTerminatedBy(account);
+        row.setTerminatedAt(clock.instant());
+        row.setTerminationDate(input.terminationDate());
+        row.setTerminationReason(decision.reason());
+        row.setStatus(ContractStatus.TERMINATED);
+        flushTransition(row);
+        history.verify(row, cursor, actor.accountId(), decision.version(), ContractStatus.ACTIVE,
+                "TERMINATE", decision.reason());
+        checkSession(session, actor);
+        recheck(username, actor, TERMINATE);
+        return new Saved(id, row.getVersion());
+    }
+
     private Long visibleEmployee(String username, long id) {
         // Apply H03 scope before acquiring locks. The identity projection can be masked.
         queries.detail(username, id);
@@ -272,7 +309,7 @@ public class ContractDraftService {
             }
             throw new ConflictException(preview.blocker());
         }
-        recheckFinalizer(username, actor);
+        recheck(username, actor, FINALIZE);
         var account = em.getReference(UserAccount.class, actor.accountId());
         long cursor = history.lastEvent(id);
         draft.setFinalizedBy(account);
@@ -282,12 +319,12 @@ public class ContractDraftService {
         flushTransition(draft);
         history.verify(draft, cursor, actor.accountId(), version, ContractStatus.DRAFT, "FINALIZE", null);
         checkSession(session, actor);
-        recheckFinalizer(username, actor);
+        recheck(username, actor, FINALIZE);
         return new Finalized(id, draft.getVersion(), draft.getStatus());
     }
 
-    private void recheckFinalizer(String username, Access actor) {
-        var live = access(username, FINALIZE);
+    private void recheck(String username, Access actor, String permission) {
+        var live = access(username, permission);
         if (!live.accountId().equals(actor.accountId()) || !live.date().equals(actor.date())) throw stale();
     }
 
@@ -331,18 +368,23 @@ public class ContractDraftService {
                     order by p.id for share of p
                     """, employee);
         }
-        // Discard the preflight authorization snapshot after any lock wait.
-        em.clear();
-        if (RETURN.equals(permission) || CANCEL.equals(permission)) {
-            // Stabilize approved exits, including a pending exception after LWD. Removing a never-effective
-            // contract does not require re-eligibility for hiring and never resolves the resignation itself.
+        if (TERMINATE.equals(permission)) {
+            sql.queryForList("""
+                    select id from compensation_assignments where employee_id=? order by id for share
+                    """, employee);
+        }
+        if (RETURN.equals(permission) || CANCEL.equals(permission) || TERMINATE.equals(permission)) {
+            // LIFE locks the workflow header before the employee advisory lock. Do not request the
+            // header in reverse order. The shared advisory lock serializes LIFE, pin the LWD row too.
             sql.queryForList("""
                     select r.approved_last_working_date from resignation_requests r
                     join workflow_requests w on w.id=r.request_id
                     where r.target_employee_id=? and w.status in ('APPROVED','COMPLETED')
-                    order by w.id for share of r,w
+                    order by w.id for share of r
                     """, employee);
         }
+        // Discard preflight entities after all dependency locks.
+        em.clear();
         var actor = access(username, permission);
         if (!initial.date().equals(actor.date()) || !day.equals(actor.date()) || !initial.accountId().equals(actor.accountId())
                 || !Objects.equals(initial.employeeId(), actor.employeeId())) throw stale();

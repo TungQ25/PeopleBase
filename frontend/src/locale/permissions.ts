@@ -53,6 +53,7 @@ const permissions = new Map(Object.entries({
   "contract.finalize": "Hoàn tất hợp đồng lao động",
   "contract.return_to_draft": "Trả hợp đồng về bản nháp",
   "contract.cancel": "Hủy hợp đồng trước hiệu lực",
+  "contract.terminate": "Chấm dứt hợp đồng",
   "contract.update": "Chỉnh sửa hợp đồng lao động",
   "contract.view": "Xem hợp đồng lao động",
   "ceo.initialize": "Khởi tạo CEO",

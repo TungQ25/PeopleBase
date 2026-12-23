@@ -6,6 +6,7 @@ export interface Contract {
   id: number;
   draftVersion?: number;
   actions?: { returnVersion: number | null; cancelVersion: number | null; codeLocked: boolean };
+  termination?: { version: number; businessDate: string; approvedLastDay: boolean; gapDays: number };
   finalization?: {
     version: number | null;
     expectedStatus: FinalizedStatus | null;
@@ -49,6 +50,12 @@ export function contractDetail(id: string, signal: AbortSignal) {
 export function finalizeContract(id: number, version: number) {
   return request<{ id: number; version: number; status: FinalizedStatus }>(
     "/api/contracts/" + id + "/finalize", { method: "POST", body: JSON.stringify({ version }) });
+}
+
+export function terminateContract(id: number, version: number, terminationDate: string, reason: string) {
+  return request<{ id: number; version: number }>("/api/contracts/" + id + "/terminate", {
+    method: "POST", body: JSON.stringify({ version, terminationDate, reason: reason.trim(), confirmed: true }),
+  });
 }
 
 export function decideContract(id: number, command: "cancel" | "return-to-draft", version: number, reason: string) {

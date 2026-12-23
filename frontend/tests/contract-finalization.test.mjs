@@ -1,6 +1,23 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { decideContract, finalizeContract } from "../src/api/contracts.ts";
+import { decideContract, finalizeContract, terminateContract } from "../src/api/contracts.ts";
+
+test("termination sends the entered last day and evidence without actor, status or automatic retries", async t => {
+  for (const status of [200, 409, 0]) {
+    const fetch = t.mock.method(globalThis, "fetch", async (url, { method, body }) => {
+      assert.equal(new URL(url).pathname, "/api/contracts/202/terminate");
+      assert.equal(method, "POST");
+      assert.deepEqual(JSON.parse(body), { version: 0, terminationDate: "2026-12-22", confirmed: true, reason: "Thỏa thuận" });
+      if (!status) throw new TypeError();
+      return Response.json({ id: 202, version: 1 }, { status });
+    });
+    const result = terminateContract(202, 0, "2026-12-22", "  Thỏa thuận  ");
+    if (status === 200) assert.deepEqual(await result, { id: 202, version: 1 });
+    else await assert.rejects(result, { status });
+    assert.equal(fetch.mock.callCount(), 1);
+    fetch.mock.restore();
+  }
+});
 
 test("return and cancel send only version, trimmed reason and confirmation", async t => {
   const requests = [];

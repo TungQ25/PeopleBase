@@ -23,7 +23,7 @@ class ContractHistory {
     private final JdbcTemplate sql;
     private final EmployeeIdentityService calendar;
 
-    enum State { ORIGINAL, RETURNED, PENDING, CANCELLED, INVALID }
+    enum State { ORIGINAL, RETURNED, PENDING, ACTIVE, CANCELLED, INVALID }
 
     static boolean allowed(Access actor, String permission, boolean original) {
         return actor.hasOrganization("contract.view") && actor.hasOrganization(permission)
@@ -44,9 +44,17 @@ class ContractHistory {
         return new Actions(canReturn ? contract.getVersion() : null, canCancel ? contract.getVersion() : null, returned);
     }
 
-    // Replay only paths that have never been effective. V6 snapshots omit version and update metadata.
+    // Draft transitions require a leaf. Termination checks all successors separately.
     // Require a single uninterrupted sequence, including earlier cycles, up to the actual row.
     State inspect(long id) {
+        return inspect(id, false);
+    }
+
+    boolean active(long id) {
+        return inspect(id, true) == State.ACTIVE;
+    }
+
+    private State inspect(long id, boolean allowSuccessors) {
         var events = sql.query("""
                 with snapshots as (
                     -- TIMESTAMPTZ in V6 JSON uses the writer's session offset. Rehydrate only for
@@ -82,6 +90,9 @@ class ContractHistory {
                         when 'UPDATE_DRAFT' then true
                         when 'FINALIZE' then after_data->>'finalized_by_id'=actor_id::text
                             and after_data->>'finalized_at' is not null and after_data->>'signed_date' is not null
+                        when 'ACTIVATE' then after_data->>'finalized_at' is not null
+                            and after_data->>'finalized_by_id' is not null
+                            and recorded - 'status' = preceding_row - 'status'
                         when 'RETURN_TO_DRAFT' then after_data->>'finalized_at' is null
                             and after_data->>'finalized_by_id' is null
                         when 'CANCEL' then after_data->>'cancelled_by_id'=actor_id::text
@@ -90,11 +101,11 @@ class ContractHistory {
                     recorded - array['effective_period','version','updated_at','updated_by_id']
                         = to_jsonb(c)-array['effective_period','version','updated_at','updated_by_id'] current_row_matches
                 from events e join contracts c on c.id=e.entity_id
-                where not exists(select from contracts child where child.previous_contract_id=c.id)
+                where ? or not exists(select from contracts child where child.previous_contract_id=c.id)
                 order by e.id
                 """, (r,n) -> new Event(r.getString("action"), r.getString("target"), r.getString("reason"),
                 r.getObject("occurred_at", LocalDateTime.class), r.getObject("starts", LocalDate.class),
-                r.getBoolean("valid"), r.getBoolean("current_row_matches")), id);
+                r.getBoolean("valid"), r.getBoolean("current_row_matches")), id, allowSuccessors);
         if (events.isEmpty() || !events.getLast().matches()) return State.INVALID;
         State state = null;
         LocalDateTime previous = null;
@@ -105,8 +116,13 @@ class ContractHistory {
             var next = switch (event.action()) {
                 case "CREATE", "RENEW" -> state == null && event.is("DRAFT") ? State.ORIGINAL : State.INVALID;
                 case "UPDATE_DRAFT" -> draft(state) && event.is("DRAFT") ? state : State.INVALID;
-                case "FINALIZE" -> draft(state) && event.is("PENDING_EFFECTIVE") && beforeStart(event)
-                        ? State.PENDING : State.INVALID;
+                case "FINALIZE" -> {
+                    if (!draft(state)) yield State.INVALID;
+                    if (event.is("ACTIVE") && dateMatches(event, false)) yield State.ACTIVE;
+                    yield event.is("PENDING_EFFECTIVE") && beforeStart(event) ? State.PENDING : State.INVALID;
+                }
+                case "ACTIVATE" -> state == State.PENDING && event.is("ACTIVE") && dateMatches(event, false)
+                        ? State.ACTIVE : State.INVALID;
                 case "RETURN_TO_DRAFT" -> state == State.PENDING && event.is("DRAFT") && event.justified()
                         && beforeStart(event) ? State.RETURNED : State.INVALID;
                 case "CANCEL" -> (draft(state) || state == State.PENDING && beforeStart(event))
@@ -125,8 +141,12 @@ class ContractHistory {
     }
 
     private boolean beforeStart(Event event) {
+        return dateMatches(event, true);
+    }
+
+    private boolean dateMatches(Event event, boolean before) {
         try {
-            return calendar.businessDate(event.time().toInstant(ZoneOffset.UTC)).isBefore(event.start());
+            return calendar.businessDate(event.time().toInstant(ZoneOffset.UTC)).isBefore(event.start()) == before;
         } catch (BusinessRuleException missingHistoricalCalendar) {
             return false;
         }
@@ -173,13 +193,25 @@ class ContractHistory {
                     and case a.action
                         when 'FINALIZE' then c.finalized_by_id=a.actor_id and c.finalized_at is not null
                             and c.effective_period=daterange(c.start_date,c.end_date,'[]')
+                        when 'TERMINATE' then c.terminated_by_id=a.actor_id and c.terminated_at is not null
+                            and c.termination_reason=a.reason and c.termination_date=?::date
+                            and c.terminated_at=?::timestamptz and c.terminated_at>=c.finalized_at
+                            and c.termination_asset_id is null
+                            and exists(select from user_accounts u where u.id=a.actor_id and u.username=a.actor_username)
+                            and c.effective_period=daterange(c.start_date,c.termination_date,'[]')
+                            and to_jsonb(jsonb_populate_record(null::contracts,a.before_data))
+                                = (select to_jsonb(jsonb_populate_record(null::contracts,prior.after_data))
+                                   from audit_logs prior where prior.entity_type='Contract' and prior.entity_id=c.id
+                                   and prior.id<a.id and prior.action in ('FINALIZE','ACTIVATE')
+                                   order by prior.id desc limit 1)
                         when 'CANCEL' then c.cancelled_by_id=a.actor_id and c.cancelled_at is not null
                             and c.cancellation_reason=a.reason and c.effective_period is null
                         else c.finalized_at is null and c.finalized_by_id is null and c.effective_period is null end)
                 from contracts c join audit_logs a on a.entity_type='Contract' and a.entity_id=c.id
                 where c.id=? and a.id>?
                 """, Boolean.class, actor, action, version + 1, before.name(), row.getStatus().name(),
-                reason, row.getId(), cursor))) {
+                reason, row.getTerminationDate(), row.getTerminatedAt() == null ? null
+                        : java.sql.Timestamp.from(row.getTerminatedAt()), row.getId(), cursor))) {
             throw new ConflictException("Không xác minh được lịch sử hợp đồng. Vui lòng tải lại.");
         }
     }

@@ -39,6 +39,7 @@ public class ContractQuery {
     private final ContractRenewalPolicy renewals;
     private final ContractFinalizationPolicy finalization;
     private final ContractHistory history;
+    private final ContractTerminationPolicy terminations;
     private final Clock clock;
 
     private record Scope(Access actor, Specification<Employee> targets, Specification<Employee> identities) {}
@@ -198,14 +199,17 @@ public class ContractQuery {
                         || state == ContractHistory.State.RETURNED
                         && history.payrollUsed(id, contract.getStartDate(), contract.getEndDate())) item = item.withoutEdit();
                 var preview = finalizer ? finalization.preview(contract, offer, scope.actor.date(), state) : null;
-                return new Detail(item, offer, preview, actions);
+                return new Detail(item, offer, preview, actions, null);
             }
         }
+        // readItem has applied H03, anti-self and protection at start and today.
+        var termination = item.status() == ContractStatus.ACTIVE && ContractTerminationPolicy.authorized(scope.actor)
+                ? terminations.offer(em.find(Contract.class, id), scope.actor) : null;
         if (item.status() != ContractStatus.DRAFT && item.employeeId() != null
                 && ContractDraftPolicy.canCreate(scope.actor) && scope.actor.hasOrganization(ContractDraftPolicy.RENEW)) {
-            return new Detail(item, renewals.offer(em.find(Contract.class, id), null, scope.actor.date()), null, actions);
+            return new Detail(item, renewals.offer(em.find(Contract.class, id), null, scope.actor.date()), null, actions, termination);
         }
-        return new Detail(item, null, null, actions);
+        return new Detail(item, null, null, actions, termination);
     }
 
     private Item readItem(Scope scope, long id, boolean detail) {

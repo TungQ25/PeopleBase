@@ -45,7 +45,7 @@
 :is(.contracts-page, .contract-draft) .contract-ACTIVE { background: #e5f7ee; color: #146446; }
 :is(.contracts-page, .contract-draft) .contract-PENDING_EFFECTIVE { background: #fff3d8; color: #834900; }
 .contracts-page small.contract-warning { color: #914e05; }
-.contracts-page .contract-TERMINATED, :is(.contracts-page, .contract-draft) .contract-CANCELLED { color: #91343f; background: #fff0f2; }
+:is(.contracts-page, .contract-draft) .contract-TERMINATED, :is(.contracts-page, .contract-draft) .contract-CANCELLED { color: #91343f; background: #fff0f2; }
 .personal-contracts .panel-heading { align-items: center; flex-wrap: wrap; }
 .personal-contracts .panel-heading h2 { margin: 0; }
 .personal-current .panel-heading { padding: 0; }
@@ -94,6 +94,15 @@
 .contract-draft fieldset > small, .draft-picker, .draft-picker .pagination { grid-column: 1 / -1; }
 .draft-picker { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .contract-draft .modal-footer { padding-top: 14px; border-top: 1px solid var(--border); }
+@media (max-width: 600px) {
+  .contract-terminate .modal-header, .contract-terminate .modal-form { padding: 12px 16px; }
+  .contract-terminate .modal-form { gap: 10px; }
+  .contract-terminate .contract-panels dl { row-gap: 7px; }
+  .contract-terminate .contract-panels dd { margin-top: 1px; }
+  .contract-terminate .alert { margin: 0; padding: 8px 10px; }
+  .contract-terminate textarea { min-height: 60px; margin-top: 0; }
+  .contract-terminate .modal-footer { padding-top: 9px; }
+}
 @media (max-width: 640px) {
   .contract-draft fieldset, .draft-picker { grid-template-columns: minmax(0, 1fr); }
 }

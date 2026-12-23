@@ -45,6 +45,227 @@ class PeopleBaseApiTests extends ApiTestSupport {
         return jdbc.queryForObject("select current_date", LocalDate.class);
     }
 
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql",
+            "/api-contract-finalize.sql", "/api-contract-termination.sql"})
+    void terminateConfirmsActualLastDayWithoutApplyingOrReconcilingResignation() throws Exception {
+        var head = accessToken(105);
+        var owner = accessToken(accounts.findByUsernameIgnoreCase(OWNER).orElseThrow().getId());
+        jdbc.update("""
+                insert into workflow_requests(id,request_code,request_type,requester_id,target_employee_id,reason)
+                values (504,'TERM-LWD','RESIGNATION',103,103,'Test LWD')
+                """);
+        jdbc.update("""
+                insert into resignation_requests(request_id,target_employee_id,proposed_last_working_date,approved_last_working_date)
+                values (504,103,current_date,current_date)
+                """);
+        jdbc.update("""
+                update workflow_requests set status='APPROVED',submitted_at=now(),routing_snapshot='{}',decided_at=now(),
+                    effective_date=current_date+1 where id=504
+                """);
+        var path = "/api/resignation-requests/504/exceptions";
+        assertThat(call(get(path),owner,null,200).required("contractResolved").asBoolean()).isFalse();
+        assertThat(call(get(CONTRACTS+"/202"),head,null,200).required("termination")
+                .required("approvedLastDay").asBoolean()).isTrue();
+        call(post(terminate(202)),head,termination(0,draftDay()),200);
+        assertThat(call(get(path),owner,null,200).required("contractResolved").asBoolean()).isTrue();
+        assertThat(jdbc.queryForObject("""
+                select w.status='APPROVED' and r.approved_last_working_date=current_date
+                    and r.reconciliation_completed_at is null and r.contract_basis_confirmed_by_id is null
+                    and not exists(select from workflow_applications where request_id=w.id)
+                    and e.status='ACTIVE' and u.status='ACTIVE'
+                from workflow_requests w join resignation_requests r on r.request_id=w.id
+                join employees e on e.id=w.target_employee_id join user_accounts u on u.employee_id=e.id
+                where w.id=504
+                """,Boolean.class)).isTrue();
+    }
+
+    private static String terminate(long id) {
+        return CONTRACTS + "/" + id + "/terminate";
+    }
+
+    private Map<String,Object> termination(int version, LocalDate day) {
+        return Map.of("version",version, "terminationDate",day, "confirmed",true, "reason","  Thỏa thuận riêng  ");
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql",
+            "/api-contract-finalize.sql", "/api-contract-termination.sql"})
+    void terminatePreservesOriginalTermsAndPrivateEvidenceAndAllowsRenewalFromActualEnd() throws Exception {
+        var head = accessToken(105);
+        var self = accessToken(103);
+        var day = draftDay();
+        var preview = call(get(CONTRACTS + "/202"), head, null, 200).required("termination");
+        assertThat(preview.required("businessDate").asString()).isEqualTo(day.toString());
+        assertThat(preview.required("version").asLong()).isZero();
+        call(post(terminate(202)), head, termination(0,day), 200);
+        call(post(terminate(202)), head, termination(0,day), 409);
+        var detail = call(get(CONTRACTS + "/202"), head, null, 200);
+        assertThat(detail.has("termination")).isFalse();
+        var personal = call(get(MINE + "/202"),self,null,200);
+        assertThat(personal.required("status").asString()).isEqualTo("TERMINATED");
+        assertThat(personal.required("terminationDate").asString()).isEqualTo(day.toString());
+        assertThat(personal.required("endDate").asString()).isEqualTo(day.plusDays(30).toString());
+        assertThat(personal.propertyNames()).doesNotContain("terminationReason","reason","terminatedBy","terminatedAt","termination");
+        assertThat(jdbc.queryForObject("""
+                select count(*) from contracts c join audit_logs a on a.entity_type='Contract' and a.entity_id=c.id
+                where c.id=202 and c.version=1 and c.terminated_by_id=105 and c.terminated_at is not null
+                  and c.contract_code='DAY-30' and c.start_date=current_date-5 and c.signed_date=current_date-6
+                  and c.end_date=current_date+30 and c.termination_date=current_date
+                  and c.effective_period=daterange(current_date-5,current_date,'[]')
+                  and a.actor_id=105 and a.action='TERMINATE' and a.reason='Thỏa thuận riêng'
+                  and a.before_data->>'status'='ACTIVE' and a.after_data->>'status'='TERMINATED'
+                """,Long.class)).isOne();
+        var author = accessToken(106);
+        assertThat(call(get(CONTRACTS + "/202"),author,null,200).required("renewal")
+                .required("suggestedStart").asString()).isEqualTo(day.plusDays(1).toString());
+        call(post(renewals(202)),author,renewal("AFTER-END",1,1),201);
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql",
+            "/api-contract-finalize.sql", "/api-contract-termination.sql"})
+    void terminateRequiresExplicitDateBasisConfirmationVersionAndActiveHistory() throws Exception {
+        var head = accessToken(105);
+        var day = draftDay();
+        for (String key : new String[]{"confirmed","terminationDate","version","reason"}) {
+            var missing = new java.util.HashMap<>(termination(0,day));
+            missing.remove(key);
+            call(post(terminate(202)),head,missing,400);
+        }
+        for (var field : Map.<String,Object>of("reason","  ","confirmed",false,"status","TERMINATED",
+                "actor",105,"effectivePeriod","[]","terminationDate","invalid").entrySet()) {
+            var bad = new java.util.HashMap<>(termination(0,day));
+            bad.put(field.getKey(),field.getValue());
+            call(post(terminate(202)),head,bad,400);
+        }
+        for (int offset : new int[]{-1,1}) call(post(terminate(202)),head,termination(0,day.plusDays(offset)),400);
+        call(post(terminate(202)),head,termination(1,day),409);
+        for (int id : new int[]{208,209,210,211,212,701,702}) {
+            assertThat(call(get(CONTRACTS+"/"+id),head,null,200).has("termination")).isFalse();
+            call(post(terminate(id)),head,termination(0,day),409);
+        }
+        assertThat(jdbc.queryForObject("select version from contracts where id=202",Long.class)).isZero();
+        assertThat(jdbc.queryForObject("select count(*) from audit_logs where entity_type='Contract' and entity_id=202 and action='TERMINATE'",Long.class)).isZero();
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql",
+            "/api-contract-finalize.sql", "/api-contract-termination.sql"})
+    void terminateChecksSeparateGrantBoundAppointmentAndProtectedDates() throws Exception {
+        var head = accessToken(105);
+        var body = termination(0,draftDay());
+        for (int id : new int[]{102,106}) call(post(terminate(202)),accessToken(id),body,403);
+        for (int id : new int[]{204,205}) call(post(terminate(id)),head,body,404);
+        jdbc.update("update employee_assignments set effective_to=current_date where employee_id=104");
+        entityManager.clear();
+        call(post(terminate(204)),head,body,404);
+        var owner = accessToken(accounts.findByUsernameIgnoreCase(OWNER).orElseThrow().getId());
+        call(post(terminate(204)),owner,body,200);
+        jdbc.update("update roles set default_scope='SELF' where id=213");
+        entityManager.clear();
+        call(post(terminate(202)),head,body,403);
+        jdbc.update("update roles set default_scope='ORGANIZATION' where id=213");
+        jdbc.update("update account_roles set valid_to=now()-interval '1 hour' where account_id=105 and role_id=213");
+        entityManager.clear();
+        call(post(terminate(202)),head,body,403);
+        jdbc.update("update account_roles set valid_to=now()+interval '1 hour' where account_id=105 and role_id=213");
+        jdbc.update("update manager_assignments set effective_to=current_date where manager_id=105");
+        entityManager.clear();
+        call(post(terminate(202)),head,body,403);
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql",
+            "/api-contract-finalize.sql", "/api-contract-termination.sql"})
+    void terminateOnLastDayRequiresSeparateBasisAndDoesNotInferResignation() throws Exception {
+        var head = accessToken(105);
+        var body = termination(0,draftDay());
+        call(post(terminate(203)),head,body,409);
+        call(post(terminate(201)),head,body,200);
+        call(post(terminate(207)),head,body,200);
+        assertThat(jdbc.queryForObject("""
+                select count(*) from contracts where id in (201,207) and termination_date=current_date
+                and (end_date=current_date or end_date is null) and status='TERMINATED'
+                """,Long.class)).isEqualTo(2);
+        assertThat(jdbc.queryForObject("select status from workflow_requests where id=501",String.class)).isEqualTo("APPROVED");
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql",
+            "/api-contract-finalize.sql", "/api-contract-termination.sql"})
+    void terminateKeepsSuccessorDatesAndRejectsCompetingBranches() throws Exception {
+        var head = accessToken(105);
+        var body = termination(0,draftDay());
+        var author = accessToken(106);
+        var child = call(post(renewals(202)),author,renewal("PRESERVE",31,0),201).required("id").asLong();
+        assertThat(call(get(CONTRACTS+"/202"),head,null,200).required("termination")
+                .required("gapDays").asLong()).isEqualTo(30);
+        call(post(terminate(202)),head,body,200);
+        assertThat(jdbc.queryForObject("""
+                select previous_contract_id=202 and start_date=current_date+31 and status='DRAFT' and version=0
+                from contracts where id=?
+                """,Boolean.class,child)).isTrue();
+        jdbc.update("""
+                insert into contracts(contract_code,employee_id,contract_type,start_date,previous_contract_id,updated_by_id)
+                values('A1',101,'INDEFINITE_TERM',current_date+12,201,106),
+                      ('A2',101,'INDEFINITE_TERM',current_date+15,201,106)
+                """);
+        call(post(terminate(201)),head,body,409);
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql",
+            "/api-contract-finalize.sql", "/api-contract-termination.sql", "/api-contract-payroll.sql"})
+    void terminateResolvesInclusiveLastDayAndGuardsFrozenPayrollAndCompensation() throws Exception {
+        var head = accessToken(105);
+        var locked = payrollContracts.resolve(601,108);
+        var body = termination(0,draftDay());
+        call(post(terminate(202)),head,body,409);
+        call(post(finish(301)),head,INITIAL,200);
+        var covered = payrollContracts.resolve(602,108);
+        assertThat(covered.get(1).result().name()).isEqualTo("COVERED");
+        jdbc.update("""
+                insert into compensation_assignments(employee_id,component_code,contract_id,rate,effective_from,
+                    effective_to,decision_asset_id,decided_by_id,decided_at)
+                values(108,'BASE_SALARY',301,123000,current_date,current_date+2,601,106,now())
+                """);
+        call(post(terminate(301)),head,termination(1,draftDay()),409);
+        assertThat(payrollContracts.resolve(602,108)).isEqualTo(covered);
+        assertThat(jdbc.queryForObject("select effective_to=current_date+2 from compensation_assignments where contract_id=301",Boolean.class)).isTrue();
+        assertThat(payrollContracts.resolve(601,108)).isEqualTo(locked);
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql",
+            "/api-contract-finalize.sql", "/api-contract-termination.sql", "/api-contract-payroll.sql"})
+    void terminateOnStartDayPreservesRetainedPayAndRemovesLaterCoverage() throws Exception {
+        var head = accessToken(105);
+        call(post(finish(301)),head,INITIAL,200);
+        jdbc.update("""
+                insert into compensation_assignments(employee_id,component_code,contract_id,rate,effective_from,
+                    effective_to,decision_asset_id,decided_by_id,decided_at)
+                values(108,'BASE_SALARY',301,123000,current_date,current_date+1,601,106,now())
+                """);
+        var locked = payrollContracts.resolve(601,108);
+        assertThat(payrollContracts.resolve(602,108).get(1).result().name()).isEqualTo("COVERED");
+        call(post(terminate(301)),head,termination(1,draftDay()),200);
+        var after = payrollContracts.resolve(602,108);
+        assertThat(after.getFirst().result().name()).isEqualTo("COVERED");
+        assertThat(after.getFirst().contract().terminationDate()).isEqualTo(draftDay());
+        assertThat(after.get(1).result().name()).isEqualTo("MISSING_PRIMARY_CONTRACT");
+        assertThat(payrollContracts.resolve(601,108)).isEqualTo(locked);
+        assertThat(jdbc.queryForObject("select count(*) from compensation_assignments where contract_id=301",Long.class)).isOne();
+    }
+
     private static final String BACK = "/return-to-draft";
     private static final String CANCEL = "/cancel";
 

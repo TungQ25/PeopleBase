@@ -72,7 +72,7 @@ function Detail({ id }: { id: string }) {
         <button className="button button-primary" onClick={() => renew(true)}>Gia hạn hợp đồng</button>
         {renewing && <ContractDraftModal item={data} close={() => renew(false)} />}
       </>}
-      {(data.status === "DRAFT" || data.status === "PENDING_EFFECTIVE") && <div className="contract-actions">
+      {(data.status === "DRAFT" || data.status === "PENDING_EFFECTIVE" || data.termination) && <div className="contract-actions">
         <ContractActions item={data} />
         {canEdit(data) && <button className="button button-secondary" onClick={() => edit(true)}>Sửa bản nháp</button>}
       </div>}

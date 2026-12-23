@@ -23,7 +23,11 @@ public final class ContractDraft {
 
     public record Decision(long version, String reason) {
         public static Decision parse(JsonNode body) {
-            if (!body.isObject() || !body.propertyNames().equals(Set.of("version", "reason", "confirmed"))
+            return parse(body, Set.of("version", "reason", "confirmed"));
+        }
+
+        private static Decision parse(JsonNode body, Set<String> fields) {
+            if (!body.isObject() || !body.propertyNames().equals(fields)
                     || !body.path("confirmed").isBoolean() || !body.path("confirmed").asBoolean()) {
                 throw new BusinessRuleException("Cần phiên bản, lý do và xác nhận thao tác.");
             }
@@ -37,6 +41,21 @@ public final class ContractDraft {
                 throw invalid("reason", "Nhập lý do từ 1 đến 2.000 ký tự.");
             }
             return new Decision(value.asLong(), reason);
+        }
+    }
+
+    public record Terminate(Decision decision, LocalDate terminationDate) {
+        public static Terminate parse(JsonNode body) {
+            var decision = Decision.parse(body, Set.of("version", "reason", "confirmed", "terminationDate"));
+            var date = body.get("terminationDate");
+            if (date.isString()) {
+                try {
+                    return new Terminate(decision, LocalDate.parse(date.asString()));
+                } catch (DateTimeParseException ignored) {
+                    // Use the same field error for missing and malformed dates.
+                }
+            }
+            throw invalid("terminationDate", "Nhập ngày chấm dứt hợp lệ.");
         }
     }
 

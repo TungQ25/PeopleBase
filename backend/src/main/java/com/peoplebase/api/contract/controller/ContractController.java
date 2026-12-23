@@ -46,6 +46,11 @@ public class ContractController {
         return drafts.returnToDraft(actor, id, ContractDraft.Decision.parse(body));
     }
 
+    @PostMapping("/contracts/{id}/terminate")
+    public ContractDraft.Saved terminate(@PathVariable long id, @RequestBody JsonNode body, Authentication actor) {
+        return drafts.terminate(actor, id, ContractDraft.Terminate.parse(body));
+    }
+
     @PostMapping("/contracts/{id}/cancel")
     public ContractDraft.Saved cancel(@PathVariable long id, @RequestBody JsonNode body, Authentication actor) {
         return drafts.cancel(actor, id, ContractDraft.Decision.parse(body));
