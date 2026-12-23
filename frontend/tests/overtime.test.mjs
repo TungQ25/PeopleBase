@@ -35,6 +35,14 @@ test("OT rejects cross-midnight and overlap while allowing adjacent times", () =
     3,
   );
 });
+test("OT flags missing times and overlaps with non-adjacent rows before submission", () => {
+  const first = line("18:00", "20:00");
+  const otherDay = line("18:00", "19:00", "2026-12-22");
+  assert.throws(() => checkLines([first, line("20:00", "")]), /dòng 2/);
+  assert.throws(() => checkLines([first, otherDay, line("18:30", "19:00")]), /trùng nhau ở dòng 3/);
+  assert.throws(() => checkLines([line("18:00", "18:00")]), /sau giờ bắt đầu/);
+});
+
 test("OT compares intervals exactly when a stored time includes seconds", () => {
   assert.doesNotThrow(() => checkLines([line("18:00", "19:00:00"), line("19:00", "20:00")]));
   assert.throws(() => checkLines([line("18:00", "19:00:00.000001"), line("19:00", "20:00")]), /trùng nhau/);
