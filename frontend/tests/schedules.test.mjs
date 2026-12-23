@@ -7,6 +7,27 @@ import { adjacentMonth, calendarMonth } from '../src/pages/schedules/calendarMon
 import { checkInclusions, readCycleRule } from '../src/pages/attendance/cycleRules.ts'
 import { postLoginPath } from '../src/routes/navigation.ts'
 
+test('assignment lookup respects a one-day leap date and gaps between schedules', () => {
+  const leap = { effectiveFrom: '2028-02-29', effectiveTo: '2028-03-01' }
+  const later = { effectiveFrom: '2028-03-03', effectiveTo: null }
+  const rows = [later, leap]
+  assert.equal(assignmentOn(rows, '2028-02-29'), leap)
+  assert.equal(assignmentOn(rows, '2028-03-01'), undefined)
+  assert.equal(assignmentOn(rows, '2028-03-02'), undefined)
+  assert.equal(assignmentOn(rows, '2028-03-03'), later)
+})
+
+test('assignment deep link requires organization scope on the assignment grant itself', () => {
+  const path = '/work-schedules?tab=assign'
+  const permission = 'attendance.manage_assignment'
+  const employeeView = { permission: 'employee.view', scope: 'ORGANIZATION' }
+  for (const scope of ['SELF', 'TEAM', 'DEPARTMENT']) {
+    assert.equal(postLoginPath(path, [{ permission, scope }, employeeView]), '/dashboard')
+  }
+  assert.equal(postLoginPath(path, [{ permission: 'attendance.manage_assignment_protected', scope: 'ORGANIZATION' }]), '/dashboard')
+  assert.equal(postLoginPath(path, [{ permission, scope: 'ORGANIZATION' }, employeeView]), path)
+})
+
 test('inclusive selection becomes a half-open API interval across leap days and years',()=>{
  assert.deepEqual(rangeForApi('2028-02-29','2028-02-29'),{from:'2028-02-29',to:'2028-03-01'})
  assert.equal(rangeForApi('2028-01-01','2028-12-31').to,'2029-01-01')
