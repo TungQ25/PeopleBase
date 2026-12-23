@@ -44,6 +44,25 @@ test("the period workspace discards readiness for a different state or version",
  assert.equal(currentReadiness({...period,state:"FINALIZED"},check),undefined);
 });
 
+test("reopening requires another review and a fresh readiness result before republishing", () => {
+  const reopened = { id: 3, version: 4, state: "REOPENED", currentFinalizedVersionNo: 1 };
+  const check = { periodId: 3, version: 4, state: "REOPENED", ready: true, reasons: [], blockedEmployees: [] };
+  assert.equal(canPublish(reopened, check), false);
+  const review = { ...reopened, version: 5, state: "REVIEWING" };
+  const stale = { ...check, state: "REVIEWING", version: 2 };
+  assert.equal(currentReadiness(review, stale), undefined);
+  assert.equal(canPublish(review, stale), false);
+  assert.equal(canPublish(review, { ...stale, version: 5 }), true);
+});
+
+test("history cannot compare an unsealed or missing revision with a published one", () => {
+  const versions = [{ versionNo: 1, sealed: true }, { versionNo: 2, sealed: false }, { versionNo: 3, sealed: true }];
+  assert.equal(validPublicationPair(1, 2, versions), false);
+  assert.equal(validPublicationPair(2, 3, versions), false);
+  assert.equal(validPublicationPair(1, 4, versions), false);
+  assert.equal(validPublicationPair(1, 3, versions), true);
+});
+
 test("comparison selects distinct sealed versions in chronological order",()=>{
  const versions=[{versionNo:1,sealed:true},{versionNo:2,sealed:true},{versionNo:3,sealed:false}];
  assert.deepEqual(latestPublications(versions).map(version=>version.versionNo),[2,1]);
