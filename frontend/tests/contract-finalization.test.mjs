@@ -1,6 +1,23 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { decideContract, finalizeContract, terminateContract } from "../src/api/contracts.ts";
+import { activateContract, decideContract, finalizeContract, terminateContract } from "../src/api/contracts.ts";
+
+test("activation sends only version, reason and confirmation and never retries an unknown outcome", async t => {
+  for (const status of [200, 409, 0]) {
+    const fetch = t.mock.method(globalThis, "fetch", async (url, { method, body }) => {
+      assert.equal(new URL(url).pathname, "/api/contracts/801/activate");
+      assert.equal(method, "POST");
+      assert.deepEqual(JSON.parse(body), { version: 0, reason: "Đã đối chiếu", confirmed: true });
+      if (!status) throw new TypeError();
+      return Response.json({ id: 801, version: 1, status: "ACTIVE" }, { status });
+    });
+    const result = activateContract(801, 0, "  Đã đối chiếu  ");
+    if (status === 200) assert.equal((await result).status, "ACTIVE");
+    else await assert.rejects(result, { status });
+    assert.equal(fetch.mock.callCount(), 1);
+    fetch.mock.restore();
+  }
+});
 
 test("termination sends the entered last day and evidence without actor, status or automatic retries", async t => {
   for (const status of [200, 409, 0]) {

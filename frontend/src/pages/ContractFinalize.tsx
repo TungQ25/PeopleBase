@@ -1,17 +1,20 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ApiRequestError, errorMessage } from "../api/client";
-import { decideContract, finalizeContract, terminateContract, type Contract } from "../api/contracts";
+import { activateContract, decideContract, finalizeContract, terminateContract, type Contract } from "../api/contracts";
 import { Alert, Modal } from "../components/Common";
 import { formatDate } from "../utils/format";
 import { statuses, types } from "./contractView";
 
-type Command = "finalize" | "return-to-draft" | "cancel" | "terminate";
+type Command = "finalize" | "return-to-draft" | "cancel" | "terminate" | "activate";
 
 export default function ContractActions({ item }: { item: Contract }) {
   const action = item.finalization;
   return <>
     {action?.blocker && <Alert type="warning">{action.blocker}</Alert>}
+    {item.activation?.blocker && <Alert type="warning">{item.activation.blocker}</Alert>}
+    {item.activation?.version != null && !item.activation.blocker &&
+      <Confirmation item={item} command="activate" version={item.activation.version} target="ACTIVE" />}
     {action?.version != null && action.expectedStatus && !action.blocker &&
       <Confirmation item={item} command="finalize" version={action.version} target={action.expectedStatus} />}
     {item.actions?.returnVersion != null &&
@@ -28,10 +31,12 @@ function Confirmation({ item, command, version, target }: {
 }) {
   const finalize = command === "finalize";
   const cancel = command === "cancel";
+  const activate = command === "activate";
   const termination = command === "terminate" ? item.termination : undefined;
-  const label = termination ? "Chấm dứt hợp đồng"
+  const label = activate ? "Kích hoạt hợp đồng" : termination ? "Chấm dứt hợp đồng"
     : finalize ? "Chốt hợp đồng" : cancel ? "Hủy hợp đồng" : "Trả về bản nháp";
-  const description = termination ? "Giữ nguyên ngày kết thúc theo thỏa thuận."
+  const description = activate ? "Giữ nguyên điều khoản và ngày bắt đầu đã chốt."
+    : termination ? "Giữ nguyên ngày kết thúc theo thỏa thuận."
     : finalize ? "Sau khi chốt, số hợp đồng sẽ bị khóa."
     : cancel ? "Hợp đồng đã hủy không thể khôi phục. Số hợp đồng sẽ không được sử dụng lại."
     : "Hợp đồng sẽ ngừng hiển thị cho nhân viên và phải chốt lại sau khi sửa. Số hợp đồng vẫn bị khóa.";
@@ -70,9 +75,10 @@ function Confirmation({ item, command, version, target }: {
     setPending(true);
     try {
       if (finalize) await finalizeContract(item.id, version);
+      else if (command === "activate") await activateContract(item.id, version, reason);
       else if (command === "terminate") await terminateContract(item.id, version, lastDay, reason);
       else await decideContract(item.id, command, version, reason);
-      if (mounted.current) reload({ contractMessage: finalize ? "Đã chốt hợp đồng."
+      if (mounted.current) reload({ contractMessage: activate ? "Đã kích hoạt hợp đồng." : finalize ? "Đã chốt hợp đồng."
         : termination ? "Đã chấm dứt hợp đồng."
         : cancel ? "Đã hủy hợp đồng." : "Đã trả hợp đồng về bản nháp." });
     } catch (reason) {
@@ -119,6 +125,10 @@ function Confirmation({ item, command, version, target }: {
           </label>
         </>}
         {gap > 0 && <Alert type="warning">Có khoảng trống {gap} ngày giữa hai hợp đồng.</Alert>}
+        {activate && item.activation && <Alert type="warning">
+          Ngày thực hiện {formatDate(item.activation.businessDate)}. Ngày bắt đầu hiệu lực vẫn là {formatDate(item.activation.effectiveFrom)}.
+          {item.activation.overdueDays > 0 && <> Kích hoạt muộn {item.activation.overdueDays} ngày; hệ thống đã kiểm tra điều kiện nhân sự liên tục.</>}
+        </Alert>}
         {!finalize && !error && <label>{termination ? "Lý do và căn cứ chấm dứt" : "Lý do"} *
           <textarea name="reason" required maxLength={2000} rows={termination ? 2 : 3} disabled={pending} value={reason}
             onChange={e => { setReason(e.target.value); confirm(false); }} />
@@ -131,7 +141,7 @@ function Confirmation({ item, command, version, target }: {
         <div className="modal-footer">
           <button className="button button-secondary" disabled={pending} onClick={close}>{error ? "Tải lại hợp đồng" : "Quay lại"}</button>
           {!error && <button className="button button-primary" disabled={!confirmed || wrongDate || pending || (!finalize && !reason.trim())} onClick={submit}>
-            {pending ? "Đang xử lý…" : termination ? "Xác nhận chấm dứt" : finalize ? "Xác nhận chốt"
+            {pending ? "Đang xử lý…" : activate ? "Xác nhận kích hoạt" : termination ? "Xác nhận chấm dứt" : finalize ? "Xác nhận chốt"
               : cancel ? "Xác nhận hủy" : "Xác nhận trả về nháp"}</button>}
         </div>
       </div>

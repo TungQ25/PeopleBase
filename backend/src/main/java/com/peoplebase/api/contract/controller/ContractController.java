@@ -3,6 +3,7 @@ package com.peoplebase.api.contract.controller;
 import com.peoplebase.api.contract.dto.ContractPage;
 import com.peoplebase.api.contract.dto.ContractDraft;
 import com.peoplebase.api.contract.service.ContractDraftService;
+import com.peoplebase.api.contract.service.ContractTransitionService;
 import com.peoplebase.api.contract.dto.MyContractPage;
 import com.peoplebase.api.common.exception.BusinessRuleException;
 import com.peoplebase.api.contract.service.ContractQuery;
@@ -21,6 +22,12 @@ import java.util.Set;
 public class ContractController {
     private final ContractQuery contracts;
     private final ContractDraftService drafts;
+    private final ContractTransitionService transitions;
+
+    @PostMapping("/contracts/{id}/activate")
+    public ContractPage.Finalized activate(@PathVariable long id, @RequestBody JsonNode body, Authentication actor) {
+        return transitions.activate(actor,id,ContractDraft.Decision.parse(body));
+    }
 
     @GetMapping("/contracts/draft-employees")
     public ContractDraft.People candidates(@Valid @ModelAttribute ContractDraft.Candidates filters, Authentication actor) {

@@ -45,6 +45,157 @@ class PeopleBaseApiTests extends ApiTestSupport {
         return jdbc.queryForObject("select current_date", LocalDate.class);
     }
 
+    private static String activate(long id) { return CONTRACTS+"/"+id+"/activate"; }
+    private static Map<String,Object> activation(int version) {
+        return Map.of("version",version,"reason","  Verified eligibility  ","confirmed",true);
+    }
+
+    @Test
+    @Transactional
+    @Sql("/api-contract-activation.sql")
+    void activateUsesIndependentPermissionWithoutHeadAndPreservesTermsAndAudit() throws Exception {
+        var actor=accessToken(106);
+        var preview=call(get(CONTRACTS+"/802"),actor,null,200).required("activation");
+        assertThat(preview.hasNonNull("version")).isTrue();
+        assertThat(preview.required("version").asLong()).isZero();
+        assertThat(preview.required("overdueDays").asLong()).isZero();
+        var result=call(post(activate(802)),actor,activation(0),200);
+        assertThat(result.required("version").asLong()).isOne();
+        assertThat(result.required("status").asString()).isEqualTo("ACTIVE");
+        assertThat(jdbc.queryForObject("""
+                select status='ACTIVE' and version=1 and contract_code='ACT-802' and employee_id=111
+                  and start_date=current_date and end_date=current_date+4 and signed_date=current_date-9
+                  and finalized_by_id=106 and finalized_at<now()-interval '5 days'
+                  and termination_date is null and effective_period=daterange(current_date,current_date+4,'[]')
+                from contracts where id=802
+                """,Boolean.class)).isTrue();
+        assertThat(jdbc.queryForList("select action from audit_logs where entity_type='Contract' and entity_id=802 order by id",String.class))
+                .containsExactly("CREATE","FINALIZE","ACTIVATE");
+        assertThat(jdbc.queryForObject("""
+                select count(*)=1 and bool_and(a.actor_id=106 and a.actor_username='member106'
+                  and a.before_data->>'status'='PENDING_EFFECTIVE' and a.after_data->>'status'='ACTIVE'
+                  and a.occurred_at>=current_date and r.reason='Verified eligibility'
+                  and r.after_data->>'version'='1')
+                from audit_logs a join audit_logs r on r.entity_type='ContractActivationReason' and r.entity_id=a.id
+                where a.entity_type='Contract' and a.entity_id=802 and a.action='ACTIVATE'
+                """,Boolean.class)).isTrue();
+        call(post(activate(802)),actor,activation(0),409);
+        assertThat(call(get(CONTRACTS+"/802"),actor,null,200).has("activation")).isFalse();
+        call(post(activate(810)),actor,activation(0),200);
+    }
+
+    @Test
+    @Transactional
+    @Sql("/api-contract-activation.sql")
+    void activateLateRequiresContinuousStatusAndAssignmentHistory() throws Exception {
+        var actor=accessToken(106);
+        assertThat(call(get(CONTRACTS+"/801"),actor,null,200).required("activation").required("overdueDays").asLong()).isEqualTo(3);
+        jdbc.update("update employee_status_periods set effective_to=current_date-1 where employee_id=108");
+        assertThat(call(get(CONTRACTS+"/801"),actor,null,200).required("activation").hasNonNull("version")).isFalse();
+        call(post(activate(801)),actor,activation(0),409);
+        jdbc.update("update employee_status_periods set effective_to=null where employee_id=108");
+        jdbc.update("update employee_assignments set effective_to=current_date-1 where employee_id=108");
+        call(post(activate(801)),actor,activation(0),409);
+        jdbc.update("update employee_assignments set effective_to=null where employee_id=108");
+        call(post(activate(801)),actor,activation(0),200);
+        assertThat(jdbc.queryForObject("select start_date=current_date-3 and version=1 from contracts where id=801",Boolean.class)).isTrue();
+    }
+
+    @Test
+    @Transactional
+    @Sql("/api-contract-activation.sql")
+    void activateRejectsFutureFullyElapsedAndMissingOrMismatchedEmploymentEvidence() throws Exception {
+        var actor=accessToken(106);
+        for (int id:new int[]{803,804}) call(post(activate(id)),actor,activation(0),409);
+        jdbc.update("delete from employee_status_periods where employee_id=111");
+        call(post(activate(802)),actor,activation(0),409);
+        jdbc.update("update employees set status='PENDING_ONBOARDING',actual_join_date=null where id=109");
+        call(post(activate(810)),actor,activation(0),409);
+        jdbc.update("update employees set status='TEMPORARILY_INACTIVE' where id=110");
+        call(post(activate(811)),actor,activation(0),409);
+        jdbc.update("update employees set status='RESIGNED',termination_date=current_date-1 where id=102");
+        call(post(activate(813)),actor,activation(0),409);
+        call(post(activate(805)),actor,activation(0),200);
+    }
+
+    @Test
+    @Transactional
+    @Sql("/api-contract-activation.sql")
+    void activateEnforcesOwnOrganizationGrantsSelfAndProtectionAtBothDates() throws Exception {
+        var actor=accessToken(106);
+        call(post(activate(802)),null,activation(0),401);
+        call(post(activate(802)),accessToken(102),activation(0),403);
+        for (int id:new int[]{806,807,808}) call(post(activate(id)),actor,activation(0),404);
+        jdbc.update("update manager_assignments set effective_to=current_date where manager_id=105");
+        entityManager.clear();
+        call(post(activate(808)),actor,activation(0),404);
+        var owner=accessToken(accounts.findByUsernameIgnoreCase(OWNER).orElseThrow().getId());
+        call(post(activate(807)),owner,activation(0),200);
+        jdbc.update("update roles set default_scope='SELF' where id=802");entityManager.clear();
+        call(post(activate(802)),actor,activation(0),403);
+        jdbc.update("update roles set default_scope='ORGANIZATION' where id=802");
+        jdbc.update("update account_roles set valid_to=now()-interval '1 hour' where account_id=106 and role_id=802");entityManager.clear();
+        call(post(activate(802)),actor,activation(0),403);
+    }
+
+    @Test
+    @Transactional
+    @Sql("/api-contract-activation.sql")
+    void activateAcceptsLevelGrantAndNeverNeedsFinalizeOrHrRole() throws Exception {
+        jdbc.update("insert into management_level_permissions(management_level,permission_id,scope) select 'CEO',id,'ORGANIZATION' from permissions where code in ('contract.activate','contract.view') on conflict do nothing");
+        entityManager.clear();
+        call(post(activate(802)),accessToken(104),activation(0),200);
+        assertThat(jdbc.queryForObject("select count(*) from account_roles a join roles r on r.id=a.role_id where a.account_id=104 and r.code='HR_MANAGER'",Long.class)).isZero();
+    }
+
+    @Test
+    @Transactional
+    @Sql("/api-contract-activation.sql")
+    void activateRejectsForgedDatesFieldsConfirmationReasonAndVersion() throws Exception {
+        var actor=accessToken(106);
+        for (String key:new String[]{"version","reason","confirmed"}) {
+            var body=new java.util.HashMap<>(activation(0));body.remove(key);
+            call(post(activate(802)),actor,body,400);
+        }
+        for (var entry:Map.<String,Object>of("status","ACTIVE","actor",106,"effectiveDate",draftDay(),"confirmed",false,"reason","  ").entrySet()) {
+            var body=new java.util.HashMap<>(activation(0));body.put(entry.getKey(),entry.getValue());
+            call(post(activate(802)),actor,body,400);
+        }
+        call(post(activate(802)),actor,activation(1),409);
+        assertThat(jdbc.queryForObject("select version from contracts where id=802",Long.class)).isZero();
+    }
+
+    @Test
+    @Transactional
+    @Sql("/api-contract-activation.sql")
+    void activateDoesNotAlterPersonalEvidenceEmployeeOrAccount() throws Exception {
+        var actor=accessToken(106);var self=accessToken(108);
+        var before=call(get(MINE+"/801"),self,null,200);
+        call(post(activate(801)),actor,activation(0),200);
+        var after=call(get(MINE+"/801"),self,null,200);
+        assertThat(after.required("status").asString()).isEqualTo("ACTIVE");
+        assertThat(after.required("startDate")).isEqualTo(before.required("startDate"));
+        assertThat(after.propertyNames()).doesNotContain("activation","reason","actor","version");
+        assertThat(jdbc.queryForObject("select e.status='ACTIVE' and u.status='ACTIVE' and e.actual_join_date=current_date-10 from employees e join user_accounts u on u.employee_id=e.id where e.id=108",Boolean.class)).isTrue();
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contract-activation.sql","/api-contract-payroll.sql"})
+    void activateBlocksFrozenPayrollAndPreservesTheRealOpenDayResolver() throws Exception {
+        var actor=accessToken(106);
+        var before=payrollContracts.resolve(602,108);
+        assertThat(before.getFirst().result().name()).isEqualTo("PENDING_EFFECTIVE");
+        // Locked period 601 intersects the original range of the late contract.
+        call(post(activate(801)),actor,activation(0),409);
+        assertThat(payrollContracts.resolve(602,108)).isEqualTo(before);
+        var openBefore=payrollContracts.resolve(602,111);
+        call(post(activate(802)),actor,activation(0),200);
+        assertThat(payrollContracts.resolve(602,111).getFirst().result().name()).isEqualTo("COVERED");
+        assertThat(openBefore.getFirst().result().name()).isEqualTo("PENDING_EFFECTIVE");
+        assertThat(jdbc.queryForObject("select status='INPUT_LOCKED' and input_snapshot_id=601 from payroll_periods where id=601",Boolean.class)).isTrue();
+    }
+
     @Test
     @Transactional
     @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql",
@@ -79,6 +230,87 @@ class PeopleBaseApiTests extends ApiTestSupport {
                 join employees e on e.id=w.target_employee_id join user_accounts u on u.employee_id=e.id
                 where w.id=504
                 """,Boolean.class)).isTrue();
+    }
+
+    @Test
+    @Transactional
+    @Sql("/api-contract-activation.sql")
+    void activatePreservesPredecessorAndRejectsCompetingSuccessors() throws Exception {
+        var actor=accessToken(106);
+        jdbc.update("""
+                insert into contracts(id,contract_code,employee_id,contract_type,start_date,end_date,updated_by_id,previous_contract_id)
+                values(817,'COMPETING',116,'FIXED_TERM',current_date+10,current_date+12,106,816)
+                """);
+        call(post(activate(815)),actor,activation(0),409);
+        jdbc.update("delete from contracts where id=817");
+        call(post(activate(815)),actor,activation(0),200);
+        assertThat(jdbc.queryForObject("select status='ACTIVE' and version=0 and end_date=current_date-1 from contracts where id=816",Boolean.class)).isTrue();
+        assertThat(jdbc.queryForObject("select previous_contract_id=816 and start_date=current_date from contracts where id=815",Boolean.class)).isTrue();
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contract-activation.sql","/api-contract-payroll.sql"})
+    void activateBlocksReopenedPayrollWithoutClearingItsLockHistory() throws Exception {
+        var actor=accessToken(106);
+        jdbc.update("update payroll_periods set status='OPEN',input_snapshot_id=null where id=601");
+        call(post(activate(801)),actor,activation(0),409);
+        assertThat(jdbc.queryForObject("select version from contracts where id=801",Long.class)).isZero();
+        assertThat(jdbc.queryForObject("select status='OPEN' and first_input_locked_at is not null from payroll_periods where id=601",Boolean.class)).isTrue();
+    }
+
+    @Test
+    @Transactional
+    @Sql("/api-contract-activation.sql")
+    void activateRequiresItsOwnViewGrantAndConfirmedResignationEvidence() throws Exception {
+        var actor=accessToken(106);
+        jdbc.update("update roles set default_scope='SELF' where id=801");entityManager.clear();
+        call(post(activate(802)),actor,activation(0),403);
+        jdbc.update("update roles set default_scope='ORGANIZATION' where id=801");entityManager.clear();
+        jdbc.update("""
+                insert into workflow_requests(id,request_code,request_type,requester_id,target_employee_id,reason)
+                values(804,'ACT-LWD','RESIGNATION',111,111,'Unproven approval')
+                """);
+        jdbc.update("""
+                insert into resignation_requests(request_id,target_employee_id,proposed_last_working_date,approved_last_working_date)
+                values(804,111,current_date+4,current_date+4)
+                """);
+        jdbc.update("""
+                update workflow_requests set status='APPROVED',submitted_at=now(),routing_snapshot='{}',decided_at=now(),
+                    effective_date=current_date+5 where id=804
+                """);
+        call(post(activate(802)),actor,activation(0),409);
+    }
+
+    @Test
+    @Transactional
+    @Sql("/api-contract-activation.sql")
+    void activateAcceptsProvenTemporarilyInactiveWithoutChangingItsStatus() throws Exception {
+        var owner=accessToken(accounts.findByUsernameIgnoreCase(OWNER).orElseThrow().getId());
+        jdbc.update("""
+                insert into account_roles(account_id,role_id,valid_from,granted_by_id,reason)
+                select 105,r.id,now()-interval '1 day',a.id,'HR fixture' from roles r cross join user_accounts a
+                where r.code='HR_SPECIALIST' and a.username='apiowner'
+                """);
+        jdbc.update("""
+                insert into role_permissions(role_id,permission_id) select 802,id from permissions
+                where code in ('employee.view','lifecycle.view','temporary_inactive.decide_hr') on conflict do nothing
+                """);
+        var day=draftDay();
+        var draft=call(post("/api/temporary-inactive-requests"),owner,
+                Map.of("employeeId",111,"startDate",day,"endDate",day.plusDays(2),"reason","Verified leave"),201);
+        var path="/api/temporary-inactive-requests/"+draft.required("id").asLong();
+        var submitted=call(post(path+"/submit"),owner,
+                Map.of("version",draft.required("version").asLong(),"reason","Submit","confirmed",true),200);
+        var head=accessToken(105);
+        var actions=call(get(path+"/actions").param("version",submitted.required("version").asString()),head,null,200);
+        var approved=call(post(path+"/approve"),head,Map.of("version",submitted.required("version").asLong(),
+                "taskId",actions.required("taskId").asLong(),"taskVersion",actions.required("taskVersion").asLong(),
+                "reason","HR approved","confirmed",true),200);
+        call(post(path+"/apply"),owner,Map.of("version",approved.required("version").asLong(),"reason","Apply today","confirmed",true),200);
+        call(post(activate(802)),accessToken(106),activation(0),200);
+        assertThat(jdbc.queryForObject("select status from employees where id=111",String.class)).isEqualTo("TEMPORARILY_INACTIVE");
+        assertThat(jdbc.queryForObject("select count(*) from employee_status_periods where employee_id=111 and status='TEMPORARILY_INACTIVE'",Long.class)).isOne();
     }
 
     private static String terminate(long id) {

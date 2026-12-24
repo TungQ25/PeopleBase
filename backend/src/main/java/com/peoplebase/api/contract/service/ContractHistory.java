@@ -182,6 +182,27 @@ class ContractHistory {
                 """, Long.class, id);
     }
 
+    // V6 supplies the sole ACTIVATE event. Bind confirmation to its ID, never add another transition.
+    void attachTransitionReason(Contract row, long cursor, long actor, String reason) {
+        int count = sql.update("""
+                insert into audit_logs(entity_type,entity_id,action,actor_id,actor_username,occurred_at,reason,after_data)
+                select 'ContractActivationReason',a.id,'RECORD_REASON',a.actor_id,a.actor_username,a.occurred_at,?,
+                    jsonb_build_object('version',c.version,'effectiveFrom',c.start_date)
+                from audit_logs a join contracts c on c.id=a.entity_id
+                where a.entity_type='Contract' and c.id=? and a.id>? and a.action='ACTIVATE' and a.actor_id=?
+                """, reason,row.getId(),cursor,actor);
+        if (count!=1 || !Boolean.TRUE.equals(sql.queryForObject("""
+                select count(*)=1 and bool_and(r.reason=? and r.actor_id=a.actor_id
+                    and r.actor_username=a.actor_username and r.occurred_at=a.occurred_at
+                    and r.after_data=jsonb_build_object('version',c.version,'effectiveFrom',c.start_date))
+                from audit_logs a join contracts c on c.id=a.entity_id join audit_logs r
+                  on r.entity_type='ContractActivationReason' and r.entity_id=a.id and r.action='RECORD_REASON'
+                where a.entity_type='Contract' and c.id=? and a.id>? and a.action='ACTIVATE'
+                """,Boolean.class,reason,row.getId(),cursor))) {
+            throw new ConflictException("Không lưu được xác nhận kích hoạt hợp đồng.");
+        }
+    }
+
     // Pin the event for this write, not the number of FINALIZE events over the entire lifetime.
     void verify(Contract row, long cursor, long actor, long version, ContractStatus before,
                 String action, String reason) {
@@ -193,6 +214,11 @@ class ContractHistory {
                     and case a.action
                         when 'FINALIZE' then c.finalized_by_id=a.actor_id and c.finalized_at is not null
                             and c.effective_period=daterange(c.start_date,c.end_date,'[]')
+                        when 'ACTIVATE' then c.updated_by_id=a.actor_id and c.finalized_at is not null
+                            and c.finalized_at<=a.occurred_at at time zone 'UTC'
+                            and a.before_data-'status'=a.after_data-'status'
+                            and c.effective_period=daterange(c.start_date,c.end_date,'[]')
+                            and exists(select from user_accounts u where u.id=a.actor_id and u.username=a.actor_username)
                         when 'TERMINATE' then c.terminated_by_id=a.actor_id and c.terminated_at is not null
                             and c.termination_reason=a.reason and c.termination_date=?::date
                             and c.terminated_at=?::timestamptz and c.terminated_at>=c.finalized_at

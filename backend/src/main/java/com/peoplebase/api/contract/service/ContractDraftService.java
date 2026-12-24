@@ -1,14 +1,11 @@
 package com.peoplebase.api.contract.service;
 
 import com.peoplebase.api.auth.entity.UserAccount;
-import com.peoplebase.api.auth.security.JwtTokenService.TokenIdentity;
-import com.peoplebase.api.auth.service.AccountService;
 import com.peoplebase.api.auth.service.AuthorizationService;
 import com.peoplebase.api.auth.service.AuthorizationService.Access;
 import com.peoplebase.api.common.exception.BusinessRuleException;
 import com.peoplebase.api.common.exception.ConflictException;
 import com.peoplebase.api.common.exception.ResourceNotFoundException;
-import com.peoplebase.api.common.exception.UnauthorizedException;
 import com.peoplebase.api.contract.dto.ContractDraft.*;
 import com.peoplebase.api.contract.dto.ContractPage.Renewal;
 import com.peoplebase.api.contract.dto.ContractPage.Finalized;
@@ -16,7 +13,6 @@ import com.peoplebase.api.contract.entity.Contract;
 import com.peoplebase.api.contract.enums.ContractStatus;
 import com.peoplebase.api.contract.repository.ContractRepository;
 import com.peoplebase.api.employee.entity.Employee;
-import com.peoplebase.api.employee.service.EmployeeIdentityService;
 import jakarta.persistence.EntityManager;
 import lombok.RequiredArgsConstructor;
 import org.hibernate.exception.ConstraintViolationException;
@@ -25,7 +21,6 @@ import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.core.Authentication;
-import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -45,25 +40,13 @@ import static com.peoplebase.api.contract.service.ContractTerminationPolicy.TERM
 @RequiredArgsConstructor
 public class ContractDraftService {
     private final AuthorizationService auth;
-    private final AccountService accounts;
-    private final EmployeeIdentityService calendar;
     private final ContractQuery queries;
     private final ContractRepository contracts;
     private final EntityManager em;
     private final JdbcTemplate sql;
     private final Clock clock;
     private final ContractHistory history;
-
-    private Access access(String username, String permission) {
-        var actor = auth.access(username).withoutSelfGrants();
-        auth.requireOrganization(actor, "contract.view");
-        auth.requireOrganization(actor, permission);
-        if ((CREATE.equals(permission) || RENEW.equals(permission)) && !canCreate(actor)) throw AuthorizationService.denied();
-        if (FINALIZE.equals(permission) && !ContractFinalizationPolicy.authorized(actor)) throw AuthorizationService.denied();
-        if (TERMINATE.equals(permission) && !ContractTerminationPolicy.authorized(actor)) throw AuthorizationService.denied();
-        if (!actor.date().equals(calendar.businessDate(clock.instant()))) throw stale();
-        return actor;
-    }
+    private final ContractCommandGuard guard;
 
     private Specification<Employee> targets(Access actor, boolean create, LocalDate start, LocalDate end) {
         var visible = auth.employeeScope(actor, create ? CREATE : UPDATE, null);
@@ -81,7 +64,7 @@ public class ContractDraftService {
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public People candidates(String username, Candidates filter) {
-        var actor = access(username, CREATE);
+        var actor = guard.access(username, CREATE);
         if (filter.endDate() != null && filter.endDate().isBefore(filter.startDate())) {
             throw new BusinessRuleException("Ngày kết thúc phải từ ngày bắt đầu trở đi.");
         }
@@ -110,12 +93,12 @@ public class ContractDraftService {
 
     @Transactional
     public Saved create(String username, Input input) {
-        var initial = access(username, CREATE);
+        var initial = guard.access(username, CREATE);
         var contract = new Contract();
         var terms = input.terms(contract);
         long employeeId = input.employeeId();
         requireEligible(initial, true, employeeId, terms);
-        var actor = lock(username, initial, employeeId, null, CREATE);
+        var actor = guard.lock(username, initial, employeeId, null, CREATE);
         requireEligible(actor, true, employeeId, terms);
         contract.setEmployee(em.getReference(Employee.class, employeeId));
         return save(contract, terms, actor, username, CREATE);
@@ -124,12 +107,12 @@ public class ContractDraftService {
     @Transactional
     public Saved renew(Authentication session, long sourceId, Input input) {
         String username = session.getName();
-        var initial = access(username, RENEW);
+        var initial = guard.access(username, RENEW);
         var selected = queries.detail(username, sourceId).item();
         if (selected.employeeId() == null) throw missing();
         long employeeId = selected.employeeId();
-        var actor = lock(username, initial, employeeId, sourceId, RENEW);
-        checkSession(session, actor);
+        var actor = guard.lock(username, initial, employeeId, sourceId, RENEW);
+        guard.checkSession(session, actor);
         // Re-read eligibility, visibility, version and any committed successor after waiting.
         var current = queries.detail(username, sourceId);
         var offer = current.renewal();
@@ -144,7 +127,7 @@ public class ContractDraftService {
         draft.setEmployee(em.getReference(Employee.class, employeeId));
         draft.setPreviousContract(em.getReference(Contract.class, sourceId));
         var saved = save(draft, terms, actor, username, RENEW);
-        checkSession(session, actor);
+        guard.checkSession(session, actor);
         return saved;
     }
 
@@ -158,10 +141,10 @@ public class ContractDraftService {
     @Transactional
     public Saved update(Authentication session, long id, Input input) {
         String username = session.getName();
-        var initial = access(username, UPDATE);
+        var initial = guard.access(username, UPDATE);
         var employeeId = visibleEmployee(username, id);
-        var actor = lock(username, initial, employeeId, id, UPDATE);
-        checkSession(session, actor);
+        var actor = guard.lock(username, initial, employeeId, id, UPDATE);
+        guard.checkSession(session, actor);
         // Reuse H03 visibility, including the original start date and immutable FINALIZE evidence.
         var detail = queries.detail(username, id);
         if (!input.version().equals(detail.item().draftVersion())) throw stale();
@@ -179,7 +162,7 @@ public class ContractDraftService {
         var saved = save(contract, terms, actor, username, UPDATE);
         if (returned) history.verify(contract, cursor, actor.accountId(), input.version(),
                 ContractStatus.DRAFT, "UPDATE_DRAFT", null);
-        checkSession(session, actor);
+        guard.checkSession(session, actor);
         return saved;
     }
 
@@ -195,12 +178,12 @@ public class ContractDraftService {
 
     private Saved transition(Authentication session, long id, Decision decision, String permission) {
         String username = session.getName();
-        var initial = access(username, permission);
+        var initial = guard.access(username, permission);
         boolean cancel = CANCEL.equals(permission);
         if (!ContractHistory.allowed(initial, permission, cancel)) throw AuthorizationService.denied();
         var employee = visibleEmployee(username, id);
-        var actor = lock(username, initial, employee, id, permission);
-        checkSession(session, actor);
+        var actor = guard.lock(username, initial, employee, id, permission);
+        guard.checkSession(session, actor);
         var detail = queries.detail(username, id);
         var actions = detail.actions();
         var contract = contracts.findById(id).orElseThrow(ContractDraftService::missing);
@@ -234,8 +217,8 @@ public class ContractDraftService {
         if (history.inspect(id) != (cancel ? ContractHistory.State.CANCELLED : ContractHistory.State.RETURNED)) {
             throw stale();
         }
-        checkSession(session, actor);
-        var live = access(username, permission);
+        guard.checkSession(session, actor);
+        var live = guard.access(username, permission);
         if (!ContractHistory.allowed(live, permission, original)) throw AuthorizationService.denied();
         if (!live.accountId().equals(actor.accountId()) || !live.date().equals(actor.date())) throw stale();
         return new Saved(id, contract.getVersion());
@@ -244,10 +227,10 @@ public class ContractDraftService {
     @Transactional
     public Saved terminate(Authentication session, long id, Terminate input) {
         var username = session.getName();
-        var initial = access(username, TERMINATE);
+        var initial = guard.access(username, TERMINATE);
         var employee = visibleEmployee(username, id);
-        var actor = lock(username, initial, employee, id, TERMINATE);
-        checkSession(session, actor);
+        var actor = guard.lock(username, initial, employee, id, TERMINATE);
+        guard.checkSession(session, actor);
         if (!input.terminationDate().equals(actor.date())) {
             throw new BusinessRuleException("Ngày chấm dứt phải là ngày nghiệp vụ hiện tại.");
         }
@@ -259,8 +242,8 @@ public class ContractDraftService {
             throw new ConflictException("Hợp đồng hoặc điều kiện chấm dứt đã thay đổi. Vui lòng tải lại.");
         }
         long cursor = history.lastEvent(id);
-        checkSession(session, actor);
-        recheck(username, actor, TERMINATE);
+        guard.checkSession(session, actor);
+        guard.recheck(username, actor, TERMINATE);
         var account = em.getReference(UserAccount.class, actor.accountId());
         row.setUpdatedBy(account);
         row.setTerminatedBy(account);
@@ -271,8 +254,8 @@ public class ContractDraftService {
         flushTransition(row);
         history.verify(row, cursor, actor.accountId(), decision.version(), ContractStatus.ACTIVE,
                 "TERMINATE", decision.reason());
-        checkSession(session, actor);
-        recheck(username, actor, TERMINATE);
+        guard.checkSession(session, actor);
+        guard.recheck(username, actor, TERMINATE);
         return new Saved(id, row.getVersion());
     }
 
@@ -294,10 +277,10 @@ public class ContractDraftService {
     @Transactional
     public Finalized finalizeContract(Authentication session, long id, long version) {
         String username = session.getName();
-        var initial = access(username, FINALIZE);
+        var initial = guard.access(username, FINALIZE);
         var employee = visibleEmployee(username, id);
-        var actor = lock(username, initial, employee, id, FINALIZE);
-        checkSession(session, actor);
+        var actor = guard.lock(username, initial, employee, id, FINALIZE);
+        guard.checkSession(session, actor);
         var detail = queries.detail(username, id);
         var preview = detail.finalization();
         var draft = contracts.findById(id).orElseThrow(ContractDraftService::missing);
@@ -309,7 +292,7 @@ public class ContractDraftService {
             }
             throw new ConflictException(preview.blocker());
         }
-        recheck(username, actor, FINALIZE);
+        guard.recheck(username, actor, FINALIZE);
         var account = em.getReference(UserAccount.class, actor.accountId());
         long cursor = history.lastEvent(id);
         draft.setFinalizedBy(account);
@@ -318,77 +301,9 @@ public class ContractDraftService {
         draft.setStatus(preview.expectedStatus());
         flushTransition(draft);
         history.verify(draft, cursor, actor.accountId(), version, ContractStatus.DRAFT, "FINALIZE", null);
-        checkSession(session, actor);
-        recheck(username, actor, FINALIZE);
+        guard.checkSession(session, actor);
+        guard.recheck(username, actor, FINALIZE);
         return new Finalized(id, draft.getVersion(), draft.getStatus());
-    }
-
-    private void recheck(String username, Access actor, String permission) {
-        var live = access(username, permission);
-        if (!live.accountId().equals(actor.accountId()) || !live.date().equals(actor.date())) throw stale();
-    }
-
-    private void checkSession(Authentication session, Access actor) {
-        if (session.getDetails() instanceof TokenIdentity token && actor.accountId().equals(token.accountId())) {
-            try {
-                var live = accounts.sessionForToken(token);
-                if (!live.inactive() && session.getName().equals(live.username())) return;
-            } catch (UsernameNotFoundException revoked) {
-                // Keep the public error independent of the revocation reason.
-            }
-        }
-        throw new UnauthorizedException("Phiên đăng nhập đã hết hiệu lực.");
-    }
-
-    private Access lock(String username, Access initial, long employee, Long contract, String permission) {
-        // Match LIFE plan -> IAM policy -> employee/account -> settings -> hierarchy -> contract order.
-        sql.queryForList("select pg_advisory_xact_lock(hashtextextended('personnel-change:' || ?::text,0))", employee);
-        sql.queryForList("select id from user_accounts where account_type='SYSTEM_OWNER' for share");
-        sql.queryForList("""
-                select id from employees where id=? or id=? order by id for share
-                """, employee, initial.employeeId());
-        sql.queryForList("select id from user_accounts where id=? for share", initial.accountId());
-        var day = calendar.lockBusinessDate(clock).date();
-        sql.queryForList("""
-                select id from employee_assignments where employee_id=? or employee_id=? order by id for share
-                """, employee, initial.employeeId());
-        sql.queryForList("""
-                select id from manager_assignments where manager_id=? or manager_id=? order by id for share
-                """, employee, initial.employeeId());
-        sql.queryForList("""
-                select g.id from account_roles g join roles r on r.id=g.role_id
-                where g.account_id=? order by g.id for share of g,r
-                """, initial.accountId());
-        if (contract != null) {
-            sql.queryForList("select id from contracts where employee_id=? order by id for update", employee);
-            // All source and successor periods, under the same owner lock as the payroll writer.
-            sql.queryForList("""
-                    select p.id from payroll_periods p where exists(select from contracts c
-                        where c.employee_id=? and p.period_span && daterange(c.start_date,c.end_date,'[]'))
-                    order by p.id for share of p
-                    """, employee);
-        }
-        if (TERMINATE.equals(permission)) {
-            sql.queryForList("""
-                    select id from compensation_assignments where employee_id=? order by id for share
-                    """, employee);
-        }
-        if (RETURN.equals(permission) || CANCEL.equals(permission) || TERMINATE.equals(permission)) {
-            // LIFE locks the workflow header before the employee advisory lock. Do not request the
-            // header in reverse order. The shared advisory lock serializes LIFE, pin the LWD row too.
-            sql.queryForList("""
-                    select r.approved_last_working_date from resignation_requests r
-                    join workflow_requests w on w.id=r.request_id
-                    where r.target_employee_id=? and w.status in ('APPROVED','COMPLETED')
-                    order by w.id for share of r
-                    """, employee);
-        }
-        // Discard preflight entities after all dependency locks.
-        em.clear();
-        var actor = access(username, permission);
-        if (!initial.date().equals(actor.date()) || !day.equals(actor.date()) || !initial.accountId().equals(actor.accountId())
-                || !Objects.equals(initial.employeeId(), actor.employeeId())) throw stale();
-        return actor;
     }
 
     private void requireEligible(Access actor, boolean create, long employee, Terms terms) {
@@ -410,7 +325,7 @@ public class ContractDraftService {
         try {
             // V6 enforces unique codes across all states and audits in the same transaction.
             var saved = contracts.saveAndFlush(contract);
-            var live = access(username, permission);
+            var live = guard.access(username, permission);
             if (!Objects.equals(live.accountId(), actor.accountId()) || !actor.date().equals(live.date())) throw stale();
             return new Saved(saved.getId(), saved.getVersion());
         } catch (OptimisticLockingFailureException conflict) {

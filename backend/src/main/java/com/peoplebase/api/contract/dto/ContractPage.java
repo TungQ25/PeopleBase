@@ -23,11 +23,13 @@ public record ContractPage(List<Item> items, long total, int page, int size, Loc
     public record Finalization(Long version, ContractStatus expectedStatus, LocalDate businessDate, String blocker) {}
     public record Finalized(long id, long version, ContractStatus status) {}
     public record Termination(long version, LocalDate businessDate, boolean approvedLastDay, long gapDays) {}
+    public record Activation(Long version, LocalDate businessDate, LocalDate effectiveFrom, long overdueDays, String blocker) {}
     public record Actions(Long returnVersion, Long cancelVersion, boolean codeLocked) {}
     public record Detail(@JsonUnwrapped Item item, @JsonInclude(JsonInclude.Include.NON_NULL) Renewal renewal,
                          @JsonInclude(JsonInclude.Include.NON_NULL) Finalization finalization,
                          @JsonInclude(JsonInclude.Include.NON_NULL) Actions actions,
-                         @JsonInclude(JsonInclude.Include.NON_NULL) Termination termination) {}
+                         @JsonInclude(JsonInclude.Include.NON_NULL) Termination termination,
+                         @JsonInclude(JsonInclude.Include.NON_NULL) Activation activation) {}
     public record Item(long id, String code, ContractType type, ContractStatus status,
                        LocalDate signedDate, LocalDate startDate, LocalDate endDate, LocalDate terminationDate,
                        boolean expiringSoon, Long employeeId, String employeeCode, String employeeName, String department,
