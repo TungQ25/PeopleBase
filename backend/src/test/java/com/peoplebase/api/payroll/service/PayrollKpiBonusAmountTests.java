@@ -8,7 +8,7 @@ import java.math.BigDecimal;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
-@Tag("legacy")
+@Tag("unit")
 class PayrollKpiBonusAmountTests {
     @Test
     void distinguishesZeroFromMissingAndChecksEqualityBeforeRounding() {
