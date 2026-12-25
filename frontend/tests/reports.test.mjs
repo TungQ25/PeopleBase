@@ -15,12 +15,13 @@ test("report pages and payslip provenance stay bound to the approved snapshot", 
   const row = { employeeId: 5, payslipId: 6 };
   const v = { ...h, ...row, selected: true, complete: true, runStatus: "APPROVED" };
   assert.ok(sameReportRun(h, h));
+  assert.equal(sameReportRun(h, { ...h, currency: "USD" }), false);
   assert.ok(matchesReportPayslip(h, row, v));
   for (const change of [{ runId: 9 }, { snapshotVersion: 9 }, { periodId: 9 }, { runVersion: 9 }]) {
     assert.equal(sameReportRun(h, { ...h, ...change }), false);
     assert.equal(matchesReportPayslip(h, row, { ...v, ...change }), false);
   }
-  for (const change of [{ employeeId: 9 }, { payslipId: 9 }, { selected: false }, { runStatus: "SUPERSEDED" }]) {
+  for (const change of [{ employeeId: 9 }, { payslipId: 9 }, { selected: false }, { complete: false }, { runStatus: "SUPERSEDED" }]) {
     assert.equal(matchesReportPayslip(h, row, { ...v, ...change }), false);
   }
 });
@@ -58,6 +59,8 @@ test("report filters preserve inclusive work dates and reject ambiguous identifi
   for (const value of ["", "0", "-1", "1e2", "13.5", "9007199254740993"]) assert.equal(positiveId(value), null);
   assert.ok(workRange("attendance", "2026-01-01", "2026-01-31"));
   assert.ok(workRange("leave", "2028-02-29", "2028-02-29"));
+  assert.ok(workRange("leave", "2028-02-01", "2028-03-02"));
+  assert.equal(workRange("leave", "2028-03-02", "2028-02-01"), false);
   assert.equal(workRange("overtime", "2026-01-01", "2026-02-01"), false);
   assert.equal(workRange("leave", "2026-02-29", "2026-03-01"), false);
   assert.equal(workRange("attendance", "9999-12-31", "9999-12-31"), false);

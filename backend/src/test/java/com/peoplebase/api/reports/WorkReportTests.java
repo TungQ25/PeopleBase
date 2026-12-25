@@ -21,7 +21,7 @@ import org.springframework.security.access.AccessDeniedException;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
-@Tag("legacy")
+@Tag("unit")
 class WorkReportTests {
     final LocalDate day = LocalDate.of(2031,2,1);
     final Clock clock = Clock.fixed(Instant.parse("2031-02-02T00:00:00Z"),ZoneOffset.UTC);
@@ -40,6 +40,22 @@ class WorkReportTests {
         assertThrows(AccessDeniedException.class,()->reports.leave(1,day,day,"viewer"));
         assertThrows(BusinessRuleException.class,()->reports.leave(1,day,day.plusDays(31),"viewer"));
         verifyNoInteractions(leave);
+    }
+
+    @Test void acceptsExactly31DaysAcrossLeapDayButRejectsReversedDates() {
+        grant(DataScopeType.TEAM);
+        var from = LocalDate.of(2028, 2, 1);
+        var to = LocalDate.of(2028, 3, 2);
+        var filter = new Filter(from, to, null, null, null, 100);
+        when(leave.list(1, filter, "viewer")).thenReturn(new Page(List.of(), null));
+
+        var report = reports.leave(1, from, to, "viewer");
+        assertEquals(new Window(1, from, to, clock.instant()), report.window());
+        assertTrue(report.requests().isEmpty());
+        assertEquals(0, report.effectiveSlots());
+        assertThrows(BusinessRuleException.class, () -> reports.leave(1, to, from, "viewer"));
+        verify(leave).list(1, filter, "viewer");
+        verifyNoMoreInteractions(leave);
     }
 
     @Test void includesBothEndpointsAndOnlyEffectiveSlotsAcrossPages() {
