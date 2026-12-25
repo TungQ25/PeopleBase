@@ -12,15 +12,18 @@ import java.time.Instant;
 import java.util.*;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
-@Tag("legacy")
+@Tag("unit")
 class PayrollEarningsCalculatorTests {
     final PayrollEarningsCalculator calculator=new PayrollEarningsCalculator();
 
     private PayrollCalculationSnapshot source(List<PayrollInputSnapshotService.Overtime> ot,List<PayrollInputSnapshotService.Bonus> bonus,
             List<Current> input) {
         var base=snapshot(List.of(day(START,"OFFICIAL",rate(1,"BASE_SALARY",5760000,START,null))),List.of());
-        return new PayrollCalculationSnapshot(2,"FEB",base.start(),base.end(),base.policy(),base.employees(),base.work(),input,ot,bonus,List.of());
+        return new PayrollCalculationSnapshot(2,"FEB",base.start(),base.end(),base.policy(),base.employees(),
+                List.of(new PayrollWorkCreditSnapshotService.Employee(7,5760,240,List.of())),input,ot,bonus,List.of());
     }
     private PayrollInputSnapshotService.Overtime overtime(String outcome,boolean live,BigDecimal hourly) {
         var confirmed=new Confirmation(10,1,"CONFIRMED",outcome,11,12,13L,Instant.EPOCH,
@@ -35,6 +38,28 @@ class PayrollEarningsCalculatorTests {
     }
     private List<PayrollCalculationLine> compensation(PayrollCalculationSnapshot source) {
         return new PayrollCompensationCalculator().calculate(source,work());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"123456.49, 123456, 498456, 468456", "123456.50, 123457, 498457, 468457"})
+    void roundedKpiAndPaidOvertimeFlowIntoNetOnce(BigDecimal approved, BigDecimal rounded,
+                                                    BigDecimal gross, BigDecimal net) {
+        var award = new PayrollKpiBonusSourceStore.Source(20,1,21,2,1,1,1,1,1,1,1,Instant.EPOCH,true,false,true,true);
+        var bonus = new PayrollInputSnapshotService.Bonus(7, award, approved, rounded);
+        var confirmed = new Decision(1, Instant.EPOCH, true, 1L, Instant.EPOCH);
+        var deduction = new Deduction(2, null, BigDecimal.valueOf(16000), BigDecimal.valueOf(3000),
+                BigDecimal.valueOf(2000), BigDecimal.valueOf(9000), "Statement", confirmed);
+        var snapshot = source(List.of(overtime("PAID", true, BigDecimal.valueOf(60000))),
+                List.of(bonus), List.of(new Current(1, 7, deduction, List.of())));
+        var lines = new ArrayList<>(compensation(snapshot));
+        assertThat(total(lines, "BASE_SALARY")).isEqualByComparingTo("240000");
+        lines.addAll(calculator.calculate(snapshot, work(), lines));
+        assertThat(total(lines, "KPI_BONUS")).isEqualByComparingTo(rounded);
+        var result = new PayrollNetCalculator().calculate(snapshot, lines);
+        assertThat(result.gross()).isEqualByComparingTo(gross);
+        assertThat(result.deductions()).isEqualByComparingTo("30000");
+        assertThat(result.net()).isEqualByComparingTo(net);
+        assertThat(result.employees()).singleElement().satisfies(e -> assertThat(e.net()).isEqualByComparingTo(net));
     }
 
     @Test

@@ -10,7 +10,7 @@ import java.util.*;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
-@Tag("legacy")
+@Tag("unit")
 class PayrollNetCalculatorTests {
     final PayrollNetCalculator calculator=new PayrollNetCalculator();
     static final Decision CONFIRMED=new Decision(1,Instant.EPOCH,true,1L,Instant.EPOCH);
