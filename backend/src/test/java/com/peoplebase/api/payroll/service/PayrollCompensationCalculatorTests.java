@@ -13,7 +13,7 @@ import java.util.*;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
-@Tag("legacy")
+@Tag("unit")
 class PayrollCompensationCalculatorTests {
     static final LocalDate START=LocalDate.of(2032,2,1);
     final PayrollCompensationCalculator calculator=new PayrollCompensationCalculator();

@@ -78,6 +78,22 @@ test("source policy covers the whole interval including open ends", () => {
   assert.throws(() => validatePeriod(s.effectiveTo, s.effectiveFrom));
   validatePeriod(s.effectiveFrom, null);
 });
+test("allowance rates distinguish eligible days from monthly amounts", () => {
+  for (const code of ["MEAL_ALLOWANCE", "TRANSPORT_ALLOWANCE"])
+    assert.equal(assignmentRate("30000", code), "30.000 ₫ / ngày đủ điều kiện");
+  for (const code of ["PHONE_ALLOWANCE", "POSITION_ALLOWANCE"])
+    assert.equal(assignmentRate("150000", code), "150.000 ₫ / tháng");
+});
+
+test("an open successor takes over on the exclusive end of the previous assignment", () => {
+  const previous = { effectiveFrom: "2028-02-01", effectiveTo: "2028-02-29" };
+  const next = { effectiveFrom: "2028-02-29", effectiveTo: null };
+  const active = day => [previous, next].filter(row => assignmentStatus(row, day) === "Đang hiệu lực");
+  assert.deepEqual(active("2028-02-28"), [previous]);
+  assert.deepEqual(active("2028-02-29"), [next]);
+  assert.deepEqual(active("2029-01-01"), [next]);
+});
+
 test("version checks use the latest version of the selected plan only", () => {
   const rows = [
     { planCode: "A", versionNo: 3 },
