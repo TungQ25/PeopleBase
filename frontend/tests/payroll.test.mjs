@@ -181,6 +181,19 @@ test("lock review distinguishes a first lock, an explicitly reopened period and 
     ...openAgain, inputState: { ...inputState, reopened: true },
   }).version, 3);
 });
+test("each missing seal field prevents unlocking the current payroll snapshot", () => {
+  const period = { ...inputPeriod, status: "INPUT_LOCKED" };
+  for (const missing of [{ sealedAt: null }, { fingerprint: "" }, { formatVersion: null }]) {
+    const transition = inspectInputTransition(period, {
+      ...sealedHistory,
+      items: [{ ...sealedHistory.items[0], ...missing }],
+    });
+    assert.equal(transition.issue, "VERSION_MISMATCH");
+    assert.equal(transition.version, null);
+    assert.equal(transition.canReviewCalculation, false);
+  }
+});
+
 test("unlock and the calculation handoff require a sealed manifest, and a used snapshot cannot be reused", () => {
   const period = { ...inputPeriod, status: "INPUT_LOCKED" };
   const fresh = inspectInputTransition(period, sealedHistory);
