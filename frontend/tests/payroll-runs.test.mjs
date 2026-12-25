@@ -85,6 +85,24 @@ test("issue filters pass current gate and cursor to the API", () => {
   assert.deepEqual(gatesForIssue({ approvalBlocking: true, calculationBlocking: true }), ["Chặn tính", "Chặn duyệt"]);
 });
 
+test("review and rejection require the checked revision and a receipt for the same run", () => {
+  for (const [action, status, next] of [
+    ["review", "CALCULATED", "IN_REVIEW"],
+    ["reject", "IN_REVIEW", "INPUT_LOCKED"],
+  ]) {
+    const header = { ...h, status, currentRunId: 3, revision: 7 };
+    const run = { ...header, id: 3, version: 2, workflowVersion: 1, complete: true };
+    const check = { period: header, run, action: action.toUpperCase(), fingerprint: "a".repeat(64) };
+    assert.ok(canSubmitDecision(header, run, action, check));
+    assert.equal(canSubmitDecision({ ...header, revision: 8 }, run, action, check), false);
+    const receipt = { ...h, status: next, revision: 8, runId: 3, runVersion: 2, accepted: true };
+    assert.ok(matchesDecisionReceipt(header, run, action, receipt));
+    for (const change of [{ accepted: false }, { revision: 7 }, { runVersion: 1 }, { snapshotId: 8 }]) {
+      assert.equal(matchesDecisionReceipt(header, run, action, { ...receipt, ...change }), false);
+    }
+  }
+});
+
 test("approval requires the checked run, effectual authority and cleared blockers", () => {
   const header = { ...h, status: "IN_REVIEW", currentRunId: 3, revision: 7 };
   const run = { ...header, id: 3, version: 2, workflowVersion: 1, complete: true };
