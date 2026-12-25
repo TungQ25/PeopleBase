@@ -15,6 +15,11 @@ test("work inbox requires source read and decision grants with non-self scopes",
     assert.equal(canOpenPersonnelTasks(pair), false);
     assert.equal(canOpenRoute(pair.slice(0,1), "tasks"), false);
     assert.equal(canOpenRoute(pair.slice(1), "tasks"), false);
+    for (const self of [0, 1]) {
+      const mixed = pair.map((item, index) => index === self ? { ...item, scope: "SELF" } : item);
+      assert.deepEqual(workTaskKinds(mixed), []);
+      assert.equal(canOpenRoute(mixed, "tasks"), false);
+    }
     assert.equal(canOpenRoute(pair.map(item => ({...item, scope:"SELF"})), "tasks"), false);
   }
   assert.equal(canOpenRoute([grant("leave.view"), grant("leave.reroute")], "tasks"), false);
@@ -33,6 +38,7 @@ test("each task opens the exact source employee and request, with the active lea
   const cases = [
     ["ATTENDANCE", "ATTENDANCE_REVIEW", "/attendance", "missing"],
     ["LEAVE", "MANAGER", "/leave-approvals", "manager"],
+    ["LEAVE", "CEO_MANAGER_HR", "/leave-approvals", "manager"],
     ["LEAVE", "HR", "/leave-approvals", "hr"],
     ["OVERTIME", "OVERTIME_REVIEW", "/overtime", "approval"],
   ];
@@ -41,9 +47,11 @@ test("each task opens the exact source employee and request, with the active lea
     assert.equal(url.pathname,path);
     assert.deepEqual(sourceTarget(url.searchParams), { employeeId:7, requestId:42 });
     assert.equal(url.searchParams.get(kind === "LEAVE" ? "stage" : "tab"), tab);
+    if (kind === "LEAVE") assert.equal(url.searchParams.get("assigned"), "me");
     if (kind === "OVERTIME") assert.equal(url.searchParams.get("month"),"2026-11");
   }
   for (const id of ["0","-1","1e3","9007199254740993","1.5",""]) {
     assert.equal(sourceTarget(new URLSearchParams({employeeId:id,requestId:"42"})),undefined);
+    assert.equal(sourceTarget(new URLSearchParams({employeeId:"7",requestId:id})),undefined);
   }
 });

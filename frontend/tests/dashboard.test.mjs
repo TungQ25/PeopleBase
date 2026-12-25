@@ -80,6 +80,15 @@ test("reports use the destination binding for the actual source permission", () 
   }
 });
 
+test("missing attendance and an outdated calculation never supply shift details", () => {
+  const businessDate = "2026-12-08";
+  const missing = todayAttendance({ businessDate, today: { attendance: null } });
+  assert.deepEqual(missing, { value: "Chưa có kết quả", detail: "08/12/2026" });
+  const calculation = { current: false, results: [{ slot: "MORNING_SHIFT", requirement: "NOT_REQUIRED" }] };
+  const stale = todayAttendance({ businessDate, today: { attendance: { status: "CALCULATED", calculation } } });
+  assert.equal(stale.detail, missing.detail);
+});
+
 test("confirmed zero overtime is distinct from missing confirmation and missing contract data", () => {
   assert.equal(confirmedOvertime(0, 0), "Chưa có xác nhận");
   assert.equal(confirmedOvertime(1, 0), "0 phút");
