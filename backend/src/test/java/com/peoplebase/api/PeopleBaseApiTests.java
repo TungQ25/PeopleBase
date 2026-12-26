@@ -30,12 +30,151 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Tag("api")
 @EnabledIfSystemProperty(named = "api.test", matches = "true")
 @SpringBootTest
+@org.springframework.context.annotation.Import(ContractDocumentTestAdapters.class)
 @AutoConfigureMockMvc(print = MockMvcPrint.NONE)
 @Sql(scripts = "/api-fixture.sql", executionPhase = Sql.ExecutionPhase.BEFORE_TEST_CLASS)
 class PeopleBaseApiTests extends ApiTestSupport {
     @Autowired JwtProperties jwt;
     @Autowired UserAccountRepository accounts;
     @Autowired jakarta.persistence.EntityManager entityManager;
+    @Autowired ContractDocumentTestAdapters.Store documentStore;
+    @Autowired ContractDocumentTestAdapters.Scanner documentScanner;
+
+    @org.junit.jupiter.api.BeforeEach
+    void resetDocumentTestAdapters() { documentStore.reset(); documentScanner.reset(); }
+
+    private static final byte[] DOCUMENT_PDF="%PDF-1.7\nTest-only content; structure inspection belongs to the shared adapter.\n%%EOF\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+    private static String document(long id) { return "/api/contracts/"+id+"/document"; }
+    private org.springframework.test.web.servlet.request.MockMultipartHttpServletRequestBuilder uploadDocument(long id) {
+        var request=multipart(org.springframework.http.HttpMethod.PUT,document(id));
+        request.file(new org.springframework.mock.web.MockMultipartFile("file","contract.pdf","application/pdf",DOCUMENT_PDF));
+        return request;
+    }
+
+    @Test @Transactional
+    @Sql({"/api-contracts.sql","/api-contract-documents.sql"})
+    void documentPermissionsAreIndependentEffectiveAndDoNotExposeSelfOrProtectedTargets() throws Exception {
+        assertThat(jdbc.queryForObject("select count(*) from role_permissions r join permissions p on p.id=r.permission_id where p.code in ('contract.download_file','contract.upload_file') and r.role_id not in (901,902,903)",Long.class)).isZero();
+        assertThat(jdbc.queryForObject("select count(*) from management_level_permissions r join permissions p on p.id=r.permission_id where p.code in ('contract.download_file','contract.upload_file')",Long.class)).isZero();
+        call(get(document(202)+"?metadata=true"),null,null,401);
+        for (long denied:new long[]{101,103,105,109,110}) {
+            call(get(document(202)+"?metadata=true"),accessToken(denied),null,403);
+            call(uploadDocument(202),accessToken(denied),null,403);
+        }
+        String reader=accessToken(106);
+        for (long hidden:new long[]{204,205,206,999999}) {
+            call(get(document(hidden)+"?metadata=true"),reader,null,404);
+            call(uploadDocument(hidden),reader,null,404);
+        }
+        call(get(document(202)+"?metadata=true"),accessToken(102),null,403);
+        call(uploadDocument(202).param("revision","none"),accessToken(102),null,403);
+        call(uploadDocument(202),accessToken(102),null,204); // upload-only, no metadata or binary permission
+        call(get(document(202)),accessToken(102),null,403);
+        call(get(document(202)+"?metadata=true"),reader,null,200);
+        jdbc.update("update account_roles set valid_to=now()-interval '1 second' where account_id=106 and role_id=901");
+        call(get(document(202)),reader,null,403);
+        assertThat(call(get(MINE),accessToken(103),null,200).toString()).doesNotContain("document","asset","storage","revision");
+        String owner=accessToken(accounts.findByUsernameIgnoreCase(OWNER).orElseThrow().getId());
+        call(uploadDocument(204),owner,null,204);
+        call(get(document(204)+"?metadata=true"),owner,null,200);
+        jdbc.update("insert into management_level_permissions(management_level,permission_id,scope) select 'CEO',id,'ORGANIZATION' from permissions where code in ('contract.view','contract.download_file','contract.upload_file') on conflict do nothing");
+        call(uploadDocument(203),accessToken(104),null,204); // management-level authority, no HR Head
+        call(get(document(203)+"?metadata=true"),accessToken(104),null,200);
+    }
+
+    @Test @Transactional
+    @Sql({"/api-contracts.sql","/api-contract-documents.sql"})
+    void documentUploadReplaceKeepsContractAndOldBinaryImmutableWithOneV6AuditPerRevision() throws Exception {
+        String token=accessToken(106);
+        String before=jdbc.queryForObject("select to_jsonb(c)::text from contracts c where id=202",String.class);
+        call(uploadDocument(202).param("revision","none"),token,null,204);
+        var first=call(get(document(202)+"?metadata=true"),token,null,200);
+        String revision=first.required("current").required("revision").asString();
+        assertThat(first.toString()).doesNotContain("asset","storage","sha256","actor","filename");
+        call(uploadDocument(202).param("revision",revision),token,null,204);
+        assertThat(jdbc.queryForObject("select count(*) from contract_documents where contract_id=202",Long.class)).isEqualTo(2);
+        assertThat(jdbc.queryForList("select action from audit_logs where entity_type='Contract' and entity_id=202 and action like '%FILE' order by id",String.class))
+                .containsExactly("UPLOAD_FILE","REPLACE_FILE");
+        assertThat(jdbc.queryForObject("select to_jsonb(c)::text from contracts c where id=202",String.class)).isEqualTo(before);
+        assertThat(documentStore.objects).hasSize(2);
+        mvc.perform(get(document(202)).header("Authorization","Bearer "+token)).andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content().bytes(DOCUMENT_PDF))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header().string("Cache-Control","no-store"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header().string("X-Content-Type-Options","nosniff"));
+        call(get(document(202)+"?revision="+revision),token,null,400);
+        call(uploadDocument(202).param("revision",revision),token,null,409);
+        call(uploadDocument(202).param("assetId","1"),token,null,400);
+        assertThat(jdbc.queryForObject("select count(*) from contract_documents where contract_id=202",Long.class)).isEqualTo(2);
+    }
+
+    @Test @Transactional
+    @Sql({"/api-contracts.sql","/api-contract-documents.sql"})
+    void documentStatusMatrixAllowsThreeUploadStatesAndCurrentDownloadInTerminalStates() throws Exception {
+        String token=accessToken(106);
+        for(long id:new long[]{202,208,209}) call(uploadDocument(id),token,null,204);
+        for(long id:new long[]{210,211,212}) call(uploadDocument(id),token,null,409);
+        // Existing terminal document metadata uses the same immutable chain and runtime reader.
+        for(long id:new long[]{210,211,212}) {
+            jdbc.update("insert into contract_documents(contract_id,asset_id,created_by_id) select ?,asset_id,106 from contract_documents where contract_id=202",id);
+            mvc.perform(get(document(id)).header("Authorization","Bearer "+token)).andExpect(status().isOk());
+        }
+        assertThat(jdbc.queryForObject("select version from contracts where id=209",Long.class)).isZero();
+    }
+
+    @Test @Transactional
+    @Sql({"/api-contracts.sql","/api-contract-documents.sql"})
+    void documentRuntimeFailsClosedForMissingReadinessScannerRejectionAndInvalidAttestation() throws Exception {
+        String token=accessToken(106);
+        documentStore.available=false;
+        assertThat(call(get(document(202)+"?metadata=true"),token,null,200).required("ready").asBoolean()).isFalse();
+        call(uploadDocument(202),token,null,503);
+        documentStore.available=true; documentScanner.available=false;
+        call(uploadDocument(202),token,null,503);
+        documentScanner.available=true; documentScanner.verdict=com.peoplebase.api.contract.document.ContractDocumentScanner.Verdict.REJECTED;
+        call(uploadDocument(202),token,null,400);
+        documentScanner.verdict=com.peoplebase.api.contract.document.ContractDocumentScanner.Verdict.UNAVAILABLE;
+        call(uploadDocument(202),token,null,503);
+        documentScanner.verdict=com.peoplebase.api.contract.document.ContractDocumentScanner.Verdict.CLEAN; documentScanner.wrongDigest=true;
+        call(uploadDocument(202),token,null,503);
+        assertThat(documentStore.objects).isEmpty();
+        assertThat(jdbc.queryForObject("select count(*) from contract_documents",Long.class)).isZero();
+    }
+
+    @Test @Transactional
+    @Sql({"/api-contracts.sql","/api-contract-documents.sql"})
+    void documentRejectsEmptyWrongTypeTruncatedOversizedAndDuplicateMultipartFiles() throws Exception {
+        String token=accessToken(106);
+        for(var file:new org.springframework.mock.web.MockMultipartFile[]{
+                new org.springframework.mock.web.MockMultipartFile("file","x.pdf","application/pdf",new byte[0]),
+                new org.springframework.mock.web.MockMultipartFile("file","x.pdf","text/plain",DOCUMENT_PDF),
+                new org.springframework.mock.web.MockMultipartFile("file","x.exe","application/pdf",DOCUMENT_PDF),
+                new org.springframework.mock.web.MockMultipartFile("file","x.pdf","application/pdf","%PDF-1.7 no EOF".getBytes()),
+                new org.springframework.mock.web.MockMultipartFile("file","x.pdf","application/pdf",new byte[1024*1024+1])}) {
+            call(multipart(org.springframework.http.HttpMethod.PUT,document(202)).file(file),token,null,400);
+        }
+        call(uploadDocument(202).file(new org.springframework.mock.web.MockMultipartFile("file",DOCUMENT_PDF)),token,null,400);
+        call(uploadDocument(202).param("revision","-1"),token,null,400);
+        assertThat(documentStore.objects).isEmpty();
+    }
+
+    @Test @Transactional
+    @Sql({"/api-contracts.sql","/api-contract-documents.sql"})
+    void documentRechecksGrantAfterScannerAndRejectsCorruptStoredContent() throws Exception {
+        String token=accessToken(106);
+        documentScanner.afterInspect=()->jdbc.update("update account_roles set valid_to=now()-interval '1 second' where account_id=106 and role_id=902");
+        call(uploadDocument(202),token,null,403);
+        assertThat(documentStore.objects).isEmpty();
+        documentScanner.afterInspect=()->{};
+        jdbc.update("update account_roles set valid_to=now()+interval '1 day' where account_id=106 and role_id=902");
+        documentScanner.afterInspect=()->jdbc.update("update account_roles set valid_to=now()-interval '1 second' where account_id=106 and role_id=901");
+        call(uploadDocument(202).param("revision","none"),token,null,403);
+        assertThat(documentStore.objects).isEmpty();
+        documentScanner.afterInspect=()->{};
+        jdbc.update("update account_roles set valid_to=now()+interval '1 day' where account_id=106 and role_id=901");
+        call(uploadDocument(202),token,null,204);
+        documentStore.corrupt=true;
+        call(get(document(202)),token,null,503);
+    }
 
     private static final String MINE = "/api/contracts/me";
     private static final String CONTRACTS = "/api/contracts";
