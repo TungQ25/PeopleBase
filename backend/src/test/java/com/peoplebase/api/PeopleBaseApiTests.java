@@ -36,10 +36,228 @@ class PeopleBaseApiTests extends ApiTestSupport {
     @Autowired JwtProperties jwt;
     @Autowired UserAccountRepository accounts;
     @Autowired jakarta.persistence.EntityManager entityManager;
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean java.time.Clock expirationClock;
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean com.peoplebase.api.employee.service.EmployeeIdentityService expirationCalendar;
 
     private static final String MINE = "/api/contracts/me";
     private static final String CONTRACTS = "/api/contracts";
     private static final String CANDIDATES = CONTRACTS + "/draft-employees";
+
+    private static String expire(long id) { return CONTRACTS+"/"+id+"/expire"; }
+    private static Map<String,Object> expiration(long version) {
+        return Map.of("version",version,"reason","  Confirmed natural expiry  ","confirmed",true);
+    }
+
+    @Test
+    @Transactional
+    @Sql("/api-contract-expiration.sql")
+    void expirePreservesOriginalTermsAndRecordsOneActualEventAndReason() throws Exception {
+        String actor=accessToken(106);
+        var preview=call(get(CONTRACTS+"/901"),actor,null,200).required("expiration");
+        assertThat(preview.hasNonNull("version")).isTrue();
+        assertThat(preview.required("effectiveFrom").asString()).isEqualTo(draftDay().toString());
+        assertThat(preview.required("overdueDays").asLong()).isZero();
+        var before=expirationProtectedRows();
+        var result=call(post(expire(901)),actor,expiration(0),200);
+        assertThat(result.required("status").asString()).isEqualTo("EXPIRED");
+        assertThat(result.required("version").asLong()).isOne();
+        assertThat(expirationProtectedRows()).isEqualTo(before);
+        assertThat(jdbc.queryForObject("""
+                select status='EXPIRED' and version=1 and end_date=current_date-1 and start_date=current_date-8
+                  and signed_date=current_date-9 and termination_date is null and termination_reason is null
+                  and terminated_at is null and terminated_by_id is null and termination_asset_id is null
+                  and finalized_by_id=106 and finalized_at<now()-interval '5 days'
+                  and effective_period=daterange(start_date,end_date,'[]') from contracts where id=901
+                """,Boolean.class)).isTrue();
+        assertThat(jdbc.queryForList("select action from audit_logs where entity_type='Contract' and entity_id=901 order by id",String.class))
+                .containsExactly("CREATE","FINALIZE","EXPIRE");
+        var event=call(get(events(901)),actor,null,200).required("items").get(0);
+        assertThat(event.required("action").asString()).isEqualTo("EXPIRE");
+        assertThat(event.required("actor").asString()).isEqualTo("member106");
+        assertThat(event.required("reason").asString()).isEqualTo("Confirmed natural expiry");
+        assertThat(event.required("warnings").size()).isZero();
+        assertThat(event.required("occurredAt").asString()).endsWith("Z");
+        assertThat(event.required("before").required("endDate")).isEqualTo(event.required("after").required("endDate"));
+        call(post(expire(901)),actor,expiration(0),409);
+        assertThat(jdbc.queryForObject("select count(*) from audit_logs where entity_type='Contract' and entity_id=901 and action='EXPIRE'",Long.class)).isOne();
+        assertThat(call(get(MINE+"/901"),accessToken(108),null,200).toString()).doesNotContain("expiration","reason","actor");
+    }
+
+    private java.util.List<String> expirationProtectedRows() {
+        return java.util.stream.Stream.of("employees","user_accounts","employee_assignments","employee_status_periods",
+                "manager_assignments","account_roles","compensation_assignments","payroll_periods","payroll_source_snapshots",
+                "payroll_source_references","payroll_runs","workflow_requests","workflow_applications")
+            .map(t->jdbc.queryForObject("select md5(coalesce(jsonb_agg(to_jsonb(x) order by to_jsonb(x)::text)::text,'')) from "+t+" x",String.class)).toList();
+    }
+
+    @Test
+    @Transactional
+    @Sql("/api-contract-expiration.sql")
+    void expireRequiresIndependentEffectiveOrganizationPermissionAndH03Targets() throws Exception {
+        call(post(expire(901)),null,expiration(0),401);
+        for(long denied:new long[]{101,102,108,109,110}) call(post(expire(901)),accessToken(denied),expiration(0),403);
+        String reader=accessToken(106);
+        for(long hidden:new long[]{906,907,908,999999}) call(post(expire(hidden)),reader,expiration(0),404);
+        jdbc.update("update roles set default_scope='SELF' where id=982");
+        call(post(expire(901)),reader,expiration(0),403);
+        jdbc.update("update roles set default_scope='ORGANIZATION' where id=982");
+        jdbc.update("update account_roles set valid_to=now(),revoked_by_id=granted_by_id where account_id=106 and role_id=981");
+        call(post(expire(901)),reader,expiration(0),403);
+    }
+
+    @Test
+    @Transactional
+    @Sql("/api-contract-expiration.sql")
+    void expireAcceptsLevelPermissionWithoutHrHeadAndKeepsProtectedOwnerAuthority() throws Exception {
+        jdbc.update("""
+                insert into management_level_permissions(management_level,permission_id,scope,mandatory)
+                select 'CEO',id,'ORGANIZATION',false from permissions where code in ('contract.view','contract.expire') on conflict do nothing
+                """);
+        call(post(expire(901)),accessToken(104),expiration(0),200);
+        call(post(expire(907)),accessToken(accounts.findByUsernameIgnoreCase(OWNER).orElseThrow().getId()),expiration(0),200);
+    }
+
+    @Test
+    @Transactional
+    @Sql("/api-contract-expiration.sql")
+    void expireRejectsWrongVersionPayloadBoundaryIndefiniteAndUnprovenCommencement() throws Exception {
+        String actor=accessToken(106);
+        jdbc.execute("create trigger expiration_signed_clock before insert on audit_logs for each row when (NEW.entity_type='Contract' and NEW.entity_id=921) execute function pg_temp.expiration_fixture_time()");
+        jdbc.update("""
+                insert into contracts(id,contract_code,employee_id,contract_type,start_date,end_date,signed_date,created_at,updated_by_id)
+                values(921,'EXP-BAD-SIGNED-CHRONOLOGY',107,'FIXED_TERM',current_date-8,current_date-1,current_date-2,now()-interval '8 days',106)
+                """);
+        jdbc.update("update contracts set status='ACTIVE',finalized_at=now()-interval '6 days',finalized_by_id=106 where id=921");
+        jdbc.execute("drop trigger expiration_signed_clock on audit_logs");
+        for(long id:new long[]{902,903,904,905,921}) {
+            var preview=call(get(CONTRACTS+"/"+id),actor,null,200).required("expiration");
+            assertThat(preview.required("version").isNull()).isTrue();
+            call(post(expire(id)),actor,expiration(0),409);
+        }
+        call(post(expire(901)),actor,expiration(1),409);
+        call(post(expire(901)),actor,Map.of("version",0,"reason","  ","confirmed",true),400);
+        call(post(expire(901)),actor,Map.of("version",0,"reason","Basis","confirmed",false),400);
+        for(String field:new String[]{"endDate","status","actorId","effectiveExpirationDate","terminationDate"}) {
+            var body=new java.util.HashMap<String,Object>(expiration(0));body.put(field,"forbidden");
+            call(post(expire(901)),actor,body,400);
+        }
+        assertThat(call(get(CONTRACTS+"/910"),actor,null,200).required("expiration").required("overdueDays").asLong()).isOne();
+        call(post(expire(910)),actor,expiration(0),200);
+    }
+
+    @Test
+    @Transactional
+    @Sql("/api-contract-expiration.sql")
+    void expireKeepsAlreadyActivatedSuccessor() throws Exception {
+        var actor=accessToken(106);
+        jdbc.update("insert into role_permissions(role_id,permission_id) select 982,id from permissions where code='contract.activate'");
+        call(post(activate(915)),actor,activation(0),200);
+        String successor=jdbc.queryForObject("select to_jsonb(c)::text from contracts c where id=915",String.class);
+        call(post(expire(916)),actor,expiration(0),200);
+        assertThat(jdbc.queryForObject("select to_jsonb(c)::text from contracts c where id=915",String.class)).isEqualTo(successor);
+        assertThat(jdbc.queryForObject("select previous_contract_id from contracts where id=915",Long.class)).isEqualTo(916);
+        assertThat(call(get(CONTRACTS+"/915"),actor,null,200).required("status").asString()).isEqualTo("ACTIVE");
+    }
+
+    @Test
+    @Transactional
+    @Sql("/api-contract-expiration.sql")
+    void expireBlocksAmbiguousSuccessorWithoutMutatingEitherRow() throws Exception {
+        jdbc.update("""
+                insert into contracts(id,contract_code,employee_id,contract_type,start_date,end_date,updated_by_id,previous_contract_id)
+                values(917,'EXP-COMPETING',116,'FIXED_TERM',current_date+9,current_date+12,106,916)
+                """);
+        call(post(expire(916)),accessToken(106),expiration(0),409);
+        assertThat(jdbc.queryForObject("select version from contracts where id=916",Long.class)).isZero();
+    }
+
+    @Test
+    @Transactional
+    @Sql("/api-contract-expiration.sql")
+    void expireFailsClosedOnEmploymentGapAndUnprovenApprovedLwd() throws Exception {
+        jdbc.update("update employee_status_periods set effective_to=current_date-3 where employee_id=110");
+        call(post(expire(911)),accessToken(106),expiration(0),409);
+        jdbc.update("""
+                insert into workflow_requests(id,request_code,request_type,requester_id,target_employee_id,reason)
+                values(951,'EXP-LWD','RESIGNATION',103,103,'Unproven approval')
+                """);
+        jdbc.update("insert into resignation_requests(request_id,target_employee_id,proposed_last_working_date,approved_last_working_date) values(951,103,current_date-1,current_date-1)");
+        jdbc.update("update workflow_requests set status='APPROVED',submitted_at=now(),routing_snapshot='{}',decided_at=now(),effective_date=current_date where id=951");
+        call(post(expire(909)),accessToken(106),expiration(0),409);
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contract-expiration.sql","/api-contract-payroll.sql"})
+    void expireBlocksFrozenAndReopenedPayroll() throws Exception {
+        String actor=accessToken(106);
+        var frozen=expirationProtectedRows();
+        call(post(expire(901)),actor,expiration(0),409);
+        assertThat(expirationProtectedRows()).isEqualTo(frozen);
+        jdbc.update("update payroll_periods set status='OPEN',input_snapshot_id=null where id=601");
+        call(post(expire(901)),actor,expiration(0),409);
+        assertThat(jdbc.queryForObject("select first_input_locked_at is not null from payroll_periods where id=601",Boolean.class)).isTrue();
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contract-expiration.sql","/api-contract-payroll.sql"})
+    void expireLeavesOpenPayrollCoverageUnchangedUsingTheRealResolver() throws Exception {
+        jdbc.update("""
+                insert into payroll_periods(id,code,plan_code,start_date,end_date,payout_target_date,policy_id)
+                values(603,'OPEN-EXPIRED-RANGE','CONTRACT_TEST',current_date-9,current_date-5,current_date,601)
+                """);
+        jdbc.execute("create trigger expiration_resolver_clock before insert on audit_logs for each row when (NEW.entity_type='Contract' and NEW.entity_id=920) execute function pg_temp.expiration_fixture_time()");
+        jdbc.update("""
+                insert into contracts(id,contract_code,employee_id,contract_type,start_date,end_date,signed_date,created_at,updated_by_id)
+                values(920,'EXP-OPEN',107,'FIXED_TERM',current_date-9,current_date-5,current_date-9,now()-interval '8 days',106)
+                """);
+        jdbc.update("update contracts set status='ACTIVE',finalized_at=now()-interval '6 days',finalized_by_id=106 where id=920");
+        jdbc.execute("drop trigger expiration_resolver_clock on audit_logs");
+        var before=payrollContracts.resolve(603,107);
+        assertThat(before).allSatisfy(day->assertThat(day.result().name()).isEqualTo("COVERED"));
+        var protectedRows=expirationProtectedRows();
+        call(post(expire(920)),accessToken(106),expiration(0),200);
+        var after=payrollContracts.resolve(603,107);
+        assertThat(after.stream().map(day->day.result()).toList()).isEqualTo(before.stream().map(day->day.result()).toList());
+        assertThat(after).allSatisfy(day->{
+            assertThat(day.contract().status()).isEqualTo("EXPIRED");
+            assertThat(day.contract().version()).isOne();
+        });
+        assertThat(expirationProtectedRows()).isEqualTo(protectedRows);
+    }
+
+    @Test
+    @Transactional
+    @Sql("/api-contract-expiration.sql")
+    void expireAllowsRealApprovedAndAppliedResignationWithoutApplyingOrReconcilingAgain() throws Exception {
+        var owner=accessToken(accounts.findByUsernameIgnoreCase(OWNER).orElseThrow().getId());
+        var now=expirationClock.instant();
+        try {
+            org.mockito.Mockito.doReturn(now.minus(Duration.ofDays(1))).when(expirationClock).instant();
+            org.mockito.Mockito.doReturn(draftDay().minusDays(1)).when(expirationCalendar).authorizationDate(org.mockito.ArgumentMatchers.any(Instant.class));
+            jdbc.update("insert into role_permissions(role_id,permission_id) select 981,id from permissions where code in ('employee.view','lifecycle.view','resignation.decide_hr') on conflict do nothing");
+            jdbc.update("""
+                    insert into account_roles(account_id,role_id,valid_from,granted_by_id,reason)
+                    select 105,r.id,now()-interval '2 days',a.id,'Expiration approval' from roles r cross join user_accounts a
+                    where r.code='HR_SPECIALIST' and a.username='apiowner'
+                    """);
+            var draft=call(post("/api/resignation-requests"),owner,Map.of("employeeId",103,"proposedLwd",draftDay().minusDays(1),"reason","Real end of employment"),201);
+            String path="/api/resignation-requests/"+draft.required("id").asLong();
+            var submitted=call(post(path+"/submit"),owner,Map.of("version",draft.required("version").asLong(),"confirmed",true,"reason","Submit","confirmHrManagerEnd",false),200);
+            var head=accessToken(105);
+            var actions=call(get(path+"/actions?version="+submitted.required("version").asLong()),head,null,200);
+            var approved=call(post(path+"/approve"),head,Map.of("version",submitted.required("version").asLong(),"taskId",actions.required("taskId").asLong(),"taskVersion",actions.required("taskVersion").asLong(),"confirmed",true,"reason","HR approval","confirmHrManagerEnd",false),200);
+            org.mockito.Mockito.reset(expirationClock,expirationCalendar);
+            var applied=call(post(path+"/apply"),owner,Map.of("version",approved.required("version").asLong(),"confirmed",true,"reason","Actual departure","confirmHrManagerEnd",false),200);
+            assertThat(jdbc.queryForObject("select status from employees where id=103",String.class)).isEqualTo("RESIGNED");
+            var before=expirationProtectedRows();
+            call(post(expire(909)),accessToken(106),expiration(0),200);
+            assertThat(expirationProtectedRows()).isEqualTo(before);
+            assertThat(jdbc.queryForObject("select status from user_accounts where id=103",String.class)).isEqualTo("DISABLED");
+            assertThat(applied.required("status").asString()).isEqualTo("APPROVED");
+        } finally { org.mockito.Mockito.reset(expirationClock,expirationCalendar); }
+    }
 
     private static String events(long id) { return CONTRACTS + "/" + id + "/history"; }
 

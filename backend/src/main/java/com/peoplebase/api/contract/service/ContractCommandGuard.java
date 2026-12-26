@@ -78,7 +78,7 @@ class ContractCommandGuard {
                 select g.id from account_roles g join roles r on r.id=g.role_id
                 where g.account_id=? order by g.id for share of g,r
                 """, initial.accountId());
-        if (ContractActivationPolicy.ACTIVATE.equals(permission)) {
+        if (ContractActivationPolicy.ACTIVATE.equals(permission) || ContractExpirationPolicy.EXPIRE.equals(permission)) {
             sql.queryForList("select id from employee_status_periods where employee_id=? order by id for share", employee);
         }
         if (contract != null) {
@@ -96,7 +96,7 @@ class ContractCommandGuard {
                     """, employee);
         }
         if (RETURN.equals(permission) || CANCEL.equals(permission) || TERMINATE.equals(permission)
-                || ContractActivationPolicy.ACTIVATE.equals(permission)) {
+                || ContractActivationPolicy.ACTIVATE.equals(permission) || ContractExpirationPolicy.EXPIRE.equals(permission)) {
             // LIFE locks the workflow header before the employee advisory lock. Do not request the
             // header in reverse order. The shared advisory lock serializes LIFE, pin the LWD row too.
             sql.queryForList("""

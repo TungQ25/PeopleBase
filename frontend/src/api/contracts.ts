@@ -8,6 +8,7 @@ export interface Contract {
   actions?: { returnVersion: number | null; cancelVersion: number | null; codeLocked: boolean };
   termination?: { version: number; businessDate: string; approvedLastDay: boolean; gapDays: number };
   activation?: { version: number | null; businessDate: string; effectiveFrom: string; overdueDays: number; blocker: string | null };
+  expiration?: { version: number | null; businessDate: string; effectiveFrom: string | null; overdueDays: number; blocker: string | null };
   finalization?: {
     version: number | null;
     expectedStatus: FinalizedStatus | null;
@@ -79,6 +80,12 @@ export function terminateContract(id: number, version: number, terminationDate: 
 
 export function activateContract(id: number, version: number, reason: string) {
   return request<{ id: number; version: number; status: "ACTIVE" }>("/api/contracts/" + id + "/activate", {
+    method: "POST", body: JSON.stringify({ version, reason: reason.trim(), confirmed: true }),
+  });
+}
+
+export function expireContract(id: number, version: number, reason: string) {
+  return request<{ id: number; version: number; status: "EXPIRED" }>("/api/contracts/" + id + "/expire", {
     method: "POST", body: JSON.stringify({ version, reason: reason.trim(), confirmed: true }),
   });
 }

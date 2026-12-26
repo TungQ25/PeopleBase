@@ -18,7 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import static com.peoplebase.api.contract.service.ContractActivationPolicy.ACTIVATE;
 
-/** Manual clock-driven transitions. Expire remains closed pending its Payroll contract. */
+/** Manual clock-driven transitions. Frozen Payroll dependencies remain closed. */
 @Service
 @RequiredArgsConstructor
 public class ContractTransitionService {
@@ -31,34 +31,51 @@ public class ContractTransitionService {
 
     @Transactional
     public Finalized activate(Authentication session,long id,Decision input) {
+        return transition(session,id,input,false);
+    }
+
+    @Transactional
+    public Finalized expire(Authentication session,long id,Decision input) {
+        return transition(session,id,input,true);
+    }
+
+    private Finalized transition(Authentication session,long id,Decision input,boolean expire) {
+        String permission=expire?ContractExpirationPolicy.EXPIRE:ACTIVATE;
         var username=session.getName();
-        var initial=guard.access(username,ACTIVATE);
+        var initial=guard.access(username,permission);
         queries.detail(username,id);
         long employee=sql.queryForObject("select employee_id from contracts where id=?",Long.class,id);
-        var actor=guard.lock(username,initial,employee,id,ACTIVATE);
+        var actor=guard.lock(username,initial,employee,id,permission);
         guard.checkSession(session,actor);
-        var offer=queries.detail(username,id).activation();
-        if (offer!=null && offer.blocker()!=null) throw new ConflictException(offer.blocker());
+        var detail=queries.detail(username,id);
+        var activation=detail.activation();
+        var expiration=detail.expiration();
+        Long offered=expire?(expiration==null?null:expiration.version()):(activation==null?null:activation.version());
+        String blocker=expire?(expiration==null?null:expiration.blocker()):(activation==null?null:activation.blocker());
+        var day=expire?(expiration==null?null:expiration.businessDate()):(activation==null?null:activation.businessDate());
+        if (blocker!=null) throw new ConflictException(blocker);
         var row=contracts.findById(id).orElseThrow(ContractTransitionService::stale);
-        if (offer==null || offer.version()==null || offer.version()!=input.version()
-                || !actor.date().equals(offer.businessDate()) || row.getEmployee().getId()!=employee) throw stale();
+        if (offered==null || offered!=input.version()
+                || !actor.date().equals(day) || row.getEmployee().getId()!=employee) throw stale();
         long cursor=history.lastEvent(id);
-        guard.recheck(username,actor,ACTIVATE);
+        guard.recheck(username,actor,permission);
         row.setUpdatedBy(em.getReference(UserAccount.class,actor.accountId()));
-        row.setStatus(ContractStatus.ACTIVE);
+        row.setStatus(expire?ContractStatus.EXPIRED:ContractStatus.ACTIVE);
         try {
             contracts.saveAndFlush(row);
         } catch (OptimisticLockingFailureException | DataIntegrityViolationException conflict) {
             throw stale();
         }
-        history.verify(row,cursor,actor.accountId(),input.version(),ContractStatus.PENDING_EFFECTIVE,"ACTIVATE",null);
-        history.attachTransitionReason(row,cursor,actor.accountId(),input.reason());
+        history.verify(row,cursor,actor.accountId(),input.version(),expire?ContractStatus.ACTIVE:ContractStatus.PENDING_EFFECTIVE,
+                expire?"EXPIRE":"ACTIVATE",null);
+        if (expire) history.attachExpirationReason(row.getId(),cursor,actor.accountId(),input.reason());
+        else history.attachTransitionReason(row,cursor,actor.accountId(),input.reason());
         guard.checkSession(session,actor);
-        guard.recheck(username,actor,ACTIVATE);
+        guard.recheck(username,actor,permission);
         return new Finalized(id,row.getVersion(),row.getStatus());
     }
 
     private static ConflictException stale() {
-        return new ConflictException("Hợp đồng hoặc điều kiện kích hoạt đã thay đổi. Vui lòng tải lại.");
+        return new ConflictException("Hợp đồng hoặc điều kiện chuyển trạng thái đã thay đổi. Vui lòng tải lại.");
     }
 }

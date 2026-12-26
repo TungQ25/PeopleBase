@@ -30,6 +30,11 @@ public class ContractController {
         return transitions.activate(actor,id,ContractDraft.Decision.parse(body));
     }
 
+    @PostMapping("/contracts/{id}/expire")
+    public ContractPage.Finalized expire(@PathVariable long id, @RequestBody JsonNode body, Authentication actor) {
+        return transitions.expire(actor,id,ContractDraft.Decision.parse(body));
+    }
+
     @GetMapping("/contracts/draft-employees")
     public ContractDraft.People candidates(@Valid @ModelAttribute ContractDraft.Candidates filters, Authentication actor) {
         return drafts.candidates(actor.getName(), filters);

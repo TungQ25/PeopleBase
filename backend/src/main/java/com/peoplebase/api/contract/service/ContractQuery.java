@@ -42,6 +42,7 @@ public class ContractQuery {
     private final ContractHistory history;
     private final ContractTerminationPolicy terminations;
     private final ContractActivationPolicy activations;
+    private final ContractExpirationPolicy expirations;
     private final Clock clock;
 
     private record Scope(Access actor, Specification<Employee> targets, Specification<Employee> identities) {}
@@ -201,7 +202,7 @@ public class ContractQuery {
                         || state == ContractHistory.State.RETURNED
                         && history.payrollUsed(id, contract.getStartDate(), contract.getEndDate())) item = item.withoutEdit();
                 var preview = finalizer ? finalization.preview(contract, offer, scope.actor.date(), state) : null;
-                return new Detail(item, offer, preview, actions, null, null);
+                return new Detail(item, offer, preview, actions, null, null, null);
             }
         }
         // readItem has applied H03, anti-self and protection at start and today.
@@ -209,11 +210,13 @@ public class ContractQuery {
                 ? terminations.offer(em.find(Contract.class, id), scope.actor) : null;
         var activation = item.status() == ContractStatus.PENDING_EFFECTIVE && ContractActivationPolicy.authorized(scope.actor)
                 ? activations.preview(em.find(Contract.class,id),scope.actor) : null;
+        var expiration = item.status() == ContractStatus.ACTIVE && ContractExpirationPolicy.authorized(scope.actor)
+                ? expirations.preview(em.find(Contract.class,id),scope.actor) : null;
         if (item.status() != ContractStatus.DRAFT && item.employeeId() != null
                 && ContractDraftPolicy.canCreate(scope.actor) && scope.actor.hasOrganization(ContractDraftPolicy.RENEW)) {
-            return new Detail(item, renewals.offer(em.find(Contract.class, id), null, scope.actor.date()), null, actions, termination, activation);
+            return new Detail(item, renewals.offer(em.find(Contract.class, id), null, scope.actor.date()), null, actions, termination, activation, expiration);
         }
-        return new Detail(item, null, null, actions, termination, activation);
+        return new Detail(item, null, null, actions, termination, activation, expiration);
     }
 
     private Item readItem(Scope scope, long id, boolean detail) {

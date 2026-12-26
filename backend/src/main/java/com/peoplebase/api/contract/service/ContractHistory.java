@@ -60,7 +60,8 @@ class ContractHistory {
                         'action',action,'time',occurred_at,'reason',reason,'metadata',after_data)) sidecars
                     from audit_logs where entity_id=e.id and entity_type=case e.action
                         when 'RETURN_TO_DRAFT' then 'ContractReturnReason'
-                        when 'ACTIVATE' then 'ContractActivationReason' end
+                        when 'ACTIVATE' then 'ContractActivationReason'
+                        when 'EXPIRE' then 'ContractExpirationReason' end
                 ) r on true where (?::bigint is null or e.id<?)
                 order by e.id desc limit ?
                 """, (r, n) -> {
@@ -79,7 +80,7 @@ class ContractHistory {
             if (!document && r.getLong("ordinal") > 1 && !sameSnapshot(before, node(r.getString("prior")))) {
                 flags.add("SNAPSHOT_GAP");
             }
-            if (action.equals("RETURN_TO_DRAFT") || action.equals("ACTIVATE")) {
+            if (action.equals("RETURN_TO_DRAFT") || action.equals("ACTIVATE") || action.equals("EXPIRE")) {
                 var sidecars = node(r.getString("sidecars"));
                 reason = null;
                 if (sidecars == null || sidecars.isEmpty()) flags.add("MISSING_REASON");
@@ -187,7 +188,7 @@ class ContractHistory {
         } catch (RuntimeException invalidTimestamp) { return false; }
     }
 
-    enum State { ORIGINAL, RETURNED, PENDING, ACTIVE, CANCELLED, INVALID }
+    enum State { ORIGINAL, RETURNED, PENDING, ACTIVE, EXPIRED, TERMINATED, CANCELLED, INVALID }
 
     static boolean allowed(Access actor, String permission, boolean original) {
         return actor.hasOrganization("contract.view") && actor.hasOrganization(permission)
@@ -218,6 +219,8 @@ class ContractHistory {
         return inspect(id, true) == State.ACTIVE;
     }
 
+    State lineage(long id) { return inspect(id,true); }
+
     private State inspect(long id, boolean allowSuccessors) {
         var events = sql.query("""
                 with snapshots as (
@@ -234,11 +237,13 @@ class ContractHistory {
                     from snapshots s
                 )
                 select action, occurred_at, after_data->>'status' target, (after_data->>'start_date')::date starts,
-                    case when action='RETURN_TO_DRAFT' then (
+                    (after_data->>'end_date')::date ends, (after_data->>'termination_date')::date terminated,
+                    case when action in ('RETURN_TO_DRAFT','EXPIRE') then (
                         select case when count(*)=1 and bool_and(r.actor_id=e.actor_id and r.actor_username=e.actor_username
                                    and r.action='RECORD_REASON' and r.occurred_at=e.occurred_at)
                                then max(r.reason) end
-                        from audit_logs r where r.entity_type='ContractReturnReason' and r.entity_id=e.id
+                        from audit_logs r where r.entity_type=case e.action when 'RETURN_TO_DRAFT'
+                            then 'ContractReturnReason' else 'ContractExpirationReason' end and r.entity_id=e.id
                     ) else reason end reason,
                     actor_id is not null and after_data->>'id'=c.id::text
                       and after_data->>'employee_id'=c.employee_id::text
@@ -257,6 +262,12 @@ class ContractHistory {
                         when 'ACTIVATE' then after_data->>'finalized_at' is not null
                             and after_data->>'finalized_by_id' is not null
                             and recorded - 'status' = preceding_row - 'status'
+                        when 'EXPIRE' then after_data->>'end_date' is not null
+                            and recorded - 'status' = preceding_row - 'status'
+                            and after_data->>'termination_date' is null
+                        when 'TERMINATE' then after_data->>'terminated_by_id'=actor_id::text
+                            and after_data->>'terminated_at' is not null and after_data->>'termination_date' is not null
+                            and after_data->>'termination_reason'=reason
                         when 'RETURN_TO_DRAFT' then after_data->>'finalized_at' is null
                             and after_data->>'finalized_by_id' is null
                         when 'CANCEL' then after_data->>'cancelled_by_id'=actor_id::text
@@ -269,6 +280,7 @@ class ContractHistory {
                 order by e.id
                 """, (r,n) -> new Event(r.getString("action"), r.getString("target"), r.getString("reason"),
                 r.getObject("occurred_at", LocalDateTime.class), r.getObject("starts", LocalDate.class),
+                r.getObject("ends",LocalDate.class),r.getObject("terminated",LocalDate.class),
                 r.getBoolean("valid"), r.getBoolean("current_row_matches")), id, allowSuccessors);
         if (events.isEmpty() || !events.getLast().matches()) return State.INVALID;
         State state = null;
@@ -283,10 +295,15 @@ class ContractHistory {
                 case "FINALIZE" -> {
                     if (!draft(state)) yield State.INVALID;
                     if (event.is("ACTIVE") && dateMatches(event, false)) yield State.ACTIVE;
+                    if (event.is("EXPIRED") && expiredDate(event)) yield State.EXPIRED;
                     yield event.is("PENDING_EFFECTIVE") && beforeStart(event) ? State.PENDING : State.INVALID;
                 }
                 case "ACTIVATE" -> state == State.PENDING && event.is("ACTIVE") && dateMatches(event, false)
                         ? State.ACTIVE : State.INVALID;
+                case "EXPIRE" -> state == State.ACTIVE && event.is("EXPIRED") && event.justified() && expiredDate(event)
+                        ? State.EXPIRED : State.INVALID;
+                case "TERMINATE" -> state == State.ACTIVE && event.is("TERMINATED") && event.justified()
+                        && terminationDate(event) ? State.TERMINATED : State.INVALID;
                 case "RETURN_TO_DRAFT" -> state == State.PENDING && event.is("DRAFT") && event.justified()
                         && beforeStart(event) ? State.RETURNED : State.INVALID;
                 case "CANCEL" -> (draft(state) || state == State.PENDING && beforeStart(event))
@@ -316,7 +333,22 @@ class ContractHistory {
         }
     }
 
+    private boolean expiredDate(Event event) {
+        try {
+            return event.end()!=null && calendar.businessDate(event.time().toInstant(ZoneOffset.UTC)).isAfter(event.end());
+        } catch (BusinessRuleException missingCalendar) { return false; }
+    }
+
+    private boolean terminationDate(Event event) {
+        try {
+            return event.terminated()!=null && !event.terminated().isBefore(event.start())
+                    && (event.end()==null || !event.terminated().isAfter(event.end()))
+                    && calendar.businessDate(event.time().toInstant(ZoneOffset.UTC)).equals(event.terminated());
+        } catch (BusinessRuleException missingCalendar) { return false; }
+    }
+
     private record Event(String action, String target, String reason, LocalDateTime time, LocalDate start,
+                         LocalDate end,LocalDate terminated,
                          boolean valid, boolean matches) {
         boolean is(String status) { return status.equals(target); }
         boolean justified() { return reason != null && !reason.isBlank(); }
@@ -338,6 +370,21 @@ class ContractHistory {
                 """, Boolean.class, reason, id, cursor))) {
             throw new ConflictException("Không lưu được lý do trả về bản nháp.");
         }
+    }
+
+    // This reason-only sidecar does not claim version lineage or Payroll equivalence.
+    void attachExpirationReason(long id,long cursor,long actor,String reason) {
+        int count=sql.update("""
+                insert into audit_logs(entity_type,entity_id,action,actor_id,actor_username,occurred_at,reason)
+                select 'ContractExpirationReason',id,'RECORD_REASON',actor_id,actor_username,occurred_at,?
+                from audit_logs where entity_type='Contract' and entity_id=? and id>? and action='EXPIRE' and actor_id=?
+                """,reason,id,cursor,actor);
+        if (count!=1 || !Boolean.TRUE.equals(sql.queryForObject("""
+                select count(*)=1 and bool_and(r.reason=? and r.action='RECORD_REASON'
+                    and r.actor_id=a.actor_id and r.actor_username=a.actor_username and r.occurred_at=a.occurred_at)
+                from audit_logs a join audit_logs r on r.entity_type='ContractExpirationReason' and r.entity_id=a.id
+                where a.entity_type='Contract' and a.entity_id=? and a.id>? and a.action='EXPIRE'
+                """,Boolean.class,reason,id,cursor))) throw new ConflictException("Không lưu được căn cứ hết hạn tự nhiên.");
     }
 
     long lastEvent(long id) {
@@ -381,6 +428,12 @@ class ContractHistory {
                         when 'ACTIVATE' then c.updated_by_id=a.actor_id and c.finalized_at is not null
                             and c.finalized_at<=a.occurred_at at time zone 'UTC'
                             and a.before_data-'status'=a.after_data-'status'
+                            and c.effective_period=daterange(c.start_date,c.end_date,'[]')
+                            and exists(select from user_accounts u where u.id=a.actor_id and u.username=a.actor_username)
+                        when 'EXPIRE' then c.updated_by_id=a.actor_id and c.finalized_at is not null
+                            and c.finalized_at<=a.occurred_at at time zone 'UTC'
+                            and a.before_data-'status'=a.after_data-'status'
+                            and c.end_date is not null and c.termination_date is null
                             and c.effective_period=daterange(c.start_date,c.end_date,'[]')
                             and exists(select from user_accounts u where u.id=a.actor_id and u.username=a.actor_username)
                         when 'TERMINATE' then c.terminated_by_id=a.actor_id and c.terminated_at is not null

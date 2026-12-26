@@ -1,18 +1,21 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ApiRequestError, errorMessage } from "../api/client";
-import { activateContract, decideContract, finalizeContract, terminateContract, type Contract } from "../api/contracts";
+import { activateContract, expireContract, decideContract, finalizeContract, terminateContract, type Contract } from "../api/contracts";
 import { Alert, Modal } from "../components/Common";
 import { formatDate } from "../utils/format";
 import { statuses, types } from "./contractView";
 
-type Command = "finalize" | "return-to-draft" | "cancel" | "terminate" | "activate";
+type Command = "finalize" | "return-to-draft" | "cancel" | "terminate" | "activate" | "expire";
 
 export default function ContractActions({ item }: { item: Contract }) {
   const action = item.finalization;
   return <>
     {action?.blocker && <Alert type="warning">{action.blocker}</Alert>}
     {item.activation?.blocker && <Alert type="warning">{item.activation.blocker}</Alert>}
+    {item.expiration?.blocker && <Alert type="warning">{item.expiration.blocker}</Alert>}
+    {item.expiration?.version != null && !item.expiration.blocker &&
+      <Confirmation item={item} command="expire" version={item.expiration.version} target="EXPIRED" />}
     {item.activation?.version != null && !item.activation.blocker &&
       <Confirmation item={item} command="activate" version={item.activation.version} target="ACTIVE" />}
     {action?.version != null && action.expectedStatus && !action.blocker &&
@@ -32,10 +35,12 @@ function Confirmation({ item, command, version, target }: {
   const finalize = command === "finalize";
   const cancel = command === "cancel";
   const activate = command === "activate";
+  const expire = command === "expire";
   const termination = command === "terminate" ? item.termination : undefined;
-  const label = activate ? "Kích hoạt hợp đồng" : termination ? "Chấm dứt hợp đồng"
+  const label = expire ? "Xác nhận hết hạn hợp đồng" : activate ? "Kích hoạt hợp đồng" : termination ? "Chấm dứt hợp đồng"
     : finalize ? "Chốt hợp đồng" : cancel ? "Hủy hợp đồng" : "Trả về bản nháp";
-  const description = activate ? "Giữ nguyên điều khoản và ngày bắt đầu đã chốt."
+  const description = expire ? "Ghi nhận hết hạn tự nhiên, giữ nguyên ngày kết thúc thỏa thuận."
+    : activate ? "Giữ nguyên điều khoản và ngày bắt đầu đã chốt."
     : termination ? "Giữ nguyên ngày kết thúc theo thỏa thuận."
     : finalize ? "Sau khi chốt, số hợp đồng sẽ bị khóa."
     : cancel ? "Hợp đồng đã hủy không thể khôi phục. Số hợp đồng sẽ không được sử dụng lại."
@@ -76,9 +81,10 @@ function Confirmation({ item, command, version, target }: {
     try {
       if (finalize) await finalizeContract(item.id, version);
       else if (command === "activate") await activateContract(item.id, version, reason);
+      else if (command === "expire") await expireContract(item.id, version, reason);
       else if (command === "terminate") await terminateContract(item.id, version, lastDay, reason);
       else await decideContract(item.id, command, version, reason);
-      if (mounted.current) reload({ contractMessage: activate ? "Đã kích hoạt hợp đồng." : finalize ? "Đã chốt hợp đồng."
+      if (mounted.current) reload({ contractMessage: expire ? "Đã xác nhận hết hạn tự nhiên." : activate ? "Đã kích hoạt hợp đồng." : finalize ? "Đã chốt hợp đồng."
         : termination ? "Đã chấm dứt hợp đồng."
         : cancel ? "Đã hủy hợp đồng." : "Đã trả hợp đồng về bản nháp." });
     } catch (reason) {
@@ -96,7 +102,7 @@ function Confirmation({ item, command, version, target }: {
   return <>
     <button className={finalize ? "button button-primary" : "button button-secondary"}
       onClick={() => setOpen(true)}>{label}</button>
-    {open && <Modal containerClassName={termination ? "contract-draft contract-terminate" : "contract-draft"} title={"Xác nhận " + label.toLowerCase()}
+    {open && <Modal containerClassName={termination || expire ? "contract-draft contract-terminate" : "contract-draft"} title={expire ? label : "Xác nhận " + label.toLowerCase()}
       description={description} onClose={close}>
       <div className="modal-form" aria-busy={pending}>
         <div className="contract-panels"><dl>
@@ -129,19 +135,26 @@ function Confirmation({ item, command, version, target }: {
           Ngày thực hiện {formatDate(item.activation.businessDate)}. Ngày bắt đầu hiệu lực vẫn là {formatDate(item.activation.effectiveFrom)}.
           {item.activation.overdueDays > 0 && <> Kích hoạt muộn {item.activation.overdueDays} ngày; hệ thống đã kiểm tra điều kiện nhân sự liên tục.</>}
         </Alert>}
-        {!finalize && !error && <label>{termination ? "Lý do và căn cứ chấm dứt" : "Lý do"} *
+        {expire && item.expiration && <Alert type="warning">
+          Ngày thực hiện {formatDate(item.expiration.businessDate)}. Hợp đồng đã kết thúc trọn ngày {formatDate(item.endDate)};
+          hết hạn từ {formatDate(item.expiration.effectiveFrom)}.
+          {item.expiration.overdueDays > 0 && <> Xác nhận muộn {item.expiration.overdueDays} ngày.</>}
+          {" "}Không tự thay đổi nhân viên, tài khoản, hợp đồng kế tiếp hoặc hoàn tất đơn nghỉ việc.
+        </Alert>}
+        {!finalize && !error && <label>{expire ? "Lý do và căn cứ hết hạn tự nhiên" : termination ? "Lý do và căn cứ chấm dứt" : "Lý do"} *
           <textarea name="reason" required maxLength={2000} rows={termination ? 2 : 3} disabled={pending} value={reason}
             onChange={e => { setReason(e.target.value); confirm(false); }} />
         </label>}
         {error ? <Alert>{error}</Alert> : <label className="finalize-check">
           <input type="checkbox" checked={confirmed} disabled={pending} onChange={e => confirm(e.target.checked)} />
-          {termination ? "Tôi xác nhận căn cứ chấm dứt độc lập và ngày cuối có hiệu lực đã nhập."
+          {expire ? "Tôi xác nhận hợp đồng kết thúc tự nhiên đúng ngày thỏa thuận, không có căn cứ chấm dứt độc lập khác."
+            : termination ? "Tôi xác nhận căn cứ chấm dứt độc lập và ngày cuối có hiệu lực đã nhập."
             : <>Tôi đã kiểm tra nội dung và xác nhận {label.toLowerCase()}.</>}
         </label>}
         <div className="modal-footer">
           <button className="button button-secondary" disabled={pending} onClick={close}>{error ? "Tải lại hợp đồng" : "Quay lại"}</button>
           {!error && <button className="button button-primary" disabled={!confirmed || wrongDate || pending || (!finalize && !reason.trim())} onClick={submit}>
-            {pending ? "Đang xử lý…" : activate ? "Xác nhận kích hoạt" : termination ? "Xác nhận chấm dứt" : finalize ? "Xác nhận chốt"
+            {pending ? "Đang xử lý…" : expire ? "Xác nhận hết hạn" : activate ? "Xác nhận kích hoạt" : termination ? "Xác nhận chấm dứt" : finalize ? "Xác nhận chốt"
               : cancel ? "Xác nhận hủy" : "Xác nhận trả về nháp"}</button>}
         </div>
       </div>
