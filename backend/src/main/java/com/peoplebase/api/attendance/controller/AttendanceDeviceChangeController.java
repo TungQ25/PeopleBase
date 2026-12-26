@@ -7,6 +7,7 @@ import com.peoplebase.api.workflow.enums.WorkflowRequestStatus;
 import java.time.LocalDate;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
@@ -18,7 +19,8 @@ public class AttendanceDeviceChangeController {
  @GetMapping("/api/attendance/device-change-requests/queue")
  public AttendanceRequestQueue.Queue managementQueue(@RequestParam(required=false) String search,
      @RequestParam(required=false) WorkflowRequestStatus status,@RequestParam(required=false) Long departmentId,
-     @RequestParam(required=false) LocalDate submittedDate,@RequestParam(defaultValue="0") int page,
+     @RequestParam(required=false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate submittedDate,
+            @RequestParam(defaultValue="0") int page,
      @RequestParam(defaultValue="20") int size,Authentication actor) {
   return queues.list(AttendanceRequestQueue.Kind.DEVICE,search,status,departmentId,submittedDate,page,size,actor.getName());
  }

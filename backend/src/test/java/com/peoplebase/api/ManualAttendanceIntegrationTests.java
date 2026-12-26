@@ -6287,7 +6287,7 @@ class ManualAttendanceIntegrationTests {
     }
 
     @ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings={"CALCULATE","MISSING","OVERDUE","ROLLBACK"})
+    @org.junit.jupiter.params.provider.ValueSource(strings={"CALCULATE","MISSING","OVERDUE","ROLLBACK","INTERRUPTED"})
     void automationCalculatesOvertimeAndKeepsSoftDeadline(String mode) {
         var date=LocalDate.now(ZoneId.of("Asia/Ho_Chi_Minh")).with(java.time.temporal.TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).minusWeeks(1);
         clock.time.set(at(date.minusDays(1),9,0,0));var f=fixture(true,true,false,date);clock.time.set(at(date,8,0,0));
@@ -6304,7 +6304,27 @@ class ManualAttendanceIntegrationTests {
             jdbc.execute("create function fail_auto_ot() returns trigger language plpgsql as $$ begin if NEW.action='OVERTIME_CALCULATE' then raise exception 'OT commit rollback'; end if; return null; end $$");
             jdbc.execute("create constraint trigger fail_auto_ot after insert on audit_logs deferrable initially deferred for each row execute function fail_auto_ot()");
         }
-        automationQueue.enqueue(f.employee(),date,date.plusDays(1),UUID.randomUUID(),"Automatic OT source",OWNER);automation.drain(10,OWNER);
+        automationQueue.enqueue(f.employee(),date,date.plusDays(1),UUID.randomUUID(),"Automatic OT source",OWNER);
+        if (mode.equals("INTERRUPTED")) {
+            // Simulate a stopped worker after attendance commits and before OT starts.
+            var claim = automationQueue.claim(1, OWNER).getFirst();
+            automationProcessor.process(claim, OWNER);
+            assertThat(count("select count(*) from current_attendance_calculations")).isOne();
+            assertThat(count("select count(*) from overtime_calculations")).isZero();
+            assertThat(automationQueue.claim(1, OWNER)).isEmpty();
+            clock.time.set(clock.instant().plusSeconds(121));
+            var replacement = automationQueue.claim(1, OWNER).getFirst();
+            assertThat(replacement.token()).isNotEqualTo(claim.token());
+            automationQueue.finishOvertime(claim, true, OWNER);
+            assertThat(automationQueue.status(f.employee(),date,date.plusDays(1),OWNER).getFirst().state()).isEqualTo("RUNNING");
+            clock.time.set(clock.instant().plusSeconds(121));
+            assertThat(automation.drain(1, OWNER).calculated()).isOne();
+            assertThat(automationQueue.status(f.employee(),date,date.plusDays(1),OWNER).getFirst().state()).isEqualTo("DONE");
+            assertThat(automation.drain(1, OWNER).claimed()).isZero();
+            assertThat(count("select count(*) from overtime_calculations")).isOne();
+        } else {
+            automation.drain(10,OWNER);
+        }
         if(mode.equals("ROLLBACK")) {
             assertThat(count("select count(*) from overtime_calculations")).isZero();assertThat(count("select count(*) from current_attendance_calculations")).isOne();
             assertThat(automationQueue.status(f.employee(),date,date.plusDays(1),OWNER).getFirst().state()).isEqualTo("WAITING");

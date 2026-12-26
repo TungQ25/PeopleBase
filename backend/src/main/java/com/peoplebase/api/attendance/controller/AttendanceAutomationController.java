@@ -7,6 +7,7 @@ import jakarta.validation.constraints.*;
 import java.time.LocalDate;
 import java.util.*;
 import lombok.RequiredArgsConstructor;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
@@ -24,7 +25,9 @@ public class AttendanceAutomationController {
         return queue.enqueue(employee,input.from(),input.to(),input.requestKey(),input.reason(),actor.getName());
     }
     @GetMapping("/api/attendance/employees/{employee}/automation")
-    public List<AttendanceAutomationQueue.TaskStatus> status(@PathVariable long employee,@RequestParam LocalDate from,@RequestParam LocalDate to,Authentication actor) {
+    public List<AttendanceAutomationQueue.TaskStatus> status(@PathVariable long employee,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to, Authentication actor) {
         return queue.status(employee,from,to,actor.getName());
     }
     @PostMapping("/api/attendance/automation/process")
@@ -32,7 +35,8 @@ public class AttendanceAutomationController {
         return service.drain(limit,actor.getName());
     }
     @GetMapping("/api/attendance/employees/{employee}/schedule-source-impact")
-    public ScheduleConsumerReconciliationService.Impact impact(@PathVariable long employee,@RequestParam LocalDate date,Authentication actor) {
+    public ScheduleConsumerReconciliationService.Impact impact(@PathVariable long employee,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date, Authentication actor) {
         return consumers.read(employee,date,actor.getName());
     }
 }

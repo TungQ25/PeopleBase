@@ -4,6 +4,7 @@ import com.peoplebase.api.payroll.dto.PayrollOvertimeDtos.*;
 import com.peoplebase.api.payroll.service.PayrollOvertimeQueryService;
 import java.time.LocalDate;
 import lombok.RequiredArgsConstructor;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
@@ -30,7 +31,7 @@ public class PayrollOvertimeController {
 
     @GetMapping("/history")
     public History history(@PathVariable long period, @PathVariable long employee,
-                           @RequestParam(required = false) LocalDate workDate,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate workDate,
                            @RequestParam(required = false) Long beforeId,
                            @RequestParam(defaultValue = "50") int limit, Authentication actor) {
         return queries.history(period, employee, workDate, beforeId, limit, actor.getName());

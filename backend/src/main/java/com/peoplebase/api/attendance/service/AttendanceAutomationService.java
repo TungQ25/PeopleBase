@@ -19,20 +19,26 @@ public class AttendanceAutomationService {
     public Batch drain(int limit,String username) {
         var claims=queue.claim(limit,username);int calculated=0,waiting=0,failed=0,overtimeFailed=0;
         for(var claim:claims) {
+          boolean attendanceReady=false;
           try {
             consumers.refresh(claim.employee(),claim.date(),username);
-            if("CALCULATED".equals(processor.process(claim,username)))calculated++;else waiting++;
+            attendanceReady="CALCULATED".equals(processor.process(claim,username));
+            if(attendanceReady)calculated++;else waiting++;
           }catch(RuntimeException error) {
             failed++;
             String code=error instanceof AttendanceCalculationNotReadyException notReady?notReady.code():"COMMAND_REJECTED";
             try{queue.failed(claim,code,username);}catch(RuntimeException lostAuthority){log.warn("Automation claim {} remains fenced until recovery",claim.id());}
           }
+          int errors;
           try {
-            int errors=overtime.processDay(claim.employee(),claim.date(),username).failed();overtimeFailed+=errors;
-            if(errors>0)queue.retryOvertime(claim,username);
+            errors=overtime.processDay(claim.employee(),claim.date(),username).failed();
           }catch(RuntimeException error) {
-            overtimeFailed++;
-            try{queue.retryOvertime(claim,username);}catch(RuntimeException unavailable){log.warn("OT retry will recover on a subsequent source scan");}
+            errors=1;
+          }
+          overtimeFailed+=errors;
+          if(attendanceReady) {
+            try{queue.finishOvertime(claim,errors==0,username);}
+            catch(RuntimeException unavailable){log.warn("Automation claim {} pending recovery after OT",claim.id());}
           }
         }
         return new Batch(claims.size(),calculated,waiting,failed,overtimeFailed);

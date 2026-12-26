@@ -33,13 +33,20 @@ public class AttendanceAutomationProcessor {
             values (?,?,?,?,?,?,?,?,?)
             """,claim.id(),claim.sequence(),claim.token(),actor.accountId(),outcome,run.sourceType(),"BASE".equals(run.sourceType())?run.id():null,
                 "CORRECTED".equals(run.sourceType())?run.id():null,Timestamp.from(clock.instant()));
-        boolean done="CALCULATED".equals(outcome);
-        jdbc.update("""
-            update attendance_automation_tasks set completed_seq=case when ? then ? else completed_seq end,
-              state=case when requested_seq>? then 'READY' when ? then 'DONE' else 'WAITING' end,
-              claim_token=null,claimed_seq=null,lease_until=null,last_attempted_at=?,available_at=?,finished_key=case when ? then attendance_automation_source_key(employee_id,work_date,?) else finished_key end
-              where id=? and claim_token=?
-            """,done,claim.sequence(),claim.sequence(),done,Timestamp.from(clock.instant()),Timestamp.from(clock.instant().plusSeconds(30)),done,Timestamp.from(clock.instant()),claim.id(),claim.token());
+        var now=clock.instant();
+        if ("CALCULATED".equals(outcome)) {
+            // Snapshot attendance inputs here. Keep the claim recoverable until OT commits.
+            jdbc.update("""
+                update attendance_automation_tasks set finished_key=attendance_automation_source_key(employee_id,work_date,?),
+                  last_attempted_at=?,lease_until=? where id=? and claim_token=?
+                """,Timestamp.from(now),Timestamp.from(now),Timestamp.from(now.plusSeconds(120)),claim.id(),claim.token());
+        } else {
+            jdbc.update("""
+                update attendance_automation_tasks set state=case when requested_seq>claimed_seq then 'READY' else 'WAITING' end,
+                  claim_token=null,claimed_seq=null,lease_until=null,last_attempted_at=?,available_at=?
+                  where id=? and claim_token=?
+                """,Timestamp.from(now),Timestamp.from(now.plusSeconds(30)),claim.id(),claim.token());
+        }
         access.audit(actor,"ATTENDANCE_AUTOMATION_PROCESSED","AttendanceAutomationTask",claim.id(),claim.reason(),Map.of("outcome",outcome,"sourceType",run.sourceType(),"runId",Objects.toString(run.id(),"")));
         return outcome;
     }

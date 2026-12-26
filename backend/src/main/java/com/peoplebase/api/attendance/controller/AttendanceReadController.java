@@ -28,7 +28,8 @@ public class AttendanceReadController {
 
     @GetMapping("/exceptions")
     public ExceptionSearch exceptions(@PathVariable Long employeeId,
-            @RequestParam LocalDate from, @RequestParam LocalDate to,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
             @RequestParam(required = false) Code code, @RequestParam(required = false) State state,
             @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "50") int size,
             Authentication actor) {
@@ -37,7 +38,8 @@ public class AttendanceReadController {
 
     @GetMapping("/exceptions/{issueId}/history")
     public ExceptionHistory exceptionHistory(@PathVariable Long employeeId, @PathVariable long issueId,
-            @RequestParam(required = false) LocalDate workDate, Authentication actor) {
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate workDate,
+            Authentication actor) {
         return reader.exceptionHistory(employeeId, issueId, workDate, actor.getName());
     }
 
@@ -50,8 +52,8 @@ public class AttendanceReadController {
     @GetMapping("/logs")
     public LogSearch logs(
             @PathVariable Long employeeId,
-            @RequestParam LocalDate from,
-            @RequestParam LocalDate to,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "50") int size,
             Authentication actor) {
@@ -71,8 +73,8 @@ public class AttendanceReadController {
     @GetMapping("/results")
     public CurrentResults current(
             @PathVariable Long employeeId,
-            @RequestParam LocalDate from,
-            @RequestParam LocalDate to,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
             Authentication actor) {
         return reader.current(employeeId, from, to, actor.getName());
     }
@@ -80,8 +82,8 @@ public class AttendanceReadController {
     @GetMapping("/results/history")
     public CalculationHistory history(
             @PathVariable Long employeeId,
-            @RequestParam LocalDate from,
-            @RequestParam LocalDate to,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "50") int size,
             Authentication actor) {

@@ -8,6 +8,7 @@ import jakarta.validation.Valid;
 import java.time.LocalDate;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
@@ -20,7 +21,8 @@ public class OvertimePolicyController {
     private final OvertimeQueryService queries;
 
     @GetMapping
-    public List<Policy> list(@RequestParam(required=false) LocalDate effectiveOn,
+    public List<Policy> list(
+            @RequestParam(required=false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate effectiveOn,
                              @RequestParam(required=false) String code, Authentication actor) {
         return service.list(effectiveOn,code,actor.getName());
     }
@@ -31,7 +33,8 @@ public class OvertimePolicyController {
     }
 
     @GetMapping("/limit-usage")
-    public ManagementLimitUsage usage(@RequestParam long employeeId, @RequestParam(required=false) LocalDate effectiveOn,
+    public ManagementLimitUsage usage(@RequestParam long employeeId,
+            @RequestParam(required=false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate effectiveOn,
                                       Authentication actor) {
         return queries.managementLimitUsage(employeeId,effectiveOn,actor.getName());
     }

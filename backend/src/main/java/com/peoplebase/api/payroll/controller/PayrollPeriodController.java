@@ -15,6 +15,7 @@ import java.time.LocalDate;
 import java.util.List;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
@@ -55,8 +56,9 @@ public class PayrollPeriodController {
     @GetMapping
     public List<Summary> list(@RequestParam(required = false) String planCode,
                               @RequestParam(required = false) PayrollPeriodStatus status,
-                              @RequestParam(required = false) LocalDate from,
-                              @RequestParam(required = false) LocalDate to, Authentication actor) {
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            Authentication actor) {
         return queries.list(planCode, status, from, to, actor.getName());
     }
 

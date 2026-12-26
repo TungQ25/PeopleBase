@@ -12,6 +12,7 @@ import com.peoplebase.api.attendance.service.MissingAttendanceService;
 import com.peoplebase.api.attendance.service.MissingAttendanceWorkflowService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.*;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
@@ -29,20 +30,23 @@ public class MissingAttendanceController {
     @GetMapping("/queue")
     public AttendanceRequestQueue.Queue managementQueue(@RequestParam(required=false) String search,
             @RequestParam(required=false) WorkflowRequestStatus status,@RequestParam(required=false) Long departmentId,
-            @RequestParam(required=false) LocalDate submittedDate,@RequestParam(defaultValue="0") int page,
+            @RequestParam(required=false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate submittedDate,
+            @RequestParam(defaultValue="0") int page,
             @RequestParam(defaultValue="20") int size,Authentication actor) {
         return queues.list(AttendanceRequestQueue.Kind.MISSING,search,status,departmentId,submittedDate,page,size,actor.getName());
     }
 
     @GetMapping("/on-behalf-targets")
-    public Page<AttendanceRequestQueue.Person> targets(@RequestParam LocalDate workDate,
+    public Page<AttendanceRequestQueue.Person> targets(
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate workDate,
             @RequestParam(defaultValue="") String search,@RequestParam(defaultValue="0") int page,
             @RequestParam(defaultValue="20") int size,Authentication actor) {
         return options.onBehalfTargets(workDate,search,page,size,actor.getName());
     }
 
     @GetMapping("/employees/{employeeId}/on-behalf-options")
-    public MissingOptions onBehalfOptions(@PathVariable Long employeeId,@RequestParam LocalDate workDate,Authentication actor) {
+    public MissingOptions onBehalfOptions(@PathVariable Long employeeId,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate workDate, Authentication actor) {
         return options.onBehalfOptions(employeeId,workDate,actor.getName());
     }
 
@@ -52,8 +56,10 @@ public class MissingAttendanceController {
     }
 
     @GetMapping("/employees/{employeeId}")
-    public Page<Summary> list(@PathVariable Long employeeId, @RequestParam LocalDate from,
-            @RequestParam LocalDate to, @RequestParam(required = false) WorkflowRequestStatus status,
+    public Page<Summary> list(@PathVariable Long employeeId,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            @RequestParam(required = false) WorkflowRequestStatus status,
             @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "50") int size,
             Authentication actor) {
         return queries.list(employeeId, from, to, status, page, size, actor.getName());

@@ -10,6 +10,7 @@ import java.util.UUID;
 import com.peoplebase.api.attendance.service.AttendancePeriodReadinessService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
@@ -25,7 +26,8 @@ public class AttendancePeriodController {
 
     @GetMapping("/workspace")
     public PeriodWorkspace workspace(@RequestParam(required=false) Long cycleId,@RequestParam(required=false) State state,
-            @RequestParam(required=false) LocalDate from,@RequestParam(required=false) LocalDate to,
+            @RequestParam(required=false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam(required=false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
             @RequestParam(defaultValue="0") int page,@RequestParam(defaultValue="10") int size,Authentication actor) {
         return queries.workspace(cycleId,state,from,to,page,size,actor.getName());
     }
@@ -36,8 +38,9 @@ public class AttendancePeriodController {
     }
 
     @GetMapping("/{id}/reconciliation-preview")
-    public ReconciliationPreview preview(@PathVariable long id,@RequestParam long expectedVersion,@RequestParam LocalDate from,
-            @RequestParam LocalDate to,Authentication actor) {
+    public ReconciliationPreview preview(@PathVariable long id,@RequestParam long expectedVersion,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to, Authentication actor) {
         return queries.preview(id,expectedVersion,from,to,actor.getName());
     }
 
@@ -48,8 +51,9 @@ public class AttendancePeriodController {
     }
 
     @GetMapping
-    public List<PeriodSummary> list(@RequestParam long cycleId, @RequestParam LocalDate from,
-                                    @RequestParam LocalDate to, Authentication actor) {
+    public List<PeriodSummary> list(@RequestParam long cycleId,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to, Authentication actor) {
         return queries.list(cycleId, from, to, actor.getName());
     }
 

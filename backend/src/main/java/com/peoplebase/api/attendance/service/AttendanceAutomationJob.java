@@ -28,7 +28,10 @@ public class AttendanceAutomationJob {
     public void tick() {
         try {
             var today=calendar.businessDateContext(clock).date();
-            service.scan(today.minusDays(days-1),today.plusDays(1),actor);service.drain(25,actor);
+            service.scan(today.minusDays(days-1),today.plusDays(1),actor);
+        }catch(RuntimeException error){log.error("Attendance discovery failed ({})",error.getClass().getSimpleName());}
+        try {
+            service.drain(25,actor);
         }catch(RuntimeException error){log.error("Attendance automation pass failed; durable work remains queued ({})",error.getClass().getSimpleName());}
     }
 }

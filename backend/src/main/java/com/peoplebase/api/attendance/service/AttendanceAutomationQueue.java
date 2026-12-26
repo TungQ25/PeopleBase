@@ -99,11 +99,20 @@ public class AttendanceAutomationQueue {
     }
 
     @Transactional(propagation=Propagation.REQUIRES_NEW,isolation=Isolation.READ_COMMITTED)
-    public void retryOvertime(Claim claim,String username) {
+    public void finishOvertime(Claim claim,boolean success,String username) {
         var actor=access.lock(username);access.staff(actor,claim.employee(),claim.date(),AttendanceCalculationService.CALCULATE,AttendanceCalculationService.PROTECTED);
-        int changed=jdbc.update("update attendance_automation_tasks set state='WAITING',available_at=?,last_attempted_at=?,finished_key=null where id=? and requested_seq=? and employee_id=? and work_date=? and state='DONE'",
-                Timestamp.from(clock.instant().plusSeconds(30)),Timestamp.from(clock.instant()),claim.id(),claim.sequence(),claim.employee(),claim.date());
-        if(changed==1)access.audit(actor,"ATTENDANCE_AUTOMATION_OT_RETRY","AttendanceAutomationTask",claim.id(),"OT source requires retry/reconciliation",Map.of("sequence",Long.toString(claim.sequence())));
+        var now=clock.instant();
+        int changed=jdbc.update("""
+            update attendance_automation_tasks set
+              state=case when requested_seq>claimed_seq then 'READY' when ? then 'DONE' else 'WAITING' end,
+              completed_seq=case when ? then claimed_seq else completed_seq end,
+              finished_key=case when ? then finished_key else null end,
+              available_at=case when requested_seq>claimed_seq then available_at else ? end,
+              last_attempted_at=?,claim_token=null,claimed_seq=null,lease_until=null
+            where id=? and claimed_seq=? and claim_token=? and employee_id=? and work_date=? and state='RUNNING'
+            """,success,success,success,Timestamp.from(now.plusSeconds(30)),Timestamp.from(now),
+                claim.id(),claim.sequence(),claim.token(),claim.employee(),claim.date());
+        if(changed==1 && !success)access.audit(actor,"ATTENDANCE_AUTOMATION_OT_RETRY","AttendanceAutomationTask",claim.id(),"OT source requires retry/reconciliation",Map.of("sequence",Long.toString(claim.sequence())));
     }
 
     public record TaskStatus(long taskId,long employeeId,LocalDate workDate,long requestedSequence,long completedSequence,String state,Instant availableAt) {}

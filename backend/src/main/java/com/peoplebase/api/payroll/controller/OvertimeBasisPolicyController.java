@@ -6,6 +6,7 @@ import jakarta.validation.Valid;
 import java.time.LocalDate;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
@@ -17,7 +18,9 @@ public class OvertimeBasisPolicyController {
     private final OvertimeBasisPolicyService policies;
 
     @GetMapping
-    public List<Policy> list(@RequestParam(required = false) LocalDate effectiveOn, Authentication actor) {
+    public List<Policy> list(
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate effectiveOn,
+            Authentication actor) {
         return policies.list(effectiveOn, actor.getName());
     }
 

@@ -8,6 +8,7 @@ import jakarta.validation.Valid;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import lombok.RequiredArgsConstructor;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
@@ -19,7 +20,8 @@ public class PersonalLeaveController {
 
     @GetMapping("/api/me/leave")
     public PersonalLeaveService.Overview overview(@RequestParam(required=false) YearMonth month,
-            @RequestParam(required=false) LocalDate yearStart, Authentication actor) {
+            @RequestParam(required=false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate yearStart,
+            Authentication actor) {
         return service.read(actor.getName(),month,yearStart);
     }
 
