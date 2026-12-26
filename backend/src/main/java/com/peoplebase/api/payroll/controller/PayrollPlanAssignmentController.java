@@ -7,6 +7,7 @@ import java.time.LocalDate;
 import java.util.List;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
@@ -20,7 +21,8 @@ public class PayrollPlanAssignmentController {
 
     @GetMapping
     public List<Assignment> list(@RequestParam long employeeId, @RequestParam(required = false) String planCode,
-                                 @RequestParam(required = false) LocalDate effectiveOn, Authentication actor) {
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate effectiveOn,
+            Authentication actor) {
         return queries.list(employeeId, planCode, effectiveOn, actor.getName());
     }
 

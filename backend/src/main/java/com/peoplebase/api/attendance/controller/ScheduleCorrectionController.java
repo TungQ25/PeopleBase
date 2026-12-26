@@ -11,6 +11,7 @@ import jakarta.validation.Valid;
 
 import lombok.RequiredArgsConstructor;
 
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
@@ -28,8 +29,8 @@ public class ScheduleCorrectionController {
     @GetMapping("/employees/{employeeId}/scheduled-shifts/corrections/reconciliations")
     public List<Reconciliation> reconciliationHistory(
             @PathVariable Long employeeId,
-            @RequestParam LocalDate from,
-            @RequestParam LocalDate to,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
             Authentication actor) {
         return reconciliation.history(employeeId, from, to, actor.getName());
     }
@@ -37,7 +38,7 @@ public class ScheduleCorrectionController {
     @PostMapping("/employees/{employeeId}/scheduled-shifts/corrections/reconcile")
     public Reconciliation reconcile(
             @PathVariable Long employeeId,
-            @RequestParam LocalDate workDate,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate workDate,
             @RequestBody @Valid ReconcileRequest request,
             Authentication actor) {
         return reconciliation.reconcile(employeeId, workDate, request, actor.getName());
@@ -45,15 +46,16 @@ public class ScheduleCorrectionController {
 
     @GetMapping("/employees/{employeeId}/scheduled-shifts/corrections/reconciliation")
     public Reconciliation currentReconciliation(
-            @PathVariable Long employeeId, @RequestParam LocalDate workDate, Authentication actor) {
+            @PathVariable Long employeeId,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate workDate, Authentication actor) {
         return reconciliation.current(employeeId, workDate, actor.getName());
     }
 
     @GetMapping("/employees/{employeeId}/scheduled-shifts/corrections")
     public List<CorrectionHistory> history(
             @PathVariable Long employeeId,
-            @RequestParam LocalDate from,
-            @RequestParam LocalDate to,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
             Authentication actor) {
         return history.history(employeeId, new PreviewRequest(from, to), actor.getName());
     }

@@ -5,6 +5,7 @@ import com.peoplebase.api.attendance.service.*;
 import java.time.LocalDate;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
@@ -18,7 +19,9 @@ public class MyAttendanceController {
     private final MyAttendanceRequestService requests;
     @GetMapping("/requests")
     public com.peoplebase.api.attendance.dto.MyAttendanceRequestDtos.RequestList requests(
-            @RequestParam LocalDate from,@RequestParam LocalDate to,@RequestParam(defaultValue="ALL") String type,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            @RequestParam(defaultValue="ALL") String type,
             @RequestParam(required=false) String status,@RequestParam(required=false) String approvalStatus,
             @RequestParam(defaultValue="0") int page,@RequestParam(defaultValue="20") int size,Authentication actor) {
         return requests.list(from,to,type,status,approvalStatus,page,size,actor.getName());
@@ -36,11 +39,16 @@ public class MyAttendanceController {
         return requests.deviceDetail(id,actor.getName());
     }
     @GetMapping("/missing-options")
-    public MissingOptions missing(@RequestParam LocalDate workDate, Authentication actor) {
+    public MissingOptions missing(
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate workDate,
+            Authentication actor) {
         return missing.options(workDate,actor.getName());
     }
     @GetMapping("/overview")
-    public Overview overview(@RequestParam(required=false) LocalDate from, @RequestParam(required=false) LocalDate to, Authentication actor) {
+    public Overview overview(
+            @RequestParam(required=false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam(required=false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            Authentication actor) {
         return service.overview(from,to,actor.getName());
     }
     @GetMapping("/checkin-readiness")

@@ -8,6 +8,7 @@ import jakarta.validation.Valid;
 import java.time.LocalDate;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
@@ -52,14 +53,15 @@ public class LeavePolicyController {
     }
 
     @GetMapping("/employees/{employeeId}/policy-assignments")
-    public List<AssignmentView> list(@PathVariable Long employeeId, @RequestParam(required=false) LocalDate effectiveOn,
+    public List<AssignmentView> list(@PathVariable Long employeeId,
+            @RequestParam(required=false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate effectiveOn,
                                      Authentication actor) {
         return assignments.list(employeeId, effectiveOn, actor.getName());
     }
 
     @GetMapping("/policy-assignments")
     public AssignmentRoster roster(@RequestParam(required=false) String search,
-                                   @RequestParam(required=false) LocalDate effectiveOn,
+            @RequestParam(required=false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate effectiveOn,
                                    @RequestParam(required=false) AssignmentStatus status,
                                    @RequestParam(defaultValue="0") int page, @RequestParam(defaultValue="10") int size,
                                    Authentication actor) {
@@ -73,7 +75,7 @@ public class LeavePolicyController {
 
     @GetMapping("/employees/{employeeId}/policy-assignments/{id}/deactivation-review")
     public AssignmentCloseReview reviewClose(@PathVariable Long employeeId, @PathVariable Long id,
-                                             @RequestParam LocalDate effectiveTo, Authentication actor) {
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate effectiveTo, Authentication actor) {
         return assignments.reviewClose(employeeId, id, effectiveTo, actor.getName());
     }
 
