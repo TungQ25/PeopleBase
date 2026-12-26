@@ -5,6 +5,7 @@ import com.peoplebase.api.contract.dto.ContractDraft;
 import com.peoplebase.api.contract.service.ContractDraftService;
 import com.peoplebase.api.contract.service.ContractTransitionService;
 import com.peoplebase.api.contract.dto.MyContractPage;
+import com.peoplebase.api.contract.dto.ContractEvents;
 import com.peoplebase.api.common.exception.BusinessRuleException;
 import com.peoplebase.api.contract.service.ContractQuery;
 import jakarta.validation.Valid;
@@ -104,5 +105,14 @@ public class ContractController {
     @GetMapping("/contracts/{id}")
     public ContractPage.Detail detail(@PathVariable long id, Authentication actor) {
         return contracts.detail(actor.getName(), id);
+    }
+
+    @GetMapping("/contracts/{id}/history")
+    public ContractEvents history(@PathVariable long id, @Valid @ModelAttribute ContractEvents.Filters filters,
+                                  @RequestParam Map<String, String> params, Authentication actor) {
+        if (!Set.of("before", "size").containsAll(params.keySet())) {
+            throw new BusinessRuleException("Tham số lịch sử hợp đồng không hợp lệ.");
+        }
+        return contracts.events(actor.getName(), id, filters);
     }
 }

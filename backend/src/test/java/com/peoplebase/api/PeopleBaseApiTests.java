@@ -41,6 +41,223 @@ class PeopleBaseApiTests extends ApiTestSupport {
     private static final String CONTRACTS = "/api/contracts";
     private static final String CANDIDATES = CONTRACTS + "/draft-employees";
 
+    private static String events(long id) { return CONTRACTS + "/" + id + "/history"; }
+
+    @Test
+    @Transactional
+    @Sql("/api-contracts.sql")
+    void eventHistoryUsesEffectiveOrganizationGrantsAndH03TargetProtection() throws Exception {
+        call(get(events(202)), null, null, 401);
+        for (long denied : new long[]{101,103,105,109,110}) call(get(events(202)),accessToken(denied),null,403);
+        String reader=accessToken(106);
+        call(get(events(202)),reader,null,200);
+        for (long hidden : new long[]{204,205,206,999999}) call(get(events(hidden)),reader,null,404);
+        var owner=accessToken(accounts.findByUsernameIgnoreCase(OWNER).orElseThrow().getId());
+        call(get(events(204)),owner,null,200);
+        jdbc.update("insert into role_permissions(role_id,permission_id) select 201,id from permissions where code='employee.view_protected'");
+        call(get(events(205)),reader,null,404);
+        jdbc.update("update account_roles set valid_to=now(),revoked_by_id=granted_by_id where account_id=106 and role_id=201");
+        call(get(events(202)),reader,null,403);
+        jdbc.update("""
+                insert into management_level_permissions(management_level,permission_id,scope,mandatory)
+                select 'CEO',id,'ORGANIZATION',false from permissions where code='contract.view'
+                on conflict do nothing
+                """);
+        call(get(events(202)),accessToken(104),null,200);
+    }
+
+    @Test
+    @Transactional
+    @Sql("/api-contracts.sql")
+    void eventHistoryProjectsBusinessFieldsWithoutChangingE04OrWritingAudit() throws Exception {
+        String reader=accessToken(106);
+        long audits=jdbc.queryForObject("select count(*) from audit_logs",Long.class);
+        long versions=jdbc.queryForObject("select sum(version) from contracts",Long.class);
+        var page=call(get(events(210)),reader,null,200);
+        var event=page.required("items").get(0);
+        assertThat(event.required("action").asString()).isEqualTo("TERMINATE");
+        assertThat(event.required("reason").asString()).isEqualTo("restricted reason");
+        assertThat(event.required("before").required("status").asString()).isEqualTo("ACTIVE");
+        assertThat(event.required("after").required("status").asString()).isEqualTo("TERMINATED");
+        assertThat(event.required("occurredAt").asString()).endsWith("Z");
+        assertThat(event.required("after").propertyNames()).containsOnly("code","type","status","signedDate","startDate","endDate","terminationDate");
+        assertThat(page.toString()).doesNotContain("employeeId","employee_id","actorId","finalized_by","asset","version","salary");
+        var personal=call(get(MINE+"/202"),accessToken(103),null,200);
+        assertThat(personal.toString()).doesNotContain("history","actor","reason");
+        call(get(events(202)),accessToken(103),null,403);
+        assertThat(jdbc.queryForObject("select count(*) from audit_logs",Long.class)).isEqualTo(audits);
+        assertThat(jdbc.queryForObject("select sum(version) from contracts",Long.class)).isEqualTo(versions);
+    }
+
+    @Test
+    @Transactional
+    @Sql("/api-contracts.sql")
+    void eventHistoryKeysetPagingSurvivesEqualTimesAndNewEventsAndRejectsInvalidFilters() throws Exception {
+        String token=accessToken(106);
+        var first=call(get(events(202)+"?size=1"),token,null,200);
+        String cursor=first.required("nextCursor").asString();
+        assertThat(first.required("items").get(0).required("id").asString()).isEqualTo(cursor);
+        jdbc.update("""
+                insert into audit_logs(entity_type,entity_id,action,actor_id,actor_username,occurred_at,before_data,after_data)
+                select entity_type,entity_id,action,actor_id,actor_username,occurred_at,before_data,after_data
+                from audit_logs where id=?
+                """,Long.parseLong(cursor));
+        var second=call(get(events(202)+"?size=1&before="+cursor),token,null,200);
+        assertThat(second.required("items").get(0).required("action").asString()).isEqualTo("CREATE");
+        assertThat(second.required("nextCursor").isNull()).isTrue();
+        var empty=call(get(events(202)+"?before=1"),token,null,200);
+        assertThat(empty.required("items").size()).isZero();
+        for(String invalid:new String[]{"before=0","before=-1","before=9223372036854775808","size=0","size=101","page=0","employeeId=101"}) {
+            call(get(events(202)+"?"+invalid),token,null,400);
+        }
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql","/api-contract-drafts.sql","/api-contract-renewals.sql","/api-contract-finalize.sql","/api-contract-decisions.sql"})
+    void eventHistoryFoldsReturnReasonsAcrossFinalizeCyclesAndDifferentSessionOffsets() throws Exception {
+        String token=accessToken(105), path=CONTRACTS+"/307";
+        call(post(finish(307)),token,INITIAL,200);
+        call(post(path+BACK),token,decide(1),200);
+        jdbc.execute("set local time zone 'Pacific/Honolulu'");
+        call(post(finish(307)),token,Map.of("version",2),200);
+        call(post(path+BACK),token,decide(3),200);
+        var page=call(get(events(307)),accessToken(106),null,200);
+        assertThat(page.required("items").findValuesAsString("action")).containsExactly("RETURN_TO_DRAFT","FINALIZE","RETURN_TO_DRAFT","FINALIZE","CREATE");
+        assertThat(page.toString()).doesNotContain("RECORD_REASON","ContractReturnReason","SNAPSHOT_GAP");
+        assertThat(page.required("items").get(0).required("reason").asString()).isEqualTo("Sai thời hạn");
+        assertThat(page.required("items").get(2).required("reason").asString()).isEqualTo("Sai thời hạn");
+    }
+
+    @Test
+    @Transactional
+    @Sql("/api-contract-activation.sql")
+    void eventHistoryKeepsActivationReasonAfterVersionAndActorAccountChange() throws Exception {
+        call(post(activate(801)),accessToken(106),activation(0),200);
+        jdbc.update("update contracts set updated_by_id=106,version=version+1 where id=801");
+        jdbc.update("update user_accounts set username='renamed106',status='LOCKED' where id=106");
+        var owner=accessToken(accounts.findByUsernameIgnoreCase(OWNER).orElseThrow().getId());
+        var event=call(get(events(801)),owner,null,200).required("items").get(0);
+        assertThat(event.required("action").asString()).isEqualTo("ACTIVATE");
+        assertThat(event.required("reason").asString()).isEqualTo("Verified eligibility");
+        assertThat(event.required("actor").asString()).isEqualTo("member106");
+        assertThat(event.required("warnings").size()).isZero();
+    }
+
+    @Test
+    @Transactional
+    @Sql("/api-contract-activation.sql")
+    void eventHistoryRejectsDuplicateAndWronglyBoundSidecarReasons() throws Exception {
+        call(post(activate(801)),accessToken(106),activation(0),200);
+        jdbc.update("""
+                insert into audit_logs(entity_type,entity_id,action,actor_id,actor_username,occurred_at,reason,after_data)
+                select entity_type,entity_id,action,actor_id,actor_username,occurred_at,'Do not expose duplicate',after_data
+                from audit_logs where entity_type='ContractActivationReason'
+                """);
+        var event=call(get(events(801)),accessToken(106),null,200).required("items").get(0);
+        assertThat(event.required("reason").isNull()).isTrue();
+        assertThat(event.required("warnings").toString()).contains("INVALID_REASON");
+        assertThat(event.toString()).doesNotContain("Do not expose duplicate","Verified eligibility");
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql","/api-contract-history.sql"})
+    void eventHistoryLegacyMissingOrMalformedEvidenceIsObservedWithoutFabrication() throws Exception {
+        String reader=accessToken(106);
+        var empty=call(get(events(900)),reader,null,200);
+        assertThat(empty.required("items").size()).isZero();
+        assertThat(empty.required("warnings").toString()).contains("MISSING_ORIGIN");
+        jdbc.update("""
+                insert into audit_logs(entity_type,entity_id,action,actor_username,occurred_at,after_data)
+                values('Contract',900,'ACTIVATE','legacy-actor',timestamp '2020-01-01','{"start_date":"bad-date","employee_id":104}'::jsonb)
+                """);
+        var page=call(get(events(900)),reader,null,200);
+        var event=page.required("items").get(0);
+        assertThat(event.required("before").isNull() && event.required("after").isNull()).isTrue();
+        assertThat(event.required("reason").isNull()).isTrue();
+        assertThat(event.required("warnings").toString()).contains("ACTOR_UNAVAILABLE","MISSING_REASON","SNAPSHOT_UNAVAILABLE");
+        assertThat(page.toString()).doesNotContain("bad-date","employee_id");
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql","/api-contract-history.sql"})
+    void eventHistoryBindsReasonsToAuditIdAndRejectsMismatchedActorEvidence() throws Exception {
+        long event=jdbc.queryForObject("""
+                insert into audit_logs(entity_type,entity_id,action,actor_id,actor_username,occurred_at,before_data,after_data)
+                select 'Contract',900,'RETURN_TO_DRAFT',106,'member106',now(),
+                    to_jsonb(c)||'{"status":"PENDING_EFFECTIVE"}'::jsonb,to_jsonb(c) from contracts c where id=900 returning id
+                """,Long.class);
+        jdbc.update("""
+                insert into audit_logs(entity_type,entity_id,action,actor_id,actor_username,occurred_at,reason)
+                select 'ContractReturnReason',id+1000000,'RECORD_REASON',actor_id,actor_username,occurred_at,'Wrong parent'
+                from audit_logs where id=?
+                """,event);
+        var page=call(get(events(900)),accessToken(106),null,200);
+        assertThat(page.required("items").get(0).required("reason").isNull()).isTrue();
+        assertThat(page.toString()).contains("MISSING_REASON").doesNotContain("Wrong parent");
+        jdbc.update("""
+                insert into audit_logs(entity_type,entity_id,action,actor_id,actor_username,occurred_at,reason)
+                select 'ContractReturnReason',id,'RECORD_REASON',105,actor_username,occurred_at,'Wrong actor'
+                from audit_logs where id=?
+                """,event);
+        page=call(get(events(900)),accessToken(106),null,200);
+        assertThat(page.required("items").get(0).required("reason").isNull()).isTrue();
+        assertThat(page.toString()).contains("INVALID_REASON").doesNotContain("Wrong actor");
+    }
+
+    @Test
+    @Transactional
+    @Sql({"/api-contracts.sql","/api-contract-history.sql"})
+    void eventHistoryDoesNotWrapLegacyJsonIdentifiersOrActivationVersions() throws Exception {
+        jdbc.update("""
+                insert into audit_logs(entity_type,entity_id,action,actor_id,actor_username,occurred_at,after_data)
+                select 'Contract',900,'CREATE',106,'member106',now(),to_jsonb(c)||
+                    '{"employee_id":18446744073709551719,"contract_code":"DO_NOT_EXPOSE"}'::jsonb
+                from contracts c where id=900
+                """);
+        var page=call(get(events(900)),accessToken(106),null,200);
+        assertThat(page.required("items").get(0).required("after").isNull()).isTrue();
+        assertThat(page.toString()).contains("SNAPSHOT_UNAVAILABLE").doesNotContain("DO_NOT_EXPOSE");
+        long event=jdbc.queryForObject("""
+                insert into audit_logs(entity_type,entity_id,action,actor_id,actor_username,occurred_at,before_data,after_data)
+                select 'Contract',900,'ACTIVATE',106,'member106',now(),
+                    to_jsonb(c)||'{"status":"PENDING_EFFECTIVE"}'::jsonb,to_jsonb(c)||'{"status":"ACTIVE"}'::jsonb
+                from contracts c where id=900 returning id
+                """,Long.class);
+        jdbc.update("""
+                insert into audit_logs(entity_type,entity_id,action,actor_id,actor_username,occurred_at,reason,after_data)
+                select 'ContractActivationReason',id,'RECORD_REASON',actor_id,actor_username,occurred_at,'WRAPPED_VERSION',
+                    jsonb_build_object('version',18446744073709551617::numeric,'effectiveFrom',after_data->>'start_date')
+                from audit_logs where id=?
+                """,event);
+        page=call(get(events(900)),accessToken(106),null,200);
+        assertThat(page.required("items").get(0).required("reason").isNull()).isTrue();
+        assertThat(page.toString()).contains("INVALID_REASON").doesNotContain("WRAPPED_VERSION");
+    }
+
+    @Test
+    @Transactional
+    @Sql("/api-contracts.sql")
+    void eventHistoryFlagsClockAndSnapshotGapsAndWithholdsDocumentDetails() throws Exception {
+        jdbc.update("""
+                insert into audit_logs(entity_type,entity_id,action,actor_id,actor_username,occurred_at,before_data,after_data)
+                select 'Contract',202,'UPDATE_DRAFT',106,'recorded-name',timestamp '2020-01-01','{}',to_jsonb(c)
+                from contracts c where id=202
+                """);
+        var event=call(get(events(202)),accessToken(106),null,200).required("items").get(0);
+        assertThat(event.required("warnings").toString()).contains("CLOCK_ORDER","SNAPSHOT_GAP","INVALID_TRANSITION");
+        jdbc.update("""
+                insert into audit_logs(entity_type,entity_id,action,actor_id,actor_username,occurred_at,after_data)
+                values('Contract',202,'UPLOAD_FILE',106,'recorded-name',now(),' {"asset_id":999,"document_id":123}')
+                """);
+        event=call(get(events(202)),accessToken(106),null,200).required("items").get(0);
+        assertThat(event.required("action").asString()).isEqualTo("UPLOAD_FILE");
+        assertThat(event.required("before").isNull() && event.required("after").isNull()).isTrue();
+        assertThat(event.toString()).doesNotContain("asset_id","document_id");
+    }
+
     private LocalDate draftDay() {
         return jdbc.queryForObject("select current_date", LocalDate.class);
     }

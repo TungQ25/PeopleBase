@@ -108,6 +108,15 @@
 }
 
 .personal-contracts .text-button { white-space: nowrap; }
+.contract-events { list-style: none; padding: 0; margin: 0; }
+.contract-events > li { border-top: 1px solid var(--border); padding: 16px 0; overflow-wrap: anywhere; }
+.contract-events h3 { margin: 0 0 8px; font-size: var(--font-body); }
+.contract-events p { white-space: pre-wrap; }
+.contract-events details { margin-top: 10px; }
+.contract-events summary { cursor: pointer; }
+.contract-events dl > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 12px; margin-top: 12px; }
+.contract-events dd { margin: 0; min-width: 0; }
+.contract-events dd span { display: block; }
 @media (max-width: 640px) {
   .personal-filters label { flex-basis: 100%; }
   .personal-filters .button { flex: 1; }

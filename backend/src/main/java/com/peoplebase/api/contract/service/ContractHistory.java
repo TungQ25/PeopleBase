@@ -2,6 +2,8 @@ package com.peoplebase.api.contract.service;
 
 import com.peoplebase.api.auth.service.AuthorizationService.Access;
 import com.peoplebase.api.contract.dto.ContractPage.Actions;
+import com.peoplebase.api.contract.dto.ContractEvents;
+import com.peoplebase.api.contract.enums.ContractType;
 import com.peoplebase.api.contract.entity.Contract;
 import com.peoplebase.api.contract.enums.ContractStatus;
 import com.peoplebase.api.common.exception.ConflictException;
@@ -14,6 +16,12 @@ import org.springframework.stereotype.Component;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 @Component
 @RequiredArgsConstructor
@@ -22,6 +30,162 @@ class ContractHistory {
     static final String CANCEL = "contract.cancel";
     private final JdbcTemplate sql;
     private final EmployeeIdentityService calendar;
+    private final ObjectMapper json;
+
+    private static final Set<String> DOCUMENT_EVENTS = Set.of("UPLOAD_FILE", "REPLACE_FILE");
+    private static final Set<String> EVENTS = Set.of("CREATE", "RENEW", "UPDATE_DRAFT", "FINALIZE",
+            "RETURN_TO_DRAFT", "ACTIVATE", "EXPIRE", "TERMINATE", "CANCEL", "UPLOAD_FILE", "REPLACE_FILE");
+
+    // A history read is an observation of append-only evidence, not the command eligibility replay below.
+    // Page only the Contract events; reason sidecars never consume a timeline slot or cursor.
+    ContractEvents events(Contract contract, ContractEvents.Filters filters) {
+        int size = filters.size() == null ? 20 : filters.size();
+        var warnings = new ArrayList<String>();
+        Boolean origin = sql.query("""
+                select action in ('CREATE','RENEW') and before_data is null
+                from audit_logs where entity_type='Contract' and entity_id=?
+                    and action not in ('UPLOAD_FILE','REPLACE_FILE') order by id limit 1
+                """, r -> r.next() && r.getBoolean(1), contract.getId());
+        if (!Boolean.TRUE.equals(origin)) warnings.add("MISSING_ORIGIN");
+        var items = sql.query("""
+                with events as (
+                    select a.*, lag(after_data) over chain prior,
+                        lag(occurred_at) over chain prior_time,
+                        row_number() over chain ordinal
+                    from audit_logs a where entity_type='Contract' and entity_id=?
+                    window chain as (partition by action in ('UPLOAD_FILE','REPLACE_FILE') order by id)
+                )
+                select e.*, r.sidecars from events e left join lateral (
+                    select jsonb_agg(jsonb_build_object('actor',actor_id,'username',actor_username,
+                        'action',action,'time',occurred_at,'reason',reason,'metadata',after_data)) sidecars
+                    from audit_logs where entity_id=e.id and entity_type=case e.action
+                        when 'RETURN_TO_DRAFT' then 'ContractReturnReason'
+                        when 'ACTIVATE' then 'ContractActivationReason' end
+                ) r on true where (?::bigint is null or e.id<?)
+                order by e.id desc limit ?
+                """, (r, n) -> {
+            var flags = new ArrayList<String>();
+            String action = r.getString("action"), reason = r.getString("reason");
+            Long actor = r.getObject("actor_id", Long.class);
+            String username = r.getString("actor_username");
+            var time = r.getObject("occurred_at", LocalDateTime.class);
+            var before = node(r.getString("before_data"));
+            var after = node(r.getString("after_data"));
+            boolean document = DOCUMENT_EVENTS.contains(action);
+            if (actor == null || username == null || username.isBlank()) flags.add("ACTOR_UNAVAILABLE");
+            if (!EVENTS.contains(action)) flags.add("UNKNOWN_EVENT");
+            var priorTime = r.getObject("prior_time", LocalDateTime.class);
+            if (priorTime != null && time.isBefore(priorTime)) flags.add("CLOCK_ORDER");
+            if (!document && r.getLong("ordinal") > 1 && !sameSnapshot(before, node(r.getString("prior")))) {
+                flags.add("SNAPSHOT_GAP");
+            }
+            if (action.equals("RETURN_TO_DRAFT") || action.equals("ACTIVATE")) {
+                var sidecars = node(r.getString("sidecars"));
+                reason = null;
+                if (sidecars == null || sidecars.isEmpty()) flags.add("MISSING_REASON");
+                else if (sidecars.size() != 1 || !validReason(sidecars.get(0), actor, username, time, action, after)) {
+                    flags.add("INVALID_REASON");
+                } else reason = text(sidecars.get(0), "reason");
+            } else if ((action.equals("CANCEL") || action.equals("TERMINATE"))
+                    && (reason == null || reason.isBlank())) flags.add("MISSING_REASON");
+            ContractEvents.Values oldValues = null, newValues = null;
+            if (document) flags.add("DOCUMENT_DETAILS_WITHHELD");
+            else if (EVENTS.contains(action)) {
+                oldValues = values(before, contract, flags);
+                newValues = values(after, contract, flags);
+                if (newValues != null && !transition(action, oldValues, newValues)) flags.add("INVALID_TRANSITION");
+                if (after == null || before == null && !Set.of("CREATE", "RENEW").contains(action)) {
+                    flags.add("SNAPSHOT_UNAVAILABLE");
+                }
+            }
+            // The stored username survives account rename/disable; do not join a live actor profile.
+            return new ContractEvents.Event(r.getString("id"), EVENTS.contains(action) ? action : "UNKNOWN",
+                    username, time.toInstant(ZoneOffset.UTC), oldValues, newValues,
+                    document || !EVENTS.contains(action) ? null : reason, flags.stream().distinct().toList());
+        }, contract.getId(), filters.before(), filters.before(), size + 1);
+        boolean more = items.size() > size;
+        var page = List.copyOf(items.subList(0, Math.min(size, items.size())));
+        return new ContractEvents(page, more ? page.getLast().id() : null, warnings);
+    }
+
+    private JsonNode node(String value) { return value == null ? null : json.readTree(value); }
+    private static String text(JsonNode value, String field) {
+        return value != null && value.path(field).isString() ? value.path(field).asString() : null;
+    }
+
+    private static boolean validReason(JsonNode reason, Long actor, String username, LocalDateTime time,
+                                       String action, JsonNode after) {
+        if (actor == null || username == null || username.isBlank()
+                || !reason.path("actor").isIntegralNumber() || reason.path("actor").asLong() != actor
+                || !java.util.Objects.equals(text(reason,"username"), username)
+                || !"RECORD_REASON".equals(text(reason,"action"))
+                || text(reason,"reason") == null || text(reason,"reason").isBlank()) return false;
+        try {
+            if (!time.equals(LocalDateTime.parse(text(reason,"time")))) return false;
+        } catch (RuntimeException invalidTime) { return false; }
+        if (!action.equals("ACTIVATE")) return true;
+        var metadata = reason.path("metadata");
+        // This is the version recorded at activation, never the current (possibly newer) row version.
+        return metadata.isObject() && metadata.size() == 2 && metadata.path("version").isIntegralNumber()
+                && metadata.path("version").canConvertToLong() && metadata.path("version").asLong() > 0
+                && text(metadata,"effectiveFrom") != null
+                && text(metadata,"effectiveFrom").equals(text(after,"start_date"));
+    }
+
+    private static ContractEvents.Values values(JsonNode snapshot, Contract contract, List<String> flags) {
+        if (snapshot == null) return null;
+        if (!snapshot.isObject() || !snapshot.path("id").isIntegralNumber()
+                || !snapshot.path("employee_id").isIntegralNumber()
+                || !snapshot.path("id").canConvertToLong() || !snapshot.path("employee_id").canConvertToLong()
+                || snapshot.path("id").asLong() != contract.getId()
+                || snapshot.path("employee_id").asLong() != contract.getEmployee().getId()) {
+            flags.add("SNAPSHOT_UNAVAILABLE"); return null;
+        }
+        try {
+            String code = text(snapshot,"contract_code");
+            if (code == null || code.isBlank()) throw new IllegalArgumentException();
+            return new ContractEvents.Values(code, ContractType.valueOf(text(snapshot,"contract_type")),
+                    ContractStatus.valueOf(text(snapshot,"status")), date(snapshot,"signed_date"),
+                    LocalDate.parse(text(snapshot,"start_date")), date(snapshot,"end_date"), date(snapshot,"termination_date"));
+        } catch (RuntimeException invalidSnapshot) {
+            flags.add("SNAPSHOT_UNAVAILABLE"); return null;
+        }
+    }
+
+    private static LocalDate date(JsonNode value, String field) {
+        return value.path(field).isNull() ? null : LocalDate.parse(text(value,field));
+    }
+
+    private static boolean transition(String action, ContractEvents.Values before, ContractEvents.Values after) {
+        var old = before == null ? null : before.status();
+        var next = after.status();
+        return switch (action) {
+            case "CREATE", "RENEW" -> before == null && next == ContractStatus.DRAFT;
+            case "UPDATE_DRAFT" -> old == ContractStatus.DRAFT && next == ContractStatus.DRAFT;
+            case "FINALIZE" -> old == ContractStatus.DRAFT && Set.of(ContractStatus.PENDING_EFFECTIVE,
+                    ContractStatus.ACTIVE, ContractStatus.EXPIRED).contains(next);
+            case "RETURN_TO_DRAFT" -> old == ContractStatus.PENDING_EFFECTIVE && next == ContractStatus.DRAFT;
+            case "ACTIVATE" -> old == ContractStatus.PENDING_EFFECTIVE && next == ContractStatus.ACTIVE;
+            case "EXPIRE" -> old == ContractStatus.ACTIVE && next == ContractStatus.EXPIRED;
+            case "TERMINATE" -> old == ContractStatus.ACTIVE && next == ContractStatus.TERMINATED;
+            case "CANCEL" -> (old == ContractStatus.DRAFT || old == ContractStatus.PENDING_EFFECTIVE)
+                    && next == ContractStatus.CANCELLED;
+            default -> false;
+        };
+    }
+
+    private static boolean sameSnapshot(JsonNode before, JsonNode prior) {
+        if (before == null || prior == null || !before.isObject() || !prior.isObject()) return false;
+        var a = (tools.jackson.databind.node.ObjectNode) before.deepCopy();
+        var b = (tools.jackson.databind.node.ObjectNode) prior.deepCopy();
+        try {
+            for (String field : List.of("created_at", "finalized_at", "terminated_at", "cancelled_at")) {
+                if (text(a,field) != null) a.put(field, OffsetDateTime.parse(text(a,field)).toInstant().toString());
+                if (text(b,field) != null) b.put(field, OffsetDateTime.parse(text(b,field)).toInstant().toString());
+            }
+            return a.equals(b);
+        } catch (RuntimeException invalidTimestamp) { return false; }
+    }
 
     enum State { ORIGINAL, RETURNED, PENDING, ACTIVE, CANCELLED, INVALID }
 

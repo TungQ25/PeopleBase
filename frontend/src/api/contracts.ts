@@ -48,6 +48,24 @@ export function contractDetail(id: string, signal: AbortSignal) {
   return request<Contract>("/api/contracts/" + id, { signal, cache: "no-store" });
 }
 
+export interface ContractEvent {
+  id: string;
+  action: string;
+  actor: string | null;
+  occurredAt: string;
+  before: Pick<Contract, "code" | "type" | "status" | "signedDate" | "startDate" | "endDate" | "terminationDate"> | null;
+  after: ContractEvent["before"];
+  reason: string | null;
+  warnings: string[];
+}
+export interface ContractEvents { items: ContractEvent[]; nextCursor: string | null; warnings: string[] }
+export function contractHistory(key: string, signal: AbortSignal) {
+  const [id, cursor] = key.split("/");
+  const query = new URLSearchParams({ size: "20" });
+  if (cursor) query.set("before", cursor);
+  return request<ContractEvents>(`/api/contracts/${id}/history?${query}`, { signal, cache: "no-store" });
+}
+
 export function finalizeContract(id: number, version: number) {
   return request<{ id: number; version: number; status: FinalizedStatus }>(
     "/api/contracts/" + id + "/finalize", { method: "POST", body: JSON.stringify({ version }) });

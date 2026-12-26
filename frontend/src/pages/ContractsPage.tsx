@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import ContractDraftModal from "./ContractDraftModal";
 import ContractActions from "./ContractFinalize";
+import ContractEventHistory from "./ContractEventHistory";
 import { statuses, types, useContracts } from "./contractView";
 import { contractDetail, contractList, employeeContracts, type Contract, type ContractPage } from "../api/contracts";
 import { Alert, EmptyState, PageHeader, Pagination, TableScroll } from "../components/Common";
@@ -100,6 +101,7 @@ function Detail({ id }: { id: string }) {
         </section>}
       </div>
       {data.employeeId && <History key={data.employeeId} employeeId={data.employeeId} />}
+      <ContractEventHistory key={id} id={id} />
     </>}
   </>;
 }

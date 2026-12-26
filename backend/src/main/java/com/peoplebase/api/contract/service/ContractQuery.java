@@ -5,6 +5,7 @@ import com.peoplebase.api.auth.service.AuthorizationService.Access;
 import com.peoplebase.api.common.exception.BusinessRuleException;
 import com.peoplebase.api.common.exception.ResourceNotFoundException;
 import com.peoplebase.api.contract.dto.ContractPage;
+import com.peoplebase.api.contract.dto.ContractEvents;
 import com.peoplebase.api.contract.dto.ContractPage.*;
 import com.peoplebase.api.contract.dto.MyContractPage;
 import com.peoplebase.api.contract.entity.Contract;
@@ -221,6 +222,13 @@ public class ContractQuery {
         var rows = new Rows(cb, query, scope, null, null);
         rows.conditions.add(cb.equal(rows.contract.get("id"), id));
         return em.createQuery(query.select(rows.item(detail)).where(rows.where())).getSingleResultOrNull();
+    }
+
+    public ContractEvents events(String username, long id, ContractEvents.Filters filters) {
+        var scope = scope(username);
+        if (readItem(scope, id, false) == null) throw unavailable();
+        // Use the target from the authorized row, never a client-supplied employee or audit ID.
+        return history.events(em.find(Contract.class, id), filters);
     }
 
     public ContractPage list(String username, Long employeeId, Filters filters) {
