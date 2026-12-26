@@ -99,8 +99,7 @@ class FoundationPersistenceTests {
     void validatesAllFoundationMappingsAgainstCurrentBaseline() {
         assertThat(flyway.info().applied()).hasSize(MigrationBaseline.COUNT)
                 .extracting(migration -> migration.getVersion().getVersion())
-                .containsExactlyElementsOf(java.util.stream.IntStream.rangeClosed(1, MigrationBaseline.COUNT)
-                        .mapToObj(Integer::toString).toList());
+                .containsExactlyElementsOf(MigrationBaseline.VERSIONS);
         assertThat(factory.getMetamodel().getEntities()).hasSize(18);
         assertThat(factory.getMetamodel().entity(EmployeeStatusPeriod.class)
                 .getAttribute("status").getJavaType()).isEqualTo(EmployeePeriodStatus.class);

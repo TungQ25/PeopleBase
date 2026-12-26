@@ -3,5 +3,7 @@ package com.peoplebase.api;
 final class MigrationBaseline {
     private MigrationBaseline() {}
 
-    static final int COUNT = 65;
+    static final java.util.List<String> VERSIONS = java.util.stream.IntStream.rangeClosed(1,66)
+            .mapToObj(Integer::toString).toList();
+    static final int COUNT = VERSIONS.size();
 }

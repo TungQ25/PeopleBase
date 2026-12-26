@@ -84,7 +84,7 @@ class ContractCommandGuard {
         if (contract != null) {
             sql.queryForList("select id from contracts where employee_id=? order by id for update", employee);
             // All source and successor periods, under the same owner lock as the payroll writer.
-            sql.queryForList("""
+            if (!permission.equals(ContractDocumentService.DOWNLOAD) && !permission.equals(ContractDocumentService.UPLOAD)) sql.queryForList("""
                     select p.id from payroll_periods p where exists(select from contracts c
                         where c.employee_id=? and p.period_span && daterange(c.start_date,c.end_date,'[]'))
                     order by p.id for share of p
