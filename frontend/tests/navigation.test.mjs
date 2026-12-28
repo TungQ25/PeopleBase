@@ -119,12 +119,12 @@ test("full navigation catalog keeps genuinely unmapped bindings and HOLD closed"
   assert.equal(navigationState(manager, unknown, undefined, undefined, true), "hidden");
 });
 
-test("verified read navigation stays available while its business module is unfinished", () => {
-  const item = navigationItems.find(i => i.id === "kpi-cycles");
+test("verified read navigation stays available while the assignment module is unfinished", () => {
+  const item = navigationItems.find(i => i.id === "kpi-reviews");
   const actor = [grant("kpi.view", "ORGANIZATION")];
   assert.equal(item.availability, "unimplemented");
   assert.equal(navigationState(actor, item), "enabled");
-  assert.equal(postLoginPath("/kpi-cycles", actor), "/kpi-cycles");
+  assert.equal(postLoginPath("/kpi-reviews", actor), "/kpi-reviews");
   assert.equal(navigationState([], item), "hidden");
 });
 

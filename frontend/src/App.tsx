@@ -24,6 +24,7 @@ import { ManagementLevelsPage } from "./pages/ManagementLevelsPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
 
 const MyTasksPage = lazy(() => import("./pages/my-tasks/MyTasks"));
+const KPIFoundationPage = lazy(() => import("./pages/kpi-foundation/KPIFoundationPage"));
 const ResignationPage = lazy(() => import("./pages/ResignationPage"));
 const ContractsPage = lazy(() => import("./pages/ContractsPage"));
 const MyContractsPage = lazy(() => import("./pages/MyContractsPage"));
@@ -140,6 +141,7 @@ function App() {
             <Route path="contracts/:id?" element={<NavigationRoute id="contracts">
               <Suspense fallback={<LoadingState />}><ContractsPage /></Suspense>
             </NavigationRoute>} />
+            <Route path="kpi-cycles" element={<NavigationRoute id="kpi-cycles"><Suspense fallback={<LoadingState />}><KPIFoundationPage /></Suspense></NavigationRoute>} />
             {["my-resignation", "resignations"].map(id =>
               <Route key={id} path={id + "/:id?"} element={<NavigationRoute id={id}>
                 <Suspense fallback={<LoadingState />}><ResignationPage key={id} mine={id === "my-resignation"} /></Suspense>

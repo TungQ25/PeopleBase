@@ -62,6 +62,7 @@ const routePermissions = {
     { permission: "employee.view", scopes: nonSelfScopes },
   ],
   kpi: [{ permission: "kpi.view", scopes: nonSelfScopes }],
+  kpiFoundation: [{ permission: "kpi.view", scopes: organizationScope }],
   kpiBonus: [{ permission: "kpi.approve", scopes: nonSelfScopes }, { permission: "payroll.run", scopes: nonSelfScopes }],
   payrollPolicies: [{ permission: "payroll.view", scopes: organizationScope }, { permission: "payroll.view_plan_assignment", scopes: nonSelfScopes }, { permission: "payroll.view_compensation", scopes: nonSelfScopes }, { permission: "payroll.manage_pay_component", scopes: organizationScope }],
   payroll: [{ permission: "payroll.view", scopes: organizationScope }],
