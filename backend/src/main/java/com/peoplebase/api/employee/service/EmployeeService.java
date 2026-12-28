@@ -3,13 +3,17 @@ package com.peoplebase.api.employee.service;
 import com.peoplebase.api.auth.service.AccountProvisioningService;
 import com.peoplebase.api.auth.service.AccountService;
 import com.peoplebase.api.auth.service.AuthorizationService;
+import com.peoplebase.api.auth.security.JwtTokenService.TokenIdentity;
 import com.peoplebase.api.auth.enums.AccountStatus;
+import com.peoplebase.api.auth.enums.AccountType;
+import com.peoplebase.api.auth.entity.UserAccount;
 import com.peoplebase.api.auth.service.AuthorizationService.Access;
 import com.peoplebase.api.auth.service.AuthorizationService.EmployeeAccess;
 import com.peoplebase.api.auth.service.AuthorizationService.Location;
 import com.peoplebase.api.common.exception.BusinessRuleException;
 import com.peoplebase.api.common.exception.ConflictException;
 import com.peoplebase.api.common.exception.ResourceNotFoundException;
+import com.peoplebase.api.common.exception.UnauthorizedException;
 import com.peoplebase.api.common.util.TextNormalizer;
 import com.peoplebase.api.employee.dto.*;
 import com.peoplebase.api.employee.entity.Employee;
@@ -29,9 +33,11 @@ import com.peoplebase.api.organization.service.LeadershipGuard;
 import com.peoplebase.api.organization.dto.LeadershipCommands.InitializeCeo;
 import com.peoplebase.api.organization.enums.ManagementLevel;
 import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.Authentication;
+import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
@@ -80,8 +86,8 @@ public class EmployeeService {
 
     @Transactional(readOnly = true)
     public EmployeeResponse getMe(Authentication actor) {
-        var access = authorization.access(actor.getName());
-        if (!authorization.canSelf(access, "employee.view_self", access.employeeId())) throw AuthorizationService.denied();
+        var access = selfAccess(actor, "employee.view_self");
+        requireSelfSession(actor, access, true);
         return readResponse(access.employeeId(), Instant.now(), access);
     }
 
@@ -207,11 +213,21 @@ public class EmployeeService {
 
     @Transactional
     public EmployeeResponse updateMe(EmployeeSelfUpdateRequest request, Authentication actor) {
+        var initial = selfAccess(actor, "employee.update_self");
+        // Match the IAM owner -> Employee -> Account row-lock order used by LIFE/Contract.
+        // Contact writes need no plan/advisory lock: they never mutate employment or lifecycle sources.
+        entityManager.createQuery("select a from UserAccount a where a.accountType=:type", UserAccount.class)
+                .setParameter("type", AccountType.SYSTEM_OWNER).setLockMode(LockModeType.PESSIMISTIC_READ).getResultList();
+        // Drop pre-wait entities before acquiring versioned row locks; a competing update may have committed.
+        entityManager.clear();
+        getForUpdate(initial.employeeId());
+        entityManager.find(UserAccount.class, initial.accountId(), LockModeType.PESSIMISTIC_READ);
+        requireSelfSession(actor, initial, false);
+        var access = selfAccess(actor, "employee.update_self");
+        if (!Objects.equals(initial.employeeId(), access.employeeId()) || !initial.accountId().equals(access.accountId()))
+            throw AuthorizationService.denied();
         Instant time = Instant.now();
-        LocalDate date = identity.businessDate(time);
-        var access = authorization.access(actor.getName());
-        if (!authorization.canSelf(access, "employee.update_self", access.employeeId())) throw AuthorizationService.denied();
-        Employee employee = getForUpdate(access.employeeId());
+        Employee employee = getEntity(access.employeeId());
         if (!employee.canHaveAccount()) throw AuthorizationService.denied();
         requireVersion(employee, request.version());
         if (request.avatarAssetId() != null && !Objects.equals(request.avatarAssetId(), employee.getAvatarAssetId())) {
@@ -233,7 +249,32 @@ public class EmployeeService {
             record(employee, Action.PROFILE_UPDATED, actor, time, changed, null, null);
             employees.flush();
         }
-        return readResponse(employee.getId(), time, access);
+        requireSelfSession(actor, access, false);
+        var live = selfAccess(actor, "employee.update_self");
+        if (!authorization.canSelf(live, "employee.view_self", live.employeeId())) return null;
+        return readResponse(employee.getId(), time, live);
+    }
+
+    private Access selfAccess(Authentication actor, String permission) {
+        var access = authorization.access(actor.getName());
+        if (access.employeeId() == null || !authorization.canSelf(access, permission, access.employeeId()))
+            throw AuthorizationService.denied();
+        return access;
+    }
+
+    private void requireSelfSession(Authentication actor, Access access, boolean readOnly) {
+        if (actor.getDetails() instanceof TokenIdentity token && access.accountId().equals(token.accountId())) {
+            try {
+                var session = accounts.sessionForToken(token);
+                if (actor.getName().equals(session.username())) {
+                    if (!readOnly && session.inactive()) throw AuthorizationService.denied();
+                    return;
+                }
+            } catch (UsernameNotFoundException revoked) {
+                // Authentication failure has the same public result after any wait.
+            }
+        }
+        throw new UnauthorizedException("Phiên đăng nhập đã hết hiệu lực.");
     }
 
     // Existing in-process callers submit the initial employee version.

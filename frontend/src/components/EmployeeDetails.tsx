@@ -112,7 +112,7 @@ export function EmployeeDetails({
   );
 }
 
-export function EmployeeWork({ employee: e, readOnly = false, linkPosition }: { employee: Employee; readOnly?: boolean; linkPosition?: boolean }) {
+export function EmployeeWork({ employee: e, readOnly = false, linkPosition, showReporting = true }: { employee: Employee; readOnly?: boolean; linkPosition?: boolean; showReporting?: boolean }) {
   const departmentPath = `/departments/${e.departmentId}`;
   return (
     <section className="panel detail-section employee-work">
@@ -138,15 +138,15 @@ export function EmployeeWork({ employee: e, readOnly = false, linkPosition }: { 
         {e.terminationDate && <Detail icon="calendar" label="Ngày nghỉ việc" value={formatDate(e.terminationDate)} />}
         {readOnly && e.accountVisible && <Detail icon="shield" label={vi.access.accountStatus}
           value={e.accountStatus ? titleCase(e.accountStatus) : "Chưa tạo tài khoản"} />}
-        {e.managerFullName && <Detail icon="employees" label="Quản lý M1" value={e.managerFullName} />}
-        {e.m2 && <Detail icon="employees" label="Quản lý M2" value={e.m2.fullName} />}
-        {e.m3 && <Detail icon="employees" label="Quản lý M3" value={e.m3.fullName} />}
+        {showReporting && e.managerFullName && <Detail icon="employees" label="Quản lý M1" value={e.managerFullName} />}
+        {showReporting && e.m2 && <Detail icon="employees" label="Quản lý M2" value={e.m2.fullName} />}
+        {showReporting && e.m3 && <Detail icon="employees" label="Quản lý M3" value={e.m3.fullName} />}
       </dl>
     </section>
   );
 }
 
-function Detail({
+export function Detail({
   icon,
   label,
   value,

@@ -88,8 +88,9 @@ public class EmployeeController {
     }
 
     @PutMapping("/me")
-    public EmployeeResponse updateMe(@Valid @RequestBody EmployeeSelfUpdateRequest request, Authentication actor) {
-        return employees.updateMe(request, actor);
+    public ResponseEntity<EmployeeResponse> updateMe(@Valid @RequestBody EmployeeSelfUpdateRequest request, Authentication actor) {
+        var result = employees.updateMe(request, actor);
+        return result == null ? ResponseEntity.noContent().build() : ResponseEntity.ok(result);
     }
 
     @GetMapping("/{id}")
