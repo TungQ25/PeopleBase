@@ -75,7 +75,7 @@ export const navigationCatalog: readonly NavigationSection[] = [
   { id: "talent-finance", label: "Nhân sự và tài chính", items: [
     { id: "kpi", label: vi.navigation.kpiManagement, icon: "positions", children: [
       ready("kpi-cycles", "UI-28", "Kỳ và tiêu chí KPI", "/kpi-cycles", "calendar", "kpiFoundation"),
-      pending("kpi-reviews", null, "Giao và đánh giá KPI", "/kpi-reviews", "target", "kpi"),
+      ready("kpi-reviews", "UI-29", "Giao và đánh giá KPI", "/kpi-reviews", "target", "kpi"),
       pending("kpi-bonus", null, "Quản lý thưởng KPI", "/kpi-bonus", "wallet", "kpiBonus", "PREVIEW"),
     ] },
     { id: "payroll", label: vi.navigation.payroll, icon: "wallet", children: [
