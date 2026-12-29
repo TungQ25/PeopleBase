@@ -181,16 +181,16 @@ test("H03 requires contract.view ORGANIZATION on the same grant after every sess
   check(undefined, false);
 });
 
-test("preview aliases require explicit development preview and never make HOLD accessible", () => {
+test("verified personal performance is available without preview and HOLD stays closed", () => {
   const performance = navigationItems.find(i => i.id === "my-performance");
   const context = { linkedEmployee: true, personalWorkflowsSupported: true };
   const actor = [grant("kpi.view", "SELF")];
-  assert.equal(performance.bindingStatus, "PREVIEW");
-  assert.equal(navigationState(actor, performance, undefined, context, false), "hidden");
+  assert.equal(performance.bindingStatus, "VERIFIED");
+  assert.equal(navigationState(actor, performance, undefined, context, false), "enabled");
   assert.equal(navigationState(actor, performance, undefined, context, true), "enabled");
   assert.equal(navigationState(actor, { ...performance, availability: "hold" }, undefined, context, true), "hidden");
   assert.equal(postLoginPath("/my-performance", actor, context, true), "/my-performance");
-  assert.equal(postLoginPath("/my-performance", actor, context, false), "/dashboard");
+  assert.equal(postLoginPath("/my-performance", actor, context, false), "/my-performance");
 });
 
 test("Backend eligibility is required for verified and preview personal workflows", () => {
@@ -200,7 +200,7 @@ test("Backend eligibility is required for verified and preview personal workflow
   assert.equal(postLoginPath("/my-leave", [grant("leave.create", "SELF")], eligible, true), "/dashboard");
   assert.equal(postLoginPath("/my-leave", [grant("leave.view", "SELF")], eligible, false), "/my-leave");
   const actor = [grant("leave.view", "SELF"), grant("payslip.view_self", "SELF"), grant("kpi.view", "ORGANIZATION"), grant("lifecycle.view", "ORGANIZATION"), grant("employee.view_self", "SELF")];
-  for (const id of ["my-leave", "my-payslips", "my-performance", "my-resignation"]) {
+  for (const id of ["my-leave", "my-payslips", "my-resignation"]) {
     const item = navigationItems.find(i => i.id === id);
     assert.equal(navigationState(actor, item, undefined, undefined, true), "hidden");
     assert.equal(navigationState(actor, item, undefined, { linkedEmployee: true, personalWorkflowsSupported: false }, true), "hidden");

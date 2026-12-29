@@ -11,6 +11,7 @@ import { formatDateTime } from "../../utils/format";
 import { kpiLabels,localDeadline,needsReload } from "../kpi-foundation/foundationModel";
 import { assignmentLabels,cancelAction,nonnegativeDecimal,observedInstant,positiveDecimal,weightValid } from "./assignmentModel";
 import "./KPIAssignmentPage.css";
+import KPIReviewPanel from "./KPIReviewPanel";
 type Editor={kind:"new"|"revision"|"activate"|"progress"|"cancel";source?:Assignment};
 const label=(value:string)=>assignmentLabels[value]??kpiLabels[value]??value;
 function Field({label,children}:{label:string;children:ReactNode}){return <label className="field"><span>{label}</span>{children}</label>;}
@@ -33,7 +34,7 @@ function Assignments({token}:{token:string}){
   async function showHistory(id:number){pending.current?.abort();const c=new AbortController();pending.current=c;
     try{const v=await assignmentApi(token,c.signal).history(id);if(!c.signal.aborted&&readSession()?.accessToken===token)setHistory(v);}catch(e){if(!c.signal.aborted)setError(errorMessage(e));}}
   return <div className="page kpi-assignment"><PageHeader eyebrow="Quản lý KPI" title="Giao và đánh giá KPI" description="Giao mục tiêu, theo dõi tiến độ đã báo cáo và lịch sử revision."/>
-    <nav className="assignment-tabs" aria-label="Nghiệp vụ KPI"><span aria-current="page">Giao KPI và tiến độ</span><span>Đánh giá · Chưa mở</span><span>Kết quả khóa · Chưa mở</span><span>Ngoại lệ · Chưa mở</span></nav>
+    <nav className="assignment-tabs" aria-label="Nghiệp vụ KPI"><span aria-current="page">Giao KPI và tiến độ</span><a href="#kpi-review">Đánh giá và kết quả</a><span>Ngoại lệ · Chưa mở</span></nav>
     {error&&<Alert>{error}<button className="button button-secondary" onClick={reset}>Tải lại dữ liệu</button></Alert>}
     <section className="panel assignment-filters"><Field label="Tìm nhân viên"><input name="employeeSearch" value={employeeSearch} maxLength={100} onChange={e=>{pending.current?.abort();setEmployeeSearch(e.target.value);setEmployeePage(0);setEmployees(undefined);setEmployee("");setCycle("");setDetail(undefined);setHistory(undefined);}}/></Field><Field label="Nhân viên"><select name="employeeId" value={employee} onChange={e=>{pending.current?.abort();setEmployee(e.target.value);setCycle("");setPage(0);setDetail(undefined);setHistory(undefined);}}><option value="">Chọn nhân viên trong phạm vi</option>{employees?.map(e=><option key={e.id} value={e.id}>{e.code} · {e.name}</option>)}</select></Field>
       <Field label="Kỳ KPI"><select name="cycleId" value={cycle} disabled={!data} onChange={e=>{pending.current?.abort();setCycle(e.target.value);setPage(0);setDetail(undefined);setHistory(undefined);}}><option value="">Chọn kỳ</option>{data?.choices.cycles.map(c=><option key={c.id} value={c.id}>{c.code} · {label(c.status)}</option>)}</select></Field><div className="assignment-actions"><button className="button button-secondary" disabled={employeePage===0} onClick={()=>employeePaging(-1)}>Nhân viên trước</button><span>Trang nhân viên {employeePage+1}</span><button className="button button-secondary" disabled={!employeeNext} onClick={()=>employeePaging(1)}>Nhân viên sau</button></div></section>
@@ -52,6 +53,7 @@ function Assignments({token}:{token:string}){
       <h3>Tiến độ và minh chứng</h3><p>Minh chứng tệp và nguồn hệ thống chưa tích hợp. Không tải lên hoặc xác minh tại đây.</p><TableScroll label="Tiến độ đã báo cáo"><table><thead><tr><th>Revision</th><th>Thực tế báo cáo</th><th>Quan sát</th><th>Người ghi nhận</th><th>Ghi chú</th></tr></thead><tbody>{detail.progress.map(p=><tr key={p.id}><td>{p.assignment_revision_no}</td><td>{p.reported_actual}</td><td>{formatDateTime(p.observed_at)}</td><td>{p.actor_id}</td><td>{p.note??"—"}</td></tr>)}{!detail.progress.length&&<tr><td colSpan={5}>Chưa có tiến độ.</td></tr>}</tbody></table></TableScroll>
       {history&&<><h3>Lịch sử thao tác được phép xem</h3><ul>{history.map(h=><li key={h.id}>{formatDateTime(h.occurred_at)} · {label(h.action)} · {h.actor_username} · {h.reason}</li>)}</ul></>}
     </section>}
+    {employee&&cycle&&<KPIReviewPanel key={employee+":"+cycle+":"+refresh} token={token} employee={Number(employee)} cycle={Number(cycle)}/>}
     {editor&&data&&<AssignmentEditor key={editor.kind+String(editor.source?.id)} token={token} editor={editor} employee={Number(employee)} cycle={Number(cycle)} choices={data.choices} onClose={()=>setEditor(undefined)} onSaved={reset}/>}
   </div>;
 }

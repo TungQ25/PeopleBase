@@ -40,7 +40,7 @@ const routePermissions = {
   myOvertime: [{ permission: "overtime.view", scopes: ["SELF"] }],
   myContracts: [{ permission: "contract.view", scopes: ["SELF"] }],
   myPayslips: [{ permission: "payslip.view_self", scopes: ["SELF"] }],
-  myPerformance: [{ permission: "kpi.view" }],
+  myPerformance: [{ permission: "kpi.view", scopes: ["SELF"] }],
   myResignation: [{ permission: "employee.view_self", scopes: ["SELF"] }],
   contracts: [{ permission: "contract.view", scopes: organizationScope }],
   attendance: [{ permission: "attendance.view", scopes: nonSelfScopes }],

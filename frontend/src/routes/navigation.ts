@@ -45,7 +45,7 @@ export const navigationCatalog: readonly NavigationSection[] = [
     { ...ready("my-overtime", "UI-07", "Làm thêm giờ của tôi", "/my-overtime", "user", "myOvertime"), eligibility: "personalWorkflowsSupported" },
     { ...ready("my-contracts", "UI-08", "Hợp đồng của tôi", "/my-contracts", "document", "myContracts"), eligibility: "linkedEmployee" },
     { ...ready("my-payslips", "UI-09", "Phiếu lương của tôi", "/my-payslips", "wallet", "myPayslips"), eligibility: "personalWorkflowsSupported" },
-    pending("my-performance", "UI-10", "Đánh giá của tôi", "/my-performance", "target", "myPerformance", "PREVIEW", "personalWorkflowsSupported"),
+    { ...ready("my-performance", "UI-10", "Đánh giá của tôi", "/my-performance", "target", "myPerformance"), eligibility: "linkedEmployee" },
     { ...ready("my-resignation", "UI-11", "Đơn nghỉ việc của tôi", "/my-resignation", "logout", "myResignation"), eligibility: "personalWorkflowsSupported" },
   ] },
   { id: "people", label: "Quản lý nhân sự", items: [

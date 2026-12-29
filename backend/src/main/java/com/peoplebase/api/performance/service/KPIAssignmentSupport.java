@@ -79,7 +79,7 @@ class KPIAssignmentSupport {
     void noReview(long employee,long cycle) {
         if(Boolean.TRUE.equals(sql.queryForObject("""
             select exists(select 1 from performance_review_versions v where v.employee_id=? and v.cycle_id=?
-                and (v.locked or v.status<>'DRAFT'))
+                and (v.locked or v.status not in ('DRAFT','CANCELLED','RETURNED_FOR_REVISION')))
             """,Boolean.class,employee,cycle)))throw new ConflictException("Đã có luồng đánh giá cần đồng bộ nguồn; chưa mở thay đổi tại bước này.");
     }
 }

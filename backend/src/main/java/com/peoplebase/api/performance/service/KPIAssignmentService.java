@@ -41,7 +41,7 @@ public class KPIAssignmentService {
         var r=s.rows("select effective_date from kpi_assignment_revisions where assignment_id=? and revision_no=?",h.get("id"),h.get("current_revision_no"));
         return r.isEmpty()?today():LocalDate.parse((String)r.getFirst().get("effective_date"));
     }
-    private boolean canRead(AuthorizationService.Access a,Map<String,Object> h){
+    boolean canRead(AuthorizationService.Access a,Map<String,Object> h){
         return s.allows(a,"kpi.view","kpi.view_protected",s.number(h,"employee_id"),date(h),requiresNonSelfRead(h));
     }
     private boolean requiresNonSelfRead(Map<String,Object> h){
@@ -113,7 +113,8 @@ public class KPIAssignmentService {
             throw new ConflictException("Ngày ghi nhận thuộc thời gian tạm ngừng; chưa mở ngoại lệ hoặc EXEMPT.");
     }
     private record Context(EmployeeAssignment assignment,Long reviewer){}
-    private Context context(Employee e,LocalDate date,boolean required){
+    private Context context(Employee e,LocalDate date,boolean required){return context(e,date,required,null);}
+    private Context context(Employee e,LocalDate date,boolean required,Long assignmentId){
         var assignment=organization.effectiveAssignment(e.getId(),date);
         var currentAssignment=organization.effectiveAssignment(e.getId(),today());
         if(assignment!=null && assignment.getManagementLevel()==ManagementLevel.CEO || currentAssignment!=null && currentAssignment.getManagementLevel()==ManagementLevel.CEO)throw new ConflictException("CEO không thuộc đối tượng KPI V1.");
@@ -125,8 +126,22 @@ public class KPIAssignmentService {
             if(account!=null && account.getStatus()==AccountStatus.ACTIVE && manager.getStatus()==EmployeeStatus.ACTIVE){var access=s.authorization.access(account.getUsername());
                 if(s.allows(access,"kpi.review","kpi.update_protected",e.getId(),date,true))reviewer=account.getId();}
         }
+        if(assignmentId!=null){Long routed=controlledReviewer(e.getId(),assignmentId,date);if(routed!=null)reviewer=routed;}
         if(required && (assignment==null || reviewer==null))throw new ConflictException("Thiếu phân công hoặc reviewer độc lập đủ điều kiện; không tự lấp cấp hoặc reroute.");
         return new Context(assignment,reviewer);
+    }
+    private Long controlledReviewer(long employee,long assignment,LocalDate date){
+        var h=s.header(assignment,false);var revision=s.revision(assignment);
+        var routes=s.rows("select v.reviewer_id,d.authorization_snapshot::text as snapshot from performance_review_versions v join performance_review_decisions d on d.id=v.reroute_decision_id where v.employee_id=? and v.cycle_id=? and v.status='DRAFT' and not exists(select 1 from performance_review_versions n where n.review_id=v.review_id and n.version_no>v.version_no)",employee,h.get("cycle_id"));
+        if(routes.isEmpty())return null;var route=routes.getFirst();var pinned=s.json.readTree((String)route.get("snapshot")).get("assignmentRevisions");if(pinned==null)return null;
+        boolean bound=false;for(var r:pinned)if(r.get("assignment_id").asLong()==assignment && r.get("effective_date").asText().equals(date.toString())
+                && (r.get("employee_assignment_id").isNull()?revision.get("employee_assignment_id")==null:revision.get("employee_assignment_id")!=null && r.get("employee_assignment_id").asLong()==s.number(revision,"employee_assignment_id")))bound=true;
+        if(!bound)throw new ConflictException("Routing chưa phủ đúng phân công/ngày nguồn mới; cần quyết định reroute rõ ràng.");
+        var account=accounts.findById(s.number(route,"reviewer_id")).orElseThrow(()->new ConflictException("Reviewer đã được chỉ định không còn khả dụng."));
+        s.sql.queryForList("select id from user_accounts where id=? for share",account.getId());s.em.refresh(account);
+        if(account.getStatus()!=AccountStatus.ACTIVE || account.getEmployee()==null || account.getEmployee().getId().equals(employee) || account.getEmployee().getStatus()!=EmployeeStatus.ACTIVE
+                || !s.allows(s.authorization.access(account.getUsername()),"kpi.review","kpi.update_protected",employee,date,true))throw new ConflictException("Reviewer được reroute không còn độc lập hoặc đủ quyền.");
+        return account.getId();
     }
     private BigDecimal total(long employee,long cycle,long exclude){return s.sql.queryForObject("select coalesce(sum(r.weight_pct),0) from employee_kpi_assignments a join kpi_assignment_revisions r on r.assignment_id=a.id and r.revision_no=a.current_revision_no where a.employee_id=? and a.cycle_id=? and a.status='ACTIVE' and a.id<>?",BigDecimal.class,employee,cycle,exclude);}
     private BigDecimal plannedTotal(long employee,long cycle,long exclude){
@@ -152,7 +167,7 @@ public class KPIAssignmentService {
         int old=before.get("current_revision_no")==null?0:((Number)before.get("current_revision_no")).intValue();if(old!=r.expectedRevision())throw new ConflictException("Revision đã thay đổi.");
         var c=cycle(cycle);ordinary(c);bounds(c,r.effectiveDate());s.noReview(employee,cycle);if(old>0 && r.effectiveDate().isBefore(date(before)))throw new ConflictException("Không lùi ngày hiệu lực của revision.");
         var e=employee(employee);boolean active="ACTIVE".equals(before.get("status"));basicEligibility(e,r.effectiveDate(),active);var d=definition(r.definitionId());activeDefinition(d,false);if(!d.getCode().equals(before.get("kpi_code")))throw new BusinessRuleException("Không đổi KPI code của Assignment.");KPIAssignmentRules.terms(d.getScoringMethod(),r.targetValue(),r.weightPct());
-        KPIAssignmentRules.aggregate(plannedTotal(employee,cycle,id),r.weightPct());var ctx=context(e,r.effectiveDate(),active);var previous=new LinkedHashMap<String,Object>();previous.put("header",before);previous.put("revision",old==0?null:s.revision(id));var h=assignments.findById(id).orElseThrow();append(h,old+1,d,r.targetValue(),r.weightPct(),r.effectiveDate(),r.reason(),ctx,a.accountId());s.audit("KPIAssignment",id,"REVISE",previous,Map.of("header",s.header(id,false),"revision",s.revision(id)),r.reason(),actor);scope(s.live(actor),employee,r.effectiveDate());
+        KPIAssignmentRules.aggregate(plannedTotal(employee,cycle,id),r.weightPct());var ctx=context(e,r.effectiveDate(),active,id);var previous=new LinkedHashMap<String,Object>();previous.put("header",before);previous.put("revision",old==0?null:s.revision(id));var h=assignments.findById(id).orElseThrow();append(h,old+1,d,r.targetValue(),r.weightPct(),r.effectiveDate(),r.reason(),ctx,a.accountId());s.audit("KPIAssignment",id,"REVISE",previous,Map.of("header",s.header(id,false),"revision",s.revision(id)),r.reason(),actor);scope(s.live(actor),employee,r.effectiveDate());
     }
     @Transactional public void transition(long id,Transition r,Authentication actor){
         s.access(actor,"kpi.assign");var before=s.header(id,false);long employee=s.number(before,"employee_id"),cycle=s.number(before,"cycle_id");scope(s.authorization.access(actor.getName()),employee,date(before));var a=s.lock(actor,employee,cycle);before=s.header(id,true);scope(a,employee,date(before));s.expected(id,r.version());
@@ -164,7 +179,7 @@ public class KPIAssignmentService {
             scope(s.live(actor),employee,day);return;
         }
         if(r.status()!=KPIAssignmentStatus.ACTIVE)throw new ConflictException("Transition này chưa được mở; không tự áp EXEMPT.");
-        if(!"DRAFT".equals(before.get("status")))throw new ConflictException("Chỉ kích hoạt từ DRAFT.");var c=cycle(cycle);ordinary(c);s.noReview(employee,cycle);var rev=s.revision(id);LocalDate day=date(before);bounds(c,day);var e=employee(employee);basicEligibility(e,day,true);var d=definition(s.number(rev,"definition_id"));activeDefinition(d,true);var ctx=context(e,day,true);
+        if(!"DRAFT".equals(before.get("status")))throw new ConflictException("Chỉ kích hoạt từ DRAFT.");var c=cycle(cycle);ordinary(c);s.noReview(employee,cycle);var rev=s.revision(id);LocalDate day=date(before);bounds(c,day);var e=employee(employee);basicEligibility(e,day,true);var d=definition(s.number(rev,"definition_id"));activeDefinition(d,true);var ctx=context(e,day,true,id);
         if(!Objects.equals(rev.get("employee_assignment_id"),ctx.assignment().getId()) || !Objects.equals(rev.get("reviewer_id"),ctx.reviewer()))throw new ConflictException("Context đã đổi; hãy tạo revision trước khi kích hoạt.");
         KPIAssignmentRules.aggregate(total(employee,cycle,id),new BigDecimal((String)rev.get("weight_pct")));s.sql.update("update employee_kpi_assignments set status='ACTIVE' where id=?",id);s.audit("KPIAssignment",id,"ACTIVATE",before,s.header(id,false),r.reason(),actor);scope(s.live(actor),employee,day);
     }

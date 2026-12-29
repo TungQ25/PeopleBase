@@ -31,6 +31,7 @@ public class KPIFoundationService {
     private final ObjectMapper json;
     private final PerformanceCycleRepository cycles;
     private final KPIDefinitionRepository definitions;
+    private final KPICycleFinalization finalization;
 
     private AuthorizationService.Access access(Authentication actor,String permission) {
         var a=authorization.access(actor.getName());authorization.requireOrganization(a,permission);return a;
@@ -95,7 +96,7 @@ public class KPIFoundationService {
     public Map<String,Object> cycleDetail(long id,Authentication actor) {
         var a=access(actor,"kpi.view");var row=cycle(id,false);var result=new LinkedHashMap<>(row);
         result.put("version",version("KPICycle",id,row));result.put("canManage",a.hasOrganization("kpi.cycle.manage"));
-        result.put("finalizationBlockers",List.of("Chưa tích hợp nguồn xác minh đầy đủ scorecard bắt buộc từ UI-29."));return result;
+        result.put("finalizationBlockers",finalization.blockers(id));return result;
     }
     @Transactional
     public void saveCycle(Long id,Cycle request,Authentication actor) {
@@ -121,14 +122,16 @@ public class KPIFoundationService {
     }
     @Transactional
     public void transition(long id,Transition request,Authentication actor) {
-        lock(actor,"kpi.cycle.manage");var before=cycle(id,true);expected(request.version(),version("KPICycle",id,before));
+        var actorAccess=lock(actor,"kpi.cycle.manage");var before=cycle(id,true);expected(request.version(),version("KPICycle",id,before));
         var old=PerformanceCycleStatus.valueOf((String)before.get("status"));
         if(request.status().ordinal()!=old.ordinal()+1)throw new ConflictException("Chỉ được chuyển sang trạng thái kế tiếp.");
-        if(request.status()==PerformanceCycleStatus.FINALIZED)
-            throw new ConflictException("Chưa xác minh đầy đủ scorecard bắt buộc; không thể chốt kỳ.");
+        if(request.status()==PerformanceCycleStatus.FINALIZED){
+            finalization.require(id);
+            sql.update("update performance_cycles set status='FINALIZED',finalized_by_id=?,finalized_at=clock_timestamp() where id=?",actorAccess.accountId(),id);
+        }
         if(request.status()==PerformanceCycleStatus.OPEN && (before.get("assignment_deadline")==null || before.get("progress_cutoff")==null || before.get("review_deadline")==null))
             throw new ConflictException("Cần đủ ba thời hạn trước khi mở kỳ.");
-        sql.update("update performance_cycles set status=? where id=?",request.status().name(),id);
+        if(request.status()!=PerformanceCycleStatus.FINALIZED)sql.update("update performance_cycles set status=? where id=?",request.status().name(),id);
         audit("KPICycle",id,"TRANSITION",before,cycle(id,false),request.reason(),actor);live(actor,"kpi.cycle.manage");
     }
     public Map<String,Object> definitionList(String search,KPIDefinitionStatus status,int page,int size,Authentication actor) {
