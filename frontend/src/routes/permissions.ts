@@ -103,6 +103,9 @@ export function canExportPayrollReport(grants: readonly EffectiveGrant[] | undef
 
 export function canOpenRoute(grants: readonly EffectiveGrant[] | undefined, route: RouteWithPermission): boolean {
   if (!grants) return false;
+  if (route === "payroll" && grants.some(g => ["payroll.view_payment", "payroll.view_adjustment"].includes(g.permission)
+    && nonSelfScopes.includes(g.scope as typeof nonSelfScopes[number]) && !!g.source
+    && !["EMPLOYEE", "TEAM_MANAGER", "DEPARTMENT_MANAGER", "CEO"].includes(g.source))) return true;
   if (route === "schedules" && canViewPeriods(grants)) return true;
   if (route === "leaveApprovals" && !hasGrant(grants,"leave.view",nonSelfScopes)) return false;
   if (route === "reports" && canReadPayrollReport(grants)) return true;

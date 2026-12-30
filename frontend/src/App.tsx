@@ -36,7 +36,7 @@ const PersonnelChangesPage = lazy(() => import("./pages/PersonnelChangesPage").t
 const Approvals = lazy(() => import("./pages/leave-requests/Approvals"));
 const MyPayslips = lazy(() => import("./pages/payroll/MyPayslips"));
 const Reports = lazy(() => import("./pages/reports/Reports"));
-const Payroll = lazy(() => import("./pages/payroll/Payroll"));
+const Payroll = lazy(() => import("./pages/payroll-finance/PayrollWorkspace"));
 const Policies = lazy(() => import("./pages/payroll-policies/Policies"));
 const Overtime = lazy(() => import("./pages/overtime/Overtime"));
 const LeavePage = lazy(() => import("./pages/leave-requests/LeavePage"));
