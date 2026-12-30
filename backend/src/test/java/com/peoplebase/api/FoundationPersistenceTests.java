@@ -423,6 +423,29 @@ class FoundationPersistenceTests {
         assertSqlRejected("23514", "UPDATE employees SET status='INACTIVE' WHERE id=" + id);
     }
 
+    @Test
+    void rejectsOverlappingFutureAssignmentsAndAllowsAdjacentBoundary() {
+        ManagerContext context = factory.fromTransaction(session -> {
+            Department department = department(session);
+            Team team = team(session, department);
+            Position position = position(session);
+            Employee person = employee(session, code());
+            session.persist(assignment(person, department, team, position, ManagementLevel.EMPLOYEE,
+                    LocalDate.of(2030, 1, 1), LocalDate.of(2031, 1, 1)));
+            return new ManagerContext(person.getId(), department.getId(), team.getId(), position.getId());
+        });
+        assertSqlRejected("23P01", """
+                INSERT INTO employee_assignments(employee_id,department_id,team_id,position_id,
+                    management_level,effective_from,effective_to,reason,provenance)
+                VALUES (%d,%d,%d,%d,'EMPLOYEE',DATE '2030-06-01',DATE '2032-01-01','overlap','ER10_TEST')
+                """.formatted(context.employee(), context.otherDepartment(), context.team(), context.position()));
+        factory.inTransaction(session -> session.persist(assignment(
+                session.find(Employee.class, context.employee()),
+                session.find(Department.class, context.otherDepartment()),
+                session.find(Team.class, context.team()), session.find(Position.class, context.position()),
+                ManagementLevel.EMPLOYEE, LocalDate.of(2031, 1, 1), LocalDate.of(2032, 1, 1))));
+    }
+
     private static Employee employee(EntityManager em, String code) {
         Employee person = audited(new Employee());
         person.setEmployeeCode(code);
