@@ -27,10 +27,10 @@ test("KPI Foundation requires its own ORGANIZATION read grant and never borrows 
   for(const scope of ["SELF","TEAM","DEPARTMENT"])assert.equal(canOpenRoute([grant("kpi.view",scope)],"kpiFoundation"),false);
   assert.equal(canOpenRoute([grant("kpi.assign","ORGANIZATION")],"kpiFoundation"),false);
 });
-test("UI28 UI29 and SELF UI10 are bound while Bonus remains unopened",()=>{
+test("UI28 UI29 UI30 and SELF UI10 use their current navigation bindings",()=>{
   assert.equal(navigationItems.find(x=>x.id==="kpi-cycles").uiId,"UI-28");
   assert.equal(navigationItems.find(x=>x.id==="kpi-cycles").availability,"implemented");
   assert.equal(navigationItems.find(x=>x.id==="kpi-reviews").uiId,"UI-29");
   assert.equal(navigationItems.find(x=>x.id==="my-performance").uiId,"UI-10");
-  assert.notEqual(navigationItems.find(x=>x.id==="kpi-bonus").availability,"implemented");
+  assert.equal(navigationItems.find(x=>x.id==="kpi-bonus").uiId,"UI-30");
 });

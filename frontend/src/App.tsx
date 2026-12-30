@@ -26,6 +26,7 @@ import { NotFoundPage } from "./pages/NotFoundPage";
 const MyTasksPage = lazy(() => import("./pages/my-tasks/MyTasks"));
 const KPIFoundationPage = lazy(() => import("./pages/kpi-foundation/KPIFoundationPage"));
 const KPIAssignmentPage = lazy(() => import("./pages/kpi-assignment/KPIAssignmentPage"));
+const KPIBonusPage = lazy(() => import("./pages/kpi-bonus/KPIBonusPage"));
 const MyPerformancePage = lazy(() => import("./pages/my-performance/MyPerformancePage"));
 const ResignationPage = lazy(() => import("./pages/ResignationPage"));
 const ContractsPage = lazy(() => import("./pages/ContractsPage"));
@@ -145,6 +146,7 @@ function App() {
             </NavigationRoute>} />
             <Route path="kpi-cycles" element={<NavigationRoute id="kpi-cycles"><Suspense fallback={<LoadingState />}><KPIFoundationPage /></Suspense></NavigationRoute>} />
             <Route path="kpi-reviews" element={<NavigationRoute id="kpi-reviews"><Suspense fallback={<LoadingState />}><KPIAssignmentPage /></Suspense></NavigationRoute>} />
+            <Route path="kpi-bonus" element={<NavigationRoute id="kpi-bonus"><Suspense fallback={<LoadingState />}><KPIBonusPage /></Suspense></NavigationRoute>} />
             <Route path="my-performance" element={<NavigationRoute id="my-performance"><Suspense fallback={<LoadingState />}><MyPerformancePage /></Suspense></NavigationRoute>} />
             {["my-resignation", "resignations"].map(id =>
               <Route key={id} path={id + "/:id?"} element={<NavigationRoute id={id}>

@@ -10,7 +10,7 @@ import java.time.LocalDateTime;
 import java.util.Map;
 
 /** Render dependency failures without a servlet /error redispatch changing their status to 401. */
-@RestControllerAdvice(assignableTypes={KPIReviewController.class,KPIAssignmentController.class,KPIMyPerformanceController.class,KPIFoundationController.class})
+@RestControllerAdvice(assignableTypes={KPIReviewController.class,KPIAssignmentController.class,KPIMyPerformanceController.class,KPIFoundationController.class,KPIBonusController.class,KPIBonusPolicyController.class})
 public class KPIExceptionHandler {
     @ExceptionHandler(ResponseStatusException.class)
     ResponseEntity<ApiError> dependency(ResponseStatusException failure,HttpServletRequest request){

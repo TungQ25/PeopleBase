@@ -22,10 +22,6 @@ export interface NavigationSection { id: string; label: string; items: (Navigati
 
 const ready = (id: string, uiId: string, label: string, to: string, icon: IconName, route: RouteWithPermission): NavigationItem =>
   ({ id, uiId, label, to, icon, route, bindingStatus: "VERIFIED", availability: "implemented" });
-const pending = (id: string, uiId: string | null, label: string, to: string, icon: IconName, route: RouteWithPermission,
-  bindingStatus: "VERIFIED" | "PREVIEW" = "VERIFIED", eligibility?: keyof NavigationContext): NavigationItem =>
-  ({ id, uiId, label, to, icon, route, bindingStatus, availability: "unimplemented", eligibility });
-
 /** Preview aliases only expose a placeholder. Vite production builds cannot enable them. */
 export const developmentNavigationPreview = import.meta.env?.DEV === true && import.meta.env?.VITE_NAVIGATION_PREVIEW === "true";
 
@@ -76,7 +72,7 @@ export const navigationCatalog: readonly NavigationSection[] = [
     { id: "kpi", label: vi.navigation.kpiManagement, icon: "positions", children: [
       ready("kpi-cycles", "UI-28", "Kỳ và tiêu chí KPI", "/kpi-cycles", "calendar", "kpiFoundation"),
       ready("kpi-reviews", "UI-29", "Giao và đánh giá KPI", "/kpi-reviews", "target", "kpi"),
-      pending("kpi-bonus", null, "Quản lý thưởng KPI", "/kpi-bonus", "wallet", "kpiBonus", "PREVIEW"),
+      ready("kpi-bonus", "UI-30", "Quản lý thưởng KPI", "/kpi-bonus", "wallet", "kpiBonus"),
     ] },
     { id: "payroll", label: vi.navigation.payroll, icon: "wallet", children: [
       ready("payroll-policies", "UI-31", "Chính sách lương và phúc lợi", "/payroll-policies", "wallet", "payrollPolicies"),
