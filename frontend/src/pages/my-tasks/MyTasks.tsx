@@ -2,7 +2,9 @@ import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { EmptyState, PageHeader, Pagination, TableScroll } from "../../components/Common";
 import { useAuth } from "../../context/AuthContext";
-import { canOpenPersonnelTasks, workTaskKinds } from "../../routes/permissions";
+import { canOpenPersonnelTasks, canReadLifecycleTasks, workTaskKinds } from "../../routes/permissions";
+import { LifecycleInbox } from "../lifecycle-tasks/LifecycleTasks";
+import { lifecycleSource } from "../lifecycle-tasks/model";
 import { formatNumber } from "../../utils/format";
 import { timestamp } from "../../utils/localDateTime";
 import { MyTasksPage as PersonnelInbox } from "../PersonnelChangesPage";
@@ -24,13 +26,16 @@ export default function MyTasks() {
   const [params] = useSearchParams();
   const kinds = workTaskKinds(account?.grants);
   const personnel = canOpenPersonnelTasks(account?.grants);
-  const work = kinds.length > 0 && (!personnel || params.get("source") === "work");
+  const lifecycle = canReadLifecycleTasks(account?.grants, true) || canReadLifecycleTasks(account?.grants, false);
+  const source = lifecycleSource(params.get("source"), personnel, kinds.length > 0, lifecycle);
+  const work = source === "work";
   return <>
-    {kinds.length > 0 && personnel && <nav className="page-tabs work-task-switch" aria-label="Nguồn công việc">
-      <Link to="/my-tasks" aria-current={!work ? "page" : undefined}>Biến động nhân sự</Link>
-      <Link to="/my-tasks?source=work" aria-current={work ? "page" : undefined}>Công, phép và tăng ca</Link>
+    {Number(personnel) + Number(kinds.length > 0) + Number(lifecycle) > 1 && <nav className="page-tabs work-task-switch" aria-label="Nguồn công việc">
+      {personnel && <Link to="/my-tasks" aria-current={source === "personnel" ? "page" : undefined}>Biến động nhân sự</Link>}
+      {kinds.length > 0 && <Link to="/my-tasks?source=work" aria-current={work ? "page" : undefined}>Công, phép và tăng ca</Link>}
+      {lifecycle && <Link to="/my-tasks?source=lifecycle" aria-current={source === "lifecycle" ? "page" : undefined}>Tiếp nhận và bàn giao</Link>}
     </nav>}
-    {work ? <WorkInbox key={JSON.stringify([account?.accountId,account?.grants])} kinds={kinds} /> : <PersonnelInbox />}
+    {source === "lifecycle" ? <LifecycleInbox /> : work ? <WorkInbox key={JSON.stringify([account?.accountId,account?.grants])} kinds={kinds} /> : <PersonnelInbox />}
   </>;
 }
 

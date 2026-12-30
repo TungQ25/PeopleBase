@@ -8,6 +8,7 @@ import { Alert, Modal, EmptyState, LoadingState, PageHeader, StatusBadge } from 
 import { formatDate as date, formatDateTime as time, formatNumber } from "../utils/format";
 import "./PersonnelChanges.css";
 import "./ResignationPage.css";
+import { LifecycleCasePanel } from "./lifecycle-tasks/LifecycleTasks";
 
 const states:Record<State,string>={
   DRAFT:"Bản nháp",PENDING:"Chờ duyệt",APPROVED:"Đã duyệt",COMPLETED:"Hoàn tất",CANCELLED:"Đã hủy",REJECTED:"Từ chối",
@@ -279,9 +280,10 @@ function RequestDetail({path,base}:{path:string;base:string}) {
         <p>{completion.reconciledAt?"Đã ghi nhận đối soát.":"Chưa có xác nhận hoàn tất đối soát."}</p>
         {history.issues.map((item,i)=><p key={i}>{item.resolvedAt?"Đã xử lý":item.blocking?"Đang chặn":"Đang mở"} · {time(item.createdAt)}
           <small>{problems[item.code]??"Cần kiểm tra hồ sơ"} {item.resolvedAt&&time(item.resolvedAt)}</small></p>)}
-        <p>Chưa có quy trình xác nhận bàn giao công việc và tài sản trên hệ thống. Trạng thái đơn không xác nhận quyết toán lương.</p>
+        <p>Checklist bàn giao độc lập với việc áp dụng nghỉ việc và hoàn tất đối soát. Trạng thái đơn không xác nhận quyết toán lương.</p>
       </section>
     </div>
+    {base === "/resignations" && <LifecycleCasePanel employeeId={String(person.employeeId)} kind="OFFBOARDING" resignationId={String(entry.id)} />}
   </>;
 }
 

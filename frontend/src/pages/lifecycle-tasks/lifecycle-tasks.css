@@ -1,0 +1,22 @@
+.lifecycle-panel { margin-top: 1.5rem; }
+.lifecycle-actions, .lifecycle-filters { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; margin-block: 1rem; }
+.lifecycle-filters label { display: grid; gap: .4rem; min-width: 10rem; flex: 1; }
+.lifecycle-panel small, .lifecycle-page small { display: block; font-weight: 400; }
+.lifecycle-result, .lifecycle-preview li { overflow-wrap: anywhere; white-space: pre-wrap; }
+.lifecycle-preview { margin-top: 1rem; }
+.lifecycle-inbox-layout { display: grid; grid-template-columns: minmax(0, 2fr) minmax(16rem, 1fr); gap: 1.5rem; align-items: start; }
+.lifecycle-inbox-layout .lifecycle-preview { margin-top: 0; }
+.lifecycle-preview li { margin-block: .75rem; }
+.lifecycle-form { min-width: 0; }
+.lifecycle-form label { display: grid; gap: .4rem; min-width: 0; overflow-wrap: anywhere; }
+.lifecycle-form input:not([type="checkbox"]), .lifecycle-form textarea, .lifecycle-form select { width: 100%; min-width: 0; max-width: 100%; }
+.lifecycle-form .checkbox-field { display: flex; align-items: flex-start; }
+.lifecycle-form .checkbox-field input { width: 18px; height: 18px; min-height: 18px; flex: 0 0 18px; }
+.lifecycle-page .stats-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1rem; }
+.lifecycle-page .stat-card { display: grid; gap: .5rem; }
+@media (max-width: 720px) {
+  .lifecycle-inbox-layout { grid-template-columns: minmax(0, 1fr); }
+  .lifecycle-page .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .lifecycle-actions .button { flex: 1 1 auto; }
+  .lifecycle-filters label { min-width: 100%; }
+}

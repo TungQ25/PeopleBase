@@ -89,6 +89,11 @@ export function canOpenPersonnelTasks(grants: readonly EffectiveGrant[] | undefi
     routePermissions.tasks.some(({ permission, scopes }) => hasGrant(grants, permission, scopes));
 }
 
+export function canReadLifecycleTasks(grants: readonly EffectiveGrant[] | undefined, own: boolean): boolean {
+  if (own) return hasGrant(grants, "lifecycle_task.view_self", ["SELF"]);
+  return ["lifecycle_task.view", "lifecycle.view", "employee.view"].every(p => hasGrant(grants, p, nonSelfScopes));
+}
+
 export function canReadPayrollReport(grants: readonly EffectiveGrant[] | undefined) {
   return ["payroll.view", "payroll.view_report", "payroll.view_payslip"].every(p => hasGrant(grants, p, nonSelfScopes));
 }
@@ -112,7 +117,8 @@ export function canOpenRoute(grants: readonly EffectiveGrant[] | undefined, rout
   if (route === "payrollPolicies" && canViewPayrollHistory(grants)) return true;
   if (route === "overview") return true;
   const requirements: readonly RequiredGrant[] = routePermissions[route];
-  if (route === "tasks") return workTaskKinds(grants).length > 0 || canOpenPersonnelTasks(grants);
+  if (route === "tasks") return workTaskKinds(grants).length > 0 || canOpenPersonnelTasks(grants)
+    || canReadLifecycleTasks(grants, true) || canReadLifecycleTasks(grants, false);
   if (route === "temporaryInactive" && canOpenRoute(grants,"personnelChanges")) return true;
   if (route === "personnelChanges") return requirements.every(({permission, scopes}) => hasGrant(grants, permission, scopes));
   return requirements?.some(({ permission, scopes }) => hasGrant(grants, permission, scopes)) ?? false;

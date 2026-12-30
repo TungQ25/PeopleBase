@@ -1,5 +1,12 @@
 // Catalog codes remain visible and searchable. Unknown entries retain the server label.
 const permissions = new Map(Object.entries({
+  "lifecycle_task.view": "Xem nhiệm vụ tiếp nhận và bàn giao trong phạm vi quản lý",
+  "lifecycle_task.view_self": "Xem nhiệm vụ tiếp nhận và bàn giao được giao cho mình",
+  "lifecycle_task.manage": "Quản lý checklist và giao nhiệm vụ tiếp nhận, bàn giao",
+  "lifecycle_task.progress_self": "Thực hiện nhiệm vụ tiếp nhận và bàn giao được giao",
+  "lifecycle_task.verify": "Xác minh độc lập kết quả nhiệm vụ tiếp nhận, bàn giao",
+  "lifecycle_task.waive": "Miễn độc lập nhiệm vụ tiếp nhận và bàn giao",
+  "lifecycle_task.cancel": "Hủy nhiệm vụ tiếp nhận và bàn giao chưa hoàn thành",
   "account.disable": "Vô hiệu hóa tài khoản",
   "account.lock": "Khóa tài khoản",
   "account.manage_protected": "Quản lý tài khoản được bảo vệ",
