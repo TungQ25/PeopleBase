@@ -8,7 +8,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
-@RestControllerAdvice(assignableTypes=FinanceController.class)
+@RestControllerAdvice(assignableTypes={FinanceController.class,FinanceReportController.class})
 class FinanceExceptionHandler {
     @ExceptionHandler({org.springframework.orm.jpa.JpaSystemException.class,org.springframework.transaction.TransactionSystemException.class})
     ResponseEntity<ApiError> transaction(RuntimeException failure,HttpServletRequest request){

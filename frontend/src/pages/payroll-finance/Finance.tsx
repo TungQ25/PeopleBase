@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { parseFinanceReportSource, matchesFinanceReportSource, type ReportSource } from "../reports/financeReportModel";
 import { Alert, EmptyState, PageHeader, TableScroll } from "../../components/Common";
 import { useAuth } from "../../context/AuthContext";
 import { useData } from "../my-attendance/data";
@@ -17,9 +19,14 @@ export default function Finance() {
     </nav>{tab === "payments" ? <Payments /> : <Adjustments />}</div>;
 }
 function Payments() {
+  const [params] = useSearchParams(); const navigate = useNavigate();
+  const source = parseFinanceReportSource(params);
   const [revision, refresh] = useState(0), [selected, choose] = useState<Slip>();
   const [search, find] = useState("");
-  const { data, state } = useData<Slip[]>(url + "/payslips", revision);
+  const { data, state } = useData<Slip[]>(source === undefined ? url + "/payslips" : null, revision);
+  if (source === null) return <Alert>Liên kết báo cáo không hợp lệ. Vui lòng mở lại từ báo cáo Tài chính.</Alert>;
+  if (source) return <DetailView key={JSON.stringify(source)} id={source.payslipId} expected={source}
+    back={() => navigate(`/reports?financePeriodId=${encodeURIComponent(source.periodId)}`)} />;
   if (selected) return <DetailView key={selected.id} id={selected.id} back={() => { choose(undefined); refresh(n => n + 1); }} />;
   const rows = data?.filter(r => [r.employee_name, r.employee_code, r.period_code].join(" ").toLocaleLowerCase("vi-VN").includes(search.toLocaleLowerCase("vi-VN")));
   return <><div className="pf-tools"><label>Tìm nhân viên hoặc kỳ lương<input type="search" value={search} onChange={e => find(e.target.value)} /></label>
@@ -39,17 +46,21 @@ function cell(row: Row, column: string) {
 function Records({ title, rows, columns, action }: { title: string; rows: Row[]; columns: string[]; action?: (row: Row) => React.ReactNode }) {
   return <section className="panel"><h2>{title}</h2>{!rows.length ? <p>Chưa có bản ghi.</p> : <TableScroll label={title}><table><thead><tr>{columns.map(c => <th key={c}>{fields[c] ?? c}</th>)}{action && <th>Thao tác</th>}</tr></thead><tbody>{rows.map((r, i) => <tr key={String(r.id ?? i)}>{columns.map(c => <td key={c}>{cell(r, c)}</td>)}{action && <td>{action(r)}</td>}</tr>)}</tbody></table></TableScroll>}</section>;
 }
-function DetailView({ id, back }: { id: string; back: () => void }) {
+function DetailView({ id, back, expected }: { id: string; back: () => void; expected?: ReportSource }) {
   const [revision, refresh] = useState(0), [command, open] = useState<{ action: string; row?: Row }>(), [notice, show] = useState("");
-  const { data: d, state } = useData<Detail>(`${url}/payslips/${id}`, revision);
+  const { data: received, state } = useData<Detail>(`${url}/payslips/${id}`, revision);
+  const mismatch = expected && received && !matchesFinanceReportSource(expected, received);
+  const d = mismatch ? undefined : received;
   const ready = d && d.dependencies.source && d.dependencies.evidence && d.dependencies.operational;
-  const permitted = (action: string) => d?.allowedActions.includes(action);
+  const permitted = (action: string) => !expected && d?.allowedActions.includes(action);
   return <><div className="pf-tools"><button className="button button-secondary" onClick={back}>Danh sách thanh toán</button><button className="button button-secondary" onClick={() => refresh(n => n + 1)}>Tải lại</button></div>{state}{notice && <Alert type="success">{notice}</Alert>}
-    {d && <><h2>{String(d.employee_name)} · {String(d.period_code)}</h2><dl className="pf-cards"><div className="panel"><dt>Thực nhận đã duyệt</dt><dd>{money(d.net_amount)}</dd></div><div className="panel"><dt>Còn phải trả</dt><dd>{money(d.outstanding?.outstanding_amount)}</dd></div><div className="panel"><dt>Hạn gốc</dt><dd>{String(d.original_due_date)}</dd></div><div className="panel"><dt>Trạng thái</dt><dd>{label(d.outstanding?.settlement_status)}</dd></div></dl>
+    {mismatch && <Alert>Nguồn hoặc phiên bản đã thay đổi so với báo cáo. Vui lòng quay lại báo cáo và tra cứu lại.</Alert>}
+    {expected && d && <p>Chi tiết chỉ đọc từ đúng kỳ và phiên bản của báo cáo.</p>}
+    {d && <><h2>{String(d.employee_name)} · {String(d.period_code)}</h2>{!expected && <dl className="pf-cards"><div className="panel"><dt>Thực nhận đã duyệt</dt><dd>{money(d.net_amount)}</dd></div><div className="panel"><dt>Còn phải trả</dt><dd>{money(d.outstanding?.outstanding_amount)}</dd></div><div className="panel"><dt>Hạn gốc</dt><dd>{String(d.original_due_date)}</dd></div><div className="panel"><dt>Trạng thái</dt><dd>{label(d.outstanding?.settlement_status)}</dd></div></dl>}
       <p>Ngày nghiệp vụ {d.businessDate} · {d.timezone}. Chỉ giao dịch thành công đã đối soát mới giảm công nợ.</p>
       {!ready && <Alert type="info">Dịch vụ xác minh chưa sẵn sàng. Các thao tác cần chứng cứ được giữ đóng.</Alert>}
       <div className="pf-tools">{[["INSTRUCTION", "Lập chỉ dẫn"], ["PAYMENT", "Ghi giao dịch"], ["EXCEPTION", "Đề xuất ngoại lệ"], ["DELIVER", "Cung cấp phiếu bảo mật"]].map(([a, title]) => permitted(a) && <button key={a} className="button button-primary" disabled={!ready || a === "DELIVER" && !d.dependencies.delivery} onClick={() => open({ action: a })}>{title}</button>)}
-        <CloseReadiness period={String(d.period_id)} /></div>
+        {!expected && <CloseReadiness period={String(d.period_id)} />}</div>
       <Records title="Chỉ dẫn thanh toán" rows={d.instructions} columns={["version_no", "method", "reason"]} />
       <Records title="Giao dịch thực tế" rows={d.payments} columns={["method", "status", "amount", "payment_date", "reference"]} action={r => <div className="pf-tools">
         {["SUCCESS", "REVERSED"].includes(String(r.status)) && permitted("RECONCILE") && <button className="text-button" disabled={!ready} onClick={() => open({ action: "RECONCILE", row: r })}>Đối soát</button>}
@@ -57,7 +68,7 @@ function DetailView({ id, back }: { id: string; back: () => void }) {
         {["PENDING", "FAILED"].includes(String(r.status)) && permitted("PAYMENT") && <button className="text-button" disabled={!ready} onClick={() => open({ action: "PAYMENT", row: r })}>{r.status === "FAILED" ? "Ghi lần thử lại" : "Ghi kết quả"}</button>}
       </div>} />
       <Records title="Sổ đối soát" rows={d.ledger} columns={["entry_no", "balance_before", "balance_after", "recorded_at"]} />
-      <Records title="Ngoại lệ đóng kỳ" rows={d.exceptions as unknown as Row[]} columns={["version_no", "outstanding_amount", "supplementary_expected_date", "decisionState"]} action={r => (d.exceptions.find(e => e.id === r.id)?.allowedDecisions ?? []).map(a => <button key={a} className="text-button" disabled={a === "APPROVE" && !ready} onClick={() => open({ action: "EXCEPTION_" + a, row: r })}>{a === "APPROVE" ? "Duyệt" : "Từ chối"}</button>)} />
+      <Records title="Ngoại lệ đóng kỳ" rows={d.exceptions as unknown as Row[]} columns={["version_no", "outstanding_amount", "supplementary_expected_date", "decisionState"]} action={expected ? undefined : r => (d.exceptions.find(e => e.id === r.id)?.allowedDecisions ?? []).map(a => <button key={a} className="text-button" disabled={a === "APPROVE" && !ready} onClick={() => open({ action: "EXCEPTION_" + a, row: r })}>{a === "APPROVE" ? "Duyệt" : "Từ chối"}</button>)} />
       {permitted("DELIVER") && <DeliveryHistory id={id} revision={revision} receipt={r => open({ action: "DELIVERY_RECEIPT", row: r })} />}
       {command && <Command detail={d} {...command} close={() => open(undefined)} done={() => { open(undefined); show("Đã ghi nhận. Dữ liệu đã được tải lại."); refresh(n => n + 1); }} />}
     </>}</>;

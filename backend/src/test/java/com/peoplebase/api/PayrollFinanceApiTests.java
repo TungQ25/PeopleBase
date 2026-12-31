@@ -122,11 +122,124 @@ class PayrollFinanceApiTests extends ApiTestSupport {
         assertThat(jdbc.queryForObject("select count(*) from payroll_finance_receipts where handover_id=?",Long.class,handover)).isEqualTo(1);
         assertThat(jdbc.queryForObject("select count(*) from payroll_finance_adjustment_links where handover_id=?",Long.class,handover)).isEqualTo(1);
     }
+    void reportGrants(){jdbc.update("insert into role_permissions(role_id,permission_id) select 970,id from permissions where code in ('payroll.view_report','payroll.view') on conflict do nothing");}
+    String reportPath(){return "/api/reports/finance/payments?periodId="+period;}
+    @Test void financeReportRequiresEveryReadGrantAndNeverBorrowsSelfScope()throws Exception{
+        call(get(reportPath()),token(101),null,403);reportGrants();
+        for(String permission:List.of("payroll.view_payment","payroll.view_report","payroll.view","payroll.view_payslip")){
+            jdbc.update("delete from role_permissions where role_id=970 and permission_id=(select id from permissions where code=?)",permission);
+            try{call(get(reportPath()),token(101),null,403);}
+            finally{jdbc.update("insert into role_permissions(role_id,permission_id) select 970,id from permissions where code=? on conflict do nothing",permission);}
+        }
+        jdbc.update("update roles set default_scope='SELF' where id=970");
+        call(get(reportPath()),token(101),null,403);
+    }
+    @Test void financeReportFiltersProtectedRowsBeforeCountMoneyAndPagination()throws Exception{
+        reportGrants();var report=call(get(reportPath()+"&size=1"),token(101),null,200);
+        assertThat(report.required("total").asLong()).isEqualTo(1);
+        assertThat(report.required("items")).hasSize(1);
+        var row=report.required("items").get(0);
+        assertThat(row.required("payslipId").asString()).isEqualTo(Long.toString(slip));
+        assertThat(report.required("totals").required("outstanding").required("amount").asString()).isEqualTo("100");
+        assertThat(row.required("runId").asString()).isNotBlank();
+        assertThat(row.required("snapshotVersion").asString()).isEqualTo("1");
+        assertThat(row.toString()).doesNotContain("destination_asset_id","recipientLabel","evidence_asset_id","reference");
+        var empty=call(get(reportPath()+"&page=1&size=1"),token(101),null,200);
+        assertThat(empty.required("items")).isEmpty();assertThat(empty.required("total").asLong()).isEqualTo(1);
+        jdbc.update("insert into role_permissions(role_id,permission_id) select 970,id from permissions where code='payroll.view_protected'");
+        assertThat(call(get(reportPath()),token(101),null,200).required("total").asLong()).isEqualTo(2);
+    }
+    @Test void financeReportSeparatesAttemptsFromReconciledEffectAndLinkedReversal()throws Exception{
+        reportGrants();long instruction=cash();
+        long payment=call(post(path()+"/payments"),token(101),payment(instruction,"SUCCESS",60,"report-success-"+slip),200).required("recordIds").get(0).asLong();
+        var facts=call(get(reportPath()),token(101),null,200).required("totals");
+        assertThat(facts.required("attempts").required("SUCCESS").asLong()).isEqualTo(1);
+        assertThat(facts.required("unreconciledSuccesses").asLong()).isEqualTo(1);
+        assertThat(facts.required("reconciledIncoming").asString()).isEqualTo("0");
+        assertThat(facts.required("outstanding").required("amount").asString()).isEqualTo("100");
+        var reconcile=request(version(),"report-reconcile-"+slip);reconcile.put("evidenceAssetId","601");
+        call(post("/api/payroll-finance/payments/"+payment+"/reconciliations"),token(103),reconcile,200);
+        var reverse=request(version(),"report-reverse-"+slip);reverse.put("paymentDate",LocalDate.now(ZoneOffset.UTC).toString());reverse.put("reference","report-reversal");reverse.put("evidenceAssetId","601");
+        long reversal=call(post("/api/payroll-finance/payments/"+payment+"/reversals"),token(103),reverse,200).required("recordIds").get(0).asLong();
+        reconcile=request(version(),"report-reconcile-reversal-"+slip);reconcile.put("evidenceAssetId","601");
+        call(post("/api/payroll-finance/payments/"+reversal+"/reconciliations"),token(103),reconcile,200);
+        facts=call(get(reportPath()),token(101),null,200).required("totals");
+        assertThat(facts.required("reconciledIncoming").asString()).isEqualTo("60");
+        assertThat(facts.required("reconciledReversals").asString()).isEqualTo("60");
+        assertThat(facts.required("reconciliations").required("SUCCESS").asLong()).isEqualTo(1);
+        assertThat(facts.required("reconciliations").required("REVERSED").asLong()).isEqualTo(1);
+        assertThat(facts.required("instructionRevisions").asLong()).isEqualTo(1);
+        assertThat(facts.required("outstanding").required("amount").asString()).isEqualTo("100");
+    }
+    @Test void financeReportUnavailableSourceAndInvalidFiltersCannotChangeNativeFacts()throws Exception{
+        reportGrants();long logs=jdbc.queryForObject("select count(*) from audit_logs",Long.class);
+        adapters.available=false;call(get(reportPath()),token(101),null,503);adapters.available=true;
+        call(get(reportPath()+"&size=0"),token(101),null,400);
+        call(get(reportPath()+"&size=101"),token(101),null,400);
+        call(get(reportPath()+"&page=-1"),token(101),null,400);
+        var empty=call(get("/api/reports/finance/payments?periodId=9223372036854775807"),token(101),null,200);
+        assertThat(empty.required("items")).isEmpty();assertThat(empty.required("total").asLong()).isZero();
+        assertThat(jdbc.queryForObject("select count(*) from audit_logs",Long.class)).isEqualTo(logs);
+    }
+    @Test void financeReportRechecksGrantRevokedWhileCanonicalReadIsPaused()throws Exception{
+        reportGrants();adapters.selectedRead=new java.util.concurrent.CountDownLatch(1);adapters.selectedContinue=new java.util.concurrent.CountDownLatch(1);
+        var pool=java.util.concurrent.Executors.newSingleThreadExecutor();String token=token(101);
+        var request=pool.submit(()->mvc.perform(get(reportPath()).header("Authorization","Bearer "+token)).andReturn().getResponse());
+        try{
+            assertThat(adapters.selectedRead.await(10,java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            assertThatThrownBy(()->jdbc.queryForList("select id from user_accounts where account_type='SYSTEM_OWNER' for update nowait"))
+                .satisfies(failure->{
+                    Throwable cause=failure;while(cause.getCause()!=null)cause=cause.getCause();
+                    assertThat(cause).isInstanceOf(java.sql.SQLException.class);
+                    assertThat(((java.sql.SQLException)cause).getSQLState()).isEqualTo("55P03");
+                });
+            jdbc.update("delete from role_permissions where role_id=970 and permission_id=(select id from permissions where code='payroll.view_report')");
+            adapters.selectedContinue.countDown();
+            var denied=request.get(10,java.util.concurrent.TimeUnit.SECONDS);assertThat(denied.getStatus()).isEqualTo(403);
+            assertThat(denied.getContentAsString()).doesNotContain("employeeName","outstanding","payslipId");
+        }finally{adapters.selectedContinue.countDown();pool.shutdownNow();reportGrants();}
+    }
+    @Test void adjustmentReportPreservesNativeStatusAndLineageWithoutFreshCalculationOrPosting()throws Exception{
+        reportGrants();long handover=adjustmentHandover(111);
+        long id=call(post("/api/payroll-finance/adjustments"),token(101),adjustmentDraft(handover,UUID.randomUUID().toString()),200).required("recordIds").get(0).asLong();
+        var nativeRow=jdbc.queryForMap("select origin_period_id,target_period_id from payroll_adjustments where id=?",id);
+        String report="/api/reports/finance/adjustments?periodId="+nativeRow.get("origin_period_id")+"&basis=ORIGIN";
+        adapters.available=false;
+        var read=call(get(report),token(101),null,200);var row=read.required("items").valueStream().filter(v->v.required("id").asString().equals(Long.toString(id))).findFirst().orElseThrow();
+        assertThat(row.required("status").asString()).isEqualTo("DRAFT");assertThat(row.required("signedAmount").asString()).isEqualTo("20");
+        assertThat(row.required("handoverId").asString()).isEqualTo(Long.toString(handover));assertThat(row.required("sourceFingerprint").asString()).hasSize(64);
+        adapters.available=true;var submit=request(version(),UUID.randomUUID().toString());submit.put("action","SUBMIT");
+        call(post("/api/payroll-finance/adjustments/"+id+"/decision"),token(101),submit,200);
+        var approve=request(version(),UUID.randomUUID().toString());approve.put("action","APPROVE");
+        call(post("/api/payroll-finance/adjustments/"+id+"/decision"),token(103),approve,200);
+        String before=jdbc.queryForObject("select to_jsonb(a)::text from payroll_adjustments a where id=?",String.class,id);
+        read=call(get(report),token(101),null,200);
+        row=read.required("items").valueStream().filter(v->v.required("id").asString().equals(Long.toString(id))).findFirst().orElseThrow();
+        assertThat(row.required("status").asString()).isEqualTo("APPROVED");assertThat(row.has("postedAmount")).isFalse();
+        assertThat(jdbc.queryForObject("select to_jsonb(a)::text from payroll_adjustments a where id=?",String.class,id)).isEqualTo(before);
+        var target=call(get("/api/reports/finance/adjustments?periodId="+nativeRow.get("target_period_id")+"&basis=TARGET"),token(101),null,200);
+        assertThat(target.required("items").valueStream().filter(v->v.required("id").asString().equals(Long.toString(id))).count()).isEqualTo(1);
+    }
+    @Test void adjustmentReportChecksBothPeriodScopesBeforeCountsAndRejectsMissingAction()throws Exception{
+        reportGrants();long handover=adjustmentHandover(112);
+        long id=call(post("/api/payroll-finance/adjustments"),token(101),adjustmentDraft(handover,UUID.randomUUID().toString()),200).required("recordIds").get(0).asLong();
+        long origin=jdbc.queryForObject("select origin_period_id from payroll_adjustments where id=?",Long.class,id);
+        String path="/api/reports/finance/adjustments?periodId="+origin+"&basis=ORIGIN";
+        jdbc.update("delete from role_permissions where role_id=970 and permission_id=(select id from permissions where code='payroll.view_adjustment')");
+        call(get(path),token(101),null,403);
+        jdbc.update("insert into role_permissions(role_id,permission_id) select 970,id from permissions where code='payroll.view_adjustment'");
+        jdbc.update("update roles set default_scope='TEAM' where id=970");
+        var scoped=call(get(path),token(101),null,200);
+        assertThat(scoped.required("items").valueStream().noneMatch(v->v.required("id").asString().equals(Long.toString(id)))).isTrue();
+        assertThat(scoped.required("items").valueStream().allMatch(v->v.required("employeeId").asString().equals("102"))).isTrue();
+        call(get("/api/reports/finance/adjustments?periodId="+origin+"&basis=BOTH"),token(101),null,400);
+    }
     @BeforeEach void fixture(){
         adapters.reset();
         new FinanceAdjustmentFixture(jdbc,transactions).prepare();
         new TransactionTemplate(transactions).executeWithoutResult(tx->{
             jdbc.update("insert into roles(id,code,name,default_scope) values(970,'FINANCE_TEST_ORG','Isolated Finance test','ORGANIZATION') on conflict(id) do nothing");
+            jdbc.update("delete from role_permissions where role_id=970 and permission_id in(select id from permissions where code in ('payroll.view_report','payroll.view'))");
             jdbc.update("update roles set default_scope='ORGANIZATION' where id=970");
             jdbc.update("insert into role_permissions(role_id,permission_id) select 970,id from permissions where code in ('payroll.view_payment','payroll.pay','payroll.reconcile_payment','payroll.reverse_payment','payroll.create_close_exception','payroll.approve_close_exception','payroll.view_adjustment','payroll.adjust','payroll.approve_adjustment','payroll.deliver_payslip','payroll.close_period','payroll.view_payslip') on conflict do nothing");
             jdbc.update("delete from role_permissions where role_id=970 and permission_id in(select id from permissions where code in ('payroll.view_protected','payroll.update_protected'))");

@@ -137,6 +137,43 @@ class FinanceAdjustmentService {
         }
         var live=access.live(authentication);for(var b:visible)scopes(live,b,date,null,false);time.recheck(date);return List.copyOf(results);
     }
+    private static final List<String> REPORT_READ=List.of(FinanceAccess.ADJ_VIEW,"payroll.view_report","payroll.view","payroll.view_payslip");
+    private void reportRights(com.peoplebase.api.auth.service.AuthorizationService.Access actor,Map<String,Object> row,FinanceBusinessTime.Context date){
+        var days=new TreeSet<>(access.dates(store.period(store.number(row,"origin_period_id"),false),date.date()));
+        days.addAll(access.dates(store.period(store.number(row,"target_period_id"),false),date.date()));
+        for(String permission:REPORT_READ) access.grant(actor,permission,store.number(row,"employee_id"),days,false);
+    }
+    private List<Map<String,Object>> reportPopulation(long period,FinanceAdjustmentReport.Basis basis,
+            com.peoplebase.api.auth.service.AuthorizationService.Access actor,FinanceBusinessTime.Context date){
+        var visible=new ArrayList<Map<String,Object>>();
+        String column=basis==FinanceAdjustmentReport.Basis.ORIGIN?"origin_period_id":"target_period_id";
+        for(var row:store.rows("select a.* from payroll_adjustments a join payroll_finance_adjustment_links l on l.adjustment_id=a.id where a."+column+"=? order by a.id desc",period))
+            try{reportRights(actor,row,date);visible.add(row);}catch(AccessDeniedException denied){/* Before parsing private handover content or counting. */}
+        return visible;
+    }
+    public FinanceAdjustmentReport report(long period,FinanceAdjustmentReport.Basis basis,int page,int size,Authentication authentication){
+        var actor=access.live(authentication);for(String permission:REPORT_READ)access.require(actor,permission);
+        if(period<1||basis==null||page<0||size<1||size>100)throw new BusinessRuleException("Bộ lọc báo cáo không hợp lệ.");
+        var date=time.begin();var source=reportPopulation(period,basis,actor,date);
+        var rows=new ArrayList<FinanceAdjustmentReport.Row>();var counts=new TreeMap<String,Long>();
+        var versions=new LinkedHashMap<Long,String>();
+        for(var row:source){
+            var b=origin(store.number(row,"id"));scopes(actor,b,date,null,false);
+            String version=view.version(b.packet().payslipId());versions.put(b.packet().payslipId(),version);
+            String status=(String)row.get("status");counts.merge(status,1L,Long::sum);
+            rows.add(new FinanceAdjustmentReport.Row(row.get("id").toString(),row.get("employee_id").toString(),row.get("origin_period_id").toString(),
+                row.get("target_period_id").toString(),row.get("origin_run_id").toString(),row.get("origin_item_id").toString(),
+                (String)row.get("source_kind"),row.get("old_source_id").toString(),row.get("new_source_id").toString(),
+                row.get("signed_amount").toString(),status,Long.toString(b.packet().id()),b.packet().revision(),b.packet().sourceFingerprint(),version));
+        }
+        var live=access.live(authentication);for(String permission:REPORT_READ)access.require(live,permission);
+        for(var row:source)reportRights(live,row,date);
+        if(!source.equals(reportPopulation(period,basis,live,date)))throw new ConflictException("Nguồn báo cáo Điều chỉnh đã thay đổi. Vui lòng tra cứu lại.");
+        versions.forEach(view::expected);time.recheck(date);
+        long offset=(long)page*size;
+        var items=offset>=rows.size()?List.<FinanceAdjustmentReport.Row>of():List.copyOf(rows.subList((int)offset,(int)Math.min(offset+size,rows.size())));
+        return new FinanceAdjustmentReport(Long.toString(period),basis,date.date().toString(),date.timezone(),date.lineage(),Map.copyOf(counts),items,rows.size(),page,size);
+    }
     private Quote prove(FinanceCommand.Flow flow,Basis b,String expected,PayrollFinanceOperationalGateway.Operation operation){
         var quote=calculate(b);if(!quote.version().equals(expected))throw new ConflictException("Quote đã thay đổi; cần tính lại đúng gói và kỳ đích.");
         flow.operation=new PayrollFinanceOperationalGateway.Context(operation,b.packet().employeeId(),b.packet().targetPeriodId(),quote.version());

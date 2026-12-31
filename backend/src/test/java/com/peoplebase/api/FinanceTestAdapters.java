@@ -15,10 +15,11 @@ import org.springframework.http.HttpStatus;
 class FinanceTestAdapters {
     static final String HASH="a".repeat(64);
     boolean available=true,expireGrant=false,receiptAvailable=true;
+    volatile java.util.concurrent.CountDownLatch selectedRead,selectedContinue;
     String calculationVersion="TEST_ONLY_CALCULATION:1";
     final Map<String,Instant> occurred=new HashMap<>();
     final Map<String,PayrollFinanceDeliveryGateway.Prepared> deliveries=new HashMap<>();
-    void reset(){available=true;expireGrant=false;receiptAvailable=true;calculationVersion="TEST_ONLY_CALCULATION:1";occurred.clear();deliveries.clear();}
+    void reset(){available=true;expireGrant=false;receiptAvailable=true;selectedRead=null;selectedContinue=null;calculationVersion="TEST_ONLY_CALCULATION:1";occurred.clear();deliveries.clear();}
     void ready(){if(!available)throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"test-only unavailable");}
     @Bean PayrollFinanceSourceGateway financeTestSource(JdbcTemplate jdbc){return new PayrollFinanceSourceGateway(){
         public SelectedProof verifySelected(Selected context){
@@ -26,6 +27,10 @@ class FinanceTestAdapters {
             if(((Number)row.get("run_id")).longValue()!=context.runId()||((Number)row.get("period_id")).longValue()!=context.periodId()
                     ||((Number)row.get("snapshot_id")).longValue()!=context.snapshotId()||((Number)row.get("employee_id")).longValue()!=context.employeeId()
                     ||((java.math.BigDecimal)row.get("net_amount")).compareTo(context.net())!=0)throw new IllegalStateException("test tuple mismatch");
+            var reached=selectedRead;var resume=selectedContinue;
+            if(reached!=null&&resume!=null){reached.countDown();try{
+                if(!resume.await(15,java.util.concurrent.TimeUnit.SECONDS))throw new IllegalStateException("Isolated report barrier timed out");
+            }catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw new IllegalStateException(interrupted);}}
             return new SelectedProof(context,"TEST_ONLY_LEGACY_TUPLE",HASH);
         }
         public Calculation verifyAdjustment(Handover context){

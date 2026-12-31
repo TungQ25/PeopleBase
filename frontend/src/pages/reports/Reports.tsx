@@ -8,6 +8,9 @@ import { useData } from "../my-attendance/data";
 import { PayrollReport } from "./PayrollReport";
 import { ReportContext } from "./ReportState";
 import { Work } from "./Work";
+import { FinanceReportPanel } from "./FinanceReport";
+import { canReadFinanceReport, canReadFinanceAdjustmentReport } from "./financeReportModel";
+import { FinanceAdjustmentReportPanel } from "./FinanceAdjustmentReport";
 import { availableReports, isPayroll, positiveId, reports, workRange, type Kind, type ReportScope, type WorkKind } from "./reportModel";
 import "../schedules/schedule.css";
 import "../attendance/management.css";
@@ -17,12 +20,16 @@ import "./reports.css";
 export default function Reports() {
   const { account } = useAuth();
   const allowed = availableReports(account?.grants);
+  const finance = canReadFinanceReport(account?.grants);
+  const adjustment = canReadFinanceAdjustmentReport(account?.grants);
   return (
     <div className="page am pr report-page">
-      <PageHeader title="Báo cáo và phân tích" description="Tra cứu dữ liệu công, nghỉ phép, tăng ca và lương theo quyền được cấp." />
+      <PageHeader title="Báo cáo và phân tích" description="Tra cứu dữ liệu công, nghỉ phép, tăng ca, lương và Tài chính theo quyền được cấp." />
+      {finance && <FinanceReportPanel key={JSON.stringify([account?.accountId, account?.grants])} />}
+      {adjustment && <FinanceAdjustmentReportPanel key={JSON.stringify([account?.accountId, account?.grants])} />}
       {allowed.length ? (
         <Workspace key={JSON.stringify([account?.accountId, account?.grants])} allowed={allowed} />
-      ) : <Alert>Tài khoản hiện tại chưa có quyền xem báo cáo.</Alert>}
+      ) : !finance && !adjustment && <Alert>Tài khoản hiện tại chưa có quyền xem báo cáo.</Alert>}
     </div>
   );
 }
