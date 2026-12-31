@@ -35,6 +35,10 @@ function definitions(...widgets) {
 
 test("work widgets accept only their approved permission and destination", () => {
   const approved = new Map([
+    ["card.active-employees.organization", ["employee.view", "/reports?report=people&population=ACTIVE"]],
+    ["card.active-employees.role_default_scope", ["employee.view", "/reports?report=people&population=ACTIVE"]],
+    ["card.headcount.role_default_scope", ["employee.view", "/reports?report=people&population=EMPLOYED"]],
+    ["card.expiring-contracts.role_default_scope", ["contract.view", "/reports?report=contracts&expiringSoon=true"]],
     ["card.today-s-attendance.self", ["attendance.view", "/my-attendance"]],
     ["card.leave-balance.self", ["leave.view", "/my-leave"]],
     ["card.confirmed-overtime.self", ["overtime.view", "/my-overtime"]],

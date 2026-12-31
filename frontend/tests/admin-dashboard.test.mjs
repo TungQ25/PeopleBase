@@ -49,8 +49,8 @@ test("Drill-down filters are strict and keep the same persisted-status definitio
   assert.equal(dashboardRoleActive("true"), "true");assert.equal(dashboardRoleActive("false"), "false");
   assert.equal(dashboardRoleActive(null), "");assert.equal(dashboardRoleActive("1"), null);
 });
-test("Only nine IAM bindings were opened; undefined business formulas stay closed", () => {
-  assert.equal(catalog.widgets.length, 105);assert.equal(catalog.widgets.filter(w => w.binding != null).length, 23);
-  for (const id of ["card.active-employees.organization", "card.expiring-contracts.role_default_scope", "card.kpi-progress.self", "card.headcount.role_default_scope"])
+test("Nine accepted IAM bindings remain while four newly approved report bindings open; undefined formulas stay closed", () => {
+  assert.equal(catalog.widgets.length, 105);assert.equal(catalog.widgets.filter(w => w.binding != null).length, 27);
+  for (const id of ["card.team-headcount.team", "card.workforce-changes.organization", "card.kpi-progress.self", "card.pending-actual-join.role_default_scope"])
     assert.equal(catalog.widgets.find(w => w.id === id).binding, null);
 });
