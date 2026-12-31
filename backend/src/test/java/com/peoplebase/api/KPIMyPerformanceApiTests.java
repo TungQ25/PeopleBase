@@ -53,7 +53,10 @@ class KPIMyPerformanceApiTests {
     long createFor(long target,long c,long d,String weight,LocalDate date)throws Exception {var body=draft(c,d,weight,date);body.put("employeeId",target);assertThat(write("",body,owner())).isEqualTo(204);return sql.queryForObject("select id from employee_kpi_assignments where cycle_id=? and kpi_code=(select code from kpi_definitions where id=?)",Long.class,c,d);}
     void reviewer(){grant(101,"kpi.review");}
     void activate(long id)throws Exception {assertThat(write("/"+id+"/transitions",Map.of("status","ACTIVE","version",read("/"+id,owner()).get("version").asText(),"reason","Activate"),owner())).isEqualTo(204);}
-    Map<String,Object> progress(long id)throws Exception {var h=read("/"+id,owner());return new LinkedHashMap<>(Map.of("assignmentRevision",h.get("current_revision_no").asInt(),"version",h.get("version").asText(),"reportedActual","9007199254740993.123456789","observedAt",Instant.now().minusSeconds(2).truncatedTo(java.time.temporal.ChronoUnit.MICROS).toString(),"note","Reported only","idempotencyKey",UUID.randomUUID().toString()));}
+    Map<String,Object> progress(long id)throws Exception {var h=read("/"+id,owner());
+        // Setup and API share a test transaction; V10 recorded_at is its start, not wall-clock now.
+        var observed=sql.queryForObject("select current_timestamp",java.time.OffsetDateTime.class).toInstant().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+        return new LinkedHashMap<>(Map.of("assignmentRevision",h.get("current_revision_no").asInt(),"version",h.get("version").asText(),"reportedActual","9007199254740993.123456789","observedAt",observed.toString(),"note","Reported only","idempotencyKey",UUID.randomUUID().toString()));}
     Map<String,Object> revision(long id,long d,String weight,LocalDate date)throws Exception {var h=read("/"+id,owner());return new LinkedHashMap<>(Map.of("expectedRevision",h.get("current_revision_no").asInt(),"version",h.get("version").asText(),"definitionId",d,"targetValue","200","weightPct",weight,"effectiveDate",date.toString(),"reason","Explicit revision"));}
 
     void self(long account,String... permissions){

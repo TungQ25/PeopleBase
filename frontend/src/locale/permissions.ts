@@ -1,5 +1,6 @@
 // Catalog codes remain visible and searchable. Unknown entries retain the server label.
 const permissions = new Map(Object.entries({
+  "kpi.view_report": "Xem báo cáo KPI và trạng thái thưởng theo phạm vi được cấp",
   "lifecycle_task.view": "Xem nhiệm vụ tiếp nhận và bàn giao trong phạm vi quản lý",
   "lifecycle_task.view_self": "Xem nhiệm vụ tiếp nhận và bàn giao được giao cho mình",
   "lifecycle_task.manage": "Quản lý checklist và giao nhiệm vụ tiếp nhận, bàn giao",

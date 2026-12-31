@@ -288,6 +288,44 @@ public class ContractQuery {
                 scope.targets.toPredicate(employee, query, cb));
     }
 
+    /** Report projection reuses H03 predicates; no terms, file metadata, commands or unpaged list API. */
+    public com.peoplebase.api.reports.ReportReadAccess.Page report(String username, Filters filters, String timeState,
+            com.peoplebase.api.reports.ReportReadAccess.Context context) {
+        var scope=scope(username);var cb=em.getCriteriaBuilder();
+        var query=cb.createTupleQuery();var rows=new Rows(cb,query,scope,null,filters);
+        if(filters.employeeId()!=null) {
+            rows.conditions.add(rows.identity);
+            rows.conditions.add(cb.equal(rows.employee.get("id"),filters.employeeId()));
+        }
+        var c=rows.contract;
+        var effective=cb.and(cb.equal(c.get("status"),ContractStatus.ACTIVE),cb.lessThanOrEqualTo(c.get("startDate"),context.date()),
+                cb.or(cb.isNull(c.get("endDate")),cb.greaterThanOrEqualTo(c.get("endDate"),context.date())));
+        var pastEnd=cb.and(cb.equal(c.get("status"),ContractStatus.ACTIVE),cb.isNotNull(c.get("endDate")),cb.lessThan(c.get("endDate"),context.date()));
+        if("CURRENT_EFFECTIVE".equals(timeState))rows.conditions.add(effective);
+        else if("ACTIVE_PAST_END".equals(timeState))rows.conditions.add(pastEnd);
+        else if(!"ALL".equals(timeState))throw new BusinessRuleException("Bộ lọc hiệu lực hợp đồng không hợp lệ.");
+        query.multiselect(c.get("id"),c.get("contractCode"),c.get("contractType"),c.get("status"),c.get("startDate"),c.get("endDate"),c.get("version"),
+            cb.<Long>selectCase().when(rows.identity,rows.employee.get("id")).otherwise(cb.nullLiteral(Long.class)),
+            rows.permitted(rows.employee.get("employeeCode")),rows.permitted(rows.name),
+            cb.<Long>selectCase().when(rows.identity,rows.departmentId).otherwise(cb.nullLiteral(Long.class)),rows.permitted(rows.departmentName),rows.expiring,effective,pastEnd)
+            .where(rows.where()).orderBy(cb.asc(c.get("contractCode")),cb.asc(c.get("id")));
+        var items=em.createQuery(query).getResultList().stream().map(t->com.peoplebase.api.reports.ReportReadAccess.row(
+            "contractId",t.get(0).toString(),"code",t.get(1),"type",t.get(2).toString(),"status",t.get(3).toString(),
+            "startDate",t.get(4).toString(),"endDate",t.get(5)==null?null:t.get(5).toString(),"contractVersion",t.get(6).toString(),
+            "employeeId",t.get(7)==null?null:t.get(7).toString(),"employeeCode",t.get(8),"employeeName",t.get(9),
+            "departmentId",t.get(10)==null?null:t.get(10).toString(),"departmentName",t.get(11),
+            "expiringSoon",t.get(12),"currentlyEffective",t.get(13),"activePastEnd",t.get(14))).toList();
+        var summary=com.peoplebase.api.reports.ReportReadAccess.row("total",(long)items.size(),"statuses",com.peoplebase.api.reports.ReportReadAccess.counts(items,"status"),
+            "types",com.peoplebase.api.reports.ReportReadAccess.counts(items,"type"),"currentlyEffective",items.stream().filter(r->Boolean.TRUE.equals(r.get("currentlyEffective"))).count(),
+            "expiringSoon",items.stream().filter(r->Boolean.TRUE.equals(r.get("expiringSoon"))).count(),"activePastEnd",items.stream().filter(r->Boolean.TRUE.equals(r.get("activePastEnd"))).count());
+        var options=new java.util.LinkedHashMap<String,java.util.Map<String,Object>>();
+        for(var item:items)if(item.get("departmentId")!=null)options.put(item.get("departmentId").toString(),com.peoplebase.api.reports.ReportReadAccess.row("id",item.get("departmentId"),"name",item.get("departmentName")));
+        int page=filters.page()==null?0:filters.page(),size=filters.size()==null?20:filters.size();
+        return new com.peoplebase.api.reports.ReportReadAccess.Page(com.peoplebase.api.reports.ReportReadAccess.meta(context,"H03_CURRENT_PERSISTED_AND_DATE_SEMANTICS_V1"),summary,
+            java.util.Map.of(),java.util.Map.of("departments",java.util.List.copyOf(options.values())),com.peoplebase.api.reports.ReportReadAccess.slice(items,page,size),items.size(),page,size,
+            java.util.Map.of("expiryWarningDays","30","historicalAsOf","NOT_IMPLEMENTED"));
+    }
+
     private static final class Rows {
         final CriteriaQuery<?> query;
         final Access actor;

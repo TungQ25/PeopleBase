@@ -45,7 +45,8 @@ final class KPIBonusTestSupport {
         sql.update("update employee_assignments set management_level='TEAM_MANAGER' where employee_id=103 and management_level<>'TEAM_MANAGER'");
         sql.update("insert into manager_assignments(manager_id,team_id,management_level,effective_from) select 103,102,'TEAM_MANAGER',current_date-10 where not exists(select 1 from manager_assignments where manager_id=103 and team_id=102)");
     }
-    Source source(long employee,String score){return tx.execute(status->{try{
+    Source source(long employee,String score){return source(employee,score,true);}
+    Source source(long employee,String score,boolean locked){return tx.execute(status->{try{
         LocalDate today=LocalDate.now(ZONE);long c;
         var cycles=sql.queryForList("select id from performance_cycles where start_date=?",Long.class,today.withDayOfMonth(1));
         c=cycles.isEmpty()?sql.queryForObject("insert into performance_cycles(code,start_date,status,scoring_policy_id,rating_policy_id,created_by_id,assignment_deadline,progress_cutoff,review_deadline) values(?,?,'OPEN',1,1,101,now()+interval '2 years',now()+interval '3 years',now()+interval '4 years') returning id",Long.class,UUID.randomUUID().toString(),today.withDayOfMonth(1)):cycles.getFirst();
@@ -62,7 +63,7 @@ final class KPIBonusTestSupport {
         long assessment=sql.queryForObject("insert into kpi_assessments(assignment_id,assignment_revision_no,employee_id,cycle_id,measurement_unit,scoring_method,verified_actual,verified_evidence_id,computed_score,reviewer_id) values(?,1,?,?,'COUNT','HIGHER_IS_BETTER',?,?,?,?) returning id",Long.class,assignment,employee,c,new BigDecimal(score),evidence,new BigDecimal(score),reviewer);
         long header=sql.queryForObject("insert into performance_reviews(employee_id,cycle_id,created_by_id) values(?,?,?) returning id",Long.class,employee,c,reviewer);
         long v=sql.queryForObject("insert into performance_review_versions(review_id,version_no,employee_id,cycle_id,scoring_policy_id,rating_policy_id,cycle_start,cycle_end,original_reviewer_id,reviewer_id,created_by_id) select ?,1,?,id,scoring_policy_id,rating_policy_id,start_date,end_date,?,?,? from performance_cycles where id=? returning id",Long.class,header,employee,reviewer,reviewer,reviewer,c);
-        sql.update("update performance_reviews set current_version_no=1 where id=?",header);
+        if(locked)sql.update("update performance_reviews set current_version_no=1 where id=?",header);
         sql.update("update performance_review_versions v set status='UNDER_MANAGER_REVIEW',reviewer_comment='Known verified native fixture',final_kpi_score=?,rating=b.rating,rating_span=b.score_span from kpi_rating_bands b where v.id=? and b.policy_id=v.rating_policy_id and b.score_span @> ?::numeric",new BigDecimal(score),v,new BigDecimal(score));
         sql.update("insert into performance_review_results(review_version_id,assignment_id,assignment_revision_no,assessment_id,employee_id,cycle_id) values(?,?,1,?,?,?)",v,assignment,assessment,employee,c);
         sql.update("insert into performance_review_evidence(review_version_id,assignment_id,assignment_revision_no,employee_id,evidence_id) values(?,?,1,?,?)",v,assignment,employee,evidence);
@@ -71,7 +72,7 @@ final class KPIBonusTestSupport {
         sql.update("update performance_review_versions set status='PENDING_APPROVAL',submit_decision_id=? where id=?",submit,v);
         long approve=nativeReviewDecision(v,employee,reviewer,approver,"APPROVE","kpi.approve",102);
         sql.update("update performance_review_versions set status='APPROVED',approval_decision_id=? where id=?",approve,v);
-        sql.update("update performance_review_versions set status='LOCKED',locked_by_id=?,locked_at=clock_timestamp() where id=?",approver,v);KNOWN.add(v);return new Source(employee,c,assignment,v);
+        if(locked){sql.update("update performance_review_versions set status='LOCKED',locked_by_id=?,locked_at=clock_timestamp() where id=?",approver,v);KNOWN.add(v);}return new Source(employee,c,assignment,v);
     }catch(Exception e){throw new RuntimeException(e);}});}
     long nativeReviewDecision(long v,long employee,long reviewer,long actor,String action,String permission,long role){
         return sql.queryForObject("insert into performance_review_decisions(review_version_id,employee_id,reviewer_id,action,actor_id,permission_id,protected_permission_id,authority_source,authority_scope,role_grant_id,role_id,authorization_snapshot,decided_at,idempotency_key) select ?,?,?,?,?,p.id,(select id from permissions where code='kpi.update_protected'),'ROLE','ORGANIZATION',g.id,g.role_id,'{\"isolatedNativeFixture\":true}'::jsonb,clock_timestamp(),? from permissions p join account_roles g on g.account_id=? and g.role_id=? where p.code=? returning id",Long.class,v,employee,reviewer,action,actor,UUID.randomUUID().toString(),actor,role,permission);

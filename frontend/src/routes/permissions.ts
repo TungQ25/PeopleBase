@@ -113,7 +113,8 @@ export function canOpenRoute(grants: readonly EffectiveGrant[] | undefined, rout
     && !["EMPLOYEE", "TEAM_MANAGER", "DEPARTMENT_MANAGER", "CEO"].includes(g.source))) return true;
   if (route === "schedules" && canViewPeriods(grants)) return true;
   if (route === "leaveApprovals" && !hasGrant(grants,"leave.view",nonSelfScopes)) return false;
-  if (route === "reports" && canReadPayrollReport(grants)) return true;
+  if (route === "reports" && (canReadPayrollReport(grants) || hasGrant(grants,"employee.view",nonSelfScopes)
+    || hasGrant(grants,"contract.view",organizationScope) || ["kpi.view_report","kpi.view"].every(p => hasGrant(grants,p,nonSelfScopes)))) return true;
   if (route === "payrollPolicies" && canViewPayrollHistory(grants)) return true;
   if (route === "overview") return true;
   const requirements: readonly RequiredGrant[] = routePermissions[route];

@@ -38,8 +38,8 @@ test("organization and access parent sections disappear when they have no author
   assert.deepEqual(visibleNavigation([]).map(s => s.id), ["workspace"]);
   assert.deepEqual(visibleNavigation(self).map(s => s.id), ["workspace", "personal", "hr"]);
   const scoped = [...self, grant("employee.view", "TEAM"), grant("role.view", "SELF")];
-  assert.deepEqual(ids(scoped), ["overview", "profile", "employees", "departments", "temporary-inactive"]);
-  assert(!visibleNavigation(scoped).some(s => s.id === "system"));
+  assert.deepEqual(ids(scoped), ["overview", "profile", "employees", "departments", "temporary-inactive", "reports"]);
+  assert.deepEqual(visibleNavigation(scoped).find(s => s.id === "system").items.map(i => i.id), ["reports"]);
 });
 
 test("resignation history needs a linked eligible employee or both scoped management grants", () => {
@@ -226,8 +226,8 @@ test("form routes respect module availability without requiring unrelated direct
 
 test("current catalog IDs/order, detail title and post-login Account URL are preserved", () => {
   const owner = ["organization.view", "role.view", "account.view", "employee.view"].map(p => grant(p));
-  assert.deepEqual(ids(owner), ["overview", "employees", "departments", "positions", "accounts", "management-levels", "roles"]);
-  assert.deepEqual(leaves(owner).map(i => i.uiId), ["UI-02", "UI-12", "UI-15", "UI-17", "UI-34", "UI-35", "UI-36"]);
+  assert.deepEqual(ids(owner), ["overview", "employees", "departments", "positions", "reports", "accounts", "management-levels", "roles"]);
+  assert.deepEqual(leaves(owner).map(i => i.uiId), ["UI-02", "UI-12", "UI-15", "UI-17", "UI-33", "UI-34", "UI-35", "UI-36"]);
   assert.deepEqual(navigationHeading("/accounts/123", visibleNavigation(manager)), {
     area: "Quản lý truy cập", title: "Quản lý tài khoản",
   });

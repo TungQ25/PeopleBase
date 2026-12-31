@@ -74,6 +74,9 @@ public class KPIReviewService {
         if(pinnedDates(v).isEmpty() && (!a.hasOrganization("kpi.view") || !a.hasOrganization("kpi.view_protected")))return false;
         try {authority(a,"kpi.view",s.number(v,"employee_id"),dates(v));return true;}catch(org.springframework.security.access.AccessDeniedException denied){return false;}
     }
+    // Read reports retain the source reader's anti-self, protected and immutable scope rules.
+    boolean reportReadable(Access actor,Map<String,Object> version){return readable(actor,version);}
+    List<LocalDate> reportDates(Map<String,Object> version){return dates(version);}
     private Access writeAccess(Authentication actor,String permission,Map<String,Object> v){
         var a=access(actor,permission);independent(a,v,"kpi.approve".equals(permission));authority(a,permission,s.number(v,"employee_id"),writeDates(v));if(pinnedDates(v).isEmpty())throw new ConflictException("Review thiếu snapshot scope bất biến; chưa mở xử lý dữ liệu legacy không đủ chứng cứ.");return a;
     }
