@@ -48,6 +48,15 @@ test("work widgets accept only their approved permission and destination", () =>
     ["card.payroll-period.role_default_scope", ["payroll.view", "/payroll?status=OPEN"]],
     ["action.compensation-policies.role_default_scope", ["payroll.view", "/payroll-policies"]],
     ["action.prepare-payroll.role_default_scope", ["payroll.lock_input", "/payroll?status=OPEN"]],
+    ["card.total-accounts.system_owner_business_constraints", ["account.view", "/accounts"]],
+    ["card.active-accounts.system_owner_business_constraints", ["account.view", "/accounts?status=ACTIVE"]],
+    ["card.pending-activation.system_owner_business_constraints", ["account.view", "/accounts?status=PENDING_ACTIVATION"]],
+    ["card.locked-accounts.system_owner_business_constraints", ["account.view", "/accounts?status=LOCKED"]],
+    ["card.management-levels.system_owner_business_constraints", ["role.view", "/management-levels"]],
+    ["card.active-roles.system_owner_business_constraints", ["role.view", "/access?active=true"]],
+    ["action.manage-accounts.system_owner_business_constraints", ["account.view", "/accounts"]],
+    ["action.management-levels.system_owner_business_constraints", ["role.view", "/management-levels"]],
+    ["action.roles-permissions.system_owner_business_constraints", ["role.view", "/access"]],
   ]);
   assert.equal(catalog.widgets.length, 105);
   assert.equal(new Set(catalog.widgets.map(({ id }) => id)).size, 105);
