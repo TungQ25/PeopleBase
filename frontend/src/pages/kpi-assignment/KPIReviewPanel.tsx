@@ -10,10 +10,11 @@ import {decimalText} from "../my-performance/myPerformanceModel";
 import {reviewLabels,reviewActionBody} from "./reviewModel";
 import {formatDateTime} from "../../utils/format";
 const label=(code:string)=>reviewLabels[code]??code;
-export default function KPIReviewPanel({token,employee,cycle}:{token:string;employee:number;cycle:number}){
+export default function KPIReviewPanel({token,employee,cycle,target}:{token:string;employee:number;cycle:number;target?:number}){
   const [loaded,setLoaded]=useState<{items:Review[];canCreate:boolean}>(),[detail,setDetail]=useState<Review>(),[editor,setEditor]=useState<string>(),[error,setError]=useState(""),[refresh,reload]=useState(0);const pending=useRef<AbortController|null>(null);
   useEffect(()=>{const c=new AbortController();reviewApi(token,c.signal).list(employee,cycle).then(v=>{if(!c.signal.aborted&&readSession()?.accessToken===token)setLoaded(v);}).catch(e=>{if(!c.signal.aborted)setError(errorMessage(e));});return()=>c.abort();},[token,employee,cycle,refresh]);
   useEffect(()=>()=>pending.current?.abort(),[]);
+  useEffect(()=>{if(!target)return;const c=new AbortController();reviewApi(token,c.signal).detail(target).then(v=>{if(!c.signal.aborted&&readSession()?.accessToken===token){if(v.employee_id!==employee||v.cycle_id!==cycle)throw new Error("Nguồn đánh giá không khớp nhân viên và kỳ đã chọn.");setDetail(v);}}).catch(e=>{if(!c.signal.aborted)setError(errorMessage(e));});return()=>c.abort();},[token,employee,cycle,target,refresh]);
   function reset(){pending.current?.abort();setEditor(undefined);setDetail(undefined);setLoaded(undefined);setError("");reload(r=>r+1);}
   async function inspect(id:number){pending.current?.abort();const c=new AbortController();pending.current=c;setDetail(undefined);try{const v=await reviewApi(token,c.signal).detail(id);if(!c.signal.aborted&&readSession()?.accessToken===token){setDetail(v);setError("");}}catch(e){if(!c.signal.aborted)setError(errorMessage(e));}}
   return <section id="kpi-review" className="panel assignment-detail" aria-label="Đánh giá KPI"><div className="assignment-actions"><h2>Đánh giá KPI</h2>{loaded?.canCreate&&<button className="button button-primary" onClick={()=>setEditor("CREATE")}>Chuẩn bị đánh giá</button>}</div>{error&&<Alert>{error}<button className="button button-secondary" onClick={reset}>Tải lại</button></Alert>}{!loaded&&!error&&<LoadingState/>}

@@ -46,7 +46,9 @@ final class KPIBonusTestSupport {
         sql.update("insert into manager_assignments(manager_id,team_id,management_level,effective_from) select 103,102,'TEAM_MANAGER',current_date-10 where not exists(select 1 from manager_assignments where manager_id=103 and team_id=102)");
     }
     Source source(long employee,String score){return source(employee,score,true);}
-    Source source(long employee,String score,boolean locked){return tx.execute(status->{try{
+    Source source(long employee,String score,boolean locked){return sourceStage(employee,score,locked?"LOCKED":"APPROVED");}
+    Source sourceAt(long employee,String stage){if(!Set.of("UNDER_MANAGER_REVIEW","PENDING_APPROVAL").contains(stage))throw new IllegalArgumentException("Explicit isolated inbox stage required");return sourceStage(employee,"115",stage);}
+    private Source sourceStage(long employee,String score,String stage){boolean locked=stage.equals("LOCKED");return tx.execute(status->{try{
         LocalDate today=LocalDate.now(ZONE);long c;
         var cycles=sql.queryForList("select id from performance_cycles where start_date=?",Long.class,today.withDayOfMonth(1));
         c=cycles.isEmpty()?sql.queryForObject("insert into performance_cycles(code,start_date,status,scoring_policy_id,rating_policy_id,created_by_id,assignment_deadline,progress_cutoff,review_deadline) values(?,?,'OPEN',1,1,101,now()+interval '2 years',now()+interval '3 years',now()+interval '4 years') returning id",Long.class,UUID.randomUUID().toString(),today.withDayOfMonth(1)):cycles.getFirst();
@@ -68,8 +70,10 @@ final class KPIBonusTestSupport {
         sql.update("insert into performance_review_results(review_version_id,assignment_id,assignment_revision_no,assessment_id,employee_id,cycle_id) values(?,?,1,?,?,?)",v,assignment,assessment,employee,c);
         sql.update("insert into performance_review_evidence(review_version_id,assignment_id,assignment_revision_no,employee_id,evidence_id) values(?,?,1,?,?)",v,assignment,employee,evidence);
         sql.update("insert into audit_logs(entity_type,entity_id,action,actor_id,actor_username,after_data,reason,occurred_at) select 'PerformanceReview',?,'CREATE',?,'member'||?::text,jsonb_build_object('sourceAssignments',jsonb_build_array(to_jsonb(r))),'Known immutable scope fixture',clock_timestamp() at time zone 'UTC' from kpi_assignment_revisions r where r.assignment_id=? and r.revision_no=1",v,reviewer,reviewer,assignment);
+        if(stage.equals("UNDER_MANAGER_REVIEW"))return new Source(employee,c,assignment,v);
         long submit=nativeReviewDecision(v,employee,reviewer,reviewer,"SUBMIT","kpi.review",reviewer==104?103:reviewer==103?102:101);
         sql.update("update performance_review_versions set status='PENDING_APPROVAL',submit_decision_id=? where id=?",submit,v);
+        if(stage.equals("PENDING_APPROVAL"))return new Source(employee,c,assignment,v);
         long approve=nativeReviewDecision(v,employee,reviewer,approver,"APPROVE","kpi.approve",102);
         sql.update("update performance_review_versions set status='APPROVED',approval_decision_id=? where id=?",approve,v);
         if(locked){sql.update("update performance_review_versions set status='LOCKED',locked_by_id=?,locked_at=clock_timestamp() where id=?",approver,v);KNOWN.add(v);}return new Source(employee,c,assignment,v);

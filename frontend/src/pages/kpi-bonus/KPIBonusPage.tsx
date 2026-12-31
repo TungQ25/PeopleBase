@@ -1,4 +1,6 @@
 import {useEffect,useRef,useState} from "react";
+import {useSearchParams} from "react-router-dom";
+import {kpiSourceSelection} from "../my-tasks/kpiTaskModel";
 import type {FormEvent,ReactNode} from "react";
 import {Alert,LoadingState,Modal,PageHeader,TableScroll} from "../../components/Common";
 import {useAuth} from "../../context/AuthContext";
@@ -16,13 +18,14 @@ const live=(token:string,c:AbortController)=>!c.signal.aborted&&readSession()?.a
 function Field({title,children}:{title:string;children:ReactNode}){return <label className="field"><span>{title}</span>{children}</label>;}
 function Pager({page,total,onPage}:{page:number;total:number;onPage:(page:number)=>void}){return <div className="bonus-toolbar"><button className="button button-secondary" disabled={page===0} onClick={()=>onPage(page-1)}>Trang trước</button><span>Trang {page+1} · {total} kết quả</span><button className="button button-secondary" disabled={(page+1)*20>=total} onClick={()=>onPage(page+1)}>Trang sau</button></div>;}
 type Editor={kind:"CREATE"|"EDIT"|"REVISE";review:number;source?:Proposal}|{kind:"DECISION";action:string;source:Proposal};
-export default function KPIBonusPage(){const {account}=useAuth();const token=readSession()?.accessToken;if(!token||!account)return null;return <Bonus key={JSON.stringify([token,account.grants,account.version])} token={token}/>;}
-function Bonus({token}:{token:string}){
+export default function KPIBonusPage(){const {account}=useAuth();const [params]=useSearchParams(),target=kpiSourceSelection(params,"proposalId");const token=readSession()?.accessToken;if(!token||!account)return null;if(target===null)return <Alert>Mã nguồn KPI không hợp lệ hoặc vượt giới hạn của màn hình xử lý hiện tại. Không thể mở nguồn này.</Alert>;return <Bonus key={JSON.stringify([token,account.grants,account.version,target])} token={token} target={target}/>;}
+function Bonus({token,target}:{token:string;target?:{id:number;employee:number;cycle:number}}){
   const [caps,setCaps]=useState<BonusCapabilities>(),[cycles,setCycles]=useState<{id:number;code:string}[]>(),[tab,setTab]=useState("proposals"),[cycle,setCycle]=useState(""),[status,setStatus]=useState(""),[page,setPage]=useState(0),[refresh,reload]=useState(0),[error,setError]=useState("");
   const [rows,setRows]=useState<{key:string;data:Page<Proposal>}>(),[reviews,setReviews]=useState<{key:string;data:Page<BonusReview>}>(),[detail,setDetail]=useState<Proposal>(),[editor,setEditor]=useState<Editor>();const pending=useRef<AbortController|null>(null),key=JSON.stringify([tab,cycle,status,page,refresh]);
   useEffect(()=>{const c=new AbortController();Promise.all([bonusApi(token,c.signal).capabilities(),bonusApi(token,c.signal).cycles()]).then(([a,b])=>{if(live(token,c)){setCaps(a);setCycles(b);}}).catch(e=>{if(live(token,c))setError(errorMessage(e));});return()=>c.abort();},[token,refresh]);
   useEffect(()=>{const c=new AbortController();if(tab==="proposals")bonusApi(token,c.signal).proposals(cycle,status,page).then(data=>{if(live(token,c))setRows({key,data});}).catch(e=>{if(live(token,c))setError(errorMessage(e));});if(tab==="reviews"&&cycle)bonusApi(token,c.signal).reviews(cycle,page).then(data=>{if(live(token,c))setReviews({key,data});}).catch(e=>{if(live(token,c))setError(errorMessage(e));});return()=>c.abort();},[token,tab,cycle,status,page,refresh,key]);
   useEffect(()=>()=>pending.current?.abort(),[]);
+  useEffect(()=>{if(!target)return;const c=new AbortController();bonusApi(token,c.signal).proposal(target.id).then(v=>{if(live(token,c)){if(v.employee_id!==target.employee||v.cycle_id!==target.cycle)throw new Error("Nguồn thưởng không khớp nhân viên và kỳ đã chọn.");setDetail(v);}}).catch(e=>{if(live(token,c))setError(errorMessage(e));});return()=>c.abort();},[token,target,refresh]);
   function reset(){pending.current?.abort();setDetail(undefined);setEditor(undefined);setError("");reload(x=>x+1);}
   async function inspect(id:number){pending.current?.abort();const c=new AbortController();pending.current=c;setDetail(undefined);try{const value=await bonusApi(token,c.signal).proposal(id);if(live(token,c)){setDetail(value);setError("");}}catch(e){if(live(token,c))setError(errorMessage(e));}}
   const data=rows?.key===key?rows.data:undefined,eligible=reviews?.key===key?reviews.data:undefined;

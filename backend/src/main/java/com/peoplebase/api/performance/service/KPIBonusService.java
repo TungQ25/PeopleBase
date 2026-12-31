@@ -53,6 +53,9 @@ public class KPIBonusService {
         try{b.authority(a,KPIBonusSupport.VIEW,s().number(row,"employee_id"),dates,false);return true;}catch(org.springframework.security.access.AccessDeniedException denied){return false;}
     }
     List<LocalDate> reportScopeDates(Map<String,Object> proposal){return dates(proposal);}
+    boolean inboxEligible(Access actor,Map<String,Object> proposal){
+        return readable(actor,proposal,false) && actions(actor,proposal).contains("REQUEST_REVISION");
+    }
     boolean reportMoneyReadable(Access actor,Map<String,Object> proposal){return readable(actor,proposal,false);}
     private KPIBonusReviewGateway.Context context(Map<String,Object> v){
         var source=new LinkedHashMap<String,Object>();source.put("format","M08_BONUS_REVIEW_CONTEXT_V1");source.put("review",v);

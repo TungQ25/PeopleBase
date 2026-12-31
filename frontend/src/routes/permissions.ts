@@ -89,6 +89,15 @@ export function canOpenPersonnelTasks(grants: readonly EffectiveGrant[] | undefi
     routePermissions.tasks.some(({ permission, scopes }) => hasGrant(grants, permission, scopes));
 }
 
+export function kpiTaskKinds(grants: readonly EffectiveGrant[] | undefined) {
+  const has=(permission:string)=>hasGrant(grants,permission,nonSelfScopes);
+  return [
+    ...(has("kpi.view")&&has("kpi.review")?["MANAGER_REVIEW" as const]:[]),
+    ...(has("kpi.view")&&has("kpi.approve")?["HR_APPROVAL" as const]:[]),
+    ...(has("kpi.bonus_view")&&has("kpi.bonus_approve")?["BONUS_APPROVAL" as const]:[]),
+  ];
+}
+
 export function canReadLifecycleTasks(grants: readonly EffectiveGrant[] | undefined, own: boolean): boolean {
   if (own) return hasGrant(grants, "lifecycle_task.view_self", ["SELF"]);
   return ["lifecycle_task.view", "lifecycle.view", "employee.view"].every(p => hasGrant(grants, p, nonSelfScopes));
@@ -119,7 +128,7 @@ export function canOpenRoute(grants: readonly EffectiveGrant[] | undefined, rout
   if (route === "overview") return true;
   const requirements: readonly RequiredGrant[] = routePermissions[route];
   if (route === "tasks") return workTaskKinds(grants).length > 0 || canOpenPersonnelTasks(grants)
-    || canReadLifecycleTasks(grants, true) || canReadLifecycleTasks(grants, false);
+    || canReadLifecycleTasks(grants, true) || canReadLifecycleTasks(grants, false) || kpiTaskKinds(grants).length>0;
   if (route === "temporaryInactive" && canOpenRoute(grants,"personnelChanges")) return true;
   if (route === "personnelChanges") return requirements.every(({permission, scopes}) => hasGrant(grants, permission, scopes));
   return requirements?.some(({ permission, scopes }) => hasGrant(grants, permission, scopes)) ?? false;

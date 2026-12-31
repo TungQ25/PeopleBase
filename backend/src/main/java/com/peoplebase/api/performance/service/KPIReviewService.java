@@ -77,6 +77,11 @@ public class KPIReviewService {
     // Read reports retain the source reader's anti-self, protected and immutable scope rules.
     boolean reportReadable(Access actor,Map<String,Object> version){return readable(actor,version);}
     List<LocalDate> reportDates(Map<String,Object> version){return dates(version);}
+    // Inbox eligibility is the native source capability, not a generic workflow permission.
+    boolean inboxEligible(Access actor,Map<String,Object> version,boolean assigned){
+        if(!readable(actor,version))return false;
+        return capabilities(actor,version).contains(assigned?"NARRATIVE":"RETURN_FOR_REVISION");
+    }
     private Access writeAccess(Authentication actor,String permission,Map<String,Object> v){
         var a=access(actor,permission);independent(a,v,"kpi.approve".equals(permission));authority(a,permission,s.number(v,"employee_id"),writeDates(v));if(pinnedDates(v).isEmpty())throw new ConflictException("Review thiếu snapshot scope bất biến; chưa mở xử lý dữ liệu legacy không đủ chứng cứ.");return a;
     }

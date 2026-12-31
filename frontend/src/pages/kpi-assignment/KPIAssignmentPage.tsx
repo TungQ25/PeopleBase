@@ -1,4 +1,6 @@
 import { useEffect,useRef,useState } from "react";
+import {useSearchParams} from "react-router-dom";
+import {kpiSourceSelection} from "../my-tasks/kpiTaskModel";
 import type { FormEvent,ReactNode } from "react";
 import { Alert,LoadingState,Modal,PageHeader,TableScroll } from "../../components/Common";
 import { useAuth } from "../../context/AuthContext";
@@ -15,9 +17,9 @@ import KPIReviewPanel from "./KPIReviewPanel";
 type Editor={kind:"new"|"revision"|"activate"|"progress"|"cancel";source?:Assignment};
 const label=(value:string)=>assignmentLabels[value]??kpiLabels[value]??value;
 function Field({label,children}:{label:string;children:ReactNode}){return <label className="field"><span>{label}</span>{children}</label>;}
-export default function KPIAssignmentPage(){const {account}=useAuth();const token=readSession()?.accessToken;if(!token||!account)return null;return <Assignments key={JSON.stringify([token,account.grants,account.version])} token={token}/>;}
-function Assignments({token}:{token:string}){
-  const [employeeSearch,setEmployeeSearch]=useState(""),[employeePage,setEmployeePage]=useState(0),[employeeNext,setEmployeeNext]=useState(false),[employees,setEmployees]=useState<{id:number;code:string;name:string}[]>(),[employee,setEmployee]=useState(""),[cycle,setCycle]=useState(""),[page,setPage]=useState(0),[refresh,setRefresh]=useState(0);
+export default function KPIAssignmentPage(){const {account}=useAuth();const [params]=useSearchParams(),target=kpiSourceSelection(params,"reviewVersionId");const token=readSession()?.accessToken;if(!token||!account)return null;if(target===null)return <Alert>Mã nguồn KPI không hợp lệ hoặc vượt giới hạn của màn hình xử lý hiện tại. Không thể mở nguồn này.</Alert>;return <Assignments key={JSON.stringify([token,account.grants,account.version,target])} token={token} target={target}/>;}
+function Assignments({token,target}:{token:string;target?:{id:number;employee:number;cycle:number}}){
+  const [employeeSearch,setEmployeeSearch]=useState(""),[employeePage,setEmployeePage]=useState(0),[employeeNext,setEmployeeNext]=useState(false),[employees,setEmployees]=useState<{id:number;code:string;name:string}[]>(),[employee,setEmployee]=useState(target?String(target.employee):""),[cycle,setCycle]=useState(target?String(target.cycle):""),[page,setPage]=useState(0),[refresh,setRefresh]=useState(0);
   const [loaded,setLoaded]=useState<{key:string;choices:Choices;rows:Page<Assignment>}>(),[detail,setDetail]=useState<Assignment>(),[history,setHistory]=useState<History[]>(),[editor,setEditor]=useState<Editor>(),[error,setError]=useState(""),[busy,setBusy]=useState(false);
   const pending=useRef<AbortController|null>(null),key=JSON.stringify([employee,cycle,page,refresh]);const data=loaded?.key===key?loaded:undefined;
   useEffect(()=>{const c=new AbortController();assignmentApi(token,c.signal).employees(employeeSearch,employeePage).then(v=>{if(!c.signal.aborted&&readSession()?.accessToken===token){setEmployees(v.employees);setEmployeeNext(v.hasNext);}}).catch(e=>{if(!c.signal.aborted)setError(errorMessage(e));});return()=>c.abort();},[token,employeeSearch,employeePage]);
@@ -53,7 +55,7 @@ function Assignments({token}:{token:string}){
       <h3>Tiến độ và minh chứng</h3><p>Minh chứng tệp và nguồn hệ thống chưa tích hợp. Không tải lên hoặc xác minh tại đây.</p><TableScroll label="Tiến độ đã báo cáo"><table><thead><tr><th>Revision</th><th>Thực tế báo cáo</th><th>Quan sát</th><th>Người ghi nhận</th><th>Ghi chú</th></tr></thead><tbody>{detail.progress.map(p=><tr key={p.id}><td>{p.assignment_revision_no}</td><td>{p.reported_actual}</td><td>{formatDateTime(p.observed_at)}</td><td>{p.actor_id}</td><td>{p.note??"—"}</td></tr>)}{!detail.progress.length&&<tr><td colSpan={5}>Chưa có tiến độ.</td></tr>}</tbody></table></TableScroll>
       {history&&<><h3>Lịch sử thao tác được phép xem</h3><ul>{history.map(h=><li key={h.id}>{formatDateTime(h.occurred_at)} · {label(h.action)} · {h.actor_username} · {h.reason}</li>)}</ul></>}
     </section>}
-    {employee&&cycle&&<KPIReviewPanel key={employee+":"+cycle+":"+refresh} token={token} employee={Number(employee)} cycle={Number(cycle)}/>}
+    {employee&&cycle&&<KPIReviewPanel key={employee+":"+cycle+":"+refresh} token={token} employee={Number(employee)} cycle={Number(cycle)} target={target&&String(target.employee)===employee&&String(target.cycle)===cycle?target.id:undefined}/>}
     {editor&&data&&<AssignmentEditor key={editor.kind+String(editor.source?.id)} token={token} editor={editor} employee={Number(employee)} cycle={Number(cycle)} choices={data.choices} onClose={()=>setEditor(undefined)} onSaved={reset}/>}
   </div>;
 }
