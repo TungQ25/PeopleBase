@@ -27,9 +27,13 @@ public class PayrollCalculationService {
     private final PayrollNetCalculator net;
     private final PayrollFoundation payroll;
 
-    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ,propagation=Propagation.REQUIRES_NEW)
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
     public Preview preview(@Positive long period,@Positive int expectedSnapshotVersion,String username) {
         access.begin(username,false);
+        var isolation=TransactionSynchronizationManager.getCurrentTransactionIsolationLevel();
+        if (isolation==null || isolation!=TransactionDefinition.ISOLATION_REPEATABLE_READ
+                && isolation!=TransactionDefinition.ISOLATION_SERIALIZABLE)
+            throw new ConflictException("Payroll preview requires a consistent native transaction.");
         return calculate(period,expectedSnapshotVersion,username,false,null).preview();
     }
 
@@ -42,7 +46,7 @@ public class PayrollCalculationService {
         var captured=snapshots.load(period,header.snapshotId());
         var source=captured.source();
         access.authorize(username,source,write);
-        access.verifyEmployees(source);
+        access.verifyEmployees(captured.snapshotId(),source);
         store.verifyFresh(captured.snapshotId(),run,write);
         var official=work.calculate(source);
         var salary=compensation.calculate(source,official);

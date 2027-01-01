@@ -48,7 +48,7 @@ class ContractExpirationPolicy {
         else if (!employment.expirationProven(row.getEmployee().getId(),row.getStartDate(),end,day,clock.instant()))
             blocker="Không xác minh được chronology nhân sự hoặc ngày làm việc cuối cho thời hạn hợp đồng.";
         else if (!chain(row)) blocker="Không xác minh được lịch sử hoặc khoảng hiệu lực chuỗi hợp đồng.";
-        else if (frozenPayroll(row)) blocker="Nguồn lương đã đóng băng hoặc từng khóa. Chưa tích hợp đối chiếu hết hạn với Payroll.";
+        else if (frozenPayroll(row)) blocker="Chưa đủ căn cứ xác minh hợp đồng trong nguồn lương đã khóa.";
         return new Expiration(blocker==null?row.getVersion():null,day,end==null?null:end.plusDays(1),
                 end==null?0:Math.max(0,ChronoUnit.DAYS.between(end.plusDays(1),day)),blocker);
     }
@@ -115,12 +115,28 @@ class ContractExpirationPolicy {
 
     private boolean frozenPayroll(Contract row) {
         return Boolean.TRUE.equals(sql.queryForObject("""
-                select exists(select from payroll_source_references where contract_id=?)
+                select exists(select from payroll_source_references r where r.contract_id=? and not exists(
+                    select from payroll_contract_lineage_attestations w join contracts c on c.id=w.contract_id
+                    where w.snapshot_id=r.snapshot_id and w.contract_id=r.contract_id and w.employee_id=c.employee_id
+                      and w.schema_version=1 and w.contract_version=c.version and w.source_terms=contract_expiration_terms(c)))
                   or exists(select from payroll_periods p where p.period_span && daterange(?,?,'[]')
                     and (p.status<>'OPEN' or p.first_input_locked_at is not null or p.input_lock_history_unknown
                       or exists(select from payroll_source_snapshots s where s.period_id=p.id)
                       or exists(select from payroll_runs r where r.period_id=p.id)
-                      or exists(select from payroll_correction_openings o where o.period_id=p.id)))
-                """,Boolean.class,row.getId(),row.getStartDate(),row.getEndDate()));
+                      or exists(select from payroll_correction_openings o where o.period_id=p.id))
+                    and (p.input_lock_history_unknown or not exists(select from payroll_source_snapshots s where s.period_id=p.id)
+                      or exists(select from payroll_source_snapshots s left join payroll_snapshot_manifests m on m.snapshot_id=s.id
+                        where s.period_id=p.id and (not s.sealed or m.snapshot_id is null
+                          or jsonb_typeof(convert_from(m.source_bytes,'UTF8')::jsonb->'employees') is distinct from 'array'
+                          or exists(select from jsonb_array_elements(convert_from(m.source_bytes,'UTF8')::jsonb->'employees') entry
+                            where jsonb_typeof(entry->'contract') is distinct from 'object')))
+                      or exists(select from payroll_snapshot_manifests m join payroll_source_snapshots s on s.id=m.snapshot_id,
+                        lateral jsonb_array_elements(convert_from(m.source_bytes,'UTF8')::jsonb->'employees') d
+                        where s.period_id=p.id and (d->'contract'->>'id')::bigint=? and not exists(
+                          select from payroll_contract_lineage_attestations w join contracts c on c.id=w.contract_id
+                          where w.snapshot_id=s.id and w.contract_id=c.id and c.id=? and w.schema_version=1
+                            and w.employee_id=c.employee_id and w.contract_version=c.version
+                            and w.source_terms=contract_expiration_terms(c)))))
+                """,Boolean.class,row.getId(),row.getStartDate(),row.getEndDate(),row.getId(),row.getId()));
     }
 }

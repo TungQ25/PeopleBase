@@ -143,7 +143,7 @@ public class PayrollRunService {
     }
     private void verifySources(Period period,Run run,boolean lock) {
         var captured=snapshots.loadCurrent(period.periodId(),run.snapshotId());
-        sourceChecks.verifyEmployees(captured.source());
+        sourceChecks.verifyEmployees(captured.snapshotId(),captured.source());
         calculated.verifyFresh(run.snapshotId(),run.id(),lock);
     }
 

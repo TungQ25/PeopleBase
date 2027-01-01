@@ -196,7 +196,7 @@ class PeopleBaseApiTests extends ApiTestSupport {
         var current=call(get(document(901)+"?metadata=true"),token,null,200).required("current");
         assertThat(current.required("revision").asString()).isNotEqualTo(first);
         assertThat(jdbc.queryForObject("select to_jsonb(c)::text from contracts c where id=901",String.class)).isEqualTo(before);
-        call(post(expire(901)),token,expiration(0),200);
+        call(post(expire(901)),token,expiration(1),200);
         assertThat(call(get(document(901)+"?metadata=true"),token,null,200).required("current")).isEqualTo(current);
         mvc.perform(get(document(901)).header("Authorization","Bearer "+token)).andExpect(status().isOk())
                 .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content().bytes(DOCUMENT_PDF));
@@ -209,7 +209,7 @@ class PeopleBaseApiTests extends ApiTestSupport {
         assertThat(timeline.required("items").get(0).required("warnings").size()).isZero();
         assertThat(timeline.toString()).doesNotContain("asset_id","document_id","storage_key","sha256","revision");
         assertThat(documentStore.objects).hasSize(2);
-        assertThat(jdbc.queryForObject("select version from contracts where id=901",Long.class)).isOne();
+        assertThat(jdbc.queryForObject("select version from contracts where id=901",Long.class)).isEqualTo(2);
         assertThat(expirationProtectedRows()).isEqualTo(protectedRows);
     }
 
@@ -221,10 +221,10 @@ class PeopleBaseApiTests extends ApiTestSupport {
         jdbc.update("insert into role_permissions(role_id,permission_id) select 982,id from permissions where code='contract.activate'");
         call(uploadDocument(916),token,null,204);
         call(uploadDocument(915),token,null,204);
-        call(post(activate(915)),token,activation(0),200);
+        call(post(activate(915)),token,activation(1),200);
         String successor=jdbc.queryForObject("select to_jsonb(c)::text from contracts c where id=915",String.class);
         var successorFile=call(get(document(915)+"?metadata=true"),token,null,200).required("current");
-        call(post(expire(916)),token,expiration(0),200);
+        call(post(expire(916)),token,expiration(1),200);
         assertThat(jdbc.queryForObject("select to_jsonb(c)::text from contracts c where id=915",String.class)).isEqualTo(successor);
         assertThat(call(get(document(915)+"?metadata=true"),token,null,200).required("current")).isEqualTo(successorFile);
         mvc.perform(get(document(916)).header("Authorization","Bearer "+token)).andExpect(status().isOk());
@@ -236,11 +236,11 @@ class PeopleBaseApiTests extends ApiTestSupport {
     @Sql({"/api-contract-expiration.sql","/api-contract-documents.sql"})
     void documentAndExpiryActionsStayIndependentAndSelfNeverGetsInternalMetadata() throws Exception {
         call(uploadDocument(901),accessToken(102),null,204);
-        call(post(expire(901)),accessToken(102),expiration(0),403);
+        call(post(expire(901)),accessToken(102),expiration(1),403);
         call(get(document(901)+"?metadata=true"),accessToken(102),null,403);
         call(get(document(901)+"?metadata=true"),accessToken(105),null,403);
         call(uploadDocument(901),accessToken(105),null,403);
-        call(post(expire(901)),accessToken(105),expiration(0),200);
+        call(post(expire(901)),accessToken(105),expiration(1),200);
         call(get(document(901)),accessToken(105),null,403);
         call(get(document(901)+"?metadata=true"),accessToken(108),null,403);
         assertThat(call(get(MINE+"/901"),accessToken(108),null,200).toString())
@@ -287,12 +287,12 @@ class PeopleBaseApiTests extends ApiTestSupport {
         assertThat(preview.required("effectiveFrom").asString()).isEqualTo(draftDay().toString());
         assertThat(preview.required("overdueDays").asLong()).isZero();
         var before=expirationProtectedRows();
-        var result=call(post(expire(901)),actor,expiration(0),200);
+        var result=call(post(expire(901)),actor,expiration(1),200);
         assertThat(result.required("status").asString()).isEqualTo("EXPIRED");
-        assertThat(result.required("version").asLong()).isOne();
+        assertThat(result.required("version").asLong()).isEqualTo(2);
         assertThat(expirationProtectedRows()).isEqualTo(before);
         assertThat(jdbc.queryForObject("""
-                select status='EXPIRED' and version=1 and end_date=current_date-1 and start_date=current_date-8
+                select status='EXPIRED' and version=2 and end_date=current_date-1 and start_date=current_date-8
                   and signed_date=current_date-9 and termination_date is null and termination_reason is null
                   and terminated_at is null and terminated_by_id is null and termination_asset_id is null
                   and finalized_by_id=106 and finalized_at<now()-interval '5 days'
@@ -307,7 +307,7 @@ class PeopleBaseApiTests extends ApiTestSupport {
         assertThat(event.required("warnings").size()).isZero();
         assertThat(event.required("occurredAt").asString()).endsWith("Z");
         assertThat(event.required("before").required("endDate")).isEqualTo(event.required("after").required("endDate"));
-        call(post(expire(901)),actor,expiration(0),409);
+        call(post(expire(901)),actor,expiration(1),409);
         assertThat(jdbc.queryForObject("select count(*) from audit_logs where entity_type='Contract' and entity_id=901 and action='EXPIRE'",Long.class)).isOne();
         assertThat(call(get(MINE+"/901"),accessToken(108),null,200).toString()).doesNotContain("expiration","reason","actor");
     }
@@ -323,15 +323,15 @@ class PeopleBaseApiTests extends ApiTestSupport {
     @Transactional
     @Sql("/api-contract-expiration.sql")
     void expireRequiresIndependentEffectiveOrganizationPermissionAndH03Targets() throws Exception {
-        call(post(expire(901)),null,expiration(0),401);
-        for(long denied:new long[]{101,102,108,109,110}) call(post(expire(901)),accessToken(denied),expiration(0),403);
+        call(post(expire(901)),null,expiration(1),401);
+        for(long denied:new long[]{101,102,108,109,110}) call(post(expire(901)),accessToken(denied),expiration(1),403);
         String reader=accessToken(106);
-        for(long hidden:new long[]{906,907,908,999999}) call(post(expire(hidden)),reader,expiration(0),404);
+        for(long hidden:new long[]{906,907,908,999999}) call(post(expire(hidden)),reader,expiration(1),404);
         jdbc.update("update roles set default_scope='SELF' where id=982");
-        call(post(expire(901)),reader,expiration(0),403);
+        call(post(expire(901)),reader,expiration(1),403);
         jdbc.update("update roles set default_scope='ORGANIZATION' where id=982");
         jdbc.update("update account_roles set valid_to=now(),revoked_by_id=granted_by_id where account_id=106 and role_id=981");
-        call(post(expire(901)),reader,expiration(0),403);
+        call(post(expire(901)),reader,expiration(1),403);
     }
 
     @Test
@@ -342,8 +342,8 @@ class PeopleBaseApiTests extends ApiTestSupport {
                 insert into management_level_permissions(management_level,permission_id,scope,mandatory)
                 select 'CEO',id,'ORGANIZATION',false from permissions where code in ('contract.view','contract.expire') on conflict do nothing
                 """);
-        call(post(expire(901)),accessToken(104),expiration(0),200);
-        call(post(expire(907)),accessToken(accounts.findByUsernameIgnoreCase(OWNER).orElseThrow().getId()),expiration(0),200);
+        call(post(expire(901)),accessToken(104),expiration(1),200);
+        call(post(expire(907)),accessToken(accounts.findByUsernameIgnoreCase(OWNER).orElseThrow().getId()),expiration(1),200);
     }
 
     @Test
@@ -361,17 +361,17 @@ class PeopleBaseApiTests extends ApiTestSupport {
         for(long id:new long[]{902,903,904,905,921}) {
             var preview=call(get(CONTRACTS+"/"+id),actor,null,200).required("expiration");
             assertThat(preview.required("version").isNull()).isTrue();
-            call(post(expire(id)),actor,expiration(0),409);
+            call(post(expire(id)),actor,expiration(1),409);
         }
-        call(post(expire(901)),actor,expiration(1),409);
+        call(post(expire(901)),actor,expiration(2),409);
         call(post(expire(901)),actor,Map.of("version",0,"reason","  ","confirmed",true),400);
         call(post(expire(901)),actor,Map.of("version",0,"reason","Basis","confirmed",false),400);
         for(String field:new String[]{"endDate","status","actorId","effectiveExpirationDate","terminationDate"}) {
-            var body=new java.util.HashMap<String,Object>(expiration(0));body.put(field,"forbidden");
+            var body=new java.util.HashMap<String,Object>(expiration(1));body.put(field,"forbidden");
             call(post(expire(901)),actor,body,400);
         }
         assertThat(call(get(CONTRACTS+"/910"),actor,null,200).required("expiration").required("overdueDays").asLong()).isOne();
-        call(post(expire(910)),actor,expiration(0),200);
+        call(post(expire(910)),actor,expiration(1),200);
     }
 
     @Test
@@ -380,9 +380,9 @@ class PeopleBaseApiTests extends ApiTestSupport {
     void expireKeepsAlreadyActivatedSuccessor() throws Exception {
         var actor=accessToken(106);
         jdbc.update("insert into role_permissions(role_id,permission_id) select 982,id from permissions where code='contract.activate'");
-        call(post(activate(915)),actor,activation(0),200);
+        call(post(activate(915)),actor,activation(1),200);
         String successor=jdbc.queryForObject("select to_jsonb(c)::text from contracts c where id=915",String.class);
-        call(post(expire(916)),actor,expiration(0),200);
+        call(post(expire(916)),actor,expiration(1),200);
         assertThat(jdbc.queryForObject("select to_jsonb(c)::text from contracts c where id=915",String.class)).isEqualTo(successor);
         assertThat(jdbc.queryForObject("select previous_contract_id from contracts where id=915",Long.class)).isEqualTo(916);
         assertThat(call(get(CONTRACTS+"/915"),actor,null,200).required("status").asString()).isEqualTo("ACTIVE");
@@ -396,8 +396,8 @@ class PeopleBaseApiTests extends ApiTestSupport {
                 insert into contracts(id,contract_code,employee_id,contract_type,start_date,end_date,updated_by_id,previous_contract_id)
                 values(917,'EXP-COMPETING',116,'FIXED_TERM',current_date+9,current_date+12,106,916)
                 """);
-        call(post(expire(916)),accessToken(106),expiration(0),409);
-        assertThat(jdbc.queryForObject("select version from contracts where id=916",Long.class)).isZero();
+        call(post(expire(916)),accessToken(106),expiration(1),409);
+        assertThat(jdbc.queryForObject("select version from contracts where id=916",Long.class)).isEqualTo(1);
     }
 
     @Test
@@ -405,14 +405,14 @@ class PeopleBaseApiTests extends ApiTestSupport {
     @Sql("/api-contract-expiration.sql")
     void expireFailsClosedOnEmploymentGapAndUnprovenApprovedLwd() throws Exception {
         jdbc.update("update employee_status_periods set effective_to=current_date-3 where employee_id=110");
-        call(post(expire(911)),accessToken(106),expiration(0),409);
+        call(post(expire(911)),accessToken(106),expiration(1),409);
         jdbc.update("""
                 insert into workflow_requests(id,request_code,request_type,requester_id,target_employee_id,reason)
                 values(951,'EXP-LWD','RESIGNATION',103,103,'Unproven approval')
                 """);
         jdbc.update("insert into resignation_requests(request_id,target_employee_id,proposed_last_working_date,approved_last_working_date) values(951,103,current_date-1,current_date-1)");
         jdbc.update("update workflow_requests set status='APPROVED',submitted_at=now(),routing_snapshot='{}',decided_at=now(),effective_date=current_date where id=951");
-        call(post(expire(909)),accessToken(106),expiration(0),409);
+        call(post(expire(909)),accessToken(106),expiration(1),409);
     }
 
     @Test
@@ -421,10 +421,10 @@ class PeopleBaseApiTests extends ApiTestSupport {
     void expireBlocksFrozenAndReopenedPayroll() throws Exception {
         String actor=accessToken(106);
         var frozen=expirationProtectedRows();
-        call(post(expire(901)),actor,expiration(0),409);
+        call(post(expire(901)),actor,expiration(1),409);
         assertThat(expirationProtectedRows()).isEqualTo(frozen);
         jdbc.update("update payroll_periods set status='OPEN',input_snapshot_id=null where id=601");
-        call(post(expire(901)),actor,expiration(0),409);
+        call(post(expire(901)),actor,expiration(1),409);
         assertThat(jdbc.queryForObject("select first_input_locked_at is not null from payroll_periods where id=601",Boolean.class)).isTrue();
     }
 
@@ -446,12 +446,12 @@ class PeopleBaseApiTests extends ApiTestSupport {
         var before=payrollContracts.resolve(603,107);
         assertThat(before).allSatisfy(day->assertThat(day.result().name()).isEqualTo("COVERED"));
         var protectedRows=expirationProtectedRows();
-        call(post(expire(920)),accessToken(106),expiration(0),200);
+        call(post(expire(920)),accessToken(106),expiration(1),200);
         var after=payrollContracts.resolve(603,107);
         assertThat(after.stream().map(day->day.result()).toList()).isEqualTo(before.stream().map(day->day.result()).toList());
         assertThat(after).allSatisfy(day->{
             assertThat(day.contract().status()).isEqualTo("EXPIRED");
-            assertThat(day.contract().version()).isOne();
+            assertThat(day.contract().version()).isEqualTo(2);
         });
         assertThat(expirationProtectedRows()).isEqualTo(protectedRows);
     }
@@ -481,7 +481,7 @@ class PeopleBaseApiTests extends ApiTestSupport {
             var applied=call(post(path+"/apply"),owner,Map.of("version",approved.required("version").asLong(),"confirmed",true,"reason","Actual departure","confirmHrManagerEnd",false),200);
             assertThat(jdbc.queryForObject("select status from employees where id=103",String.class)).isEqualTo("RESIGNED");
             var before=expirationProtectedRows();
-            call(post(expire(909)),accessToken(106),expiration(0),200);
+            call(post(expire(909)),accessToken(106),expiration(1),200);
             assertThat(expirationProtectedRows()).isEqualTo(before);
             assertThat(jdbc.queryForObject("select status from user_accounts where id=103",String.class)).isEqualTo("DISABLED");
             assertThat(applied.required("status").asString()).isEqualTo("APPROVED");
@@ -580,7 +580,7 @@ class PeopleBaseApiTests extends ApiTestSupport {
     @Transactional
     @Sql("/api-contract-activation.sql")
     void eventHistoryKeepsActivationReasonAfterVersionAndActorAccountChange() throws Exception {
-        call(post(activate(801)),accessToken(106),activation(0),200);
+        call(post(activate(801)),accessToken(106),activation(1),200);
         jdbc.update("update contracts set updated_by_id=106,version=version+1 where id=801");
         jdbc.update("update user_accounts set username='renamed106',status='LOCKED' where id=106");
         var owner=accessToken(accounts.findByUsernameIgnoreCase(OWNER).orElseThrow().getId());
@@ -595,7 +595,7 @@ class PeopleBaseApiTests extends ApiTestSupport {
     @Transactional
     @Sql("/api-contract-activation.sql")
     void eventHistoryRejectsDuplicateAndWronglyBoundSidecarReasons() throws Exception {
-        call(post(activate(801)),accessToken(106),activation(0),200);
+        call(post(activate(801)),accessToken(106),activation(1),200);
         jdbc.update("""
                 insert into audit_logs(entity_type,entity_id,action,actor_id,actor_username,occurred_at,reason,after_data)
                 select entity_type,entity_id,action,actor_id,actor_username,occurred_at,'Do not expose duplicate',after_data
@@ -721,13 +721,13 @@ class PeopleBaseApiTests extends ApiTestSupport {
         var actor=accessToken(106);
         var preview=call(get(CONTRACTS+"/802"),actor,null,200).required("activation");
         assertThat(preview.hasNonNull("version")).isTrue();
-        assertThat(preview.required("version").asLong()).isZero();
+        assertThat(preview.required("version").asLong()).isEqualTo(1);
         assertThat(preview.required("overdueDays").asLong()).isZero();
-        var result=call(post(activate(802)),actor,activation(0),200);
-        assertThat(result.required("version").asLong()).isOne();
+        var result=call(post(activate(802)),actor,activation(1),200);
+        assertThat(result.required("version").asLong()).isEqualTo(2);
         assertThat(result.required("status").asString()).isEqualTo("ACTIVE");
         assertThat(jdbc.queryForObject("""
-                select status='ACTIVE' and version=1 and contract_code='ACT-802' and employee_id=111
+                select status='ACTIVE' and version=2 and contract_code='ACT-802' and employee_id=111
                   and start_date=current_date and end_date=current_date+4 and signed_date=current_date-9
                   and finalized_by_id=106 and finalized_at<now()-interval '5 days'
                   and termination_date is null and effective_period=daterange(current_date,current_date+4,'[]')
@@ -739,13 +739,13 @@ class PeopleBaseApiTests extends ApiTestSupport {
                 select count(*)=1 and bool_and(a.actor_id=106 and a.actor_username='member106'
                   and a.before_data->>'status'='PENDING_EFFECTIVE' and a.after_data->>'status'='ACTIVE'
                   and a.occurred_at>=current_date and r.reason='Verified eligibility'
-                  and r.after_data->>'version'='1')
+                  and r.after_data->>'version'='2')
                 from audit_logs a join audit_logs r on r.entity_type='ContractActivationReason' and r.entity_id=a.id
                 where a.entity_type='Contract' and a.entity_id=802 and a.action='ACTIVATE'
                 """,Boolean.class)).isTrue();
-        call(post(activate(802)),actor,activation(0),409);
+        call(post(activate(802)),actor,activation(1),409);
         assertThat(call(get(CONTRACTS+"/802"),actor,null,200).has("activation")).isFalse();
-        call(post(activate(810)),actor,activation(0),200);
+        call(post(activate(810)),actor,activation(1),200);
     }
 
     @Test
@@ -756,13 +756,13 @@ class PeopleBaseApiTests extends ApiTestSupport {
         assertThat(call(get(CONTRACTS+"/801"),actor,null,200).required("activation").required("overdueDays").asLong()).isEqualTo(3);
         jdbc.update("update employee_status_periods set effective_to=current_date-1 where employee_id=108");
         assertThat(call(get(CONTRACTS+"/801"),actor,null,200).required("activation").hasNonNull("version")).isFalse();
-        call(post(activate(801)),actor,activation(0),409);
+        call(post(activate(801)),actor,activation(1),409);
         jdbc.update("update employee_status_periods set effective_to=null where employee_id=108");
         jdbc.update("update employee_assignments set effective_to=current_date-1 where employee_id=108");
-        call(post(activate(801)),actor,activation(0),409);
+        call(post(activate(801)),actor,activation(1),409);
         jdbc.update("update employee_assignments set effective_to=null where employee_id=108");
-        call(post(activate(801)),actor,activation(0),200);
-        assertThat(jdbc.queryForObject("select start_date=current_date-3 and version=1 from contracts where id=801",Boolean.class)).isTrue();
+        call(post(activate(801)),actor,activation(1),200);
+        assertThat(jdbc.queryForObject("select start_date=current_date-3 and version=2 from contracts where id=801",Boolean.class)).isTrue();
     }
 
     @Test
@@ -770,16 +770,16 @@ class PeopleBaseApiTests extends ApiTestSupport {
     @Sql("/api-contract-activation.sql")
     void activateRejectsFutureFullyElapsedAndMissingOrMismatchedEmploymentEvidence() throws Exception {
         var actor=accessToken(106);
-        for (int id:new int[]{803,804}) call(post(activate(id)),actor,activation(0),409);
+        for (int id:new int[]{803,804}) call(post(activate(id)),actor,activation(1),409);
         jdbc.update("delete from employee_status_periods where employee_id=111");
-        call(post(activate(802)),actor,activation(0),409);
+        call(post(activate(802)),actor,activation(1),409);
         jdbc.update("update employees set status='PENDING_ONBOARDING',actual_join_date=null where id=109");
-        call(post(activate(810)),actor,activation(0),409);
+        call(post(activate(810)),actor,activation(1),409);
         jdbc.update("update employees set status='TEMPORARILY_INACTIVE' where id=110");
-        call(post(activate(811)),actor,activation(0),409);
+        call(post(activate(811)),actor,activation(1),409);
         jdbc.update("update employees set status='RESIGNED',termination_date=current_date-1 where id=102");
-        call(post(activate(813)),actor,activation(0),409);
-        call(post(activate(805)),actor,activation(0),200);
+        call(post(activate(813)),actor,activation(1),409);
+        call(post(activate(805)),actor,activation(1),200);
     }
 
     @Test
@@ -787,19 +787,19 @@ class PeopleBaseApiTests extends ApiTestSupport {
     @Sql("/api-contract-activation.sql")
     void activateEnforcesOwnOrganizationGrantsSelfAndProtectionAtBothDates() throws Exception {
         var actor=accessToken(106);
-        call(post(activate(802)),null,activation(0),401);
-        call(post(activate(802)),accessToken(102),activation(0),403);
-        for (int id:new int[]{806,807,808}) call(post(activate(id)),actor,activation(0),404);
+        call(post(activate(802)),null,activation(1),401);
+        call(post(activate(802)),accessToken(102),activation(1),403);
+        for (int id:new int[]{806,807,808}) call(post(activate(id)),actor,activation(1),404);
         jdbc.update("update manager_assignments set effective_to=current_date where manager_id=105");
         entityManager.clear();
-        call(post(activate(808)),actor,activation(0),404);
+        call(post(activate(808)),actor,activation(1),404);
         var owner=accessToken(accounts.findByUsernameIgnoreCase(OWNER).orElseThrow().getId());
-        call(post(activate(807)),owner,activation(0),200);
+        call(post(activate(807)),owner,activation(1),200);
         jdbc.update("update roles set default_scope='SELF' where id=802");entityManager.clear();
-        call(post(activate(802)),actor,activation(0),403);
+        call(post(activate(802)),actor,activation(1),403);
         jdbc.update("update roles set default_scope='ORGANIZATION' where id=802");
         jdbc.update("update account_roles set valid_to=now()-interval '1 hour' where account_id=106 and role_id=802");entityManager.clear();
-        call(post(activate(802)),actor,activation(0),403);
+        call(post(activate(802)),actor,activation(1),403);
     }
 
     @Test
@@ -808,7 +808,7 @@ class PeopleBaseApiTests extends ApiTestSupport {
     void activateAcceptsLevelGrantAndNeverNeedsFinalizeOrHrRole() throws Exception {
         jdbc.update("insert into management_level_permissions(management_level,permission_id,scope) select 'CEO',id,'ORGANIZATION' from permissions where code in ('contract.activate','contract.view') on conflict do nothing");
         entityManager.clear();
-        call(post(activate(802)),accessToken(104),activation(0),200);
+        call(post(activate(802)),accessToken(104),activation(1),200);
         assertThat(jdbc.queryForObject("select count(*) from account_roles a join roles r on r.id=a.role_id where a.account_id=104 and r.code='HR_MANAGER'",Long.class)).isZero();
     }
 
@@ -818,15 +818,15 @@ class PeopleBaseApiTests extends ApiTestSupport {
     void activateRejectsForgedDatesFieldsConfirmationReasonAndVersion() throws Exception {
         var actor=accessToken(106);
         for (String key:new String[]{"version","reason","confirmed"}) {
-            var body=new java.util.HashMap<>(activation(0));body.remove(key);
+            var body=new java.util.HashMap<>(activation(1));body.remove(key);
             call(post(activate(802)),actor,body,400);
         }
         for (var entry:Map.<String,Object>of("status","ACTIVE","actor",106,"effectiveDate",draftDay(),"confirmed",false,"reason","  ").entrySet()) {
-            var body=new java.util.HashMap<>(activation(0));body.put(entry.getKey(),entry.getValue());
+            var body=new java.util.HashMap<>(activation(1));body.put(entry.getKey(),entry.getValue());
             call(post(activate(802)),actor,body,400);
         }
-        call(post(activate(802)),actor,activation(1),409);
-        assertThat(jdbc.queryForObject("select version from contracts where id=802",Long.class)).isZero();
+        call(post(activate(802)),actor,activation(2),409);
+        assertThat(jdbc.queryForObject("select version from contracts where id=802",Long.class)).isEqualTo(1);
     }
 
     @Test
@@ -835,7 +835,7 @@ class PeopleBaseApiTests extends ApiTestSupport {
     void activateDoesNotAlterPersonalEvidenceEmployeeOrAccount() throws Exception {
         var actor=accessToken(106);var self=accessToken(108);
         var before=call(get(MINE+"/801"),self,null,200);
-        call(post(activate(801)),actor,activation(0),200);
+        call(post(activate(801)),actor,activation(1),200);
         var after=call(get(MINE+"/801"),self,null,200);
         assertThat(after.required("status").asString()).isEqualTo("ACTIVE");
         assertThat(after.required("startDate")).isEqualTo(before.required("startDate"));
@@ -851,10 +851,10 @@ class PeopleBaseApiTests extends ApiTestSupport {
         var before=payrollContracts.resolve(602,108);
         assertThat(before.getFirst().result().name()).isEqualTo("PENDING_EFFECTIVE");
         // Locked period 601 intersects the original range of the late contract.
-        call(post(activate(801)),actor,activation(0),409);
+        call(post(activate(801)),actor,activation(1),409);
         assertThat(payrollContracts.resolve(602,108)).isEqualTo(before);
         var openBefore=payrollContracts.resolve(602,111);
-        call(post(activate(802)),actor,activation(0),200);
+        call(post(activate(802)),actor,activation(1),200);
         assertThat(payrollContracts.resolve(602,111).getFirst().result().name()).isEqualTo("COVERED");
         assertThat(openBefore.getFirst().result().name()).isEqualTo("PENDING_EFFECTIVE");
         assertThat(jdbc.queryForObject("select status='INPUT_LOCKED' and input_snapshot_id=601 from payroll_periods where id=601",Boolean.class)).isTrue();
@@ -883,7 +883,7 @@ class PeopleBaseApiTests extends ApiTestSupport {
         assertThat(call(get(path),owner,null,200).required("contractResolved").asBoolean()).isFalse();
         assertThat(call(get(CONTRACTS+"/202"),head,null,200).required("termination")
                 .required("approvedLastDay").asBoolean()).isTrue();
-        call(post(terminate(202)),head,termination(0,draftDay()),200);
+        call(post(terminate(202)),head,termination(1,draftDay()),200);
         assertThat(call(get(path),owner,null,200).required("contractResolved").asBoolean()).isTrue();
         assertThat(jdbc.queryForObject("""
                 select w.status='APPROVED' and r.approved_last_working_date=current_date
@@ -905,10 +905,10 @@ class PeopleBaseApiTests extends ApiTestSupport {
                 insert into contracts(id,contract_code,employee_id,contract_type,start_date,end_date,updated_by_id,previous_contract_id)
                 values(817,'COMPETING',116,'FIXED_TERM',current_date+10,current_date+12,106,816)
                 """);
-        call(post(activate(815)),actor,activation(0),409);
+        call(post(activate(815)),actor,activation(1),409);
         jdbc.update("delete from contracts where id=817");
-        call(post(activate(815)),actor,activation(0),200);
-        assertThat(jdbc.queryForObject("select status='ACTIVE' and version=0 and end_date=current_date-1 from contracts where id=816",Boolean.class)).isTrue();
+        call(post(activate(815)),actor,activation(1),200);
+        assertThat(jdbc.queryForObject("select status='ACTIVE' and version=1 and end_date=current_date-1 from contracts where id=816",Boolean.class)).isTrue();
         assertThat(jdbc.queryForObject("select previous_contract_id=816 and start_date=current_date from contracts where id=815",Boolean.class)).isTrue();
     }
 
@@ -918,8 +918,8 @@ class PeopleBaseApiTests extends ApiTestSupport {
     void activateBlocksReopenedPayrollWithoutClearingItsLockHistory() throws Exception {
         var actor=accessToken(106);
         jdbc.update("update payroll_periods set status='OPEN',input_snapshot_id=null where id=601");
-        call(post(activate(801)),actor,activation(0),409);
-        assertThat(jdbc.queryForObject("select version from contracts where id=801",Long.class)).isZero();
+        call(post(activate(801)),actor,activation(1),409);
+        assertThat(jdbc.queryForObject("select version from contracts where id=801",Long.class)).isEqualTo(1);
         assertThat(jdbc.queryForObject("select status='OPEN' and first_input_locked_at is not null from payroll_periods where id=601",Boolean.class)).isTrue();
     }
 
@@ -929,7 +929,7 @@ class PeopleBaseApiTests extends ApiTestSupport {
     void activateRequiresItsOwnViewGrantAndConfirmedResignationEvidence() throws Exception {
         var actor=accessToken(106);
         jdbc.update("update roles set default_scope='SELF' where id=801");entityManager.clear();
-        call(post(activate(802)),actor,activation(0),403);
+        call(post(activate(802)),actor,activation(1),403);
         jdbc.update("update roles set default_scope='ORGANIZATION' where id=801");entityManager.clear();
         jdbc.update("""
                 insert into workflow_requests(id,request_code,request_type,requester_id,target_employee_id,reason)
@@ -943,7 +943,7 @@ class PeopleBaseApiTests extends ApiTestSupport {
                 update workflow_requests set status='APPROVED',submitted_at=now(),routing_snapshot='{}',decided_at=now(),
                     effective_date=current_date+5 where id=804
                 """);
-        call(post(activate(802)),actor,activation(0),409);
+        call(post(activate(802)),actor,activation(1),409);
     }
 
     @Test
@@ -972,7 +972,7 @@ class PeopleBaseApiTests extends ApiTestSupport {
                 "taskId",actions.required("taskId").asLong(),"taskVersion",actions.required("taskVersion").asLong(),
                 "reason","HR approved","confirmed",true),200);
         call(post(path+"/apply"),owner,Map.of("version",approved.required("version").asLong(),"reason","Apply today","confirmed",true),200);
-        call(post(activate(802)),accessToken(106),activation(0),200);
+        call(post(activate(802)),accessToken(106),activation(1),200);
         assertThat(jdbc.queryForObject("select status from employees where id=111",String.class)).isEqualTo("TEMPORARILY_INACTIVE");
         assertThat(jdbc.queryForObject("select count(*) from employee_status_periods where employee_id=111 and status='TEMPORARILY_INACTIVE'",Long.class)).isOne();
     }
@@ -995,9 +995,9 @@ class PeopleBaseApiTests extends ApiTestSupport {
         var day = draftDay();
         var preview = call(get(CONTRACTS + "/202"), head, null, 200).required("termination");
         assertThat(preview.required("businessDate").asString()).isEqualTo(day.toString());
-        assertThat(preview.required("version").asLong()).isZero();
-        call(post(terminate(202)), head, termination(0,day), 200);
-        call(post(terminate(202)), head, termination(0,day), 409);
+        assertThat(preview.required("version").asLong()).isEqualTo(1);
+        call(post(terminate(202)), head, termination(1,day), 200);
+        call(post(terminate(202)), head, termination(1,day), 409);
         var detail = call(get(CONTRACTS + "/202"), head, null, 200);
         assertThat(detail.has("termination")).isFalse();
         var personal = call(get(MINE + "/202"),self,null,200);
@@ -1007,7 +1007,7 @@ class PeopleBaseApiTests extends ApiTestSupport {
         assertThat(personal.propertyNames()).doesNotContain("terminationReason","reason","terminatedBy","terminatedAt","termination");
         assertThat(jdbc.queryForObject("""
                 select count(*) from contracts c join audit_logs a on a.entity_type='Contract' and a.entity_id=c.id
-                where c.id=202 and c.version=1 and c.terminated_by_id=105 and c.terminated_at is not null
+                where c.id=202 and c.version=2 and c.terminated_by_id=105 and c.terminated_at is not null
                   and c.contract_code='DAY-30' and c.start_date=current_date-5 and c.signed_date=current_date-6
                   and c.end_date=current_date+30 and c.termination_date=current_date
                   and c.effective_period=daterange(current_date-5,current_date,'[]')
@@ -1017,7 +1017,7 @@ class PeopleBaseApiTests extends ApiTestSupport {
         var author = accessToken(106);
         assertThat(call(get(CONTRACTS + "/202"),author,null,200).required("renewal")
                 .required("suggestedStart").asString()).isEqualTo(day.plusDays(1).toString());
-        call(post(renewals(202)),author,renewal("AFTER-END",1,1),201);
+        call(post(renewals(202)),author,renewal("AFTER-END",1,2),201);
     }
 
     @Test
@@ -1028,23 +1028,23 @@ class PeopleBaseApiTests extends ApiTestSupport {
         var head = accessToken(105);
         var day = draftDay();
         for (String key : new String[]{"confirmed","terminationDate","version","reason"}) {
-            var missing = new java.util.HashMap<>(termination(0,day));
+            var missing = new java.util.HashMap<>(termination(1,day));
             missing.remove(key);
             call(post(terminate(202)),head,missing,400);
         }
         for (var field : Map.<String,Object>of("reason","  ","confirmed",false,"status","TERMINATED",
                 "actor",105,"effectivePeriod","[]","terminationDate","invalid").entrySet()) {
-            var bad = new java.util.HashMap<>(termination(0,day));
+            var bad = new java.util.HashMap<>(termination(1,day));
             bad.put(field.getKey(),field.getValue());
             call(post(terminate(202)),head,bad,400);
         }
-        for (int offset : new int[]{-1,1}) call(post(terminate(202)),head,termination(0,day.plusDays(offset)),400);
-        call(post(terminate(202)),head,termination(1,day),409);
+        for (int offset : new int[]{-1,1}) call(post(terminate(202)),head,termination(1,day.plusDays(offset)),400);
+        call(post(terminate(202)),head,termination(2,day),409);
         for (int id : new int[]{208,209,210,211,212,701,702}) {
             assertThat(call(get(CONTRACTS+"/"+id),head,null,200).has("termination")).isFalse();
-            call(post(terminate(id)),head,termination(0,day),409);
+            call(post(terminate(id)),head,termination(1,day),409);
         }
-        assertThat(jdbc.queryForObject("select version from contracts where id=202",Long.class)).isZero();
+        assertThat(jdbc.queryForObject("select version from contracts where id=202",Long.class)).isEqualTo(1);
         assertThat(jdbc.queryForObject("select count(*) from audit_logs where entity_type='Contract' and entity_id=202 and action='TERMINATE'",Long.class)).isZero();
     }
 
@@ -1054,7 +1054,7 @@ class PeopleBaseApiTests extends ApiTestSupport {
             "/api-contract-finalize.sql", "/api-contract-termination.sql"})
     void terminateChecksSeparateGrantBoundAppointmentAndProtectedDates() throws Exception {
         var head = accessToken(105);
-        var body = termination(0,draftDay());
+        var body = termination(1,draftDay());
         for (int id : new int[]{102,106}) call(post(terminate(202)),accessToken(id),body,403);
         for (int id : new int[]{204,205}) call(post(terminate(id)),head,body,404);
         jdbc.update("update employee_assignments set effective_to=current_date where employee_id=104");
@@ -1081,7 +1081,7 @@ class PeopleBaseApiTests extends ApiTestSupport {
             "/api-contract-finalize.sql", "/api-contract-termination.sql"})
     void terminateOnLastDayRequiresSeparateBasisAndDoesNotInferResignation() throws Exception {
         var head = accessToken(105);
-        var body = termination(0,draftDay());
+        var body = termination(1,draftDay());
         call(post(terminate(203)),head,body,409);
         call(post(terminate(201)),head,body,200);
         call(post(terminate(207)),head,body,200);
@@ -1098,9 +1098,9 @@ class PeopleBaseApiTests extends ApiTestSupport {
             "/api-contract-finalize.sql", "/api-contract-termination.sql"})
     void terminateKeepsSuccessorDatesAndRejectsCompetingBranches() throws Exception {
         var head = accessToken(105);
-        var body = termination(0,draftDay());
+        var body = termination(1,draftDay());
         var author = accessToken(106);
-        var child = call(post(renewals(202)),author,renewal("PRESERVE",31,0),201).required("id").asLong();
+        var child = call(post(renewals(202)),author,renewal("PRESERVE",31,1),201).required("id").asLong();
         assertThat(call(get(CONTRACTS+"/202"),head,null,200).required("termination")
                 .required("gapDays").asLong()).isEqualTo(30);
         call(post(terminate(202)),head,body,200);
@@ -1123,7 +1123,7 @@ class PeopleBaseApiTests extends ApiTestSupport {
     void terminateResolvesInclusiveLastDayAndGuardsFrozenPayrollAndCompensation() throws Exception {
         var head = accessToken(105);
         var locked = payrollContracts.resolve(601,108);
-        var body = termination(0,draftDay());
+        var body = termination(1,draftDay());
         call(post(terminate(202)),head,body,409);
         call(post(finish(301)),head,INITIAL,200);
         var covered = payrollContracts.resolve(602,108);
@@ -1197,7 +1197,7 @@ class PeopleBaseApiTests extends ApiTestSupport {
                 from contracts where id=310
                 """, Boolean.class)).isTrue();
         assertThat(jdbc.queryForObject("select status from employees where id=114", String.class)).isEqualTo("RESIGNED");
-        call(post(renewals(210)), specialist, renewal("FIN-310", 2, 0), 409);
+        call(post(renewals(210)), specialist, renewal("FIN-310", 2,2), 409);
     }
 
     @Test
@@ -1289,17 +1289,17 @@ class PeopleBaseApiTests extends ApiTestSupport {
             "/api-contract-finalize.sql", "/api-contract-decisions.sql"})
     void replaceOnlyTerminalVerifiedCancelledSuccessors() throws Exception {
         var author = accessToken(106);
-        var first = call(post(renewals(210)),author,renewal("FIRST-CANCEL",1,0),201).required("id").asLong();
+        var first = call(post(renewals(210)),author,renewal("FIRST-CANCEL",1,2),201).required("id").asLong();
         call(post(CONTRACTS + "/" + first + CANCEL),author,decide(0),200);
         call(post(renewals(first)),author,renewal("VOID-SOURCE",3,1),409);
-        var next = call(post(renewals(210)),author,renewal("SECOND-CANCEL",2,0),201).required("id").asLong();
+        var next = call(post(renewals(210)),author,renewal("SECOND-CANCEL",2,2),201).required("id").asLong();
         call(post(CONTRACTS + "/" + next + CANCEL),author,decide(0),200);
         assertThat(call(get(CONTRACTS + "/210"),author,null,200).has("renewal")).isTrue();
         jdbc.update("""
                 insert into contracts(contract_code,employee_id,contract_type,start_date,previous_contract_id,updated_by_id)
                 values ('DEPENDENT',109,'INDEFINITE_TERM',current_date+12,?,106)
                 """,first);
-        call(post(renewals(210)),author,renewal("UNSAFE",1,0),409);
+        call(post(renewals(210)),author,renewal("UNSAFE",1,2),409);
         assertThat(jdbc.queryForObject("""
                 select count(*) from contracts where previous_contract_id=210 and status='CANCELLED'
                 """, Long.class)).isEqualTo(2);
@@ -1372,15 +1372,15 @@ class PeopleBaseApiTests extends ApiTestSupport {
     void returnedRenewalReservesTheSlotUntilCancelledEvenForOwner() throws Exception {
         var author = accessToken(106);
         var owner = accessToken(accounts.findByUsernameIgnoreCase(OWNER).orElseThrow().getId());
-        var terms = renewal("KEPT", 1, 0);
+        var terms = renewal("KEPT", 1,2);
         terms.put("signedDate",draftDay());
         long id = call(post(renewals(210)),author,terms,201).required("id").asLong();
         call(post(finish(id)),owner,INITIAL,200);
         call(post(CONTRACTS + "/" + id + BACK),owner,decide(1),200);
-        call(post(renewals(210)),author,renewal("COMPETING",2,0),409);
+        call(post(renewals(210)),author,renewal("COMPETING",2,2),409);
         call(patch(CONTRACTS + "/" + id),author,Map.of("version",2,"startDate",draftDay().minusDays(1)),400);
         call(post(CONTRACTS + "/" + id + CANCEL),owner,decide(2),200);
-        call(post(renewals(210)),author,renewal("REPLACEMENT",2,0),201);
+        call(post(renewals(210)),author,renewal("REPLACEMENT",2,2),201);
         assertThat(jdbc.queryForObject("select previous_contract_id from contracts where id=?",Long.class,id)).isEqualTo(210);
     }
 
@@ -1455,11 +1455,11 @@ class PeopleBaseApiTests extends ApiTestSupport {
         assertThat(preview.required("blocker").asString()).contains("Ngày ký");
         String audit = "select count(*) from audit_logs where entity_type='Contract' and entity_id=307";
         var count = jdbc.queryForObject(audit, Long.class);
-        var rejected = call(post(finish(307)), head, INITIAL, 400);
+        var rejected = call(post(finish(307)), head, Map.of("version",1), 400);
         assertThat(jdbc.queryForObject(audit, Long.class)).isEqualTo(count);
         assertThat(rejected.required("message").asString()).isEqualTo(preview.required("blocker").asString());
         assertThat(jdbc.queryForObject("""
-                select signed_date=current_date+1 and status='DRAFT' and version=0 and finalized_at is null
+                select signed_date=current_date+1 and status='DRAFT' and version=1 and finalized_at is null
                   and effective_period is null and not exists(select from audit_logs
                   where entity_type='Contract' and entity_id=307 and action='FINALIZE')
                 from contracts where id=307
@@ -1467,8 +1467,9 @@ class PeopleBaseApiTests extends ApiTestSupport {
         jdbc.update("update contracts set signed_date=current_date where id=303");
         for (int id : new int[]{303,304}) {
             var ready = call(get(CONTRACTS + "/" + id), head, null, 200).required("finalization");
-            assertThat(ready.required("version").asLong()).isZero();
-            assertThat(call(post(finish(id)), head, INITIAL, 200).required("status"))
+            long expectedVersion=id==303?1:0;
+            assertThat(ready.required("version").asLong()).isEqualTo(expectedVersion);
+            assertThat(call(post(finish(id)), head, Map.of("version",expectedVersion), 200).required("status"))
                     .isEqualTo(ready.required("expectedStatus"));
         }
     }
@@ -1640,7 +1641,7 @@ class PeopleBaseApiTests extends ApiTestSupport {
     @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql", "/api-contract-finalize.sql"})
     void finalizeRenewalRevalidatesTerminationGapAndSuccessorChainWithoutEditGrant() throws Exception {
         var head = accessToken(105);
-        var terms = renewal("RENEW-FINAL", 2, 0);
+        var terms = renewal("RENEW-FINAL", 2,2);
         terms.put("signedDate", draftDay());
         var id = call(post(renewals(210)), accessToken(106), terms, 201).required("id").asLong();
         var detail = call(get(CONTRACTS + "/" + id), head, null, 200);
@@ -1648,10 +1649,11 @@ class PeopleBaseApiTests extends ApiTestSupport {
         assertThat(detail.required("renewal").required("effectiveEnd").asString()).isEqualTo(draftDay().minusDays(1).toString());
         call(post(finish(id)), head, INITIAL, 200);
         assertThat(jdbc.queryForObject("""
-                select end_date=current_date+10 and termination_date=current_date-1 and status='TERMINATED' and version=0
+                select end_date=current_date+10 and termination_date=current_date-1 and status='TERMINATED' and version=2
                 from contracts where id=210
                 """,Boolean.class)).isTrue();
         terms.put("code","BRANCHED");
+        terms.put("sourceVersion",1); // The separate finalized-expired fixture211 is v1, unlike terminated210 v2.
         long invalid = call(post(renewals(211)), accessToken(106), terms, 201).required("id").asLong();
         jdbc.update("""
                 insert into contracts(contract_code,employee_id,contract_type,start_date,previous_contract_id,updated_by_id)
@@ -1701,8 +1703,8 @@ class PeopleBaseApiTests extends ApiTestSupport {
         var writer = accessToken(106);
         var source = call(get(CONTRACTS + "/202"), writer, null, 200).required("renewal");
         assertThat(source.required("suggestedStart").asString()).isEqualTo(draftDay().plusDays(31).toString());
-        assertThat(source.required("sourceVersion").asLong()).isZero();
-        var created = call(post(renewals(202)), writer, renewal("  HĐ/gia-01  ", 31, 0), 201);
+        assertThat(source.required("sourceVersion").asLong()).isEqualTo(1);
+        var created = call(post(renewals(202)), writer, renewal("  HĐ/gia-01  ", 31, 1), 201);
         long id = created.required("id").asLong();
         String path = CONTRACTS + "/" + id;
         var detail = call(get(path), writer, null, 200);
@@ -1734,7 +1736,7 @@ class PeopleBaseApiTests extends ApiTestSupport {
                 Integer.class, id)).isEqualTo(2);
         assertThat(jdbc.queryForList("select action from audit_logs where entity_type='Contract' and entity_id=202 order by id",
                 String.class)).containsExactly("CREATE", "FINALIZE");
-        call(post(renewals(202)), writer, renewal("SECOND", 33, 0), 409);
+        call(post(renewals(202)), writer, renewal("SECOND", 33, 1), 409);
     }
 
     @Test
@@ -1745,17 +1747,17 @@ class PeopleBaseApiTests extends ApiTestSupport {
         var source = call(get(CONTRACTS + "/210"), writer, null, 200);
         assertThat(source.required("endDate").asString()).isEqualTo(draftDay().plusDays(10).toString());
         assertThat(source.required("renewal").required("effectiveEnd").asString()).isEqualTo(draftDay().minusDays(1).toString());
-        call(post(renewals(210)), writer, renewal("OVERLAP", -1, 0), 400);
-        var terms = renewal("EARLY-END", 0, 0);
+        call(post(renewals(210)), writer, renewal("OVERLAP", -1,2), 400);
+        var terms = renewal("EARLY-END", 0,2);
         terms.put("type", "PROBATION");
         call(post(renewals(210)), writer, terms, 400);
         terms.put("endDate", draftDay().plusDays(3));
         call(post(renewals(210)), writer, terms, 201);
-        call(post(renewals(211)), writer, renewal("GAP", 7, 0), 201);
+        call(post(renewals(211)), writer, renewal("GAP", 7, 1), 201);
         assertThat(jdbc.queryForObject("select start_date=current_date+7 from contracts where previous_contract_id=211",
                 Boolean.class)).isTrue();
-        call(post(renewals(201)), writer, renewal("BOUNDARY", 0, 0), 400);
-        call(post(renewals(201)), writer, renewal("NEXT-DAY", 1, 0), 201);
+        call(post(renewals(201)), writer, renewal("BOUNDARY", 0, 1), 400);
+        call(post(renewals(201)), writer, renewal("NEXT-DAY", 1, 1), 201);
     }
 
     @Test
@@ -1765,9 +1767,9 @@ class PeopleBaseApiTests extends ApiTestSupport {
         var writer = accessToken(106);
         for (int id : new int[]{207, 208, 209, 212, 221, 222}) {
             assertThat(call(get(CONTRACTS + "/" + id), writer, null, 200).has("renewal")).isFalse();
-            call(post(renewals(id)), writer, renewal("INVALID", 35, 0), 409);
+            call(post(renewals(id)), writer, renewal("INVALID", 35, 1), 409);
         }
-        var terms = renewal("INJECT", 1, 0);
+        var terms = renewal("INJECT", 1, 1);
         for (String field : new String[]{"previousContractId", "employeeId", "version", "status", "finalizedAt",
                 "compensation", "effectivePeriod", "signedBy", "updatedById"}) {
             terms.put(field, 103);
@@ -1776,7 +1778,7 @@ class PeopleBaseApiTests extends ApiTestSupport {
         }
         terms.remove("sourceVersion");
         call(post(renewals(201)), writer, terms, 400);
-        call(post(renewals(224)), writer, renewal("STALE", 1, 0), 409);
+        call(post(renewals(224)), writer, renewal("STALE", 1, 1), 409);
         var saved = call(post(renewals(224)), writer, renewal("NEW", 1, 3), 201);
         assertThat(saved.required("version").asLong()).isZero();
         String path = CONTRACTS + "/" + saved.required("id").asLong();
@@ -1787,14 +1789,14 @@ class PeopleBaseApiTests extends ApiTestSupport {
         ordinary.put("previousContractId", 201);
         call(post(CONTRACTS), writer, ordinary, 400);
         call(patch(CONTRACTS + "/209"), writer, Map.of("version", 0, "previousContractId", 201), 400);
-        call(post(renewals(201)), writer, renewal("VOID", 1, 0), 409);
+        call(post(renewals(201)), writer, renewal("VOID", 1, 2), 409);
     }
 
     @Test
     @Transactional
     @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql"})
     void renewalRequiresIndependentOrganizationGrantsAndRechecksOnEdit() throws Exception {
-        var terms = renewal("AUTH", 1, 0);
+        var terms = renewal("AUTH", 1, 1);
         for (int id : new int[]{102, 103, 112}) call(post(renewals(201)), accessToken(id), terms, 403);
         var writer = accessToken(106);
         jdbc.update("delete from role_permissions where role_id=205 and permission_id=(select id from permissions where code='contract.update_draft')");
@@ -1818,18 +1820,18 @@ class PeopleBaseApiTests extends ApiTestSupport {
     void renewalChecksOwnerSelfAndProtectionAtSourceOldAndNewDates() throws Exception {
         var writer = accessToken(106);
         var owner = accessToken(accounts.findByUsernameIgnoreCase(OWNER).orElseThrow().getId());
-        for (int id : new int[]{204, 205, 206, 99999}) call(post(renewals(id)), writer, renewal("NO", 11, 0), 404);
-        call(post(renewals(204)), owner, renewal("OWNER", 11, 0), 201);
+        for (int id : new int[]{204, 205, 206, 99999}) call(post(renewals(id)), writer, renewal("NO", 11, 1), 404);
+        call(post(renewals(204)), owner, renewal("OWNER", 11, 1), 201);
         jdbc.update("update manager_assignments set effective_to=current_date where manager_id=105");
         entityManager.clear();
-        call(post(renewals(205)), writer, renewal("FORMER", 11, 0), 404);
+        call(post(renewals(205)), writer, renewal("FORMER", 11, 1), 404);
         var id = call(post(renewals(223)), owner, renewal("HISTORIC", 1, 3), 201).required("id").asLong();
         assertThat(call(get(CONTRACTS + "/" + id), writer, null, 200).has("draftVersion")).isFalse();
         call(patch(CONTRACTS + "/" + id), writer, Map.of("version", 0, "code", "NO"), 409);
         jdbc.update("update manager_assignments set effective_from=current_date+14, effective_to=null where manager_id=105");
         entityManager.clear();
-        call(post(renewals(205)), writer, renewal("FUTURE", 14, 0), 404);
-        var next = call(post(renewals(205)), writer, renewal("VALID", 11, 0), 201).required("id").asLong();
+        call(post(renewals(205)), writer, renewal("FUTURE", 14, 1), 404);
+        var next = call(post(renewals(205)), writer, renewal("VALID", 11, 1), 201).required("id").asLong();
         call(patch(CONTRACTS + "/" + next), writer, Map.of("version", 0, "startDate", draftDay().plusDays(15)), 404);
         jdbc.update("update manager_assignments set effective_from=current_date+11 where manager_id=105");
         entityManager.clear();
@@ -1841,7 +1843,7 @@ class PeopleBaseApiTests extends ApiTestSupport {
     @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql"})
     void renewalEnforcesLwdWithoutChangingWorkflowOrOpeningCoverage() throws Exception {
         var writer = accessToken(106);
-        call(post(renewals(203)), writer, renewal("AFTER", 32, 0), 409);
+        call(post(renewals(203)), writer, renewal("AFTER", 32, 1), 409);
         var terms = renewal("LWD", 1, 3);
         call(post(renewals(220)), writer, terms, 404);
         terms.put("type", "FIXED_TERM");
@@ -1859,15 +1861,15 @@ class PeopleBaseApiTests extends ApiTestSupport {
     @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql"})
     void renewalRejectsFinalizedSuccessorsInvalidChainsAndPreviouslyFinalizedDrafts() throws Exception {
         var writer = accessToken(106);
-        var id = call(post(renewals(211)), writer, renewal("PENDING", 2, 0), 201).required("id").asLong();
+        var id = call(post(renewals(211)), writer, renewal("PENDING", 2, 1), 201).required("id").asLong();
         jdbc.update("""
                 update contracts set status='PENDING_EFFECTIVE', signed_date=current_date, finalized_at=now(),
                     finalized_by_id=updated_by_id where id=?
                 """, id);
-        call(post(renewals(211)), writer, renewal("BRANCH", 3, 0), 409);
+        call(post(renewals(211)), writer, renewal("BRANCH", 3, 1), 409);
         jdbc.update("update contracts set status='DRAFT', finalized_at=null, finalized_by_id=null where id=?", id);
         call(patch(CONTRACTS + "/" + id), writer, Map.of("version", 0, "code", "REPLACED"), 409);
-        var other = call(post(renewals(202)), writer, renewal("FIRST", 31, 0), 201).required("id").asLong();
+        var other = call(post(renewals(202)), writer, renewal("FIRST", 31, 1), 201).required("id").asLong();
         jdbc.update("""
                 insert into contracts(contract_code,employee_id,contract_type,start_date,previous_contract_id,updated_by_id)
                 values ('LEGACY-BRANCH',103,'INDEFINITE_TERM',current_date+32,202,106)
@@ -1880,7 +1882,7 @@ class PeopleBaseApiTests extends ApiTestSupport {
     @Sql({"/api-contracts.sql", "/api-contract-drafts.sql", "/api-contract-renewals.sql"})
     void renewalAllowsLinearHistoryAndBlocksLegacyDescendantsOfAnUnfinalizedDraft() throws Exception {
         var writer = accessToken(106);
-        var terms = renewal("GEN-2", 0, 0);
+        var terms = renewal("GEN-2", 0, 1);
         terms.put("type", "FIXED_TERM");
         terms.put("endDate", draftDay().plusDays(7));
         long second = call(post(renewals(211)), writer, terms, 201).required("id").asLong();
@@ -1895,7 +1897,7 @@ class PeopleBaseApiTests extends ApiTestSupport {
         call(patch(path), writer, Map.of("version", 0, "code", "EDIT-GEN-3"), 200);
         assertThat(jdbc.queryForObject("select previous_contract_id from contracts where id=?", Long.class, third))
                 .isEqualTo(second);
-        call(post(renewals(211)), writer, renewal("BRANCH-ROOT", 10, 0), 409);
+        call(post(renewals(211)), writer, renewal("BRANCH-ROOT", 10, 1), 409);
         jdbc.update("""
                 insert into contracts(contract_code,employee_id,contract_type,start_date,previous_contract_id,updated_by_id)
                 values ('BAD-TAIL',110,'INDEFINITE_TERM',current_date+20,?,106)
@@ -1914,7 +1916,7 @@ class PeopleBaseApiTests extends ApiTestSupport {
         var source = call(get(CONTRACTS + "/202"), writer, null, 200);
         assertThat(source.path("employeeId").isNull()).isTrue();
         assertThat(source.has("renewal")).isFalse();
-        call(post(renewals(202)), writer, renewal("MASKED", 31, 0), 403);
+        call(post(renewals(202)), writer, renewal("MASKED", 31, 1), 403);
     }
 
     private Map<String, Object> draft(long employee, String code) {
@@ -2221,8 +2223,9 @@ class PeopleBaseApiTests extends ApiTestSupport {
             assertThat(current.required("status").asString()).isEqualTo("ACTIVE");
             assertThat(current.path("endDate").isNull()).isEqualTo(id == 116);
         }
-        jdbc.update("update contracts set status='EXPIRED' where id=201");
-        var stored = call(get(MINE + "/201"), accessToken(101), null, 200);
+        assertThat(jdbc.queryForObject("select status from contracts where id=201",String.class)).isEqualTo("ACTIVE");
+        // A pre-existing finalized-expired row demonstrates persisted status without inventing an early EXPIRE.
+        var stored = call(get(MINE + "/213"), accessToken(101), null, 200);
         assertThat(stored.required("status").asString()).isEqualTo("EXPIRED");
         assertThat(stored.required("expiringSoon").asBoolean()).isFalse();
     }
@@ -2322,7 +2325,7 @@ class PeopleBaseApiTests extends ApiTestSupport {
                 "endDate", "terminationDate", "expiringSoon", "employeeId", "employeeCode", "employeeName", "department");
         assertThat(page.toString()).doesNotContain("restricted reason", "salary", "document", "Asset", "finalizedBy");
         assertThat(jdbc.queryForObject(audit, Long.class)).isEqualTo(before);
-        assertThat(jdbc.queryForObject("select sum(version) from contracts", Long.class)).isZero();
+        assertThat(jdbc.queryForObject("select sum(version) from contracts", Long.class)).isEqualTo(12);
     }
 
     @Test

@@ -18,7 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import static com.peoplebase.api.contract.service.ContractActivationPolicy.ACTIVATE;
 
-/** Manual clock-driven transitions. Frozen Payroll dependencies remain closed. */
+/** Manual clock-driven transitions. Frozen Payroll requires native capture attestations and atomic expiry evidence. */
 @Service
 @RequiredArgsConstructor
 public class ContractTransitionService {

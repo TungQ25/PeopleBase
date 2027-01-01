@@ -16,6 +16,22 @@ import static org.mockito.Mockito.*;
 
 @Tag("unit")
 class PayrollCalculationServiceTests {
+    private Integer previousIsolation;
+    @org.junit.jupiter.api.BeforeEach void consistentReadTransaction() {
+        previousIsolation=TransactionSynchronizationManager.getCurrentTransactionIsolationLevel();
+        TransactionSynchronizationManager.setCurrentTransactionIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+    }
+    @org.junit.jupiter.api.AfterEach void restoreReadTransaction() {
+        TransactionSynchronizationManager.setCurrentTransactionIsolationLevel(previousIsolation);
+    }
+    @Test void previewRefusesReadCommittedOuterTransactionBeforeReadingSources() {
+        TransactionSynchronizationManager.setCurrentTransactionIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        assertThatThrownBy(()->service.preview(1,3,"operator")).isInstanceOf(ConflictException.class)
+            .hasMessage("Payroll preview requires a consistent native transaction.");
+        verify(access).begin("operator",false);
+        verifyNoInteractions(snapshots,store,work,net,audit);
+    }
+
     private final PayrollCalculationFoundation access = mock(PayrollCalculationFoundation.class);
     private final PayrollCalculationStore snapshots = mock(PayrollCalculationStore.class);
     private final PayrollCalculationResultStore store = mock(PayrollCalculationResultStore.class);
@@ -42,6 +58,7 @@ class PayrollCalculationServiceTests {
         assertThat(preview.snapshotId()).isEqualTo(7);
         assertThat(preview.snapshotVersion()).isEqualTo(3);
         assertThat(preview.result()).isSameAs(totals);
+        verify(access).verifyEmployees(7,captured.source());
         verify(store).verifyFresh(7, null, false);
         verify(store, never()).persist(any(), any(), any(), any());
         verifyNoInteractions(audit);

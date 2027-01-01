@@ -31,6 +31,8 @@ public class PayrollApprovedReconciliationService {
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
     private final java.time.Clock clock;
+    private final PayrollContractEquivalence contractEquivalence;
+    private final com.peoplebase.api.payroll.repository.PayrollContractStore contractSources;
     private record Item(long id,String component,String direction,BigDecimal amount) {}
 
     @Transactional(propagation=Propagation.MANDATORY)
@@ -38,9 +40,19 @@ public class PayrollApprovedReconciliationService {
         var row=jdbc.queryForMap("select period_id,origin_run_id,source_fingerprint,payload from payroll_source_reconciliations where id=?",id);
         var input=json.readValue(row.get("payload").toString(),Reconcile.class);
         var captured=snapshots.loadApproved(((Number)row.get("period_id")).longValue(),((Number)row.get("origin_run_id")).longValue());
+        verifyContracts(captured,input.employeeId());
         var computed=projection.compute(captured.source(),input,0,clock.instant());
         if(!fingerprint(captured,input,computed).equals(row.get("source_fingerprint")))
             throw new ConflictException("Nguồn đối soát đã thay đổi, cần phiên bản đối soát mới.");
+    }
+
+    private void verifyContracts(PayrollCalculationStore.Captured captured,long employee) {
+        for (var day:captured.source().employees().stream().filter(d->d.employeeId()==employee).toList()) {
+            var matches=contractSources.intersecting(captured.source().policy().periodId(),day.employeeId()).stream()
+                    .filter(c->c.id()==day.contract().id()).toList();
+            if (matches.size()!=1 || !contractEquivalence.equivalent(captured.snapshotId(),day.employeeId(),day.date(),day.contract(),matches.getFirst()))
+                throw new ConflictException("Contract source lineage changed after capture.");
+        }
     }
 
     private String fingerprint(PayrollCalculationStore.Captured captured,Reconcile input,PayrollCorrectionProjection.Computed computed) {
@@ -73,6 +85,7 @@ public class PayrollApprovedReconciliationService {
                     Boolean.class,period,input.targetPeriodId()))) throw new ConflictException("Kỳ nhận phải ở sau kỳ nguồn và chưa từng khóa input.");
         if(!decisions.lockDecision(input.evidenceAssetId(),actor,clock.instant())) throw new BusinessRuleException("Cần chứng từ quyết định hợp lệ thuộc người lập.");
         var captured=snapshots.loadApproved(period,run.id());
+        verifyContracts(captured,input.employeeId());
         for(var rate:input.rates()) compensation.lockAssignment(username,new CompensationFoundation.Target(input.employeeId(),rate.from(),rate.toExclusive()));
         int previous=jdbc.queryForObject("select coalesce(max(revision_no),0) from payroll_source_reconciliations where origin_run_id=? and employee_id=?",Integer.class,run.id(),input.employeeId());
         if(previous!=input.expectedPreviousRevision()) throw new ConflictException("Phiên bản đối soát đã đổi.");

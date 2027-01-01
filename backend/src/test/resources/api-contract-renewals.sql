@@ -15,5 +15,8 @@ INSERT INTO contracts(id, contract_code, employee_id, contract_type, start_date,
 SELECT n, 'PAST-' || n, employee, 'FIXED_TERM', CURRENT_DATE-9, CURRENT_DATE-6, CURRENT_DATE-10, a.id
 FROM (VALUES (220,107),(221,113),(222,114),(223,105),(224,109)) AS terms(n,employee)
 CROSS JOIN user_accounts a WHERE a.username='apiowner';
-UPDATE contracts SET finalized_at=now(), finalized_by_id=updated_by_id, status='EXPIRED', version=3
+-- Preserve the original v3 source using three genuine consecutive version updates.
+UPDATE contracts SET version=version+1 WHERE id BETWEEN 220 AND 224;
+UPDATE contracts SET version=version+1 WHERE id BETWEEN 220 AND 224;
+UPDATE contracts SET finalized_at=now(), finalized_by_id=updated_by_id, status='EXPIRED'
 WHERE id BETWEEN 220 AND 224;

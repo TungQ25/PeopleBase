@@ -25,10 +25,10 @@ FROM (VALUES (201,'DAY-0',101,'PROBATION',-5,0), (202,'DAY-30',103,'FIXED_TERM',
      AS terms(n,code,employee,kind,starts,ends)
 CROSS JOIN user_accounts a WHERE a.username = 'apiowner';
 UPDATE contracts SET finalized_at = now(), finalized_by_id = updated_by_id,
-    status = CASE WHEN id=208 THEN 'PENDING_EFFECTIVE' ELSE 'ACTIVE' END
+    status = CASE WHEN id=208 THEN 'PENDING_EFFECTIVE' WHEN id=211 THEN 'EXPIRED' ELSE 'ACTIVE' END
 WHERE id BETWEEN 201 AND 211 AND id <> 209;
 UPDATE contracts SET status='TERMINATED', termination_date=CURRENT_DATE-1, terminated_at=now(),
     terminated_by_id=updated_by_id, termination_reason='restricted reason' WHERE id=210;
-UPDATE contracts SET status='EXPIRED' WHERE id=211;
+-- Historical finalized-expired fixture; not a new natural-expiry command without commencement proof.
 UPDATE contracts SET status='CANCELLED', cancelled_by_id=updated_by_id, cancelled_at=now(),
     cancellation_reason='restricted reason' WHERE id=212;

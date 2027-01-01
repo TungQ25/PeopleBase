@@ -22,6 +22,7 @@ public class PayrollCalculationFoundation {
     private final PayrollPlanEligibilityService eligibility;
     private final PayrollEmployeeSnapshotStore employees;
     private final WorkCreditScheduleResolver schedules;
+    private final PayrollContractEquivalence contracts;
 
     public record Authority(long actorId,Proof runGrant,Proof protectedGrant) {}
 
@@ -57,7 +58,7 @@ public class PayrollCalculationFoundation {
     }
 
     // Compare current eligibility and schedule with the frozen source; never recapture amounts.
-    public void verifyEmployees(PayrollCalculationSnapshot source) {
+    public void verifyEmployees(long snapshot,PayrollCalculationSnapshot source) {
         var candidates=eligibility.candidates(source.policy().periodId(),null);
         if(candidates.size()!=source.employees().size() || candidates.stream().anyMatch(c->!c.compensationCovered())) throw stale();
         for(var employee:source.work()) {
@@ -69,7 +70,7 @@ public class PayrollCalculationFoundation {
                 var membership=current.evaluation().source();
                 if(membership.membership().assignmentId()!=day.planAssignmentId()
                         || membership.membership().sourcePolicyVersion()!=day.sourcePolicyVersion()
-                        || !membership.context().contract().equals(day.contract())
+                        || !contracts.equivalent(snapshot,id,day.date(),day.contract(),membership.context().contract())
                         || !Objects.equals(membership.context().employment().statusPeriodId(),day.statusPeriodId())) throw stale();
                 var rates=rows.stream().filter(r->r.date().equals(day.date())).toList();
                 if(rates.size()!=day.rates().size() || rates.stream().anyMatch(r->!r.placement().equals(day.placement()))

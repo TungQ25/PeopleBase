@@ -73,7 +73,7 @@ class ContractConvergenceBoundaryTests {
     }
     int transition(long id,String token,String command) throws Exception {
         return mvc.perform(post("/api/contracts/"+id+"/"+command).header("Authorization","Bearer "+token)
-                .contentType("application/json").content(json.writeValueAsBytes(Map.of("version",0,"reason","Convergence confirmed basis","confirmed",true))))
+                .contentType("application/json").content(json.writeValueAsBytes(Map.of("version",jdbc.queryForObject("select version from contracts where id=?",Long.class,id),"reason","Convergence confirmed basis","confirmed",true))))
                 .andReturn().getResponse().getStatus();
     }
     String snapshot(String table) {
@@ -114,7 +114,7 @@ class ContractConvergenceBoundaryTests {
             } finally { proceed.countDown(); }
             assertThat(upload.get(20,TimeUnit.SECONDS)).isEqualTo(409);
         } finally { scanner.afterInspect=()->{}; }
-        assertThat(jdbc.queryForObject("select status||':'||version from contracts where id=901",String.class)).isEqualTo("EXPIRED:1");
+        assertThat(jdbc.queryForObject("select status||':'||version from contracts where id=901",String.class)).isEqualTo("EXPIRED:2");
         assertThat(snapshot("contract_documents")).isEqualTo(revisions);
         assertThat(jdbc.queryForObject("select count(*) from document_assets",Long.class)).isEqualTo(assets);
         assertThat(store.objects).hasSize(objects);
@@ -159,7 +159,7 @@ class ContractConvergenceBoundaryTests {
             } finally { hold.rollback(); }
         }
         assertThat(jdbc.queryForObject("select to_jsonb(c)::text from contracts c where id=915",String.class)).isEqualTo(successor);
-        assertThat(jdbc.queryForObject("select status||':'||version from contracts where id=916",String.class)).isEqualTo("EXPIRED:1");
+        assertThat(jdbc.queryForObject("select status||':'||version from contracts where id=916",String.class)).isEqualTo("EXPIRED:2");
         assertThat(jdbc.queryForList("select action from audit_logs where entity_type='Contract' and entity_id=916 order by id",String.class))
                 .containsExactlyElementsOf(replace ? List.of("CREATE","FINALIZE","UPLOAD_FILE","REPLACE_FILE","EXPIRE")
                         : List.of("CREATE","FINALIZE","UPLOAD_FILE","EXPIRE"));

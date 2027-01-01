@@ -10,8 +10,8 @@ SELECT n, code, 101, 'FIXED_TERM', CURRENT_DATE + starts, CURRENT_DATE + ends, C
 FROM (VALUES (213,'OLD_%',-10,-9), (214,'HĐ/214',-8,-6), (215,'HIDDEN',1,10))
      AS terms(n,code,starts,ends)
 CROSS JOIN user_accounts a WHERE a.username = 'apiowner';
-UPDATE contracts SET finalized_at=now(), finalized_by_id=updated_by_id, status='ACTIVE' WHERE id IN (213,214);
-UPDATE contracts SET status='EXPIRED' WHERE id=213;
+UPDATE contracts SET finalized_at=now(), finalized_by_id=updated_by_id, status=CASE WHEN id=213 THEN 'EXPIRED' ELSE 'ACTIVE' END WHERE id IN (213,214);
+-- Already expired at finalization; this read fixture does not invent a natural-expiry event.
 UPDATE contracts SET status='TERMINATED', termination_date=CURRENT_DATE-7, terminated_at=now(),
     terminated_by_id=updated_by_id, termination_reason='restricted reason' WHERE id=214;
 UPDATE contracts SET status='CANCELLED', cancelled_by_id=updated_by_id, cancelled_at=now(),
