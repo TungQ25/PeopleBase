@@ -1,4 +1,5 @@
 import { useRef, useState, type ReactNode } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
 import { Alert, PageHeader, Pagination } from "../../components/Common";
 import { DateTimeField } from "../../components/DateTimeField";
@@ -8,6 +9,13 @@ import { useData } from "../my-attendance/data";
 import { PayrollReport } from "./PayrollReport";
 import { ReportContext } from "./ReportState";
 import { Work } from "./Work";
+import { FinanceReportPanel } from "./FinanceReport";
+import { canReadFinanceReport, canReadFinanceAdjustmentReport } from "./financeReportModel";
+import { FinanceAdjustmentReportPanel } from "./FinanceAdjustmentReport";
+import { PeopleReportPanel } from "./PeopleReport";
+import { canReadPeopleReport, canReadContractReport, canReadMovementReport, canReadKPIReport } from "./peopleReportModel";
+import { MovementReportPanel } from "./MovementReport";
+import { KPIReportPanel } from "./KPIReport";
 import { availableReports, isPayroll, positiveId, reports, workRange, type Kind, type ReportScope, type WorkKind } from "./reportModel";
 import "../schedules/schedule.css";
 import "../attendance/management.css";
@@ -17,14 +25,38 @@ import "./reports.css";
 export default function Reports() {
   const { account } = useAuth();
   const allowed = availableReports(account?.grants);
+  const finance = canReadFinanceReport(account?.grants);
+  const adjustment = canReadFinanceAdjustmentReport(account?.grants);
+  const hr = canReadPeopleReport(account?.grants), contract = canReadContractReport(account?.grants);
+  const movement = canReadMovementReport(account?.grants), kpi = canReadKPIReport(account?.grants);
+  const context = JSON.stringify([account?.accountId, account?.grants]);
   return (
     <div className="page am pr report-page">
-      <PageHeader title="Báo cáo và phân tích" description="Tra cứu dữ liệu công, nghỉ phép, tăng ca và lương theo quyền được cấp." />
+      <PageHeader title="Báo cáo và phân tích" description="Tra cứu báo cáo nhân sự, hợp đồng, KPI, công, phép, lương và Tài chính theo quyền được cấp." />
+      {(hr || contract || movement || kpi) && <Dev1ReportWorkspace key={context} allowed={{ people: hr, contracts: contract, movement, kpi }} />}
+      {finance && <FinanceReportPanel key={JSON.stringify([account?.accountId, account?.grants])} />}
+      {adjustment && <FinanceAdjustmentReportPanel key={JSON.stringify([account?.accountId, account?.grants])} />}
       {allowed.length ? (
         <Workspace key={JSON.stringify([account?.accountId, account?.grants])} allowed={allowed} />
-      ) : <Alert>Tài khoản hiện tại chưa có quyền xem báo cáo.</Alert>}
+      ) : !finance && !adjustment && !hr && !contract && !movement && !kpi && <Alert>Tài khoản hiện tại chưa có quyền xem báo cáo.</Alert>}
     </div>
   );
+}
+
+function Dev1ReportWorkspace({ allowed }: { allowed: Record<"people" | "contracts" | "movement" | "kpi", boolean> }) {
+  const [params, setParams] = useSearchParams();const selected = params.get("report");
+  const choices = [["people", "Nhân sự", "Nhân sự hiện tại và số lượng theo ngày"], ["contracts", "Hợp đồng", "Trạng thái và thời hạn hợp đồng"],
+    ["movement", "Biến động", "Sự kiện thực tế trong kỳ được chọn"], ["kpi", "KPI và thưởng", "Giao KPI, kết quả đã khóa và phê duyệt thưởng"]] as const;
+  return <>
+    <section className="report-category-section" aria-label="Báo cáo nhân sự, hợp đồng và KPI"><h2>Nhân sự, hợp đồng và KPI</h2><div className="report-categories">
+      {choices.filter(([key]) => allowed[key]).map(([key, title, description]) => <button type="button" key={key} aria-pressed={selected === key} onClick={() => setParams({ report: key })}>
+        <strong>{title}</strong><span>{description}</span></button>)}
+    </div></section>
+    {selected === "people" && allowed.people ? <PeopleReportPanel kind="people" key={params.toString()} />
+      : selected === "contracts" && allowed.contracts ? <PeopleReportPanel kind="contracts" key={params.toString()} />
+        : selected === "movement" && allowed.movement ? <MovementReportPanel /> : selected === "kpi" && allowed.kpi ? <KPIReportPanel />
+          : <ReportContext period="Chọn báo cáo" scope="Theo quyền nguồn được cấp" source="Chưa truy vấn" status="Chưa chọn báo cáo" />}
+  </>;
 }
 
 function Workspace({ allowed }: { allowed: Kind[] }) {

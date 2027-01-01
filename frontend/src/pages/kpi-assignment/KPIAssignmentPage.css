@@ -1,0 +1,10 @@
+.assignment-tabs{display:flex;flex-wrap:wrap;gap:1rem;border-bottom:1px solid var(--border);padding:1rem 0;margin-bottom:1rem;color:var(--text-muted)}
+.assignment-tabs [aria-current]{font-weight:650;color:var(--text)}
+.assignment-filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem;padding:1rem}
+.assignment-actions{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.75rem;margin:1rem 0}
+.assignment-detail{padding:1.25rem;margin-top:1rem;min-width:0}
+.assignment-detail dl{display:grid;grid-template-columns:minmax(8rem,1fr) 3fr;gap:.5rem}.assignment-detail dd{margin:0;overflow-wrap:anywhere}
+.assignment-detail td{overflow-wrap:anywhere;max-width:25rem}.assignment-form{display:grid;gap:1rem;border:0;padding:0;margin-bottom:1rem;min-width:0}
+.assignment-editor-modal form{padding:20px}.assignment-editor-modal p{overflow-wrap:anywhere}
+.kpi-assignment select,.kpi-assignment input,.assignment-form input,.assignment-form select,.assignment-form textarea{max-width:100%;min-width:0}
+@media(max-width:600px){.assignment-filters{grid-template-columns:minmax(0,1fr)}.assignment-detail dl{grid-template-columns:minmax(0,1fr)}.assignment-detail{padding:.75rem}.assignment-actions h2{font-size:1.15rem}}

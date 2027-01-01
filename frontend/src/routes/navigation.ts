@@ -22,10 +22,6 @@ export interface NavigationSection { id: string; label: string; items: (Navigati
 
 const ready = (id: string, uiId: string, label: string, to: string, icon: IconName, route: RouteWithPermission): NavigationItem =>
   ({ id, uiId, label, to, icon, route, bindingStatus: "VERIFIED", availability: "implemented" });
-const pending = (id: string, uiId: string | null, label: string, to: string, icon: IconName, route: RouteWithPermission,
-  bindingStatus: "VERIFIED" | "PREVIEW" = "VERIFIED", eligibility?: keyof NavigationContext): NavigationItem =>
-  ({ id, uiId, label, to, icon, route, bindingStatus, availability: "unimplemented", eligibility });
-
 /** Preview aliases only expose a placeholder. Vite production builds cannot enable them. */
 export const developmentNavigationPreview = import.meta.env?.DEV === true && import.meta.env?.VITE_NAVIGATION_PREVIEW === "true";
 
@@ -43,9 +39,9 @@ export const navigationCatalog: readonly NavigationSection[] = [
     { ...ready("my-attendance", "UI-05", "Chấm công của tôi", "/my-attendance", "clock", "myAttendance"), eligibility: "linkedEmployee" },
     { ...ready("my-leave", "UI-06", "Nghỉ phép của tôi", "/my-leave", "calendarDays", "myLeave"), eligibility: "personalWorkflowsSupported" },
     { ...ready("my-overtime", "UI-07", "Làm thêm giờ của tôi", "/my-overtime", "user", "myOvertime"), eligibility: "personalWorkflowsSupported" },
-    pending("my-contracts", "UI-08", "Hợp đồng của tôi", "/my-contracts", "document", "myContracts", "VERIFIED", "linkedEmployee"),
+    { ...ready("my-contracts", "UI-08", "Hợp đồng của tôi", "/my-contracts", "document", "myContracts"), eligibility: "linkedEmployee" },
     { ...ready("my-payslips", "UI-09", "Phiếu lương của tôi", "/my-payslips", "wallet", "myPayslips"), eligibility: "personalWorkflowsSupported" },
-    pending("my-performance", "UI-10", "Đánh giá của tôi", "/my-performance", "target", "myPerformance", "PREVIEW", "personalWorkflowsSupported"),
+    { ...ready("my-performance", "UI-10", "Đánh giá của tôi", "/my-performance", "target", "myPerformance"), eligibility: "linkedEmployee" },
     { ...ready("my-resignation", "UI-11", "Đơn nghỉ việc của tôi", "/my-resignation", "logout", "myResignation"), eligibility: "personalWorkflowsSupported" },
   ] },
   { id: "people", label: "Quản lý nhân sự", items: [
@@ -54,7 +50,7 @@ export const navigationCatalog: readonly NavigationSection[] = [
       ready("departments", "UI-15", vi.people.departments, "/departments", "departments", "departments"),
       ready("positions", "UI-17", vi.people.positions, "/positions", "positions", "positions"),
     ] },
-    pending("contracts", "UI-18", vi.navigation.contracts, "/contracts", "briefcase", "contracts"),
+    ready("contracts", "UI-18", vi.navigation.contracts, "/contracts", "briefcase", "contracts"),
   ] },
   { id: "hr", label: "Nghiệp vụ HR", items: [
     { id: "attendance", label: vi.navigation.attendance, icon: "calendarDays", children: [
@@ -74,9 +70,9 @@ export const navigationCatalog: readonly NavigationSection[] = [
   ] },
   { id: "talent-finance", label: "Nhân sự và tài chính", items: [
     { id: "kpi", label: vi.navigation.kpiManagement, icon: "positions", children: [
-      pending("kpi-cycles", null, "Kỳ và tiêu chí KPI", "/kpi-cycles", "calendar", "kpi"),
-      pending("kpi-reviews", null, "Giao và đánh giá KPI", "/kpi-reviews", "target", "kpi"),
-      pending("kpi-bonus", null, "Quản lý thưởng KPI", "/kpi-bonus", "wallet", "kpiBonus", "PREVIEW"),
+      ready("kpi-cycles", "UI-28", "Kỳ và tiêu chí KPI", "/kpi-cycles", "calendar", "kpiFoundation"),
+      ready("kpi-reviews", "UI-29", "Giao và đánh giá KPI", "/kpi-reviews", "target", "kpi"),
+      ready("kpi-bonus", "UI-30", "Quản lý thưởng KPI", "/kpi-bonus", "wallet", "kpiBonus"),
     ] },
     { id: "payroll", label: vi.navigation.payroll, icon: "wallet", children: [
       ready("payroll-policies", "UI-31", "Chính sách lương và phúc lợi", "/payroll-policies", "wallet", "payrollPolicies"),
@@ -160,8 +156,8 @@ export function postLoginPath(from: unknown, grants: readonly EffectiveGrant[] |
       (!path.endsWith("/edit") || canOpenRoute(grants, "editEmployee"))) return from;
   const accounts = navigationItems.find(entry => entry.id === "accounts")!;
   const personnel = navigationItems.find(entry => entry.id === "personnel-changes")!;
-  const resignation = /^\/(my-resignation|resignations)\/[1-9]\d*$/.exec(path);
-  if (resignation && navigationState(grants, navigationItems.find(entry => entry.id === resignation[1])!, undefined, context, preview) === "enabled") return from;
+  const detail = /^\/(my-resignation|resignations|contracts)\/[1-9]\d*$/.exec(path);
+  if (detail && navigationState(grants, navigationItems.find(entry => entry.id === detail[1])!, undefined, context, preview) === "enabled") return from;
   const inactive = navigationItems.find(entry => entry.id === "temporary-inactive")!;
   if (/^\/temporary-inactive\/[1-9]\d*$/.test(path) &&
       navigationState(grants, inactive, undefined, context, preview) === "enabled") return from;

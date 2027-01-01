@@ -129,10 +129,11 @@ export const employeeApi = {
     return request<EmployeeDirectory>(`/api/employees${query ? `?${query}` : ""}`);
   },
   get: (id: number) => request<Employee>(`/api/employees/${id}`),
-  me: () => request<Employee>("/api/employees/me"),
-  updateMe: (payload: EmployeeSelfUpdatePayload) =>
-    request<Employee>("/api/employees/me", {
+  me: (signal?: AbortSignal, accessToken?: string) => request<Employee>("/api/employees/me", { signal, accessToken, cache: "no-store" }),
+  updateMe: (payload: EmployeeSelfUpdatePayload, signal?: AbortSignal, accessToken?: string) =>
+    request<Employee | void>("/api/employees/me", {
       method: "PUT",
+      signal, accessToken, cache: "no-store",
       body: JSON.stringify(payload),
     }),
   create: (payload: EmployeeCreatePayload) =>

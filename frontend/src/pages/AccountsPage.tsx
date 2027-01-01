@@ -1,7 +1,8 @@
 import { roleLabel } from "../locale/labels.ts";
 import { vi } from "../locale/vi.ts";
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
+import { dashboardAccountStatus } from "../dashboard/adminMetrics";
 import { accountApi } from "../api/peoplebase";
 import { ApiRequestError, errorMessage } from "../api/client";
 import { Alert, EmptyState, LoadingState, PageHeader, StatusBadge } from "../components/Common";
@@ -17,7 +18,9 @@ import "./AccountsPage.css";
 
 export function AccountsPage() {
   const { account: current, can } = useAuth();
-  const [query, setQuery] = useState<AccountDirectoryQuery>({ page: 0, size: 20 });
+  const [params] = useSearchParams(); const statusFilter = dashboardAccountStatus(params.get("status"));
+  const invalidFilter = statusFilter === null;
+  const [query, setQuery] = useState<AccountDirectoryQuery>({ page: 0, size: 20, status: statusFilter ?? undefined });
   const [revision, setRevision] = useState(0);
   const key = JSON.stringify([query, revision, current?.accountId, current?.grants]);
   const [result, setResult] = useState<{ key: string; data?: AccountDirectory; error?: string; status?: number }>();
@@ -31,6 +34,7 @@ export function AccountsPage() {
   const [activation, setActivation] = useState<Account>();
   const [resetAccount, setResetAccount] = useState<Account>();
   useEffect(() => {
+    if (invalidFilter) return;
     let active = true;
     const timer = window.setTimeout(() => {
       accountApi.directory(query).then((data) => {
@@ -41,13 +45,15 @@ export function AccountsPage() {
         .catch((failure: unknown) => { if (active) setResult({ key, error: errorMessage(failure), status: failure instanceof ApiRequestError ? failure.status : undefined }); });
     }, 180);
     return () => { active = false; window.clearTimeout(timer); };
-  }, [key, query]);
+  }, [key, query, invalidFilter]);
 
   function filter(values: Partial<AccountDirectoryQuery>) { setQuery((previous) => ({ ...previous, ...values, page: 0 })); }
   function reload() { setRevision((value) => value + 1); }
 
   const visible = directory?.items;
   const filtered = !!(search || query.accountType || query.status || query.managementLevel || query.role || query.departmentId);
+
+  if (invalidFilter) return <Alert>Bộ lọc trạng thái tài khoản không hợp lệ. <Link to="/accounts">Mở lại danh sách tài khoản</Link></Alert>;
 
   return (
     <div className="page accounts-page">

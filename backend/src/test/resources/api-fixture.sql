@@ -2,7 +2,7 @@
 INSERT INTO organization_settings(singleton_key, revision, business_timezone, email_domain,
     email_naming_rule, employee_code_format, effective_from, approved_by_id, approved_at)
 SELECT 1, 1, 'UTC', 'example.test', '{"pattern":"FIRST_DOT_LAST"}',
-    '{"prefix":"NEW","minimumDigits":4}', CURRENT_DATE - 30, id, now()
+    '{"prefix":"NEW","minimumDigits":4}', CURRENT_DATE - 30, id, now() - interval '31 days'
 FROM user_accounts WHERE username = 'apiowner';
 
 INSERT INTO departments(id, code, name, is_hr_department)

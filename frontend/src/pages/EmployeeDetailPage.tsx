@@ -1,6 +1,7 @@
 import { vi } from "../locale/vi.ts";
 import { useEffect, useState } from "react";
 import { EmployeeOnboarding } from "../components/EmployeeOnboarding";
+import { LifecycleCasePanel } from "./lifecycle-tasks/LifecycleTasks";
 import { Link, useLocation, useParams } from "react-router-dom";
 import { accountApi, employeeApi } from "../api/peoplebase";
 import { errorMessage } from "../api/client";
@@ -130,7 +131,7 @@ function EmployeeDetail({ employeeId }: { employeeId: number }) {
       {loading ? (
         <LoadingState label="Đang tải hồ sơ nhân viên…" />
       ) : (
-        employee && <EmployeeDetails employee={employee} onboarding={
+        employee && <><EmployeeDetails employee={employee} onboarding={
           <EmployeeOnboarding key={employee.version} employee={employee} disabled={accountWorking}
             onSaved={(updated, message) => {
               setNotice(message);
@@ -157,7 +158,7 @@ function EmployeeDetail({ employeeId }: { employeeId: number }) {
               {accountWorking ? vi.common.sending : vi.access.resendActivation}
             </button>
           ) : null
-        } />
+        } /><LifecycleCasePanel employeeId={String(employee.id)} kind="ONBOARDING" /></>
       )}
     </div>
   );

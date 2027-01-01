@@ -51,6 +51,13 @@ export async function downloadHtml(path: string, signal: AbortSignal): Promise<B
   return response.blob();
 }
 
+export async function downloadPdf(path: string, signal: AbortSignal): Promise<Blob> {
+  const response = await send(path, { signal, cache: "no-store" });
+  if (response.headers.get("Content-Type")?.split(";")[0].trim() !== "application/pdf")
+    throw new Error("Máy chủ không trả về tệp PDF hợp lệ.");
+  return response.blob();
+}
+
 export async function downloadWorkbook(path: string, signal: AbortSignal): Promise<Blob> {
   const response = await send(path, { signal, cache: "no-store" });
   if (response.headers.get("Content-Type")?.split(";")[0].trim() !== "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")

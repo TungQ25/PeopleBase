@@ -1,0 +1,59 @@
+.my-profile { overflow-wrap: anywhere; }
+.my-profile .page-header { margin-bottom: 20px; }
+.my-profile .detail-section { padding: 20px; min-width: 0; }
+.my-profile h2 { margin: 0 0 14px; }
+.my-profile h3 { font-size: 1rem; margin: 22px 0 12px; }
+.my-profile .muted { font-size: var(--font-small); }
+.my-profile .detail-section > .muted { margin: -4px 0 18px; }
+.my-profile-hero { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 16px; padding: 20px; }
+.my-profile-identity { min-width: 0; }
+.my-profile-identity h2 { margin: 0 0 6px; }
+.my-profile-identity p { margin: 0; color: var(--muted); font-size: var(--font-small); }
+.my-profile-hero-facts { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin: 4px 0 0; }
+.my-profile dt { color: var(--muted); font-size: var(--font-caption); }
+.my-profile dd { margin: 5px 0 0; }
+.my-profile-tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px; margin: 16px 0; }
+.my-profile-tabs button { flex: 0 1 auto; border: 0; background: transparent; color: var(--muted); padding: 10px 14px; min-height: 44px; border-radius: 8px; font-size: var(--font-small); font-weight: 600; }
+.my-profile-tabs [aria-selected=true] { background: var(--blue-soft); color: var(--blue-dark); }
+.my-profile-tabs button:focus-visible, .my-profile [role=tabpanel]:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+.my-profile-grid { display: grid; grid-template-columns: minmax(0, 2.2fr) minmax(250px, 1fr); gap: 16px; align-items: start; }
+.my-profile-stack { display: grid; gap: 16px; min-width: 0; }
+.my-profile-facts { display: grid; gap: 14px; margin: 0; }
+.my-profile-roles { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
+.my-profile-facts .muted { margin: 0; }
+.my-profile-links { display: grid; gap: 3px; }
+.my-profile-links a { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 10px 4px; min-height: 44px; color: var(--text); text-decoration: none; }
+.my-profile-links a:hover { color: var(--blue-dark); }
+.my-profile-links a:focus-visible { outline: 2px solid var(--blue); border-radius: 4px; }
+.my-profile-links svg { flex: none; }
+.my-profile-reporting dl { margin: 0; }
+.my-profile-reporting dl > div { padding: 12px 0; border-bottom: 1px solid var(--border); }
+.my-profile-reporting dl > div:first-child { padding-top: 0; }
+.my-profile-reporting dl > div:last-child { border-bottom: 0; }
+.my-profile-reporting > p:last-child { margin: 12px 0 0; }
+.my-profile-empty { padding: 24px; }
+.my-profile-empty .button { margin-top: 12px; }
+.my-profile-modal .modal { width: min(520px, calc(100vw - 28px)); }
+.my-profile-modal .modal-form { gap: 10px; }
+.my-profile-modal .modal-form > label { margin-top: 6px; }
+.my-profile-modal textarea { min-height: 100px; resize: vertical; }
+.my-profile-modal [aria-invalid=true] { border-color: var(--danger); }
+.my-profile-field-error { margin: 0; color: var(--danger); font-size: var(--font-small); }
+.my-profile-avatar-note { display: flex; gap: 14px; align-items: center; margin-bottom: 8px; }
+.my-profile-avatar-note > div:last-child { min-width: 0; }
+.my-profile-avatar-note .muted { margin: 5px 0 0; }
+.my-profile-remove-avatar { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.my-profile-remove-avatar input { width: 18px; height: 18px; flex: none; }
+@media (max-width: 1100px) {
+  .my-profile-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 560px) {
+  .my-profile .detail-section, .my-profile-hero { padding: 16px; }
+  .my-profile-hero { grid-template-columns: auto minmax(0, 1fr); }
+  .my-profile-hero > .badge { grid-column: 1 / -1; justify-self: start; }
+  .my-profile-hero-facts { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .my-profile .details-list { grid-template-columns: minmax(0, 1fr); }
+  .my-profile-tabs button { flex: 1 1 auto; padding-inline: 8px; }
+  .my-profile-modal .modal-footer { flex-wrap: wrap; }
+  .my-profile-modal .modal-footer .button { flex: 1 1 auto; }
+}

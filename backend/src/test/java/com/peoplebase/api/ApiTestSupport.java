@@ -6,7 +6,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
-import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.test.web.servlet.request.AbstractMockHttpServletRequestBuilder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -67,7 +67,7 @@ abstract class ApiTestSupport {
         return result.required("accessToken").asString();
     }
 
-    JsonNode call(MockHttpServletRequestBuilder request, String token, Object body, int expected) throws Exception {
+    JsonNode call(AbstractMockHttpServletRequestBuilder<?> request, String token, Object body, int expected) throws Exception {
         if (token != null) request.header("Authorization", "Bearer " + token);
         if (body != null) request.contentType(APPLICATION_JSON).content(mapper.writeValueAsBytes(body));
         var result = mvc.perform(request.accept(APPLICATION_JSON)).andExpect(status().is(expected));

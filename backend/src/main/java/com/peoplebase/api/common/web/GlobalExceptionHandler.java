@@ -25,6 +25,15 @@ import java.util.Map;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+    @ExceptionHandler(org.springframework.web.multipart.MultipartException.class)
+    public ResponseEntity<ApiError> handleMultipart(org.springframework.web.multipart.MultipartException exception,
+                                                   HttpServletRequest request) {
+        boolean tooLarge = exception instanceof org.springframework.web.multipart.MaxUploadSizeExceededException;
+        return error(HttpStatus.valueOf(tooLarge ? 413 : 400),
+                tooLarge ? "Tệp vượt giới hạn dung lượng cho phép." : "Dữ liệu tải tệp không hợp lệ.",
+                request, Map.of());
+    }
+
     @ExceptionHandler(AuthenticationThrottleException.class)
     public ResponseEntity<ApiError> handleThrottle(AuthenticationThrottleException exception, HttpServletRequest request) {
         HttpStatus status = exception.isUnavailable() ? HttpStatus.SERVICE_UNAVAILABLE : HttpStatus.TOO_MANY_REQUESTS;

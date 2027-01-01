@@ -1,5 +1,7 @@
 import { formatNumber } from "../utils/format";
 import { useWorkWidgets } from "../dashboard/useWorkWidgets";
+import { useAdminWidgets } from "../dashboard/useAdminWidgets";
+import { useReportWidgets } from "../dashboard/useReportWidgets";
 import { Link } from "react-router-dom";
 import { Alert, PageHeader } from "../components/Common";
 import { Icon } from "../components/Icon";
@@ -14,14 +16,16 @@ export function DashboardPage({
   authorizedResults?: readonly AuthorizedDashboardResult[];
 }) {
   const { account } = useAuth();
-  const context = JSON.stringify([account?.accountId, account?.employeeId, account?.grants, account?.navigationContext]);
+  const context = JSON.stringify([account?.accountId, account?.accountType, account?.employeeId, account?.grants, account?.navigationContext]);
   return <DashboardWorkspace key={context} authorizedResults={authorizedResults} />;
 }
 
 function DashboardWorkspace({ authorizedResults }: { authorizedResults: readonly AuthorizedDashboardResult[] }) {
   const { account } = useAuth();
   const work = useWorkWidgets();
-  const { summary, attention, actions } = selectDashboardWidgets([...authorizedResults, ...work.results]);
+  const admin = useAdminWidgets();
+  const reports = useReportWidgets();
+  const { summary, attention, actions } = selectDashboardWidgets([...authorizedResults, ...work.results, ...admin.results, ...reports.results]);
   const firstName = account?.fullName?.trim().split(/\s+/)[0];
   const panels = [
     { id: "dashboard-attention", title: "Cần chú ý", items: attention },
@@ -72,9 +76,11 @@ function DashboardWorkspace({ authorizedResults }: { authorizedResults: readonly
           ))}
         </div>
       )}
-      {work.loading && <p role="status">Đang tải dữ liệu tổng quan…</p>}
+      {(work.loading || admin.loading || reports.loading) && <p role="status">Đang tải dữ liệu tổng quan…</p>}
       {work.failed && <Alert>Chưa tải được một phần dữ liệu tổng quan. <button type="button" className="text-button" onClick={work.retry}>Thử lại</button></Alert>}
-      {!work.loading && !work.failed && !summary.length && !panels.length && (
+      {admin.failed && <Alert>Chưa tải được dữ liệu quản lý truy cập. <button type="button" className="text-button" onClick={admin.retry}>Thử lại</button></Alert>}
+      {reports.failed && <Alert>Chưa tải được dữ liệu báo cáo nhân sự hoặc hợp đồng. <button type="button" className="text-button" onClick={reports.retry}>Thử lại</button></Alert>}
+      {!work.loading && !admin.loading && !reports.loading && !work.failed && !admin.failed && !reports.failed && !summary.length && !panels.length && (
         <p>Chưa có dữ liệu tổng quan để hiển thị.</p>
       )}
     </div>

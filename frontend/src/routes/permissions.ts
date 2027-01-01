@@ -38,11 +38,11 @@ const routePermissions = {
   myAttendance: [{ permission: "attendance.view" }],
   myLeave: [{ permission: "leave.view", scopes: ["SELF"] }],
   myOvertime: [{ permission: "overtime.view", scopes: ["SELF"] }],
-  myContracts: [{ permission: "contract.view" }],
+  myContracts: [{ permission: "contract.view", scopes: ["SELF"] }],
   myPayslips: [{ permission: "payslip.view_self", scopes: ["SELF"] }],
-  myPerformance: [{ permission: "kpi.view" }],
+  myPerformance: [{ permission: "kpi.view", scopes: ["SELF"] }],
   myResignation: [{ permission: "employee.view_self", scopes: ["SELF"] }],
-  contracts: [{ permission: "contract.view", scopes: nonSelfScopes }],
+  contracts: [{ permission: "contract.view", scopes: organizationScope }],
   attendance: [{ permission: "attendance.view", scopes: nonSelfScopes }],
   schedules: [
     { permission: "attendance.manage_cycle", scopes: organizationScope },
@@ -62,7 +62,8 @@ const routePermissions = {
     { permission: "employee.view", scopes: nonSelfScopes },
   ],
   kpi: [{ permission: "kpi.view", scopes: nonSelfScopes }],
-  kpiBonus: [{ permission: "kpi.approve", scopes: nonSelfScopes }, { permission: "payroll.run", scopes: nonSelfScopes }],
+  kpiFoundation: [{ permission: "kpi.view", scopes: organizationScope }],
+  kpiBonus: [{ permission: "kpi.bonus_view", scopes: nonSelfScopes }],
   payrollPolicies: [{ permission: "payroll.view", scopes: organizationScope }, { permission: "payroll.view_plan_assignment", scopes: nonSelfScopes }, { permission: "payroll.view_compensation", scopes: nonSelfScopes }, { permission: "payroll.manage_pay_component", scopes: organizationScope }],
   payroll: [{ permission: "payroll.view", scopes: organizationScope }],
   reports: ["attendance.view", "leave.view", "overtime.view"].map(permission => ({ permission, scopes: nonSelfScopes })),
@@ -88,6 +89,20 @@ export function canOpenPersonnelTasks(grants: readonly EffectiveGrant[] | undefi
     routePermissions.tasks.some(({ permission, scopes }) => hasGrant(grants, permission, scopes));
 }
 
+export function kpiTaskKinds(grants: readonly EffectiveGrant[] | undefined) {
+  const has=(permission:string)=>hasGrant(grants,permission,nonSelfScopes);
+  return [
+    ...(has("kpi.view")&&has("kpi.review")?["MANAGER_REVIEW" as const]:[]),
+    ...(has("kpi.view")&&has("kpi.approve")?["HR_APPROVAL" as const]:[]),
+    ...(has("kpi.bonus_view")&&has("kpi.bonus_approve")?["BONUS_APPROVAL" as const]:[]),
+  ];
+}
+
+export function canReadLifecycleTasks(grants: readonly EffectiveGrant[] | undefined, own: boolean): boolean {
+  if (own) return hasGrant(grants, "lifecycle_task.view_self", ["SELF"]);
+  return ["lifecycle_task.view", "lifecycle.view", "employee.view"].every(p => hasGrant(grants, p, nonSelfScopes));
+}
+
 export function canReadPayrollReport(grants: readonly EffectiveGrant[] | undefined) {
   return ["payroll.view", "payroll.view_report", "payroll.view_payslip"].every(p => hasGrant(grants, p, nonSelfScopes));
 }
@@ -102,13 +117,18 @@ export function canExportPayrollReport(grants: readonly EffectiveGrant[] | undef
 
 export function canOpenRoute(grants: readonly EffectiveGrant[] | undefined, route: RouteWithPermission): boolean {
   if (!grants) return false;
+  if (route === "payroll" && grants.some(g => ["payroll.view_payment", "payroll.view_adjustment"].includes(g.permission)
+    && nonSelfScopes.includes(g.scope as typeof nonSelfScopes[number]) && !!g.source
+    && !["EMPLOYEE", "TEAM_MANAGER", "DEPARTMENT_MANAGER", "CEO"].includes(g.source))) return true;
   if (route === "schedules" && canViewPeriods(grants)) return true;
   if (route === "leaveApprovals" && !hasGrant(grants,"leave.view",nonSelfScopes)) return false;
-  if (route === "reports" && canReadPayrollReport(grants)) return true;
+  if (route === "reports" && (canReadPayrollReport(grants) || hasGrant(grants,"employee.view",nonSelfScopes)
+    || hasGrant(grants,"contract.view",organizationScope) || ["kpi.view_report","kpi.view"].every(p => hasGrant(grants,p,nonSelfScopes)))) return true;
   if (route === "payrollPolicies" && canViewPayrollHistory(grants)) return true;
   if (route === "overview") return true;
   const requirements: readonly RequiredGrant[] = routePermissions[route];
-  if (route === "tasks") return workTaskKinds(grants).length > 0 || canOpenPersonnelTasks(grants);
+  if (route === "tasks") return workTaskKinds(grants).length > 0 || canOpenPersonnelTasks(grants)
+    || canReadLifecycleTasks(grants, true) || canReadLifecycleTasks(grants, false) || kpiTaskKinds(grants).length>0;
   if (route === "temporaryInactive" && canOpenRoute(grants,"personnelChanges")) return true;
   if (route === "personnelChanges") return requirements.every(({permission, scopes}) => hasGrant(grants, permission, scopes));
   return requirements?.some(({ permission, scopes }) => hasGrant(grants, permission, scopes)) ?? false;

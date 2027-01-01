@@ -24,13 +24,19 @@ import { ManagementLevelsPage } from "./pages/ManagementLevelsPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
 
 const MyTasksPage = lazy(() => import("./pages/my-tasks/MyTasks"));
+const KPIFoundationPage = lazy(() => import("./pages/kpi-foundation/KPIFoundationPage"));
+const KPIAssignmentPage = lazy(() => import("./pages/kpi-assignment/KPIAssignmentPage"));
+const KPIBonusPage = lazy(() => import("./pages/kpi-bonus/KPIBonusPage"));
+const MyPerformancePage = lazy(() => import("./pages/my-performance/MyPerformancePage"));
 const ResignationPage = lazy(() => import("./pages/ResignationPage"));
+const ContractsPage = lazy(() => import("./pages/ContractsPage"));
+const MyContractsPage = lazy(() => import("./pages/MyContractsPage"));
 const TemporaryInactivePage = lazy(() => import("./pages/TemporaryInactivePage"));
 const PersonnelChangesPage = lazy(() => import("./pages/PersonnelChangesPage").then(m => ({ default: m.PersonnelChangesPage })));
 const Approvals = lazy(() => import("./pages/leave-requests/Approvals"));
 const MyPayslips = lazy(() => import("./pages/payroll/MyPayslips"));
 const Reports = lazy(() => import("./pages/reports/Reports"));
-const Payroll = lazy(() => import("./pages/payroll/Payroll"));
+const Payroll = lazy(() => import("./pages/payroll-finance/PayrollWorkspace"));
 const Policies = lazy(() => import("./pages/payroll-policies/Policies"));
 const Overtime = lazy(() => import("./pages/overtime/Overtime"));
 const LeavePage = lazy(() => import("./pages/leave-requests/LeavePage"));
@@ -132,6 +138,16 @@ function App() {
             <Route path="my-tasks" element={<NavigationRoute id="my-tasks">
               <Suspense fallback={<LoadingState />}><MyTasksPage /></Suspense>
             </NavigationRoute>} />
+            <Route path="my-contracts" element={<NavigationRoute id="my-contracts">
+              <Suspense fallback={<LoadingState />}><MyContractsPage /></Suspense>
+            </NavigationRoute>} />
+            <Route path="contracts/:id?" element={<NavigationRoute id="contracts">
+              <Suspense fallback={<LoadingState />}><ContractsPage /></Suspense>
+            </NavigationRoute>} />
+            <Route path="kpi-cycles" element={<NavigationRoute id="kpi-cycles"><Suspense fallback={<LoadingState />}><KPIFoundationPage /></Suspense></NavigationRoute>} />
+            <Route path="kpi-reviews" element={<NavigationRoute id="kpi-reviews"><Suspense fallback={<LoadingState />}><KPIAssignmentPage /></Suspense></NavigationRoute>} />
+            <Route path="kpi-bonus" element={<NavigationRoute id="kpi-bonus"><Suspense fallback={<LoadingState />}><KPIBonusPage /></Suspense></NavigationRoute>} />
+            <Route path="my-performance" element={<NavigationRoute id="my-performance"><Suspense fallback={<LoadingState />}><MyPerformancePage /></Suspense></NavigationRoute>} />
             {["my-resignation", "resignations"].map(id =>
               <Route key={id} path={id + "/:id?"} element={<NavigationRoute id={id}>
                 <Suspense fallback={<LoadingState />}><ResignationPage key={id} mine={id === "my-resignation"} /></Suspense>
