@@ -20,6 +20,7 @@ import static org.mockito.Mockito.*;
 
 @Tag("api")
 @EnabledIfSystemProperty(named="api.test",matches="true")
+@org.springframework.test.annotation.DirtiesContext(classMode=org.springframework.test.annotation.DirtiesContext.ClassMode.AFTER_CLASS)
 @SpringBootTest
 @AutoConfigureMockMvc(print=MockMvcPrint.NONE)
 @Sql(scripts="/api-fixture.sql",executionPhase=Sql.ExecutionPhase.BEFORE_TEST_CLASS)

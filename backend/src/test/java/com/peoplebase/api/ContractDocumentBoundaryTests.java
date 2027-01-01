@@ -28,6 +28,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 /** Real service/transaction/trigger boundaries; test-only ports and a separate disposable CI schema. */
 @Tag("api")
 @EnabledIfSystemProperty(named="api.test",matches="true")
+@org.springframework.test.annotation.DirtiesContext(classMode=org.springframework.test.annotation.DirtiesContext.ClassMode.AFTER_CLASS)
 @SpringBootTest
 @AutoConfigureMockMvc(print=MockMvcPrint.NONE)
 @Import(ContractDocumentTestAdapters.class)

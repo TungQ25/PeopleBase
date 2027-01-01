@@ -19,6 +19,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 
 @Tag("api")
 @EnabledIfSystemProperty(named="api.test",matches="true")
+@org.springframework.test.annotation.DirtiesContext(classMode=org.springframework.test.annotation.DirtiesContext.ClassMode.AFTER_CLASS)
 @SpringBootTest
 @Import(FinanceTestAdapters.class)
 @AutoConfigureMockMvc(print=MockMvcPrint.NONE)

@@ -22,6 +22,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 @Tag("api")
 @Tag("concurrency")
 @EnabledIfSystemProperty(named="api.test",matches="true")
+@org.springframework.test.annotation.DirtiesContext(classMode=org.springframework.test.annotation.DirtiesContext.ClassMode.AFTER_CLASS)
 @SpringBootTest
 @AutoConfigureMockMvc(print=MockMvcPrint.NONE)
 @Sql(scripts="/api-fixture.sql",executionPhase=Sql.ExecutionPhase.BEFORE_TEST_CLASS)
@@ -186,13 +187,17 @@ class KPIReviewConcurrencyApiTests {
         assertThat(race(()->reviewWrite("/"+c.review()+"/actions",submit,manager,false),()->reviewWrite("/"+c.review()+"/actions",cancel,manager,false))).containsExactlyInAnyOrder(204,409);assertThat(review(c.review()).get("results").size()).isEqualTo(1);assertThat(review(c.review()).get("status").asText()).isIn("CANCELLED","PENDING_APPROVAL");
     }
     @Test void readSnapshotCannotLeakNewTeamTermsAfterAuthorization()throws Exception {
-        LocalDate today=LocalDate.now(ZONE);long c=cycle(0);sql.update("update performance_cycles set status='OPEN',assignment_deadline=now()+interval '5 years',progress_cutoff=now()+interval '6 years',review_deadline=now()+interval '7 years' where id=?",c);
-        long d=definition(),assignment=createFor(115,c,d,"100",today.minusDays(1));assertThat(reviewWrite("",Map.of("employeeId",115,"cycleId",c,"reason","Read consistency fixture"),member(101),false)).isEqualTo(204);long v=sql.queryForObject("select id from performance_review_versions where employee_id=115 and cycle_id=?",Long.class,c);sql.update("update roles set default_scope='TEAM' where id=101");
+        LocalDate today=LocalDate.now(ZONE);
+        // Preserve both source revisions inside one monthly cycle on the first two month days.
+        LocalDate transfer=today.getDayOfMonth()<=2?today.withDayOfMonth(1).minusDays(1):today;
+        int offset=java.time.YearMonth.from(transfer).equals(java.time.YearMonth.from(today))?0:-1;
+        long c=cycle(offset);sql.update("update performance_cycles set status='OPEN',assignment_deadline=now()+interval '5 years',progress_cutoff=now()+interval '6 years',review_deadline=now()+interval '7 years' where id=?",c);
+        long d=definition(),assignment=createFor(115,c,d,"100",transfer.minusDays(1));assertThat(reviewWrite("",Map.of("employeeId",115,"cycleId",c,"reason","Read consistency fixture"),member(101),false)).isEqualTo(204);long v=sql.queryForObject("select id from performance_review_versions where employee_id=115 and cycle_id=?",Long.class,c);sql.update("update roles set default_scope='TEAM' where id=101");
         var reached=new CountDownLatch(1);var release=new CountDownLatch(1);var once=new java.util.concurrent.atomic.AtomicBoolean();
         org.mockito.Mockito.doAnswer(inv->{Object result=inv.callRealMethod();if(once.compareAndSet(false,true)){reached.countDown();if(!release.await(20,TimeUnit.SECONDS))throw new AssertionError("Read race barrier timed out");}return result;}).when(sql).queryForObject(org.mockito.ArgumentMatchers.eq("select coalesce(max(id),0) from audit_logs where entity_type='PerformanceReview' and entity_id=?"),org.mockito.ArgumentMatchers.eq(Long.class),org.mockito.ArgumentMatchers.anyLong());
         var pool=Executors.newSingleThreadExecutor();String reader=member(101);try{var response=pool.submit(()->reviewResponse(v,reader));assertThat(reached.await(20,TimeUnit.SECONDS)).isTrue();
-            sql.update("update employee_assignments set effective_to=? where employee_id=115",today);sql.update("insert into employee_assignments(employee_id,department_id,team_id,position_id,effective_from,reason,management_level,provenance) values(115,101,102,101,?,'Read race transfer','EMPLOYEE','INITIAL')",today);
-            assertThat(write("/"+assignment+"/revisions",revision(assignment,d,"100",today),owner())).isEqualTo(204);release.countDown();var old=response.get(20,TimeUnit.SECONDS);assertThat(old.getStatus()).as(old.getContentAsString()).isEqualTo(200);assertThat(json.readTree(old.getContentAsByteArray()).get("assignments").get(0).get("target_value").asText()).isEqualTo("100.1234567890123456789");
+            sql.update("update employee_assignments set effective_to=? where employee_id=115",transfer);sql.update("insert into employee_assignments(employee_id,department_id,team_id,position_id,effective_from,reason,management_level,provenance) values(115,101,102,101,?,'Read race transfer','EMPLOYEE','INITIAL')",transfer);
+            assertThat(write("/"+assignment+"/revisions",revision(assignment,d,"100",transfer),owner())).isEqualTo(204);release.countDown();var old=response.get(20,TimeUnit.SECONDS);assertThat(old.getStatus()).as(old.getContentAsString()).isEqualTo(200);assertThat(json.readTree(old.getContentAsByteArray()).get("assignments").get(0).get("target_value").asText()).isEqualTo("100.1234567890123456789");
             assertThat(reviewResponse(v,reader).getStatus()).isEqualTo(404);
         }finally{release.countDown();pool.shutdownNow();}
     }

@@ -29,6 +29,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @Tag("api")
 @EnabledIfSystemProperty(named = "api.test", matches = "true")
+@org.springframework.test.annotation.DirtiesContext(classMode=org.springframework.test.annotation.DirtiesContext.ClassMode.AFTER_CLASS)
 @SpringBootTest
 @org.springframework.context.annotation.Import(ContractDocumentTestAdapters.class)
 @AutoConfigureMockMvc(print = MockMvcPrint.NONE)

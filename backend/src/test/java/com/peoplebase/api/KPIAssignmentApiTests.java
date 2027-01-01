@@ -21,6 +21,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 
 @Tag("api")
 @EnabledIfSystemProperty(named="api.test",matches="true")
+@org.springframework.test.annotation.DirtiesContext(classMode=org.springframework.test.annotation.DirtiesContext.ClassMode.AFTER_CLASS)
 @SpringBootTest
 @AutoConfigureMockMvc(print=MockMvcPrint.NONE)
 @Sql(scripts="/api-fixture.sql",executionPhase=Sql.ExecutionPhase.BEFORE_TEST_CLASS)
@@ -107,12 +108,16 @@ class KPIAssignmentApiTests {
         assertThat(read("/choices?page=1",member(103)).get("employees").size()).isZero();
     }
     @Test @Transactional void historicalScopeDoesNotLeakRowsCountsOrAggregate()throws Exception {
-        LocalDate today=LocalDate.now(ZONE);sql.update("update employee_assignments set effective_to=? where employee_id=108",today);
-        sql.update("insert into employee_assignments(employee_id,department_id,team_id,position_id,effective_from,reason,management_level,provenance) values(108,101,101,101,?,'Transfer fixture','EMPLOYEE','INITIAL')",today);
+        LocalDate today=LocalDate.now(ZONE);
+        // Keep both source dates in one monthly cycle, including January1/2 and month boundaries.
+        LocalDate transfer=today.getDayOfMonth()<=2?today.withDayOfMonth(1).minusDays(1):today;
+        sql.update("update employee_assignments set effective_to=? where employee_id=108",transfer);
+        sql.update("insert into employee_assignments(employee_id,department_id,team_id,position_id,effective_from,reason,management_level,provenance) values(108,101,101,101,?,'Transfer fixture','EMPLOYEE','INITIAL')",transfer);
         sql.update("update employee_assignments set management_level='TEAM_MANAGER' where employee_id=103");
         sql.update("insert into manager_assignments(manager_id,department_id,team_id,management_level,effective_from) values(103,null,102,'TEAM_MANAGER',current_date-10)");
         grant(101,"kpi.view","kpi.review");sql.update("update roles set default_scope='TEAM' where id=101");grant(102,"kpi.review");
-        long c=cycle(0),old=createFor(108,c,definition(),"30",today.minusDays(1));activate(old);long current=createFor(108,c,definition(),"30",today);activate(current);
+        int offset=java.time.YearMonth.from(transfer).equals(java.time.YearMonth.from(today))?0:-1;
+        long c=cycle(offset),old=createFor(108,c,definition(),"30",transfer.minusDays(1));activate(old);long current=createFor(108,c,definition(),"30",transfer);activate(current);
         String token=member(101);assertThat(read("/"+current,token).get("activeWeightTotal").isNull()).isTrue();
         assertThat(read("?cycleId="+c,token).get("total").asInt()).isEqualTo(1);
         assertThat(mvc.perform(get("/api/kpi-assignments/"+old).header("Authorization","Bearer "+token)).andReturn().getResponse().getStatus()).isEqualTo(404);
