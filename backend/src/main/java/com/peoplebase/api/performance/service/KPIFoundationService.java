@@ -138,12 +138,12 @@ public class KPIFoundationService {
         access(actor,"kpi.view");bounds(page,size);
         String where=" where not exists(select 1 from kpi_definitions n where n.code=d.code and n.revision_no>d.revision_no) and (d.code ilike ? or d.name ilike ?) and (?::text is null or d.status=?)";
         String q="%"+search+"%",s=status==null?null:status.name();
-        return Map.of("items",rows("select d.* from kpi_definitions d"+where+" order by d.code limit ? offset ?",q,q,s,s,size,page*size),
+        return Map.of("items",rows("select d.*,to_jsonb(b)::text as binding_json from kpi_definitions d left join kpi_system_metric_bindings b on b.definition_id=d.id"+where+" order by d.code limit ? offset ?",q,q,s,s,size,page*size).stream().map(this::binding).toList(),
             "total",sql.queryForObject("select count(*) from kpi_definitions d"+where,Long.class,q,q,s,s),"page",page,"size",size);
     }
     public Map<String,Object> definitionDetail(long id,Authentication actor) {
-        var a=access(actor,"kpi.view");var row=one("select * from kpi_definitions where id=?",id);var result=new LinkedHashMap<>(row);
-        result.put("revisions",rows("select * from kpi_definitions where code=? order by revision_no",row.get("code")));
+        var a=access(actor,"kpi.view");var row=one("select d.*,to_jsonb(b)::text as binding_json from kpi_definitions d left join kpi_system_metric_bindings b on b.definition_id=d.id where d.id=?",id);var result=new LinkedHashMap<>(binding(row));
+        result.put("revisions",rows("select d.*,to_jsonb(b)::text as binding_json from kpi_definitions d left join kpi_system_metric_bindings b on b.definition_id=d.id where d.code=? order by d.revision_no",row.get("code")).stream().map(this::binding).toList());
         result.put("canManage",a.hasOrganization("kpi.definition.manage"));return result;
     }
     @Transactional
@@ -160,8 +160,25 @@ public class KPIFoundationService {
         d.setName(r.name().strip());d.setDescription(r.description()==null?null:r.description().strip());
         d.setMeasurementUnit(r.measurementUnit());d.setScoringMethod(r.scoringMethod());d.setAggregationMethod(r.aggregationMethod());
         d.setSystemSource(r.systemSource());d.setDefaultWeightPct(r.defaultWeightPct());d.setStatus(r.status());d.setCreatedById(a.accountId());
-        definitions.saveAndFlush(d);audit("KPIDefinition",d.getId(),source==null?"CREATE":"REVISE",before,
-            one("select * from kpi_definitions where id=?",d.getId()),r.reason(),actor);live(actor,"kpi.definition.manage");
+        Object metric=null;
+        if(r.systemMetric()!=null){
+            if(!"ASSIGNMENT_REVISION_WITHIN_CYCLE".equals(r.observationRule()))throw new BusinessRuleException("Chọn rõ quy tắc quan sát cho metric hệ thống.");
+            String raw=sql.queryForObject("select kpi_system_metric(?)::text",String.class,r.systemMetric());
+            if(raw==null)throw new BusinessRuleException("Metric hệ thống không được hỗ trợ.");
+            var selected=json.readTree(raw);
+            if(!selected.path("source_kind").asText().equals(r.systemSource().name()) || !selected.path("measurement_unit").asText().equals(r.measurementUnit().name())
+                    || r.aggregationMethod()!=com.peoplebase.api.performance.enums.KPIAggregationMethod.SUM_VERIFIED_EVENTS)
+                throw new BusinessRuleException("Nguồn, đơn vị và tổng hợp không khớp metric đã duyệt.");
+            metric=selected;
+        }else if(r.observationRule()!=null)throw new BusinessRuleException("Không gán quy tắc quan sát khi chưa chọn metric.");
+        definitions.saveAndFlush(d);var snapshot=new LinkedHashMap<>(one("select * from kpi_definitions where id=?",d.getId()));
+        if(metric!=null)snapshot.put("systemMetricBinding",metric);
+        audit("KPIDefinition",d.getId(),source==null?"CREATE":"REVISE",before,snapshot,r.reason(),actor);live(actor,"kpi.definition.manage");
+    }
+    private Map<String,Object> binding(Map<String,Object> row){
+        var out=new LinkedHashMap<>(row);String value=(String)out.remove("binding_json");
+        out.put("systemMetricBinding",value==null?null:json.readTree(value));
+        out.put("bindingStatus",value==null?"UNBOUND":Set.of("HIGHER_IS_BETTER","LOWER_IS_BETTER").contains(row.get("scoring_method"))?"SUPPORTED":"UNSUPPORTED");return out;
     }
     public Map<String,Object> policies(Authentication actor) {
         var a=access(actor,"kpi.view");return Map.of("scoring",rows("select * from kpi_scoring_policies order by code,revision_no"),

@@ -63,7 +63,7 @@ class KPIReviewApiTests {
     static volatile boolean evidenceReady=true,wrongProof=false;
     @org.springframework.boot.test.context.TestConfiguration(proxyBeanMethods=false)
     static class Evidence {
-        @org.springframework.context.annotation.Bean com.peoplebase.api.performance.service.KPIReviewEvidenceGateway gateway(){return new com.peoplebase.api.performance.service.KPIReviewEvidenceGateway(){
+        @org.springframework.context.annotation.Bean @org.springframework.context.annotation.Primary com.peoplebase.api.performance.service.KPIReviewEvidenceGateway gateway(){return new com.peoplebase.api.performance.service.KPIReviewEvidenceGateway(){
             Fixture fixture(long id){if(!evidenceReady)throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"Isolated evidence dependency unavailable");var f=FIXTURES.get(id);if(f==null)throw new com.peoplebase.api.common.exception.ConflictException("No verified fixture source");return f;}
             public ActualProof verifyActual(Context context,VerificationInput input,long actor){var f=fixture(input.evidenceId());if(f.assignment()!=input.assignmentId() || f.revision()!=input.assignmentRevision() || input.proposedActual()!=null && input.proposedActual().compareTo(f.actual())!=0 || !Objects.equals(input.proposedAchieved(),f.achieved()))throw new com.peoplebase.api.common.exception.ConflictException("Proposed actual is not canonical fixture evidence");return new ActualProof(input.evidenceId(),f.actual(),f.achieved(),"isolated-fixture:v1","a".repeat(64));}
             public Proof verify(Context context,List<Source> sources){return new Proof(sources.stream().map(s->{var f=fixture(s.verifiedEvidenceId()==null?s.overrideEvidenceId():s.verifiedEvidenceId());if(f.assignment()!=s.assignmentId() || f.revision()!=s.assignmentRevision() || !Objects.equals(f.actual(),s.verifiedActual()))throw new com.peoplebase.api.common.exception.ConflictException("Canonical evidence lineage changed");return new MetricProof(s.assessmentId(),s.assignmentId(),wrongProof?s.assignmentRevision()+1:s.assignmentRevision(),f.achieved(),"isolated-fixture:v1","a".repeat(64));}).toList());}
@@ -96,6 +96,17 @@ class KPIReviewApiTests {
     void submit(Case c)throws Exception {start(c);assess(c);comment(c.review());assertThat(action(c.review(),"SUBMIT",member(101))).isEqualTo(204);}
     void lock(Case c)throws Exception {submit(c);assertThat(action(c.review(),"APPROVE",member(103))).isEqualTo(204);assertThat(action(c.review(),"LOCK",member(103))).isEqualTo(204);}
 
+    @Test @Transactional void bulkAssessmentValidationKeepsExactMembershipWithReversedInputAndRejectsDuplicates()throws Exception {
+        long c=cycle(0),first=create(c,definition(),"50",LocalDate.now(ZONE)),second=create(c,definition(),"50",LocalDate.now(ZONE));activate(first);activate(second);evaluating(c);
+        assertThat(reviewWrite("",Map.of("employeeId",102,"cycleId",c,"reason","Two independent assessment sources"),member(101),false)).isEqualTo(204);
+        long v=sql.queryForObject("select id from performance_review_versions where employee_id=102 and cycle_id=?",Long.class,c);var a=new Case(c,first,v);start(a);assess(a);assess(new Case(c,second,v));
+        var ids=sql.queryForList("select assessment_id from performance_review_results where review_version_id=? order by assignment_id desc",Long.class,v);
+        var beforeDuplicate=review(v);
+        assertThat(reviewWrite("/"+v+"/results",Map.of("version",beforeDuplicate.get("version").asText(),"assessmentIds",List.of(ids.getFirst(),ids.getFirst()),"reason","Duplicate must roll back"),member(101),true)).as("Existing Results contract rejects duplicate IDs as a business rule before writes").isEqualTo(400);
+        assertThat(review(v)).as("Rejected duplicate membership must preserve the exact Review and results").isEqualTo(beforeDuplicate);
+        assertThat(reviewWrite("/"+v+"/results",Map.of("version",review(v).get("version").asText(),"assessmentIds",ids,"reason","Exact reversed input"),member(101),true)).isEqualTo(204);
+        assertThat(new java.math.BigDecimal(review(v).get("final_kpi_score").asText())).isEqualByComparingTo("100");comment(v);assertThat(action(v,"SUBMIT",member(101))).isEqualTo(204);assertThat(action(v,"APPROVE",member(103))).isEqualTo(204);assertThat(action(v,"LOCK",member(103))).isEqualTo(204);
+    }
     @Test @Transactional void v69AddsExactlySixActivePermissionsWithNoDefaultGrant(){
         var codes=List.of("kpi.verify","kpi.override_score","kpi.lock_review","kpi.correct_review","kpi.reroute_review","kpi.cancel_review");
         for(String code:codes)assertThat(sql.queryForObject("select count(*) from permissions where active and code=?",Integer.class,code)).isEqualTo(1);

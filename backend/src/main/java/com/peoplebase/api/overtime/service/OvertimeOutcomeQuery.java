@@ -22,6 +22,7 @@ import org.springframework.transaction.annotation.*;
 @RequiredArgsConstructor
 @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
 public class OvertimeOutcomeQuery {
+    private final com.peoplebase.api.performance.service.KPIEvidenceReferenceSql kpiReferences;
     private final JdbcTemplate jdbc;
     private final OvertimeManagementQuery management;
     private final OvertimeApprovalAuthority authority;
@@ -108,7 +109,7 @@ public class OvertimeOutcomeQuery {
                        coalesce(overtime_credit_net(d.id),0)<>0 as has_credit,
                        exists(select from payroll_source_references p where p.ot_confirmation_id=v.id) as captured,
                        exists(select from overtime_postings g where g.detail_id=d.id and g.compensation_type='PAID') as prepared_before,
-                       coalesce(a.state='FINALIZED',false) or exists(select from kpi_evidence k where k.overtime_confirmation_id=v.id) as correction_lock,
+                       coalesce(a.state='FINALIZED',false) or %s as correction_lock,
                        array(select distinct line.work_date from overtime_request_details line where line.request_id=d.request_id
                            order by line.work_date) as dates
                 from overtime_request_details d join workflow_requests w on w.id=d.request_id
@@ -120,7 +121,7 @@ public class OvertimeOutcomeQuery {
                   and (cast(? as bigint) is null or d.id<?)
                   and d.id=coalesce(cast(? as bigint),d.id) and d.request_id=coalesce(cast(? as bigint),d.request_id)
                 order by d.id desc
-                """,(r,n) -> {
+                """.formatted(kpiReferences.overtime("v.id")),(r,n) -> {
             var dates = Arrays.stream((java.sql.Date[])r.getArray("dates").getArray()).map(java.sql.Date::toLocalDate).toList();
             Long confirmation = r.getObject("confirmation_id",Long.class);
             var seconds = r.getBigDecimal("confirmed_seconds");

@@ -42,7 +42,7 @@ public class KPIReviewService {
         if(working(v))return "DRAFT".equals(v.get("status"))?prepared(s.number(v,"employee_id"),s.number(v,"cycle_id")):active(s.number(v,"employee_id"),s.number(v,"cycle_id"));
         var rows=s.rows("select (after_data->'sourceAssignments')::text as sources from audit_logs where entity_type='PerformanceReview' and entity_id=? and action in ('CREATE','CREATE_VERSION','START','SUBMIT') and jsonb_typeof(after_data->'sourceAssignments')='array' order by id desc limit 1",v.get("id"));
         if(rows.isEmpty())return List.of();var out=new ArrayList<Map<String,Object>>();for(var node:exactJson((String)rows.getFirst().get("sources"))){var row=new LinkedHashMap<String,Object>();
-            for(String key:List.of("assignment_id","revision_no","definition_id","name","measurement_unit","scoring_method","target_value","weight_pct","effective_date","employee_assignment_id","reviewer_id","status")){
+            for(String key:List.of("assignment_id","revision_no","definition_id","name","measurement_unit","scoring_method","system_source","target_value","weight_pct","effective_date","employee_assignment_id","reviewer_id","status")){
                 var value=node.get(key);row.put(key,value==null || value.isNull()?null:Set.of("target_value","weight_pct").contains(key)?value.isNumber()?value.decimalValue().toPlainString():value.asText():value.isNumber()?value.longValue():value.asText());
             }out.add(row);}return out;
     }
@@ -53,6 +53,8 @@ public class KPIReviewService {
     private List<Map<String,Object>> prepared(long employee,long cycle){return s.rows("select r.*,a.status,d.name from employee_kpi_assignments a join kpi_assignment_revisions r on r.assignment_id=a.id and r.revision_no=a.current_revision_no join kpi_definitions d on d.id=r.definition_id where a.employee_id=? and a.cycle_id=? and a.status in ('DRAFT','ACTIVE') order by a.id",employee,cycle);}
     private List<LocalDate> dates(Map<String,Object> v){
         var dates=new TreeSet<LocalDate>(pinnedDates(v));
+        for(var b:s.rows("select observation_from,observation_through from kpi_system_evidence_bundles where review_version_id=?",v.get("id")))
+            LocalDate.parse((String)b.get("observation_from")).datesUntil(LocalDate.parse((String)b.get("observation_through")).plusDays(1)).forEach(dates::add);
         if(working(v))for(var r:prepared(s.number(v,"employee_id"),s.number(v,"cycle_id")))dates.add(LocalDate.parse((String)r.get("effective_date")));
         for(var r:s.rows("select r.effective_date from performance_review_results x join kpi_assignment_revisions r on r.assignment_id=x.assignment_id and r.revision_no=x.assignment_revision_no where x.review_version_id=?",v.get("id")))dates.add(LocalDate.parse((String)r.get("effective_date")));
         if(dates.isEmpty())dates.add(LocalDate.parse((String)v.get("cycle_end")));return List.copyOf(dates);
@@ -157,14 +159,23 @@ public class KPIReviewService {
     }
     public Object detail(long id,Authentication actor){
         var a=access(actor,"kpi.view");var v=version(id,false);if(!readable(a,v))throw new ResourceNotFoundException("Không tìm thấy Review được phép xem.");var out=new LinkedHashMap<>(v);
-        out.put("version",token(v));out.put("assignments",displayedSources(v));
+        var displayed=systemBindings(displayedSources(v));out.put("version",token(v));out.put("assignments",displayed);
         out.put("results",s.rows("select a.* from performance_review_results r join kpi_assessments a on a.id=r.assessment_id where r.review_version_id=? order by r.assignment_id",id));
         out.put("decisions",s.rows("select action,actor_id,actor_employee_id,authority_source,authority_scope,decided_at,reason from performance_review_decisions where review_version_id=? order by id",id));
         out.put("history",s.rows("select h.*,h.rating_span::text as rating_span from performance_review_versions h where h.review_id=? order by h.version_no",v.get("review_id")).stream().filter(h->readable(a,h)).map(h->{var safe=new LinkedHashMap<String,Object>();for(String key:List.of("id","version_no","status","locked","final_kpi_score","rating","created_at","revision_reason"))safe.put(key,h.get(key));return safe;}).toList());
         out.put("actions",capabilities(a,v));out.put("evidenceAvailable",evidence.getIfUnique()!=null);
         boolean alternate=false;try{independent(a,v,false);authority(a,"kpi.assign",s.number(v,"employee_id"),writeDates(v));authority(a,"kpi.reroute_review",s.number(v,"employee_id"),writeDates(v));alternate=true;}catch(org.springframework.security.access.AccessDeniedException ignored){}out.put("canSelectCorrectionReviewer",alternate);
-        if(evidence.getIfUnique()!=null && ((List<?>)out.get("actions")).contains("VERIFY"))out.put("evidenceChoices",s.rows("select id,assignment_id,assignment_revision_no,source_kind,note from kpi_evidence where employee_id=? and cycle_id=? order by id",v.get("employee_id"),v.get("cycle_id")));
-        out.put("blockedDependencies",evidence.getIfUnique()==null?List.of("Minh chứng chưa được xác minh qua dịch vụ đủ điều kiện."):List.of());return out;
+        if(evidence.getIfUnique()!=null && ((List<?>)out.get("actions")).contains("VERIFY"))out.put("evidenceChoices",s.rows("select e.id,e.assignment_id,e.assignment_revision_no,e.source_kind,e.note,e.system_bundle_id,b.verified_actual from kpi_evidence e left join kpi_system_evidence_bundles b on b.id=e.system_bundle_id where e.employee_id=? and e.cycle_id=? and (b.id is null or b.review_version_id=?) order by e.id",v.get("employee_id"),v.get("cycle_id"),id));
+        out.put("blockedDependencies",evidence.getIfUnique()==null?List.of("Minh chứng chưa được xác minh qua dịch vụ đủ điều kiện."):
+            displayed.stream().anyMatch(r->!"SUPPORTED".equals(r.get("bindingStatus")))?List.of("Còn tiêu chí chưa cấu hình nguồn hệ thống được hỗ trợ hoặc cần chứng cứ tài liệu chưa tích hợp."):List.of());return out;
+    }
+    private List<Map<String,Object>> systemBindings(List<Map<String,Object>> sources){
+        if(sources.isEmpty())return sources;
+        var ids=sources.stream().map(r->r.get("definition_id")).distinct().toList();
+        var bindings=new HashMap<Object,Map<String,Object>>();
+        for(var row:s.rows("select definition_id,metric_code,measurement_unit,grain,aggregation,observation_rule from kpi_system_metric_bindings where definition_id in ("+String.join(",",Collections.nCopies(ids.size(),"?"))+")",ids.toArray()))bindings.put(row.get("definition_id"),row);
+        return sources.stream().map(row->{var out=new LinkedHashMap<>(row);var binding=bindings.get(row.get("definition_id"));out.put("systemMetricBinding",binding);
+            out.put("bindingStatus",binding==null?"UNBOUND":Set.of("HIGHER_IS_BETTER","LOWER_IS_BETTER").contains(row.get("scoring_method"))?"SUPPORTED":"UNSUPPORTED");return (Map<String,Object>)out;}).toList();
     }
     private List<String> capabilities(Access a,Map<String,Object> v){
         if(pinnedDates(v).isEmpty())return List.of();
@@ -241,6 +252,8 @@ public class KPIReviewService {
         if(replay(id,body.idempotencyKey(),body,a.accountId()))return;expected(before,body.version());window(before);
         if(!"UNDER_MANAGER_REVIEW".equals(before.get("status")))throw new ConflictException("Chỉ xác minh/chấm trong bước quản lý đánh giá; sau LOCKED cần correction.");
         var rows=eligible(before,true);reviewerLive(before,rows);var r=rows.stream().filter(row->s.number(row,"assignment_id")==body.assignmentId() && s.number(row,"revision_no")==body.assignmentRevision()).findFirst().orElseThrow(()->new ConflictException("Không cùng exact Assignment revision ACTIVE."));
+        if(body.overrideScore()!=null && Boolean.TRUE.equals(s.sql.queryForObject("select exists(select from kpi_evidence where id=? and system_bundle_id is not null)",Boolean.class,body.evidenceId())))
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"KPI_UNSUPPORTED: override cần chứng cứ riêng; Storage/scanner chưa mở.");
         var provider=evidence.getIfUnique();if(provider==null)throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"Dịch vụ xác minh minh chứng chưa đủ điều kiện.");
         var context=new KPIReviewEvidenceGateway.Context(s.number(before,"employee_id"),s.number(before,"cycle_id"),id,s.number(before,"scoring_policy_id"),s.number(before,"rating_policy_id"),LocalDate.parse((String)before.get("cycle_start")),LocalDate.parse((String)before.get("cycle_end")));
         var proof=provider.verifyActual(context,new KPIReviewEvidenceGateway.VerificationInput(body.assignmentId(),body.assignmentRevision(),body.evidenceId(),body.verifiedActual(),body.achieved()),a.accountId());
@@ -257,6 +270,38 @@ public class KPIReviewService {
         else s.sql.update("update performance_review_versions set final_kpi_score=null,rating=null,rating_span=null where id=?",id);
         var after=new LinkedHashMap<String,Object>();after.put("review",version(id,false));after.put("assessmentId",assessment);after.put("request",body);after.put("proof",proof);
         s.audit("PerformanceReview",id,body.overrideScore()==null?"VERIFY":"OVERRIDE",before,after,body.reason(),actor);s.live(actor);
+    }
+    @Transactional public Object captureSystemEvidence(long id,SystemEvidence body,Authentication actor){
+        access(actor,"kpi.review");access(actor,"kpi.verify");var initial=version(id,false);var a=lock(actor,"kpi.review",initial);var v=version(id,true);reviewer(a,v);
+        var dates=s.sql.query("select b.observation_from+n from kpi_system_observation_bounds(?,?,?) b cross join lateral generate_series(0,b.observation_through-b.observation_from) n",
+                (rs,n)->rs.getObject(1,LocalDate.class),id,body.assignmentId(),body.assignmentRevision());
+        if(dates.isEmpty())throw new ConflictException("KPI_SOURCE_UNAVAILABLE: không có khoảng quan sát hợp lệ.");
+        var reviewGrant=authority(a,"kpi.review",s.number(v,"employee_id"),dates);var verifyGrant=authority(a,"kpi.verify",s.number(v,"employee_id"),dates);
+        var old=s.rows("select actor_id,after_data::text as payload from audit_logs where entity_type='KPISystemEvidence' and action='CAPTURE' and after_data->'request'->>'idempotencyKey'=?",body.idempotencyKey());
+        if(!old.isEmpty()){
+            var record=old.getFirst();var payload=exactJson((String)record.get("payload"));
+            if(old.size()!=1 || s.number(record,"actor_id")!=a.accountId() || payload.path("reviewVersionId").asLong()!=id || !requestMatches(payload.get("request"),exactJson(s.json.writeValueAsString(body))))throw new ConflictException("Idempotency key đã dùng cho yêu cầu khác.");
+            long bundle=payload.path("result").path("bundleId").asLong();
+            if(!Boolean.TRUE.equals(s.sql.queryForObject("select kpi_native_bundle_valid(?)",Boolean.class,bundle)))throw new ConflictException("KPI_SOURCE_UNAVAILABLE: nguồn đã thay đổi; cần capture mới.");
+            s.live(actor);return systemEvidenceResult(bundle);
+        }
+        expected(v,body.version());window(v);if(!"UNDER_MANAGER_REVIEW".equals(v.get("status")))throw new ConflictException("Chỉ capture minh chứng trong bước quản lý đánh giá.");
+        var active=eligible(v,true);reviewerLive(v,active);
+        if(active.stream().noneMatch(r->s.number(r,"assignment_id")==body.assignmentId() && s.number(r,"revision_no")==body.assignmentRevision()))throw new ConflictException("Không cùng Assignment revision ACTIVE.");
+        var audit=new LinkedHashMap<String,Object>();audit.put("request",body);audit.put("grant",reviewGrant);audit.put("additionalGrant",verifyGrant);audit.put("scopeDates",dates);
+        if(checks(a,s.number(v,"employee_id"),dates).stream().anyMatch(EmployeeAccess::protectedTarget))audit.put("protectedGrant",grants.proof(a.withoutSelfGrants(),"kpi.update_protected",checks(a,s.number(v,"employee_id"),dates)));
+        try{s.audit("KPISystemEvidence",id,"CAPTURE",null,audit,body.reason(),actor);}
+        catch(org.springframework.dao.DataAccessException unavailable){
+            for(Throwable cause=unavailable;cause!=null;cause=cause.getCause())if(cause instanceof java.sql.SQLException sql && "55000".equals(sql.getSQLState())){
+                String code=sql.getMessage().contains("UNBOUND")?"KPI_UNBOUND":sql.getMessage().contains("UNSUPPORTED")?"KPI_UNSUPPORTED":"KPI_SOURCE_UNAVAILABLE";
+                throw new KPIEvidenceUnavailableException(code);
+            }throw unavailable;
+        }
+        long bundle=s.sql.queryForObject("select id from kpi_system_evidence_bundles where idempotency_key=?",Long.class,body.idempotencyKey());s.live(actor);return systemEvidenceResult(bundle);
+    }
+    private Object systemEvidenceResult(long bundle){
+        var row=s.one("select b.id as bundle_id,e.id as evidence_id,b.verified_actual,b.source_digest,b.observation_from,b.observation_through,r.metric_code,r.measurement_unit from kpi_system_evidence_bundles b join kpi_evidence e on e.system_bundle_id=b.id join kpi_system_metric_bindings r on r.definition_id=b.binding_definition_id where b.id=?",bundle);
+        return Map.of("status","AVAILABLE","bundleId",row.get("bundle_id"),"evidenceId",row.get("evidence_id"),"verifiedActual",row.get("verified_actual"),"sourceDigest",row.get("source_digest"),"authoritativeZero",new BigDecimal(row.get("verified_actual").toString()).signum()==0,"metric",row.get("metric_code"),"unit",row.get("measurement_unit"),"observationFrom",row.get("observation_from"),"observationThrough",row.get("observation_through"));
     }
     private boolean replay(long id,String key,Object request,long actor){
         var rows=s.rows("select entity_id,actor_id,after_data::text as data from audit_logs where entity_type='PerformanceReview' and after_data->'request'->>'idempotencyKey'=?",key);
@@ -279,8 +324,11 @@ public class KPIReviewService {
     private KPIScoringEngine.Result calculate(Map<String,Object> v,List<Long> ids){
         var active=eligible(v,true);if(!"LOCKED".equals(v.get("status")))reviewerLive(v,active);var provider=evidence.getIfUnique();if(provider==null)throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"Storage/System Evidence chưa tích hợp; không thể coi Progress hoặc FK là verified actual.");
         if(ids.size()!=active.size())throw new ConflictException("Thiếu hoặc thừa assessment so với toàn bộ KPI ACTIVE.");var sources=new ArrayList<KPIReviewEvidenceGateway.Source>();var metrics=new ArrayList<KPIScoringEngine.Metric>();var assignments=new HashSet<Long>();
+        if(ids.isEmpty())throw new ConflictException("Thiếu assessment của nguồn đánh giá.");
+        var assessments=new HashMap<Long,Map<String,Object>>();
+        for(var row:s.rows("select a.*,r.definition_id,r.system_source,r.target_value,r.weight_pct,r.scoring_policy_id,r.rating_policy_id from kpi_assessments a join kpi_assignment_revisions r on r.assignment_id=a.assignment_id and r.revision_no=a.assignment_revision_no where a.id in ("+String.join(",",Collections.nCopies(ids.size(),"?"))+") order by a.id for share of a",ids.toArray()))assessments.put(s.number(row,"id"),row);
         for(long id:ids){
-            var source=s.one("select a.*,r.definition_id,r.system_source,r.target_value,r.weight_pct,r.scoring_policy_id,r.rating_policy_id from kpi_assessments a join kpi_assignment_revisions r on r.assignment_id=a.assignment_id and r.revision_no=a.assignment_revision_no where a.id=? for share of a",id);
+            var source=assessments.get(id);if(source==null)throw new ResourceNotFoundException("Không tìm thấy assessment.");
             var match=active.stream().filter(r->Objects.equals(r.get("assignment_id"),source.get("assignment_id")) && Objects.equals(r.get("revision_no"),source.get("assignment_revision_no"))).findFirst();
             if(match.isEmpty() || !Objects.equals(source.get("employee_id"),v.get("employee_id")) || !Objects.equals(source.get("cycle_id"),v.get("cycle_id")) || !assignments.add(s.number(source,"assignment_id")))throw new ConflictException("Assessment không thuộc đúng exact revision/Employee/Cycle hoặc bị trùng.");
             if(!Objects.equals(source.get("reviewer_id"),v.get("reviewer_id")))throw new ConflictException("Assessment chưa thuộc reviewer đang được giao.");

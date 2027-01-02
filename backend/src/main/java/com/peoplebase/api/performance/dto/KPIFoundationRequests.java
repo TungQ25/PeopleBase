@@ -22,7 +22,8 @@ public final class KPIFoundationRequests {
             @NotNull KPIScoringMethod scoringMethod, @NotNull KPIAggregationMethod aggregationMethod,
             @NotNull KPISystemSource systemSource, @DecimalMin(value="0",inclusive=false) @DecimalMax("100") BigDecimal defaultWeightPct,
             @NotNull KPIDefinitionStatus status, @Min(0) int expectedRevision,
-            @NotBlank @Size(max=2000) String reason) {}
+            @NotBlank @Size(max=2000) String reason,
+            @Size(max=40) String systemMetric,@Size(max=48) String observationRule) {}
 
     public record PolicyRevision(@Positive int expectedRevision, @NotBlank @Size(max=2000) String reason) {}
     public record Preview(@NotNull KPIScoringMethod method, BigDecimal target, BigDecimal actual,

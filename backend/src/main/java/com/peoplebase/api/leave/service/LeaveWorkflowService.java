@@ -38,6 +38,7 @@ import static com.peoplebase.api.leave.dto.LeaveWorkflowDtos.Operation.*;
 @Transactional
 @RequiredArgsConstructor
 public class LeaveWorkflowService {
+    private final com.peoplebase.api.performance.service.KPIEvidenceReferenceSql kpiReferences;
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
     private final UserAccountRepository accounts;
@@ -247,14 +248,14 @@ public class LeaveWorkflowService {
         if (Boolean.TRUE.equals(jdbc.queryForObject("""
                 select exists(select from attendance_results where approved_leave_request_id=?)
                   or exists(select from payroll_source_references where leave_request_id=?)
-                  or exists(select from kpi_evidence where leave_request_id=?)
+                  or %s
                   or exists(select from overtime_issues where leave_request_id=?)
                   or exists(select from attendance_issues where leave_request_id=? and leave_revision is null)
                   or exists(select from leave_current_days d join scheduled_shifts s on s.id=d.scheduled_shift_id
                      join attendance_cycle_schedules cs on cs.schedule_id=s.schedule_id and cs.effective_period @> d.work_date
                      join attendance_periods p on p.cycle_id=cs.cycle_id and p.period_span @> d.work_date
                      where d.request_id=? and p.state='FINALIZED')
-                """,Boolean.class,original,original,original,original,original,original)))
+                """.formatted(kpiReferences.leave("?")),Boolean.class,original,original,original,original,original,original)))
             return "Đơn có dữ liệu liên kết cần đối soát trước khi hủy.";
         return null;
     }

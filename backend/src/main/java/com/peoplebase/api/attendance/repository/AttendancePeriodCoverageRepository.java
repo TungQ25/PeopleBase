@@ -16,6 +16,7 @@ import org.springframework.stereotype.Repository;
 @Repository
 @RequiredArgsConstructor
 public class AttendancePeriodCoverageRepository {
+    private final com.peoplebase.api.performance.service.KPIEvidenceReferenceSql kpiReferences;
     private final JdbcTemplate jdbc;
 
     public List<PeriodEvent> events(long id) {
@@ -127,13 +128,13 @@ public class AttendancePeriodCoverageRepository {
         String sql="""
                 select not exists(select from attendance_finalized_days where period_version_id=?)
                     or exists(select from payroll_source_references where attendance_version_id=? and payroll_snapshot_is_binding(snapshot_id))
-                    or exists(select from kpi_evidence where attendance_version_id=?)
+                    or %s
                     or exists(select from overtime_benefit_sources where period_id=?
                               and posting_id is not null and reversal_id is null)
                     or exists(select from payroll_periods w join attendance_periods p on w.period_span && p.period_span
                               where p.id=? and (w.status<>'OPEN' or exists(
                                   select from payroll_source_snapshots s where s.period_id=w.id and payroll_snapshot_is_binding(s.id))))
-                """;
+                """.formatted(kpiReferences.attendance("?"));
         if(!protocol) sql=sql.replace(" and payroll_snapshot_is_binding(snapshot_id)","").replace("payroll_snapshot_is_binding(s.id)","s.sealed");
         return Boolean.TRUE.equals(jdbc.queryForObject(sql,Boolean.class,version,version,version,period,period));
     }

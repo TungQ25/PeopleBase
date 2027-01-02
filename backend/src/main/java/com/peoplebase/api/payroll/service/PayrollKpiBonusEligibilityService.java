@@ -35,6 +35,12 @@ public class PayrollKpiBonusEligibilityService {
         if (source.resigned()) issues.add("KPI_RESIGNED_REVIEW");
         if (!source.policyValid()) issues.add("KPI_INVALID_BONUS_POLICY");
         if (!source.tierValid()) issues.add("KPI_INVALID_BONUS_TIER");
+        issues.addAll(populationBlockers(plan));
+        return new Evaluation(source, issues.isEmpty() ? Outcome.ELIGIBLE : Outcome.BLOCKED, List.copyOf(issues));
+    }
+
+    static List<String> populationBlockers(Summary plan) {
+        var issues = new LinkedHashSet<String>();
         plan.blockers().forEach(reason -> issues.add(reason.name()));
         for (var day : plan.days()) {
             var context = day.source().context();
@@ -46,6 +52,7 @@ public class PayrollKpiBonusEligibilityService {
         }
         if (plan.outcome() == PayrollPlanEligibilityService.Outcome.EXCLUDED)
             issues.add("KPI_OUTSIDE_PAYROLL_POPULATION");
-        return new Evaluation(source, issues.isEmpty() ? Outcome.ELIGIBLE : Outcome.BLOCKED, List.copyOf(issues));
+        return List.copyOf(issues);
     }
+
 }

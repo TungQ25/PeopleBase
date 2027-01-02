@@ -54,7 +54,7 @@ class KPIBonusConcurrencyApiTests {
     @Test void concurrentApproveHasOneDecisionAndOnePublishedPointer()throws Exception {
         var s=k.source(109,"100");k.policy("101",true);long p=k.create(s,"101",null,101);k.act(p,"SUBMIT",101);var a=k.action(p,"APPROVE");var b=k.action(p,"APPROVE");
         assertThat(race(()->k.response("POST",path(p)+"/actions",a,103).getStatus(),()->k.response("POST",path(p)+"/actions",b,103).getStatus())).containsExactlyInAnyOrder(204,409);
-        assertThat(sql.queryForObject("select count(*) from kpi_bonus_decisions where proposal_id=? and action='APPROVE'",Integer.class,p)).isEqualTo(1);assertThat(consumer.approved(109,"BONUS-P0")).hasSize(1);
+        assertThat(sql.queryForObject("select count(*) from kpi_bonus_decisions where proposal_id=? and action='APPROVE'",Integer.class,p)).isEqualTo(1);assertThat(sql.queryForObject("select current_approved_version_no from kpi_bonus_awards where employee_id=109",Integer.class)).isEqualTo(1);assertThat(consumer.approved(109,"BONUS-P0")).isEmpty();
         var winner=sql.queryForObject("select idempotency_key from kpi_bonus_decisions where proposal_id=? and action='APPROVE'",String.class,p);k.ok("POST",path(p)+"/actions",winner.equals(a.get("idempotencyKey"))?a:b,103);
     }
     @Test void approveAndReturnCannotBothCommit()throws Exception {

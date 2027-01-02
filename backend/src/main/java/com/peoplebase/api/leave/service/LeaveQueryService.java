@@ -28,6 +28,7 @@ import org.springframework.transaction.annotation.Transactional;
 @RequiredArgsConstructor
 @Transactional(readOnly=true, isolation=Isolation.REPEATABLE_READ)
 public class LeaveQueryService {
+    private final com.peoplebase.api.performance.service.KPIEvidenceReferenceSql kpiReferences;
     private final JdbcTemplate jdbc;
     private final AuthorizationService auth;
     private final LeavePolicyGuard guard;
@@ -61,7 +62,7 @@ public class LeaveQueryService {
                     where t.target_employee_id=l.employee_id and w.status in ('APPROVED','APPLIED','COMPLETED')
                       and l.work_date between t.start_date and coalesce(t.actual_end_date,t.end_date)) inactive,
                   exists(select from payroll_source_references where leave_request_id=l.request_id)
-                    or exists(select from kpi_evidence where leave_request_id=l.request_id) downstream,
+                    or %s downstream,
                   exists(select from scheduled_shifts s join attendance_cycle_schedules cs on cs.schedule_id=s.schedule_id
                       and cs.effective_period @> l.work_date join attendance_periods p on p.cycle_id=cs.cycle_id
                     where s.id=l.scheduled_shift_id and p.period_span @> l.work_date and p.state='FINALIZED') sealed,
@@ -75,7 +76,7 @@ public class LeaveQueryService {
                 left join lateral (select r.presence from attendance_results r where r.scheduled_shift_id=l.scheduled_shift_id
                     order by r.revision_no desc limit 1) actual on true
                 where l.request_id=? order by l.work_date,l.slot
-                """,(r,n)->{
+                """.formatted(kpiReferences.leave("l.request_id")),(r,n)->{
             var blockers=new ArrayList<String>();
             if(r.getBoolean("before_join")) blockers.add("EMPLOYMENT_CONTEXT_INVALID");
             if(r.getBoolean("after_termination")) blockers.add("AFTER_TERMINATION");

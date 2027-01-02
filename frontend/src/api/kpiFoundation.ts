@@ -10,6 +10,7 @@ export interface Definition {
   id: number; code: string; name: string; description: string | null; revision_no: number; status: string;
   measurement_unit: string; scoring_method: string; aggregation_method: string; system_source: string;
   default_weight_pct: string | null; revisions?: Definition[]; canManage?: boolean;
+  bindingStatus?: string; systemMetricBinding?: {metric_code:string;source_kind:string;measurement_unit:string;grain:string;aggregation:string;observation_rule:string}|null;
 }
 export interface Policy { id: number; code: string; revision_no: number; score_cap_pct?: number }
 export interface Policies { scoring: Policy[]; rating: Policy[]; bands: {policy_id: number; rating: string; score_span: string; coefficient: number}[]; canManage: boolean; rounding: string }

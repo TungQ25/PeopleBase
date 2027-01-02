@@ -22,20 +22,15 @@ import java.util.*;
 @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
 public class KPIBonusService {
     private final KPIBonusSupport b;
+    private final KPIBonusReviewSources reviewSources;
+    private final KPIBonusPeriodVisibility periodVisibility;
     private final ObjectProvider<KPIBonusReviewGateway> reviewGateway;
     private final ObjectProvider<KPIBonusPayoutGateway> payoutGateway;
     private static final String ENTITY="KPIBonusProposal",ISSUE_PREFIX="M08_UI30_POLICY:";
     private KPIAssignmentSupport s(){return b.s;}
     private Map<String,Object> review(long id,boolean lock){return s().one("select * from performance_review_versions where id=?"+(lock?" for update":""),id);}
     private Map<String,Object> proposal(long id,boolean lock){return s().one("select * from kpi_bonus_proposals where id=?"+(lock?" for update":""),id);}
-    private List<LocalDate> reviewDates(Map<String,Object> review){
-        var dates=new TreeSet<LocalDate>();
-        for(var r:s().rows("select after_data::text as snapshot from audit_logs where entity_type='PerformanceReview' and entity_id=? and action in ('CREATE','CREATE_VERSION','START','SUBMIT') order by id",review.get("id"))){
-            var node=b.exact((String)r.get("snapshot")).get("sourceAssignments");if(node==null || !node.isArray())continue;
-            for(var source:node){if(!source.hasNonNull("employee_id") || !source.hasNonNull("cycle_id") || !source.hasNonNull("effective_date") || source.get("employee_id").asLong()!=s().number(review,"employee_id") || source.get("cycle_id").asLong()!=s().number(review,"cycle_id"))return List.of();dates.add(LocalDate.parse(source.get("effective_date").asText()));}
-        }
-        if(!dates.isEmpty())dates.add(LocalDate.parse((String)review.get("cycle_end")));return List.copyOf(dates);
-    }
+    private List<LocalDate> reviewDates(Map<String,Object> review){return reviewSources.dates(review);}
     private List<LocalDate> dates(Map<String,Object> proposal){
         var dates=new TreeSet<LocalDate>();
         for(var r:s().rows("select after_data::text as snapshot from audit_logs where entity_type=? and entity_id=? and jsonb_typeof(after_data->'scopeDates')='array' order by id",ENTITY,proposal.get("id"))){
@@ -57,13 +52,7 @@ public class KPIBonusService {
         return readable(actor,proposal,false) && actions(actor,proposal).contains("REQUEST_REVISION");
     }
     boolean reportMoneyReadable(Access actor,Map<String,Object> proposal){return readable(actor,proposal,false);}
-    private KPIBonusReviewGateway.Context context(Map<String,Object> v){
-        var source=new LinkedHashMap<String,Object>();source.put("format","M08_BONUS_REVIEW_CONTEXT_V1");source.put("review",v);
-        source.put("results",s().rows("select * from performance_review_results where review_version_id=? order by assignment_id",v.get("id")));
-        source.put("evidence",s().rows("select * from performance_review_evidence where review_version_id=? order by evidence_id",v.get("id")));
-        source.put("decisions",s().rows("select * from performance_review_decisions where review_version_id=? order by id",v.get("id")));source.put("scopeDates",reviewDates(v));
-        return new KPIBonusReviewGateway.Context(s().number(v,"employee_id"),s().number(v,"cycle_id"),s().number(v,"review_id"),s().number(v,"id"),((Number)v.get("version_no")).intValue(),s().number(v,"scoring_policy_id"),s().number(v,"rating_policy_id"),b.decimal(v,"final_kpi_score"),(String)v.get("rating"),LocalDate.parse((String)v.get("cycle_start")),LocalDate.parse((String)v.get("cycle_end")),b.hash(source));
-    }
+    private KPIBonusReviewGateway.Context context(Map<String,Object> v){return reviewSources.context(v);}
     private String version(long id){
         var row=proposal(id,false);var out=new LinkedHashMap<String,Object>();out.put("proposal",row);
         out.put("award",s().one("select * from kpi_bonus_awards where id=?",row.get("award_id")));
@@ -131,7 +120,16 @@ public class KPIBonusService {
     private record Quote(Map<String,Object> review,Map<String,Object> policy,Map<String,Object> tier,KPIBonusReviewGateway.Proof reviewProof,KPIBonusPayoutGateway.Proof payout,List<LocalDate> dates,BigDecimal calculated,String sourceVersion,List<String> blockers) {}
     private boolean stamp(String lineage,String digest){return lineage!=null && !lineage.isBlank() && digest!=null && digest.matches("[0-9a-f]{64}");}
     private Quote quote(Map<String,Object> v,String period,Access a,String permission,boolean display,Authentication actor){
-        currentLocked(v);var sourceDates=reviewDates(v);b.independent(a,s().number(v,"employee_id"),null,false);b.authority(a,permission,s().number(v,"employee_id"),sourceDates,true);if(display)b.authority(a,KPIBonusSupport.VIEW,s().number(v,"employee_id"),sourceDates,false);
+        var sourceDates=reviewDates(v);b.independent(a,s().number(v,"employee_id"),null,false);
+        // Read identity/dates only, without taking a Period lock ahead of Review/source locks.
+        // Authorize one grant over the entire source + financial range before querying eligibility/cutoff.
+        var selected=s().one("select start_date,end_date,payout_target_date from payroll_periods where code=?",period);
+        var authorizedDates=new TreeSet<>(sourceDates);
+        LocalDate from=LocalDate.parse((String)selected.get("start_date")),through=LocalDate.parse((String)selected.get("end_date"));
+        if(from.getDayOfMonth()!=1 || !YearMonth.from(from).atEndOfMonth().equals(through) || selected.get("payout_target_date")==null)throw new ConflictException("Kỳ chi trả thiếu thời gian canonical.");
+        from.datesUntil(through.plusDays(1)).forEach(authorizedDates::add);authorizedDates.add(LocalDate.parse((String)selected.get("payout_target_date")));
+        b.authority(a,permission,s().number(v,"employee_id"),List.copyOf(authorizedDates),true);if(display)b.authority(a,KPIBonusSupport.VIEW,s().number(v,"employee_id"),List.copyOf(authorizedDates),false);
+        currentLocked(v);
         var policies=s().rows("select * from kpi_bonus_policies where rating_policy_id=? and effective_period @> ?::date order by id",v.get("rating_policy_id"),LocalDate.parse((String)v.get("cycle_end")));
         if(policies.size()!=1){issue(v,a,policies.isEmpty()?"MISSING_BONUS_POLICY":"AMBIGUOUS_BONUS_POLICY",actor);return new Quote(v,null,null,null,null,sourceDates,null,null,List.of(policies.isEmpty()?"MISSING_BONUS_POLICY":"AMBIGUOUS_BONUS_POLICY"));}
         var p=policies.getFirst();var tiers=s().rows("select id,policy_id,rating,score_span::text as score_span,coefficient from kpi_bonus_tiers where policy_id=? and rating=? and score_span @> ?::numeric",p.get("id"),v.get("rating"),b.decimal(v,"final_kpi_score"));
@@ -166,7 +164,10 @@ public class KPIBonusService {
     }
     public Object periods(long reviewId,Authentication actor){
         var a=b.access(actor,KPIBonusSupport.VIEW);var v=review(reviewId,false);if(!readable(a,v,true))throw new ResourceNotFoundException("Không tìm thấy Review được phép xem.");
-        var provider=payoutGateway.getIfUnique();if(provider==null)throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"Payout proof provider unavailable");return provider.periods(s().number(v,"employee_id"),s().number(v,"cycle_id"),reviewId);
+        var provider=payoutGateway.getIfUnique();if(provider==null)throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"Payout proof provider unavailable");
+        return provider.periods(s().number(v,"employee_id"),s().number(v,"cycle_id"),reviewId).stream().filter(period->{
+            return periodVisibility.visible(a,s().number(v,"employee_id"),period);
+        }).toList();
     }
     @Transactional public Object preview(Preview request,Authentication actor){
         b.reservePublication();b.access(actor,KPIBonusSupport.CREATE);var v=review(request.reviewVersionId(),false);var a=locked(actor,KPIBonusSupport.CREATE,v);v=review(request.reviewVersionId(),true);var quote=quote(v,request.payoutPeriodCode(),a,KPIBonusSupport.CREATE,true,actor);

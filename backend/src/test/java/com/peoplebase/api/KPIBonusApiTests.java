@@ -76,14 +76,15 @@ class KPIBonusApiTests {
         assertThat(k.get("/api/kpi-reviews/"+s.review(),0).get("version").asText()).isEqualTo(before);assertThat(count("kpi_bonus_awards")).isZero();
         k.policy("101",false);assertThat(k.preview(s,"BONUS-P0",101).get("ready").asBoolean()).isTrue();assertThat(sql.queryForObject("select count(*) from performance_issues where code='BONUS_POLICY_CONFLICT' and resolved_at is null",Integer.class)).isZero();
     }
-    @Test @Transactional void independentAmountsRoundVndAndEmitOnlyCompatibleApprovedSource()throws Exception {
+    @Test @Transactional void independentAmountsRoundVndButIsolatedProofCannotEmitNativeSource()throws Exception {
         var s=k.source(102,"80");k.policy("101",false);var quote=k.preview(s,"BONUS-P0",101);assertThat(quote.get("calculatedAmount").asText()).isEqualTo("51");
         long p=k.create(s,"99999999999999999999999","Explicit unbounded proposal",101);assertThat(consumer.approved(102,"BONUS-P0")).isEmpty();
         k.act(p,"SUBMIT",101);assertThat(consumer.approved(102,"BONUS-P0")).isEmpty();k.act(p,"APPROVE",103);
         var row=k.get(path(p),0);assertThat(row.get("calculated_amount").asText()).isEqualTo("51");assertThat(row.get("proposed_amount").asText()).isEqualTo("99999999999999999999999");assertThat(row.get("approved_amount").asText()).isEqualTo("99999999999999999999999");
         assertThat(row.has("idempotency_key")).isFalse();assertThat(row.has("eligibility_asset_id")).isFalse();
-        var sources=consumer.approved(102,"BONUS-P0");assertThat(sources).hasSize(1);var source=sources.getFirst();assertThat(source.policyValid()).isTrue();assertThat(source.tierValid()).isTrue();
-        var amount=consumer.amount(102,"BONUS-P0",source).orElseThrow();assertThat(amount.traceValid()).isTrue();assertThat(amount.componentValid()).isTrue();assertThat(amount.approved()).isEqualByComparingTo("99999999999999999999999");
+        // This suite deliberately installs isolated adapters. V78 must not publish their proof
+        // as native Payroll provenance; the real A/B/C suite checks the positive consumer path.
+        assertThat(consumer.approved(102,"BONUS-P0")).isEmpty();assertThat(sql.queryForObject("select kpi_native_bonus_source_valid(?)",Boolean.class,p)).isFalse();
         assertThat(count("payroll_earning_claims")).isZero();assertThat(count("payroll_source_references")).isZero();assertThat(count("payroll_runs")).isZero();
     }
     @Test @Transactional void adjustmentNeedsReasonAndClientCannotSetApprovalOrScore()throws Exception {
@@ -127,7 +128,7 @@ class KPIBonusApiTests {
         k.ok("POST",path(p)+"/revisions",body,106);k.ok("POST",path(p)+"/revisions",body,106);
         long next=sql.queryForObject("select max(id) from kpi_bonus_proposals",Long.class);assertThat(next).isNotEqualTo(p);assertThat(sql.queryForObject("select created_by_id from kpi_bonus_proposals where id=?",Long.class,next)).isEqualTo(106);
         k.act(next,"SUBMIT",106);k.act(next,"APPROVE",103);assertThat(sql.queryForObject("select current_approved_version_no from kpi_bonus_awards",Integer.class)).isEqualTo(2);
-        assertThat(sql.queryForObject("select to_jsonb(p)::text from kpi_bonus_proposals p where id=?",String.class,p)).isEqualTo(old);assertThat(consumer.approved(102,"BONUS-P0")).isEmpty();assertThat(consumer.approved(102,"BONUS-P1")).hasSize(1);
+        assertThat(sql.queryForObject("select to_jsonb(p)::text from kpi_bonus_proposals p where id=?",String.class,p)).isEqualTo(old);assertThat(consumer.approved(102,"BONUS-P0")).isEmpty();assertThat(consumer.approved(102,"BONUS-P1")).isEmpty();assertThat(k.get(path(next),0).get("approved_amount").asText()).isEqualTo("102");
     }
     @Test @Transactional void rejectedAndCancelledVersionsCannotBeReopenedOrApprovedInPlace()throws Exception {
         var s=k.source(102,"100");k.policy("101",true);long p=k.create(s,"101",null,101);k.act(p,"CANCEL",101);assertThat(action(p,"SUBMIT",101)).isEqualTo(409);
@@ -151,7 +152,7 @@ class KPIBonusApiTests {
     }
     @Test @Transactional void activeSubjectWithoutAccountCanHaveVerifiedBonusButNoSelfEndpoint()throws Exception {
         var s=k.source(102,"100");k.policy("101",false);sql.update("delete from user_accounts where id=102");long p=k.create(s,"101",null,101);k.act(p,"SUBMIT",101);k.act(p,"APPROVE",103);
-        assertThat(consumer.approved(102,"BONUS-P0")).hasSize(1);assertThat(k.response("GET","/api/my-performance/bonus",null,101).getStatus()).isIn(404,405);
+        assertThat(k.get(path(p),0).get("status").asText()).isEqualTo("APPROVED");assertThat(consumer.approved(102,"BONUS-P0")).isEmpty();assertThat(k.response("GET","/api/my-performance/bonus",null,101).getStatus()).isIn(404,405);
     }
     @Test @Transactional void firstInputLockRemainsCutoffAfterReopenAndApprovalDoesNotRetarget()throws Exception {
         var s=k.source(102,"100");k.policy("101",false);long p=k.create(s,"101",null,101);k.act(p,"SUBMIT",101);

@@ -31,6 +31,7 @@ import static com.peoplebase.api.overtime.dto.OvertimeCompensationDtos.Operation
 @RequiredArgsConstructor
 @Transactional(isolation=Isolation.READ_COMMITTED)
 public class OvertimeCompensationService {
+    private final com.peoplebase.api.performance.service.KPIEvidenceReferenceSql kpiReferences;
     private final JdbcTemplate jdbc;
     private final OvertimeRequestService requests;
     private final OvertimeRequestSources sources;
@@ -187,8 +188,8 @@ public class OvertimeCompensationService {
     private void correct(Benefit b,Command input,long user,long window,Instant time) {
         if (jdbc.queryForObject("""
                 select exists(select from payroll_source_references where ot_confirmation_id=?)
-                    or exists(select from kpi_evidence where overtime_confirmation_id=?)
-                """,Boolean.class,b.confirmationId(),b.confirmationId())) throw conflict();
+                    or %s
+                """.formatted(kpiReferences.overtime("?")),Boolean.class,b.confirmationId(),b.confirmationId())) throw conflict();
         var at = Timestamp.from(time);
         var reason = input.reason().trim();
         jdbc.update("""

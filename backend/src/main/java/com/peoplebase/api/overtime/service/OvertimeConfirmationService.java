@@ -28,6 +28,7 @@ import static com.peoplebase.api.overtime.dto.OvertimeConfirmationDtos.Operation
 @Validated
 @RequiredArgsConstructor
 public class OvertimeConfirmationService {
+    private final com.peoplebase.api.performance.service.KPIEvidenceReferenceSql kpiReferences;
     private final JdbcTemplate jdbc;
     private final OvertimeRequestService requests;
     private final OvertimeCalculationService calculations;
@@ -118,8 +119,8 @@ public class OvertimeConfirmationService {
                 and not exists(select from overtime_postings p where p.confirmation_id=v.id and p.posting_kind='GRANT' and p.compensation_type='PAID'
                     and not exists(select from overtime_postings r where r.reverses_posting_id=p.id))
                 and not exists(select from payroll_source_references where ot_confirmation_id=v.id)
-                and not exists(select from kpi_evidence where overtime_confirmation_id=v.id))
-                """,Boolean.class,detail,current,calculation));
+                and not %s)
+                """.formatted(kpiReferences.overtime("v.id")),Boolean.class,detail,current,calculation));
     }
 
     private Result reopen(Detail d,Command input,long user,Instant now) {

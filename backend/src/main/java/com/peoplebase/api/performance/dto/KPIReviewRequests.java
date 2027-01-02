@@ -29,4 +29,8 @@ public final class KPIReviewRequests {
             @NotBlank @Size(max=2000) String reason,@NotBlank @Size(max=255) String idempotencyKey){
         @JsonAnySetter public void unknown(String name,Object value){throw new IllegalArgumentException("Unsupported assessment field: "+name);}
     }
+    public record SystemEvidence(@NotBlank @Size(max=64) String version,@Positive long assignmentId,@Positive int assignmentRevision,
+            @NotBlank @Size(max=2000) String reason,@NotBlank @Size(max=255) String idempotencyKey){
+        @JsonAnySetter public void unknown(String name,Object value){throw new IllegalArgumentException("Unsupported system evidence field: "+name);}
+    }
 }

@@ -81,9 +81,10 @@ final class KPIBonusTestSupport {
     long nativeReviewDecision(long v,long employee,long reviewer,long actor,String action,String permission,long role){
         return sql.queryForObject("insert into performance_review_decisions(review_version_id,employee_id,reviewer_id,action,actor_id,permission_id,protected_permission_id,authority_source,authority_scope,role_grant_id,role_id,authorization_snapshot,decided_at,idempotency_key) select ?,?,?,?,?,p.id,(select id from permissions where code='kpi.update_protected'),'ROLE','ORGANIZATION',g.id,g.role_id,'{\"isolatedNativeFixture\":true}'::jsonb,clock_timestamp(),? from permissions p join account_roles g on g.account_id=? and g.role_id=? where p.code=? returning id",Long.class,v,employee,reviewer,action,actor,UUID.randomUUID().toString(),actor,role,permission);
     }
-    void payroll(){
+    void payroll(){payroll(false);}
+    void payroll(boolean payrollDecision){
         if(sql.queryForObject("select count(*) from payroll_policies",Integer.class)>0)return;
-        sql.update("insert into document_assets(id,storage_key,sha256,content_type,byte_size,classification,uploaded_by_id,uploaded_at) values(801,'TEST-ONLY-BONUS-PAYOUT',repeat('b',64),'application/pdf',1,'INTERNAL',101,clock_timestamp())");
+        sql.update("insert into document_assets(id,storage_key,sha256,content_type,byte_size,classification,uploaded_by_id,uploaded_at) values(801,'TEST-ONLY-BONUS-PAYOUT',repeat('b',64),'application/pdf',1,?,101,clock_timestamp())",payrollDecision?"PAYROLL_DECISION":"INTERNAL");
         sql.update("insert into work_credit_policies(id,version_no,effective_period,decision_asset_id,approved_by_id,approved_at) values(801,1,daterange(current_date-90,null,'[)'),801,101,clock_timestamp())");
         sql.update("insert into overtime_basis_policies(id,version_no,effective_period,basis_component_codes,decision_asset_id,approved_by_id,approved_at) values(801,1,daterange(current_date-90,null,'[)'),array['BASE_SALARY']::varchar(30)[],801,101,clock_timestamp())");
         sql.update("insert into payroll_policies(id,plan_code,version_no,effective_period,work_credit_policy_id,overtime_basis_policy_id,decision_asset_id,approved_by_id,approved_at) values(801,'BONUS_TEST',1,daterange(current_date-90,null,'[)'),801,801,801,101,clock_timestamp())");
@@ -107,13 +108,13 @@ final class KPIBonusTestSupport {
     void act(long id,String action,long actor)throws Exception {ok("POST","/api/kpi-bonus/proposals/"+id+"/actions",action(id,action),actor);}
     @TestConfiguration(proxyBeanMethods=false)
     static class Proofs {
-        @Bean KPIBonusReviewGateway reviewProof(JdbcTemplate sql){return c->{
+        @Bean @org.springframework.context.annotation.Primary KPIBonusReviewGateway reviewProof(JdbcTemplate sql){return c->{
             if(!reviewReady)throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"Isolated review proof unavailable");
             var row=sql.queryForMap("select v.employee_id,v.cycle_id,v.final_kpi_score,v.rating,h.current_version_no,v.version_no from performance_review_versions v join performance_reviews h on h.id=v.review_id where v.id=? and v.locked",c.reviewVersionId());
             if(!KNOWN.contains(c.reviewVersionId()) || ((Number)row.get("employee_id")).longValue()!=c.employeeId() || ((Number)row.get("cycle_id")).longValue()!=c.cycleId() || ((BigDecimal)row.get("final_kpi_score")).compareTo(c.finalScore())!=0 || !row.get("rating").equals(c.rating()) || !row.get("version_no").equals(row.get("current_version_no")))throw new ConflictException("Unknown isolated native review");
             return new KPIBonusReviewGateway.Proof(c.reviewVersionId(),badReview?"b".repeat(64):c.sourceDigest(),"isolated-review:v1","a".repeat(64));
         };}
-        @Bean KPIBonusPayoutGateway payoutProof(JdbcTemplate sql){return new KPIBonusPayoutGateway(){
+        @Bean @org.springframework.context.annotation.Primary KPIBonusPayoutGateway payoutProof(JdbcTemplate sql){return new KPIBonusPayoutGateway(){
             Period period(Map<String,Object> p){return new Period(((Number)p.get("id")).longValue(),(String)p.get("code"),((java.sql.Date)p.get("start_date")).toLocalDate(),((java.sql.Date)p.get("end_date")).toLocalDate(),((java.sql.Date)p.get("payout_target_date")).toLocalDate(),(String)p.get("status"));}
             public List<Period> periods(long employee,long cycle,long review){return sql.queryForList("select * from payroll_periods order by id").stream().map(this::period).toList();}
             public Proof lockAndVerify(Context context){
